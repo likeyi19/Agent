@@ -577,7 +577,7 @@ def _descriptive_fields(views):
     return METHOD_FIELDS & available[0] & available[1]
 
 
-def context(sessions, session_id, admitted, *, evidence_targets=None):
+def context(sessions, session_id, admitted, *, evidence_targets=None, historical_counts=None):
     targets = ([admitted['target']] + ([] if admitted['comparison'] is None else [admitted['comparison']])
                if evidence_targets is None else list(evidence_targets))
     # Catalog-only guidance already admits an explicit empty evidence set. It
@@ -590,7 +590,17 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
     comparing = admitted.get('comparison') is not None
     if comparing and (len(targets) < 2 or targets[:2] != [admitted['target'], admitted['comparison']]):
         raise IntentError('unavailable_context')
-    views = [_load(sessions, session_id, t) for t in targets]
+    state = sessions.load(session_id)
+    named_targets = list(targets)
+    completion_run = admitted.get('completion_run_id')
+    runs, dependency_limitations = {}, []
+    if completion_run is not None:
+        from .dialogue_evidence import completion_views
+        targets, views, runs, dependency_limitations = completion_views(
+            sessions, state, targets, completion_run,
+            {} if historical_counts is None else historical_counts)
+    else:
+        views = [_load(sessions, session_id, target) for target in targets]
     if comparing and any(t['subject'] is not None for t in targets[:2]):
         # Exact result identity, not equal labels, scopes subject correspondence.
         a, b = views[:2]
@@ -604,44 +614,51 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
                           and selected_detail['other_field'] is not None)
     comparison_fields = frozenset() if independent_counts else _comparison_fields(views[:2], targets[:2]) if comparing else None
     descriptive_fields = _descriptive_fields(views[:2]) if comparing and not independent_counts else frozenset()
-    claims, meanings, labels, limitations = [], {}, [], []
+    claims, meanings, labels, limitations = [], {}, [], list(dependency_limitations)
     evidence_qualifications = []
-    from .dialogue_evidence import EVIDENCE_SCOPE_LIMITATIONS
+    from .dialogue_evidence import EVIDENCE_SCOPE_LIMITATIONS, _unsafe_fact_field, _unsafe_fact_value
     automatic_detail_ids = set()
+    method_fields = set()
     association_delivered = False
     for index, (target, view) in enumerate(zip(targets, views)):
         claim_limit = len(claims) + MAX_CLAIMS_PER_TARGET
-        state = sessions.load(session_id)
         revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
         label = f'version {state.revisions.index(revision)+1}, {target["output_name"]}'
         labels.append(dict(handle=f't{index}', label=label, subject=target['subject'], is_active=view.is_active,
                            tool=view.source.tool_name,
                            coverage=[dict(field=f.field,status=f.status,value=_serialize(f.value)) for f in view.coverage]))
         locator = view.source.output_locator
-        run = sessions._application.run_store.load(locator['run_id'])
+        run = runs[locator['run_id']] if completion_run is not None else sessions._application.run_store.load(locator['run_id'])
+        operation_index = locator.get('operation_index')
         labels[-1]['identity'] = dict(revision_id=revision.revision_id,
             parent_revision_id=revision.parent_revision_id, run_id=locator['run_id'],
-            step_id=locator['step_id'], accepted_step_sha256=locator['accepted_step_sha256'])
+            step_id=locator['step_id'], accepted_step_sha256=locator['accepted_step_sha256'],
+            **({} if operation_index is None else dict(operation_index=operation_index)))
         labels[-1]['execution'] = dict(
             steps=[dict(step_id=step.step_id, tool=step.tool_name,
-                function_name=None if step.result is None else step.result.get('function_name'),
+                function_name=(None if step.result is None else step.result.get('function_name')
+                    if operation_index is None else step.result['scientific_operations'][operation_index]['function_name']),
                 status=step.status.value, attempt_count=step.attempt_count,
-                verification_passed=None if step.verification is None else step.verification.passed)
-                for step in run.steps],
+                verification_passed=None if step.verification is None else step.verification.passed,
+                **({'execution_unit': step.result['execution_unit']}
+                   if step.result and 'execution_unit' in step.result else {}))
+                for step in run.steps if completion_run is None or step.step_id == locator['step_id']],
             depends_on=list(view.source.depends_on),
             prior_outputs=_serialize(view.source.prior_outputs),
             verification_checks=list(view.source.verification_checks),
             evidence_sha256=view.source.evidence_sha256,
             native_internal_call_counts='NOT_RECORDED')
-        if 'completion_run_id' in admitted:
+        if completion_run is not None:
             published = next((r for r in state.revisions
                 if r.revision_id == admitted.get('completion_revision_id')), None)
             locator = view.source.output_locator
             retained = published is not None and any(
                 (o.run_id, o.step_id, o.accepted_step_sha256) ==
                 (locator['run_id'], locator['step_id'], target['accepted_step_sha256']) for o in published.outputs)
-            labels[-1]['completion_role'] = ('created_by_this_run'
-                if locator['run_id'] == admitted['completion_run_id'] else
+            labels[-1]['completion_role'] = (
+                ('created_by_this_run' if index < len(named_targets) else 'executed_dependency')
+                if locator['run_id'] == completion_run else
+                'reused_accepted_dependency' if index >= len(named_targets) else
                 'retained_accepted_result' if retained else 'referenced_accepted_result')
         if view.source.tool_name == 'compute_scATAC_qc':
             from agent.tools.data.scatac_qc_profile import PROFILE, PROFILE_SHA256
@@ -670,7 +687,7 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
             values = [(k,v,f'{base}/{row_index}/{k}') for k,v in row.items() if k != 'group']
         from .dialogue_evidence import DetailRequest, detail_request
         selected = selected_detail if index < 2 else None
-        request = detail_request(view, target['subject']) if selected is None else None
+        request = detail_request(view, target['subject']) if selected is None and index < len(named_targets) else None
         if request is not None and selected is None and len(targets) > 1:
             # Share the automatic detail allowance across selected sources.
             # Whole accepted summaries remain intact; explicit detail requests
@@ -707,9 +724,15 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
                     detail_facts = independent.detail
         def leaves(key, val, pointer, depth=0):
             if key in ('training_configuration', 'transfer_assessment', 'species',
-                       'parameters', 'embedding_parameters'):
-                yield key, val, pointer
-                return
+                       'parameters', 'embedding_parameters', 'grouping_summary',
+                       'parameters.effective_native_parameters', 'parameters.population',
+                       'parameters.threshold_selection', 'parameters.parameter_selection.selected_candidate') or (
+                       completion_run is not None and key in ('software_versions', 'native_statistics')):
+                if key == 'parameters.effective_native_parameters' and _unsafe_fact_value(val):
+                    pass  # Safe sibling settings can still be cited by their own pointers.
+                else:
+                    yield key, val, pointer
+                    return
             if hasattr(val, 'items') and depth < 3:
                 # Lists of records and nested structured results retain their
                 # labels, denominators and coverage as one whole cited fact.
@@ -722,6 +745,9 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
                     yield from leaves(key+'.'+child, item, pointer+'/'+escaped, depth+1)
             else:
                 yield key, val, pointer
+        if completion_run is not None and target['subject'] is None:
+            from .dialogue_evidence import completion_fields
+            values = completion_fields(view, run, values, method_fields)
         values = [leaf for k,v,p in values for leaf in leaves(k,v,p)]
         summary_limit = claim_limit
         if detail_facts:
@@ -732,7 +758,6 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
         for key, val, pointer in values:
             # Keep internal paths/digests out of the provider's scientific facts.
             # Full exact attribution is returned separately to the application.
-            from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
             if (key.endswith(('_sha256','_path')) or key == 'explicit_user_parameters.step_id'
                     or _unsafe_fact_field(key) or _unsafe_fact_value(val)):
                 continue
@@ -742,8 +767,8 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
             if len(claims) >= summary_limit:
                 limitations.append('Additional accepted fields were omitted from this bounded context.')
                 break
-            source = dict(revision_id=target['revision_id'], output_locator=_serialize(view.source.output_locator),
-                          evidence_sha256=view.source.evidence_sha256, pointer=pointer)
+            source = dict(revision_id=target['revision_id'], evidence_sha256=view.source.evidence_sha256, pointer=pointer)
+            source['output_locator' if 'name' in locator else 'producing_step'] = _serialize(locator)
             fact = next((f for f in view.facts if f.field == key.split('.', 1)[0]), None)
             if fact is not None and fact.artifact_name == 'accepted_run_result':
                 if fact.artifact_sha256 != view.source.source_run_result_sha256:
@@ -753,6 +778,9 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
             elif fact is not None and fact.artifact_name == 'accepted_session_interactions':
                 source.update(session_id=session_id, artifact_name=fact.artifact_name,
                               artifact_sha256=fact.artifact_sha256, pointer=fact.source_pointer)
+            elif fact is not None and fact.derivation is not None:
+                source.update(artifact_name=fact.artifact_name, artifact_sha256=fact.artifact_sha256,
+                              derivation=_serialize(fact.derivation))
             claims.append(ScientificClaim(f'c{len(claims)}', f't{index}', target['subject'], key, val, source))
         for fact in detail_facts:
             if fact.status != 'available' or len(claims) >= claim_limit:
@@ -764,7 +792,6 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
             if fact.reason == 'presentation_coverage_count':
                 limitations.append(f'{label}: {fact.field} = {fact.value}; owner order, not ranking.')
                 continue
-            from .dialogue_evidence import _unsafe_fact_value
             if _unsafe_fact_value(fact.value):
                 limitations.append(f'{label}: detail {fact.field} omitted (private content).')
                 continue
@@ -785,7 +812,9 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
     for claim in claims:
         entry = {k:v for k,v in claim.to_dict().items() if k != 'source'}
         view = views[int(claim.target[1:])]
-        entry['semantics'] = field_semantics(sessions._application.registry, view.source.tool_name, claim.field)
+        function = next((f.value for f in view.facts if f.field == 'function_name'), None)
+        entry['semantics'] = field_semantics(sessions._application.registry, view.source.tool_name, claim.field,
+                                             function=function if completion_run is not None else None)
         description = entry['semantics'].pop('description', None)
         if description is not None:
             if description not in descriptions:
@@ -797,6 +826,8 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
     public = dict(targets=labels, claims=public_claims, meanings=meanings,
                   limitations=list(dict.fromkeys(limitations)), evidence_qualifications=list(dict.fromkeys(evidence_qualifications)),
                   scope='accepted_persisted_summary')
+    if completion_run is not None:
+        public['task_context'] = _completion_task_context(state, admitted, labels)
     if any(c.field.startswith('detail.') for c in claims):
         public['scope'] = 'accepted_summary_and_published_detail'
     if any(c.source.get('derivation') is not None or c.field == 'detail.categorical_fields' for c in claims):
@@ -856,7 +887,7 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
             delivery['visualization'] = 'delivered' if matching else 'unavailable'
     from .analysis_delivery import export_descriptions
     try:
-        exports = export_descriptions(sessions, session_id, targets)
+        exports = export_descriptions(sessions, session_id, named_targets)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         exports = ()
         public['limitations'].append('Optional download descriptions are unavailable for a selected result.')
@@ -888,7 +919,14 @@ def context(sessions, session_id, admitted, *, evidence_targets=None):
                 public['delivery']['comparison'] = _comparison_delivery(public, claims, selected_detail)
     # Optional presentation metadata must not crowd out selected scientific facts.
     # The figure and download bytes remain available through their own readers.
-    if len(json.dumps(public, ensure_ascii=False).encode()) > PREFERRED_CONTEXT_BYTES:
+    # Dependency claims supplement the named results without displacing their
+    # bounded delivery descriptions. Their own views and the request stay bounded.
+    delivery_context = public
+    if completion_run is not None and len(named_targets) < len(targets):
+        named_handles = {label['handle'] for label in labels[:len(named_targets)]}
+        delivery_context = dict(public, targets=labels[:len(named_targets)],
+            claims=[c for c in public['claims'] if c['target'] in named_handles])
+    if len(json.dumps(delivery_context, ensure_ascii=False).encode()) > PREFERRED_CONTEXT_BYTES:
         delivery = public.get('delivery', {})
         optional = ['exports']
         if admitted.get('visualization') is None and 'visualization' not in delivery.get('requested', ()):
@@ -1354,8 +1392,7 @@ def _selected_export_context(sessions, session_id, admitted, *, matching_targets
         return unavailable
 
 
-def answer(sessions, session_id, interaction, model, *, evidence_targets=None, question=None,
-           evidence_context=None):
+def answer(sessions, session_id, interaction, model, *, evidence_targets=None, question=None):
     from .turns import TurnOutcome
     stage = 'evidence_context'
     diagnostic = {}
@@ -1366,11 +1403,12 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
     from dataclasses import replace
     interaction = replace(interaction, admitted=dict(interaction.admitted,
         presentation_artifacts=artifacts, presentation_turn_id=interaction.turn_id))
+    historical_counts = {}
     def unavailable(code):
         return status_outcome(TurnOutcome('answer', 'unavailable', artifacts=artifacts), code)
     try:
-        public, claims = (context(sessions, session_id, interaction.admitted, evidence_targets=evidence_targets)
-                          if evidence_context is None else evidence_context)
+        public, claims = context(sessions, session_id, interaction.admitted, evidence_targets=evidence_targets,
+                                 historical_counts=historical_counts)
         from .responses import conversation_utterances
         response = generate(model, interaction.utterance if question is None else question,
             interaction.admitted['focus'] if evidence_targets is None else 'completion', public, claims,
@@ -1378,14 +1416,16 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
         # Generation may take time. Recheck consumed evidence and active status;
         # never move the captured targets to a newly active revision.
         stage = 'evidence_freshness'
-        refreshed, current_claims = context(sessions, session_id, interaction.admitted, evidence_targets=evidence_targets)
+        refreshed, current_claims = context(sessions, session_id, interaction.admitted,
+            evidence_targets=evidence_targets, historical_counts=historical_counts)
         before, after = _serialize(public), _serialize(refreshed)
         for value in (before, after):
             for target in value['targets']:
                 target.pop('is_active', None)
         if current_claims != claims or before != after:
             raise IntentError('unavailable_context')
-        if not all(t['is_active'] for t in refreshed['targets']):
+        if not all(t['is_active'] for t in refreshed['targets']
+                   if t.get('completion_role') != 'reused_accepted_dependency'):
             response = replace(response, limitations=response.limitations + (
                 'This discussion includes explicitly referenced historical results.',))
         _diagnose('semantic_review', 'partially_reviewed_response' if PARTIAL_NOTICE in response.limitations
@@ -1502,6 +1542,44 @@ def _figure_relationships(state, figures, matching=()):
     return result
 
 
+def _completion_task_context(state, admitted, labels):
+    """Use captured declarations and bindings as context for both language calls."""
+    from .dialogue_execution import _received_origin
+    from .dialogue_evidence import _unsafe_fact_value
+
+    interactions = {i.turn_id: i for i in state.interactions}
+    current = interactions[admitted['presentation_turn_id']]
+    origin = _received_origin(current, state.interactions)
+    declarations, bindings = [], []
+    selected = {(item['identity']['run_id'], item['identity']['step_id']) for item in labels}
+    selected_runs = {run_id for run_id, _ in selected}
+    for turn in state.turns:
+        if turn.run_id not in selected_runs or turn.turn_id not in interactions:
+            continue
+        interaction = interactions[turn.turn_id]
+        source = _received_origin(interaction, state.interactions)
+        for role in ('fragments', 'bam', 'fastq', 'annotation'):
+            declaration = (source.admitted or {}).get(role) or {}
+            if not isinstance(declaration, Mapping):
+                continue
+            values = {key: val for key in ('source', 'species', 'assembly', 'tissue', 'context')
+                      if isinstance(val := declaration.get(key), str) and not _unsafe_fact_value(val)}
+            if values:
+                declarations.append(dict(run_id=turn.run_id, turn_id=source.turn_id,
+                                         input_role=role, values=values))
+        for row in (interaction.admitted or {}).get('native_resource_bindings', ()):
+            if (turn.run_id, row.get('step_id')) in selected and row.get('resource'):
+                bindings.append(dict(run_id=turn.run_id, **{
+                    key: row[key] for key in ('step_id', 'port', 'resource', 'sha256', 'species', 'assembly', 'reason')
+                    if key in row}))
+    return dict(researcher_request=dict(turn_id=origin.turn_id, text=origin.utterance),
+        researcher_declarations=declarations, bound_resources=bindings,
+        meaning='Use the researcher request and captured declarations for attributed sample context only. '
+                'They are supplied context, not computed observations. Bound resources describe execution '
+                'choices and do not establish the identity of the biological specimen. Preserve differences '
+                'between declarations, bindings, and accepted scientific findings.')
+
+
 def completion(sessions, session_id, turn_id, outcome, *, model=None):
     """Deliver accepted science through the same facts and R5 answer path.
 
@@ -1552,7 +1630,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
             # repeat every earlier scientific summary in this run's completion.
             delivery['retained_results'] = [dict(output_name=g['canonical']['output_name'],
                 revision_id=revision.revision_id, tool=g['tool']) for g in retained]
-            limitations.append('Earlier accepted outputs remain in this revision; their summaries are read when explicitly requested, not repeated automatically.')
+            limitations.append('Earlier accepted outputs remain available in this revision. This explanation includes earlier science only where consumed or explicitly selected.')
         targets = tuple(dict(revision_id=revision.revision_id, output_name=g['canonical']['output_name'],
             accepted_step_sha256=g['canonical']['accepted_step_sha256'], subject=None) for g in groups)
         admitted = dict(target=None, comparison=None, completion_delivery=delivery, completion_run_id=turn.run_id,
@@ -1575,13 +1653,11 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
             except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
                 delivery['comparison'] = dict(status='unavailable', reason='accepted_comparison_inputs_unavailable')
         delivery['limitations'] = limitations
-        public, claims = context(sessions, session_id, admitted, evidence_targets=targets)
-        delivery = public['delivery']
         # The captured original request continues through prerequisite turns.
         # Only existing explicit delivery intentions request extra language work.
         reading = replace(interaction, admitted=admitted)
         result = answer(sessions, session_id, reading, model, evidence_targets=targets,
-                        question=origin.utterance, evidence_context=(public, claims))
+                        question=origin.utterance)
         if result.error is not None:
             return status_outcome(replace(outcome, error=result.error, artifacts=artifacts), result.error.code)
         return replace(outcome, text=result.text, scientific=result.scientific, artifacts=artifacts)

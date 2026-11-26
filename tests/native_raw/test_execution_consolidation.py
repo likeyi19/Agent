@@ -45,9 +45,10 @@ def test_catalog_retires_agent_implementations_and_retains_native_methods():
 class Model:
     model_id = 'scripted-consolidation'
 
-    def __init__(self, embedding=False, infer=False, umap=True, package="snapatac2"):
+    def __init__(self, embedding=False, infer=False, umap=True, package="snapatac2", retain_neighbors=False):
         self.package = package
         self.embedding, self.infer, self.umap = embedding, infer, umap
+        self.retain_neighbors = retain_neighbors
         self.calls = []
 
     def complete(self, *, prompt, response_schema):
@@ -56,7 +57,10 @@ class Model:
         if 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_' + self.package)))
         if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]))
+            outputs = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]
+            if self.retain_neighbors:
+                outputs.append(dict(name='neighbor_matrix', step_id='neighbors', output_key='matrix_path'))
+            return json.dumps(dict(outputs=outputs))
         steps = []
         if self.infer:
             steps.append(dict(step_id='embed', tool='epizoo_embed_cells', sources=[
@@ -121,7 +125,7 @@ def test_native_plan_edit_read_download_and_exact_upstream_reuse(tmp_path, monke
         data.obsm['X_epizoo'] = np.random.default_rng(8).normal(size=(n_cells, 512)).astype('float32')
     source = tmp_path/'source.h5ad'; data.write_h5ad(source); original = source.read_bytes()
     profile = PlanningModelProfile('consolidation', 'scripted', Model.model_id)
-    model = Model(embedding=embedding, umap=False, package=package)
+    model = Model(embedding=embedding, umap=False, package=package, retain_neighbors=True)
     app = InteractiveAgentApplication(tmp_path/'app', model_profiles=(profile,), default_profile_id=profile.profile_id,
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _:model}))
     app.create_session('analysis')
@@ -135,6 +139,9 @@ def test_native_plan_edit_read_download_and_exact_upstream_reuse(tmp_path, monke
     assert functions[-2:] == ['pp.knn' if package == 'snapatac2' else 'pp.neighbors', 'tl.leiden']
     assert run.steps[-2].result['parameters']['kwargs']['use_rep'] == (
         'X_epizoo' if embedding else 'X_spectral' if package == 'snapatac2' else 'X_pca')
+    downloads = app.scientific_artifact_handles('analysis', revision.revision_id)
+    matrix_steps = {ref.source_step['step_id'] for ref in downloads if ref.filename.endswith('.h5ad')}
+    assert matrix_steps == {'neighbors', 'clusters'}
     original_run = run.to_dict()
     pins = {p:p.read_bytes() for p in app._application._workspace.run_paths(run.run_id).scientific.rglob('*') if p.is_file()}
     fields = result_parameters(app._application.sessions, 'analysis', revision.revision_id)
@@ -302,9 +309,13 @@ def run_dependency_composition(tmp_path, method):
     assert result.status is ApplicationStatus.SUCCEEDED, result.to_dict()
     run = result.run_result
     assert [s.result['function_name'] for s in run.steps] == [p + '.' + f for p, f, _ in operations]
+    expected = hashlib.sha256(before).hexdigest()
     for index, step in enumerate(run.steps):
-        expected = __import__('hashlib').sha256(before).hexdigest() if index == 0 else run.steps[index-1].result['matrix_sha256']
-        assert step.result['source_identity']['sha256'] == expected
+        if step.result.get('execution_unit'):
+            assert 'matrix_path' not in step.result
+        else:
+            assert step.result['source_identity']['sha256'] == expected
+            expected = step.result['matrix_sha256']
         assert dict(step.result['parameters']['kwargs']) == operations[index][2]
     out = ad.read_h5ad(run.steps[-1].result['matrix_path'])
     assert out.obs_names.equals(data.obs_names) and (out.X != data.X).nnz == 0

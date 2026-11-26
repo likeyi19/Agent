@@ -36,6 +36,13 @@ from .error_policy import (
 from .verifier import verify_step
 
 
+def retain_plan_outputs(plan, selections):
+    """A captured scientific output ends the current-object handoff."""
+    required = {row.step_id for row in selections}
+    return replace(plan, steps=tuple(replace(step, materialize=True)
+        if step.step_id in required else step for step in plan.steps))
+
+
 @dataclass(frozen=True)
 class RecoveryPolicy:
     """Strict upper bound for explicitly permitted same-argument retries."""
@@ -261,6 +268,83 @@ class PlanExecutor:
     @property
     def recovery_policy(self) -> RecoveryPolicy:
         return self._recovery_policy
+
+    def execution_units(self, plan, *, already_published=()):
+        """Follow only exclusive current-object edges in the compiled order."""
+        from agent.tools.analysis.native_matrix import MatrixPackage, HANDOFF_ARGUMENTS
+
+        steps = plan.stable_topological_steps()
+        consumers = {step.step_id: set() for step in steps}
+        for step in steps:
+            for dependency in step.depends_on:
+                consumers[dependency].add(step.step_id)
+        units = []
+        for step in steps:
+            spec = self._registry.get(step.tool_name)
+            owner = getattr(getattr(spec.durable_hooks, 'execute', None), '__self__', None)
+            previous = units[-1][-1] if units else None
+            args = step.arguments
+            if (previous is not None and not previous.materialize
+                    and previous.step_id not in already_published and step.step_id not in already_published
+                    and previous.tool_name == step.tool_name and isinstance(owner, MatrixPackage)
+                    and all(owner.can_handoff(item.arguments) and not item.arguments.get('continuous_operations')
+                            for item in (previous, step))
+                    and consumers[previous.step_id] == {step.step_id}
+                    and step.depends_on == (previous.step_id,)
+                    and isinstance(args.get('output_dir'), str)
+                    and args.get('input_path') == StepOutputRef(previous.step_id, 'matrix_path')
+                    and args.get('input_sha256') in (None, StepOutputRef(previous.step_id, 'matrix_sha256'))
+                    and not (set(args) - HANDOFF_ARGUMENTS - {'input_path', 'input_sha256', 'output_dir'})):
+                units[-1].append(step)
+            else:
+                units.append([step])
+        return tuple(tuple(unit) for unit in units)
+
+    @staticmethod
+    def recorded_unit(steps, terminal):
+        """Locate the compiled operations described by a durable unit receipt."""
+        successors = terminal.resolved_arguments.get('continuous_operations')
+        if not successors or 'step_id' not in successors[0]:
+            return (steps[terminal.step_id],)
+        members = tuple(steps[op['step_id']] for op in successors)
+        entry, = members[0].depends_on
+        return (steps[entry], *members)
+
+    def resolve_unit(self, unit, verified, trace):
+        first, last = unit[0], unit[-1]
+        args = self._resolve_arguments(first, verified, trace)
+        if len(unit) > 1:
+            from agent.tools.analysis.native_matrix import HANDOFF_ARGUMENTS
+            args['output_dir'] = last.arguments['output_dir']
+            args['continuous_operations'] = [
+                dict(step_id=step.step_id, **{k: _copy_json_value(v, k) for k, v in step.arguments.items()
+                                             if k in HANDOFF_ARGUMENTS})
+                for step in unit[1:]]
+        return args
+
+    @staticmethod
+    def unit_members(unit, accepted):
+        """Project actual operation outcomes from the unit's verified receipt."""
+        if len(unit) == 1:
+            return ()
+        operations = accepted.result['scientific_operations']
+        if len(unit) != len(operations):
+            raise ValueError('Accepted native unit omitted a scientific operation.')
+        members = []
+        for step, operation in zip(unit[:-1], operations[:-1], strict=True):
+            if operation['function_name'].partition('.')[2] != step.arguments['function_name']:
+                raise ValueError('Accepted native operation differs from the plan.')
+            from agent.schemas.orchestration import _serialize
+            parameters = {k: _serialize(v) for k, v in step.arguments.items()
+                          if k not in ('input_path', 'input_sha256', 'output_dir')}
+            members.append(StepExecutionResult(step.step_id, step.tool_name, StepStatus.SUCCEEDED,
+                attempt_count=accepted.attempt_count, resolved_arguments=parameters,
+                result=dict(_serialize(operation), execution_unit=unit[-1].step_id),
+                verification=VerificationResult(passed=True, target_type='step', target_id=step.step_id,
+                    checks=(VerificationCheck('verified_unit', True, 'Operation recorded in the verified execution unit.'),)),
+                started_at=operation['native_started_at'], finished_at=operation['native_finished_at'],
+                duration_seconds=operation['native_seconds']))
+        return tuple(members)
 
     def preflight(self, plan: AgentPlan) -> VerificationResult:
         """Validate the entire plan against the registry without side effects."""
@@ -579,7 +663,9 @@ class PlanExecutor:
             max_attempts_per_step=self._recovery_policy.max_attempts_per_step,
         )
 
-        ordered_steps = plan.stable_topological_steps()
+        units = self.execution_units(plan, already_published={
+            step_id for step_id, saved in completed_by_id.items()
+            if 'execution_unit' not in saved.result and 'scientific_operations' not in saved.result})
         verified_results: dict[str, Mapping[str, JsonValue]] = {}
         results_by_id: dict[str, StepExecutionResult] = {}
         errors: list[AgentError] = []
@@ -672,14 +758,30 @@ class PlanExecutor:
                                 context.accepted[record['publication_path'], record['manifest_sha256']] = {
                                     'record': record, 'identity': authority.identity_sha256}
 
+        def interrupted_operations(arguments, step_id, attempt, outcome):
+            if 'continuous_operations' not in arguments:
+                return
+            from agent.tools.analysis.native_matrix import operation_progress_path
+            from agent.tools._file_identity import read_json
+            try:
+                progress = read_json(operation_progress_path(arguments['output_dir']))
+            except FileNotFoundError:
+                return
+            trace.add(TraceEventType.STEP_EXECUTION, 'Native operation progress at unit interruption.',
+                      step_id=step_id, attempt=attempt, details=dict(progress, execution_outcome=outcome))
+
         try:
-            for step in ordered_steps:
+            for unit in units:
+                step = unit[-1]
                 persisted = completed_by_id.get(step.step_id)
                 if persisted is None:
+                    if any(member.step_id in completed_by_id for member in unit[:-1]):
+                        raise _CompletedStepValidationError(
+                            'PERSISTED_UNIT_INCOMPLETE', 'A native operation has no accepted execution unit.', step.step_id)
                     continue
                 missing_dependencies = tuple(
                     dependency
-                    for dependency in step.depends_on
+                    for dependency in unit[0].depends_on
                     if dependency not in verified_results
                 )
                 if missing_dependencies:
@@ -690,16 +792,14 @@ class PlanExecutor:
                         step.step_id,
                     )
                 try:
-                    resolved_arguments = self._resolve_arguments(
-                        step, verified_results, trace
-                    )
+                    resolved_arguments = self.resolve_unit(unit, verified_results, trace)
                 except _ReferenceResolutionError as exc:
                     raise _CompletedStepValidationError(
                         "PERSISTED_STEP_ARGUMENT_RESOLUTION_FAILED",
                         str(exc),
                         step.step_id,
                     ) from exc
-                if dict(resolved_arguments) != dict(persisted.resolved_arguments):
+                if _copy_json_mapping(resolved_arguments, 'resolved') != _copy_json_mapping(persisted.resolved_arguments, 'persisted'):
                     raise _CompletedStepValidationError(
                         "PERSISTED_RESOLVED_ARGUMENTS_MISMATCH",
                         f"Persisted resolved arguments for step {step.step_id!r} "
@@ -714,7 +814,7 @@ class PlanExecutor:
                     )
                 dependency_results = {
                     dependency: verified_results[dependency]
-                    for dependency in step.depends_on
+                    for dependency in unit[0].depends_on
                 }
                 authority_options = {}
                 from .prior_outputs import references
@@ -787,6 +887,11 @@ class PlanExecutor:
                     finished_at=persisted.finished_at,
                     duration_seconds=persisted.duration_seconds,
                 )
+                for member in self.unit_members(unit, results_by_id[step.step_id]):
+                    if completed_by_id.get(member.step_id) != member:
+                        raise _CompletedStepValidationError(
+                            'PERSISTED_UNIT_OPERATION_MISMATCH', 'Operation differs from its accepted unit.', member.step_id)
+                    results_by_id[member.step_id] = member
                 trace.add(
                     TraceEventType.RECOVERY,
                     "Previously verified step restored without tool execution.",
@@ -859,7 +964,8 @@ class PlanExecutor:
 
         observe_cancellation("after_preflight_and_restoration")
 
-        for step in ordered_steps:
+        for unit in units:
+            step = unit[-1]
             if failed_step_id is not None or cancelled:
                 break
             if step.step_id in results_by_id:
@@ -873,9 +979,7 @@ class PlanExecutor:
                 details={"tool_name": step.tool_name},
             )
             try:
-                resolved_arguments = self._resolve_arguments(
-                    step, verified_results, trace
-                )
+                resolved_arguments = self.resolve_unit(unit, verified_results, trace)
             except _ReferenceResolutionError as exc:
                 finished_at = _utc_now()
                 error = AgentError(
@@ -994,12 +1098,18 @@ class PlanExecutor:
                 )
                 notify("STEP_RUNNING")
                 from agent.tools._cancellation import cancellation_scope, ToolWorkCancelled
+                from .annotation_runs import child_cancellation_parent
+                from .prior_outputs import _STORE
+                cancel_path = getattr(_STORE.get(), 'cancellation_path', None)
+                cancellation_files = [str(cancel_path(rid)) for rid in (durable_run_id, child_cancellation_parent())
+                                      if rid is not None and cancel_path is not None]
                 try:
                     with cancellation_scope(lambda: observe_cancellation(
-                            'during_registered_tool',step_id=step.step_id,attempt=attempt)):
+                            'during_registered_tool',step_id=step.step_id,attempt=attempt),
+                            files=cancellation_files):
                         input_guard = _execution_input_guard.get()
                         if input_guard is not None:
-                            input_guard(step, attempt_arguments)
+                            input_guard(unit[0], attempt_arguments)
                         from agent.tools.data.authority_context import current
                         from agent.tools.scientific_authority import supports_tool, tool_kind
                         from .durable_tool_recovery import execution_identity
@@ -1018,11 +1128,14 @@ class PlanExecutor:
                             if durable_run_id is not None and spec.durable_hooks is not None:
                                 returned_result = spec.durable_hooks.execute(attempt_arguments,
                                     execution_identity(durable_run_id, plan, step, spec))
+                            elif len(unit) > 1:
+                                returned_result = spec.durable_hooks.execute(attempt_arguments, None)
                             else:
                                 returned_result = spec.function(**attempt_arguments)
                         if input_guard is not None:
-                            input_guard(step, attempt_arguments)
+                            input_guard(unit[0], attempt_arguments)
                 except ToolWorkCancelled:
+                    interrupted_operations(attempt_arguments, step.step_id, attempt, 'cancelled')
                     if not cancelled:
                         raise RuntimeError('Tool cancellation requires observed run cancellation.')
                     finished_at = _utc_now()
@@ -1033,6 +1146,7 @@ class PlanExecutor:
                         duration_seconds=max(0.0,perf_counter()-started_clock))
                     break
                 except Exception as exc:
+                    interrupted_operations(attempt_arguments, step.step_id, attempt, 'failed')
                     from .annotation_runs import AnnotationCheckpointError
                     from .run_store import CancellationRequestedError
                     if isinstance(exc, (AnnotationCheckpointError, CancellationRequestedError)) and spec.annotation_children:
@@ -1144,7 +1258,7 @@ class PlanExecutor:
 
             dependency_results = {
                 dependency: verified_results[dependency]
-                for dependency in step.depends_on
+                for dependency in unit[0].depends_on
                 if dependency in verified_results
             }
             authority_options = {}
@@ -1258,6 +1372,8 @@ class PlanExecutor:
                 finished_at=finished_at,
                 duration_seconds=duration,
             )
+            for member in self.unit_members(unit, results_by_id[step.step_id]):
+                results_by_id[member.step_id] = member
             trace.add(
                 TraceEventType.STEP_EXECUTION,
                 "Step completed successfully.",

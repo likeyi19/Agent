@@ -421,6 +421,38 @@ def axes(path):
         return obs.index.tolist(), read_elem(handle['var']).index.tolist() if 'var' in handle else []
 
 
+def adapt_gene_matrix_counts(source, stage):
+    """Re-encode whole floating CSR counts in a private copy for native GA-X."""
+    import numpy as np
+
+    with h5py.File(source, 'r') as handle:
+        matrix = handle.get('X')
+        if not isinstance(matrix, h5py.Group) or matrix.attrs.get('encoding-type') != 'csr_matrix':
+            return None, None
+        if matrix['data'].dtype.kind != 'f':
+            return None, None
+
+    adapted = stage / 'gene-matrix-input.h5ad'
+    shutil.copyfile(source, adapted)
+    with h5py.File(adapted, 'r+') as handle:
+        matrix = handle['X']
+        data = matrix['data']
+        encoding = dict(slot='X', source_dtype=data.dtype.name, native_dtype='uint32')
+        converted = matrix.create_dataset('agent_native_counts', shape=data.shape, dtype='uint32')
+        limit = np.iinfo(np.uint32).max
+        for start in range(0, len(data), 1_048_576):
+            cancellation_checkpoint()
+            selection = slice(start, start + 1_048_576)
+            values = data[selection].astype(np.float64, copy=False)
+            if (not np.isfinite(values).all() or (values < 0).any()
+                    or (values > limit).any() or (values != np.floor(values)).any()):
+                raise ValueError('SnapATAC2 GA-X requires finite nonnegative whole counts in the uint32 range')
+            converted[selection] = values.astype(np.uint32)
+        del matrix['data']
+        matrix.move('agent_native_counts', 'data')
+    return adapted, encoding
+
+
 def execute(owner, args, execution_identity):
     from .native_matrix import arguments
     from .sequence_prediction import write
@@ -439,7 +471,11 @@ def execute(owner, args, execution_identity):
         stage = Path(temporary)
         name = args['function_name']
         before = None if name in ('pp.make_fragment_file', 'pp.import_fragments') else axes(args['input_path'])
-        receipt = owner.native(args, stage, None)
+        adapted, encoding = (adapt_gene_matrix_counts(args['input_path'], stage)
+                             if name == 'pp.make_gene_matrix' and kwargs.get('use_x') else (None, None))
+        receipt = owner.native(args, stage, None, raw_input=adapted) if adapted else owner.native(args, stage, None)
+        if encoding is not None:
+            receipt['gene_activity_count_encoding'] = encoding
         is_bam = name == 'pp.make_fragment_file'
         payload = fragment_name(args) if is_bam else 'result.h5ad'
         if not (stage / payload).is_file():
@@ -490,6 +526,8 @@ def execute(owner, args, execution_identity):
         if name == 'pp.make_gene_matrix':
             from .native_gene_activity import publish_description
             publish_description(stage / payload, args, receipt, summary, source)
+            if 'gene_activity_count_encoding' in receipt:
+                summary['parameters']['gene_activity_count_encoding'] = receipt['gene_activity_count_encoding']
         if active_qc(args)=='otsu':
             summary['parameters']['qc_thresholds'] = 'otsu'
             if 'threshold_selection' in receipt:

@@ -187,8 +187,8 @@ def test_empty_source_set_uses_existing_typed_resource_prerequisites(tmp_path, f
         ('run_snapatac2', 'counting_strategy', 'fragment', 'fragment'),
         ('annotate_scATAC_cell_types', 'maximum_levels', '5', 5))),
     ('annotation', 'annotate_scATAC_cell_types', (
-        ('annotate_scATAC_cell_types', 'activity_count_slot', 'X', 'X'),
-        ('annotate_scATAC_cell_types', 'identity_column', 'gene_name', 'gene_name'))),
+        ('annotate_scATAC_cell_types', 'maximum_levels', '2', 2),
+        ('annotate_scATAC_cell_types', 'group_column', 'clusters', 'clusters'))),
     ('epizoo', 'epizoo_embed_cells', (
         ('posttrain_epizoo_model', 'max_steps', '5', 5),
         ('posttrain_epizoo_model', 'learning_rate', '0.1', .1))),

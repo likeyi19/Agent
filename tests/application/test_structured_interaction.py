@@ -306,11 +306,11 @@ def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
         SemanticRequestInputSource as Input, SemanticStepOutputSource as Upstream)
     registry = build_default_tool_registry()
     inputs = dict(input_path=str(tmp_path/'counts.h5ad'), output_dir=str(tmp_path/'output'),
-        cellmarker_id='selected-cellmarker',
-        activity_count_slot='layers/counts', run_snapatac2__pp_add_tile_matrix__kwargs={'counting_strategy': 'fragment'})
+        marker_reference_id='selected-unified-marker',
+        run_snapatac2__pp_add_tile_matrix__kwargs={'counting_strategy': 'fragment'})
     rows = [dict(tool='run_snapatac2', argument='kwargs', native_function='pp.add_tile_matrix',
                  input_name='run_snapatac2__pp_add_tile_matrix__kwargs', value={'counting_strategy': 'fragment'}),
-            dict(tool='annotate_scATAC_cell_types', argument='activity_count_slot', input_name='activity_count_slot', value='layers/counts')]
+            dict(tool='annotate_scATAC_cell_types', argument='maximum_levels', input_name='maximum_levels', value=2)]
     context = ActivePlanningContext('s', None, 0, (), task=dict(parameter_overrides=rows))
     candidate = SemanticPlanCandidate((
         SemanticPlanStep('tile', 'run_snapatac2', (Input('dataset', 'input_path'), Choice('function_name', 'pp.add_tile_matrix'),
@@ -321,16 +321,16 @@ def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
     def prepare(tool, arguments, selected):
         if tool.name != 'annotate_scATAC_cell_types':
             return arguments
-        assert arguments['activity_count_slot'] == 'layers/counts'
+        assert arguments['maximum_levels'] == 2
         assert selected['tile'][1]['kwargs']['counting_strategy'] == 'fragment'
         assert 'counting_strategy' not in selected['tile'][1]
-        observed.append(arguments['activity_count_slot'])
+        observed.append(arguments['maximum_levels'])
         return arguments
     with planning_context(context), input_preparation(prepare):
         plan = compile_semantic_plan(AgentRequest('r', 'Build selected counts and annotate.', inputs), candidate,
                                      registry, build_semantic_compiler_contract(registry))
-    assert observed == ['layers/counts']
-    assert plan.steps[-1].arguments['activity_count_slot'] == 'layers/counts'
+    assert observed == [2]
+    assert plan.steps[-1].arguments['maximum_levels'] == 2
 
 
 def test_candidate_settings_keep_captured_objective_and_normal_planning(tmp_path):

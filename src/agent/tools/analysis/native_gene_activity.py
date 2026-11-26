@@ -235,35 +235,42 @@ def corresponding_positions(source_path, source_sha, target_path, target_sha, co
 
 
 def project_grouping(matrix, args, source):
-    """Small metadata adaptation before registered Scanpy markers; no statistics."""
+    """Adapt the ordered observations for an independent Scanpy ranking."""
     from agent.schemas.verification_authority import AuthorityError
     from agent.tools.data.authority_context import current
     from agent.tools._file_identity import file_closure
     from .cell_result import describe
+
     context = current()
     if context is None or args['function_name'] != 'tl.rank_genes_groups':
-        raise AuthorityError('Grouping projection requires accepted sources for native markers')
+        raise AuthorityError('Grouping projection requires accepted sources for Scanpy tl.rank_genes_groups')
     if args.get('cell_subset') is not None or args.get('input_orientation', 'cells_by_features') != 'cells_by_features':
         raise AuthorityError('Grouping projection selects its exact accepted population; select or orient inputs upstream')
     pin = file_closure([args['grouping_path']])[0]
     native = next((p.result_metadata for p in context.proofs.values()
                    if p.result_metadata.get('matrix_path') == pin['path']
                    and p.result_metadata.get('matrix_sha256') == pin['sha256']), None)
+    if native is None:
+        raise AuthorityError('Grouping projection requires an accepted native publication')
+
     groupby = args.get('kwargs', {}).get('groupby')
-    if args.get('group_column') is not None:
-        if args['group_column'] != groupby:
-            raise AuthorityError('Marker grouping differs from the explicitly selected source column')
-        provenance = dict(origin='user_supplied', qualification='Intended grouping role supplied by researcher; biological identity and derivation not validated.')
+    column = args.get('group_column')
+    provenance = dict(accepted_publication={k: native[k] for k in ('manifest_path', 'manifest_sha256')})
+    if column is not None:
+        if column != groupby:
+            raise AuthorityError('Scanpy groupby differs from the explicitly selected source column')
+        provenance.update(origin='user_supplied',
+            qualification='Intended grouping role supplied by researcher; biological identity and derivation not validated.')
     else:
-        if native is None:
-            raise AuthorityError('Grouping projection requires an accepted native publication')
         descriptor = describe('run_' + native['function_name'].split('.')[0], native)
-        if not descriptor or descriptor['grouping'] != groupby:
-            raise AuthorityError('Marker grouping differs from the selected native clustering')
-        provenance = dict(accepted_publication={k: native[k] for k in ('manifest_path', 'manifest_sha256')})
+        if groupby is None or not descriptor or descriptor['grouping'] != groupby:
+            raise AuthorityError('Scanpy groupby differs from the selected native clustering')
+
     positions = corresponding_positions(args['input_path'], source['sha256'], pin['path'], pin['sha256'], context)
     matrix = matrix[positions, :].copy()
     with h5py.File(pin['path'], 'r') as handle:
-        matrix.obs[groupby] = read_elem(handle['obs'])[groupby]
-    return matrix, dict(source=pin, activity_positions=positions, groupby=groupby,
-        **provenance)
+        obs = read_elem(handle['obs'])
+    if groupby not in obs:
+        raise AuthorityError('Selected grouping column is absent from the accepted source')
+    matrix.obs[groupby] = obs[groupby]
+    return matrix, dict(source=pin, activity_positions=positions, groupby=groupby, **provenance)

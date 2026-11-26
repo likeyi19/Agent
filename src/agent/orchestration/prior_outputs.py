@@ -344,16 +344,16 @@ def qualified_dependencies_for_locator(locator, store, registry):
             visited.add(key)
             return
         walking.add(key)
-        stored, step, _ = _accepted_step(store, run_id, step_id)
-        references = tuple(argument for argument in step.arguments.values()
+        stored, _, state = _accepted_step(store, run_id, step_id)
+        unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
+        references = tuple(argument for argument in unit[0].arguments.values()
                            if isinstance(argument, (PriorOutputRef, StepOutputRef)))
         if not references:
             walking.remove(key)
             visited.add(key)
             return
-        validate_step_references(step, registry, integrity=False)
-        state = store.load(run_id)
-        resolved = executor._resolve_arguments(step,
+        validate_step_references(unit[0], registry, integrity=False)
+        resolved = executor.resolve_unit(unit,
             {s.step_id: s.result for s in state.steps if s.result is not None}, _TraceRecorder())
         if digest(resolved) != digest(stored.resolved_arguments):
             raise AuthorityError('Accepted argument lineage differs from resolved source identity.')
@@ -472,11 +472,17 @@ def validate_active_outputs(locators, store, registry):
         state = store.load(run_id)
         if state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
             raise AuthorityError('Historical source run is not terminal successful.')
-        stored, step, _ = _accepted_step(store, run_id, step_id)
+        stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
+        unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
+        step = unit[0]
         validate_step_references(step, registry)
-        for argument in step.arguments.values():
+        for name, argument in step.arguments.items():
             if isinstance(argument, PriorOutputRef):
-                checked_binding(argument.binding)
+                if step.tool_name == 'annotate_scATAC_cell_types' and name == 'previous_annotation_path':
+                    # Result editing uses the accepted predecessor to qualify reused child work.
+                    validate_binding(argument.binding, store=store, registry=registry)
+                else:
+                    checked_binding(argument.binding)
             elif isinstance(argument, StepOutputRef):
                 source, _, _ = _accepted_step(store, run_id, argument.step_id)
                 binding = _optional_member_binding(run_id, argument.step_id, argument.output_key,
@@ -484,7 +490,7 @@ def validate_active_outputs(locators, store, registry):
                 if binding is not None:
                     checked_binding(binding)
                 walk_step(run_id, argument.step_id)
-        resolved = executor._resolve_arguments(step,
+        resolved = executor.resolve_unit(unit,
             {source.step_id: source.result for source in state.steps if source.result is not None},
             _TraceRecorder())
         if digest(resolved) != digest(stored.resolved_arguments):

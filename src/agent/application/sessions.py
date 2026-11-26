@@ -330,6 +330,9 @@ class AnalysisSessions:
                         raise SessionError('Annotation continuation requires its exact captured plan.')
                     result = self._application.continue_annotation(request, prepared_plan, previous=annotation_continuation)
                 else:
+                    if prepared_plan is not None:
+                        from agent.orchestration.executor import retain_plan_outputs
+                        prepared_plan = retain_plan_outputs(prepared_plan, turn.selections)
                     result = (self._application.run(request) if prepared_plan is None else
                               self._application.run_prepared(request, prepared_plan))
         except Exception:

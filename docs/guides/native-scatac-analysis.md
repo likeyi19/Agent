@@ -14,6 +14,24 @@ The subsequent ICTA-4C-2 engineering review changes the current production
 scientific stopping rules remain unchanged. Historical phase budgets below
 describe their original implementations.
 
+## Continuous native matrix execution
+
+The plan records each native operation and its scientific dependencies. When
+consecutive operations use the same native matrix adapter and the next operation
+exclusively consumes the current AnnData, the Executor runs them together. A
+compatible chain can retain feature selection, reduction, neighbors, groups,
+and visualization coordinates in one published H5AD.
+
+Select an intermediate matrix explicitly to retain and download it. Independent
+outputs, raw or cross-runtime exchanges, and operations that require another
+scientific input use their existing publications. Each unit records the actual
+native parameters, outputs, software, and timing. An internal operation has a
+scientific record and can be adjusted through the scoped parameter editor.
+
+An edit reruns the unit containing the changed operation and the necessary
+downstream work. An accepted result continues from its published artifact.
+Older individually published results retain their recorded identities and
+download locations.
 
 For a SnapATAC2 workflow, use the existing `run_snapatac2` interface:
 prepare a native tile or region matrix when needed, `pp.select_features`,
@@ -347,74 +365,10 @@ Native Mapping returns retain string keys without coercion; ambiguous nonstring
 keys and unsupported serialized objects fail with a technical publication error.
 No general Python object transport or scientific repair is introduced.
 
-### Current-round marker candidates (ICTA-3B, internal)
+### Cell identity
 
-`agent.tools.analysis.marker_candidates` consumes an exact accepted `run_scanpy`
-`tl.rank_genes_groups` dataset binding through the existing RunStore/Registry
-integrity checks. It does not execute science or register a new tool. A future
-caller submits the ordinary native step using `marker_kwargs(actual_groupby)`:
-Wilcoxon, native BH correction, reference `rest`, detection fractions enabled,
-`use_raw=False`, and `n_genes=None` (all tested features). Other parameters retain
-installed defaults. An already accepted suitable result is consumed directly.
-SnapATAC2 activity, epiScanpy activity and declared existing Gene Activity/Gene
-Score use the same calculation. No normalization or reconstruction is implicit.
-
-`annotate_markers(binding, store=..., registry=..., evidence=CellMarkerEvidence(...),
-species=..., context=...)` returns ordinary serializable evidence. The native
-publication retains the actual selected X measurement, source and construction
-history, cells, grouping, parameters, Run/Step and publication identities. Marker
-records retain original feature names, signed scores, raw/adjusted p-values and
-available detection fractions. Nonfinite values are represented as missing in
-this JSON projection; the original H5AD remains authoritative and unchanged.
-
-The default gene identity is an exact nonempty feature name. A caller may explicitly
-select a feature column and either `identity_kind='name'` (literal marker/symbol
-lookup) or `'gene_id'` (literal database ID lookup). Numeric IDs are not converted;
-`12501.0` and `12501` remain different. There is no alias or ontology inference.
-Repeated literal identities count once, and a gene is positive if any corresponding
-tested feature has positive score and native adjusted p-value at most 0.05.
-If duplicate ranked feature names cannot identify a unique selected feature-column
-value, only those names are excluded, with their original statistics and exclusion
-reasons retained. ORA continues on all remaining comparable genes without a
-minimum coverage requirement. Full ranked-feature coverage is
-required for this evidence calculation, never as a native execution gate.
-
-The universe includes all distinct comparable tested genes, including unmatched
-ones. Candidate identity is exact `(species, cell_name)`; context can constrain
-only explicitly supplied tissue/disease fields. All source categories contribute
-together. Each candidate uses a set of distinct matched input identities; source
-rows and multiple algorithms never multiply genes. Within each source association,
-name lookup selects its nonempty symbol if that exact symbol matched the universe,
-otherwise its exact matched marker; ID lookup selects its exact matched gene ID.
-All original field matches remain in lazy evidence. This is a source-field
-representation choice, not verified alias mapping or reconciliation across records.
-For each cluster, SciPy
-`hypergeom.sf(k-1, N, K, n)` and `false_discovery_control(method='bh')` evaluate
-all candidates with `K > 0`, including zero-overlap candidates. Candidates with
-`K=0` are recorded as uncovered, not biological negatives. Marker and enrichment
-thresholds are separate evidence-interpretation arguments, both defaulting to 0.05.
-
-All significant candidates are retained. The unique smallest adjusted enrichment
-p-value yields `assigned`; an exact minimum tie yields `ambiguous`. Valid analysis
-without significant enrichment is `unresolved`; unavailable identities or
-reference coverage yield `insufficient_evidence`. These are current-round
-computational outcomes, not probabilities of biological correctness.
-
-Candidate summaries contain source categories, matched fields, method details,
-record/context/literature counts and an exact pinned evidence locator. Entirely
-blank literature tuples contribute zero; partial literature fields remain counted.
-Empty method strings are not named methods. Original blanks remain in lazy evidence.
-`candidate_evidence(result, candidate, lookup)` streams every original matching
-record, including tissue/disease/literature fields, missing values and original
-source-row references. No raw-row payload or candidate cap is imposed on ordinary
-results. Integrity failures remain errors, not scientific uncertainty.
-
-Multiple significant candidates do not trigger subclustering. MAESTRO, Native
-Functions, public planning/execution and Session/Revision owners are unchanged.
-ICTA-3C now supplies the internal subdivision interpretation described below;
-ICTA-4 orchestration remains unimplemented. See the
-[ICTA-3B report](../../../agent-data/acceptance/iterative-cell-type-annotation/icta-3b/REPORT.md)
-for genuine native fixtures, exact provenance, preservation and bounded validation.
+The [annotation guide](cell-type-annotation.md) describes the unified marker resource and S0-M4/D3 identity
+decision, its required reference projections, measurement scope and evidence.
 
 ### Local subdivision evidence (ICTA-3C, internal)
 
@@ -477,13 +431,8 @@ Failed Run/step locators preserve actual native or infrastructure execution erro
 prefix. Missing peak or differential input stays `missing_input`. Integrity errors
 propagate instead of becoming biological uncertainty. No result claims homogeneity.
 
-Optional full ICTA-3B evidence is carried unchanged with an accepted
-`annotation_bindings` construction/marker chain descending from the local
-clustering. Peak and gene axes remain distinct, and the chain must retain exact
-ordered cells and grouping. Names, ambiguity and numbers of significant CellMarker
-candidates do not affect retention. Supported unnamed children remain exploratory.
-A supplied `budget_reason` is separate from scientific stopping; the recorded
-default maximum is five levels, but no depth enforcement or scheduler exists here.
+The coordinator measures identity after differential retention. The subdivision
+decision remains independently readable for each candidate and residual.
 
 This is an [IDclust-inspired](https://doi.org/10.1093/nargab/lqae174) decision strategy
 using SnapATAC2, not a reproduction of IDclust's pseudobulk edgeR or its optimizer.
@@ -494,116 +443,7 @@ orchestration, result-scoped exposure, iteration and budget enforcement; none is
 implemented here. See the [ICTA-3C report](../../../agent-data/acceptance/iterative-cell-type-annotation/icta-3c/REPORT.md)
 for genuine native outcomes, independent checks and preservation evidence.
 
-### ICTA-4A internal iterative annotation and hierarchical H5AD
+### Iterative annotation and hierarchical H5AD
 
-ICTA-4A implements the internal orchestration previously deferred above. It does
-not change the production `annotate_scATAC_cell_types` Registry entry, which remains
-MAESTRO-backed until ICTA-4B. `iterative_annotation.coordinate` is a durable hook;
-only the opt-in test harness registers it. Native Functions has no implicit
-coordinator, provider call or annotation workflow.
-
-The caller captures an original H5AD, an accepted native grouping through
-`PriorOutputRef`, an accepted compatible Gene Activity result or one selected
-ICTA-2 construction route, and the installed CellMarker resource identity.
-Initial clustering remains the existing research planner's responsibility. The
-coordinator does not choose another method or plan a missing global graph. It
-uses `annotation_invocation().invoke` for every native operation and the same
-Runtime, Executor, RunStore, source bindings and native publication owners.
-
-Activity is constructed once when needed, with the captured native method,
-reference, slot and kwargs. Optional `activity_source_path` is an exact accepted
-`PriorOutputRef` selected independently of `grouping_path`: default SnapATAC2
-`pp.make_gene_matrix` needs actual fragment/insertion storage, while explicit
-`use_x=True` retains its native X-based semantics. Omission preserves the existing
-grouping-input route, including epiScanpy peak-count construction. There is no
-storage inference, source substitution or automatic change to `use_x`; native
-functions judge their supplied inputs. Accepted `make_peak_matrix` ancestry
-retains the verified ordered cell axis back to the selected fragment source, so
-activity and grouping can meet at that exact source without barcode inference.
-Existing accepted activity is reused without implicit
-normalization or logarithm. Registered Scanpy markers accept an optional internal
-`grouping_path` binding: the native input adapter derives exact activity positions
-from common accepted source ancestry and recorded subsets, then projects the
-selected clustering column. Cell IDs are checked after this positional join;
-matching names, shape or uploaded `uns` cannot establish it. The projection records
-its grouping publication, checksum and actual activity positions. It already
-selects the complete current population; additional subset or transpose adaptation
-must occur upstream. This handoff neither computes groups nor rebuilds activity.
-Independently supplied activity with no exact common ancestry needs an established
-source association before it can be paired with a separate peak result.
-
-Each round uses the existing `marker_kwargs` defaults and `annotate_markers`:
-Scanpy Wilcoxon/BH, positive signed markers with adjusted p ≤ 0.05, all static
-CellMarker categories without weighting, SciPy hypergeometric ORA/BH with adjusted
-p ≤ 0.05, unique best significant candidate, and exact ties kept ambiguous. Labels
-are current-round computational evidence, not independently established cell types.
-
-Branches are scheduled breadth first, in first-appearance order on the accepted
-cell axis. Their global IDs hash the parent branch and actual native group value.
-Each eligible branch performs the existing local select_features → spectral → knn
-→ leiden sequence, with bounded ASW for omitted resolution and explicit parameters
-prevailing. Its genuine positive child-versus-parent-rest differential Runs feed
-`assess_subdivision`. Only supported children become branches. Unsupported and
-native `-1` cells remain in the residual parent, without residual reclustering.
-Naming, ambiguity and the number of significant labels do not control recursion.
-
-ICTA-4A originally defaulted `maximum_levels` to **5**, counting the initial
-annotation as level 1. Current production defaults to **3** through the single
-coordinator configuration; explicit positive integer values retain their range.
-This is a configurable execution budget. Branches can stop independently for no
-candidate, no support, partial/full retention, native-unassigned membership or
-budget exhaustion. There is no automatic level-one stop based on feature-space
-metadata recognition. Native failure, cancellation and interruption propagate through the existing lifecycle;
-they do not become biological stopping evidence or a completed publication.
-
-The existing reservation/outcome trace is the only durable progress owner.
-Explicit continuation reconstructs the tree from accepted children and repeats
-only deterministic evidence interpretation. Accepted native Runs are verified and
-reused. Failed/unknown child execution remains failed/unknown: continuation does
-not authorize scientific retry or alter parameters. Successfully accepted sibling
-work remains intact. The ICTA-1 completion gate requires every reserved child to
-have an exact successful outcome before accepting/recovering a parent publication.
-
-`hierarchical_annotation` publishes one managed `annotated.h5ad` and three evidence
-files (`hierarchy.json`, `annotations.json`, `subdivisions.json`) through
-`NativePublication`. The manifest pins exact sources, resources, native evidence,
-implementation files and output checksums. The H5AD copies the original encoded
-scientific slots, preserves every ordered observation, X, layers, raw and existing
-scientific metadata, and adds these observation columns:
-
-- `cell_type_level_N`: the assigned current-round label at that level; genuinely
-  missing for unnamed/ambiguous branches and for deeper levels never reached.
-- `annotation_branch_level_N`: the global branch identity independently of labels.
-- `cell_type_final`: the deepest assigned label available along the ancestry.
-- `annotation_status`: the current leaf's assigned, ambiguous, unresolved,
-  insufficient-evidence or unassigned status.
-- `annotation_branch_id` and `annotation_depth`: the actual current leaf and level.
-
-An unnamed child can therefore retain a broad parent label in `cell_type_final`
-while its own label is missing and its current status remains unresolved. That is
-not a confirmed subtype. `uns["agent_hierarchical_annotation"]` contains an ordinary
-AnnData dictionary with the level budget, relative evidence filenames and a branch
-DataFrame indexed by global branch identity. Each row records its parent (empty
-for roots), level, cell count, residual cell count and stopping reason. It contains
-no native execution records or private absolute file locations. The complete
-hierarchy and marker/ORA/differential evidence remain in the pinned JSON sidecars
-and native child publications, without truncation. Verification compares every
-portable branch row with the complete hierarchy. Uploaded hierarchy metadata is never execution
-authority. Existing observation columns with these output names are not silently
-overwritten. Verification checks the hierarchy partition, exact tested child and
-residual memberships, original slots, observation projection and file identities.
-
-The shared H5AD inspector reads complete UTF-8 strings with h5py, including
-compound-record fields and attributes. It applies no per-string byte limit or
-per-attribute size/count limit. Decoded dataset and attribute payloads contribute
-to the existing configured aggregate resource budget. Storage-layout, link,
-compression-filter and privacy checks remain in force, including private text
-appearing late in a long value.
-
-The [ICTA-4A report](../../../agent-data/acceptance/iterative-cell-type-annotation/icta-4a/REPORT.md)
-records bounded synthetic/native qualification and limitations. ICTA-4B must wire
-this owner to the single existing public operation, connect existing result-scoped
-parameter binding and SRV-1 delivery, and fully retire MAESTRO-specific production
-science, preparation, contracts, reports, figures and downloads. No MAESTRO fallback
-or dual production annotation route is intended. Web/browser and biological
-qualification remain outside ICTA-4A.
+The [annotation guide](cell-type-annotation.md) owns current execution, stopping,
+result editing, accepted hierarchy, figures and file delivery.

@@ -284,16 +284,23 @@ def test_grouping_requires_actual_written_slot(package, function, key):
 
 class Model:
     model_id = 'scripted-asw-selection'
-    def __init__(self, package, function, representation=None, umap=False):
+    def __init__(self, package, function, representation=None, umap=False, retain_prerequisite=False):
         self.package, self.function, self.representation, self.umap = package, function, representation, umap
         self.calls = []
+        self.retain_prerequisite = retain_prerequisite
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt); self.calls.append(value)
         if 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_' + self.package)))
         if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]))
+            outputs = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]
+            if self.umap:
+                outputs.append(dict(name='grouping', step_id='clusters', output_key='matrix_path'))
+            if self.retain_prerequisite:
+                step = 'reduce' if self.function in ('tl.kmeans', 'tl.hc', 'tl.dbscan') else 'neighbors'
+                outputs.append(dict(name='prerequisite', step_id=step, output_key='matrix_path'))
+            return json.dumps(dict(outputs=outputs))
         ops = []
         if not self.representation:
             ops += [('features','pp.select_features'), ('reduce','tl.spectral')] if self.package == 'snapatac2' else [
@@ -327,7 +334,7 @@ def run_case(root, package, function, source=None, representation=None, umap=Fal
     if source is None:
         source = root/'source.h5ad'; fixture_data().write_h5ad(source)
     original = source.read_bytes()
-    model = Model(package, function, representation, umap)
+    model = Model(package, function, representation, umap, retain_prerequisite=True)
     profile = PlanningModelProfile('asw', 'scripted', model.model_id)
     def open_app():
         return InteractiveAgentApplication(root/'app', model_profiles=(profile,), default_profile_id='asw',
@@ -354,6 +361,12 @@ def run_case(root, package, function, source=None, representation=None, umap=Fal
     from agent.tools.analysis.cell_result import native_group_rows
     from agent.tools.analysis.categorical import observations
     ids, labels = observations(step.result['matrix_path'], step.result['matrix_sha256'], descriptor['grouping'])
+    from collections import Counter
+    groups = step.result['parameters']['grouping_summary']
+    assert groups['field'] == descriptor['grouping']
+    assert groups['n_observations'] == len(ids) and groups['n_missing'] == 0
+    assert groups['n_groups'] == len(groups['groups'])
+    assert {row['label']: row['count'] for row in groups['groups']} == Counter(labels)
     context = _load_context(app._application.run_store, run.run_id, 'historical_verified_sources.v1')
     projected = native_group_rows(context, step.result['matrix_path'], step.result['matrix_sha256'],
                                   descriptor['source']['sha256'], ids)
@@ -498,7 +511,7 @@ def test_repeated_clustering_edit_targets_exact_step_and_pins_descendant_value(t
     from agent.orchestration import PlanningModelProfile
     from agent.providers import PlanningModelFactoryRegistry
     from agent.schemas import PriorOutputRef
-    model=Model('scanpy','tl.leiden')
+    model=Model('scanpy','tl.leiden',retain_prerequisite=True)
     complete=model.complete
     def repeated(**kwargs):
         value=json.loads(complete(**kwargs))

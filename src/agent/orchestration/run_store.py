@@ -259,11 +259,24 @@ def _validate_update_transition(
     if len(current.steps) != len(next_state.steps):
         raise RunStateConflictError("Persisted step set cannot change after validation.")
     next_by_id = {result.step_id: result for result in next_state.steps}
+    def accepted_unit_member(member):
+        if member.status is not StepStatus.SUCCEEDED or member.result is None:
+            return False
+        terminal = next_by_id.get(member.result.get('execution_unit'))
+        return (terminal is not None and terminal.status is StepStatus.SUCCEEDED
+                and terminal.result is not None and terminal.verification is not None
+                and terminal.verification.passed and terminal.verification.artifact_authority is not None
+                and terminal.resolved_arguments.get('continuous_operations') and member.verification is not None
+                and member.verification.artifact_authority is None
+                and any(dict(record, execution_unit=terminal.step_id) == member.result
+                        for record in terminal.result.get('scientific_operations', ())))
+
     for previous in current.steps:
         following = next_by_id.get(previous.step_id)
         if following is None or following.tool_name != previous.tool_name:
             raise RunStateConflictError("Persisted step identity cannot change.")
-        if following.status not in _STEP_TRANSITIONS[previous.status]:
+        if (following.status not in _STEP_TRANSITIONS[previous.status]
+                and not (previous.status is StepStatus.PENDING and accepted_unit_member(following))):
             raise RunStateConflictError(
                 f"Illegal persisted step transition for {previous.step_id!r}: "
                 f"{previous.status.value} -> {following.status.value}."
@@ -397,7 +410,19 @@ class FileRunStore:
             raw = self._read_path(path, expected_run_id=run_id)
         # Atomic replacement pins these bytes. Decoding this immutable snapshot
         # need not block cancellation or other writers on the state lock.
-        return self._decode_state(raw, expected_run_id=run_id)
+        from agent.tools.data.authority_context import current
+        context = current()
+        if context is None:
+            return self._decode_state(raw, expected_run_id=run_id)
+        key = (path, run_id)
+        saved = context._run_states.get(key)
+        if saved is not None and saved[0] == raw:
+            return saved[1]
+        state = self._decode_state(raw, expected_run_id=run_id)
+        if len(context._run_states) >= 8 and key not in context._run_states:
+            context._run_states.pop(next(iter(context._run_states)))
+        context._run_states[key] = (raw, state)
+        return state
 
     def request_cancellation(self, run_id: str) -> CancellationReceipt:
         """Atomically record idempotent cancellation intent without a main update."""

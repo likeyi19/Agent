@@ -129,7 +129,7 @@ def _present(outcome, state=None, *, turn_id=None):
     if outcome.scientific is not None:
         value = outcome.scientific
         targets = tuple(dict.fromkeys((c.source['revision_id'], c.source['output_locator']['name'], c.subject)
-            for c in value.claims))
+            for c in value.claims if 'output_locator' in c.source))
         interaction = None if state is None else next((i for i in state.interactions if i.turn_id == turn_id), None)
         admitted = None if interaction is None else interaction.admitted
         if admitted is not None and admitted.get('intent') == 'scientific':
@@ -1112,6 +1112,8 @@ class InteractiveAgentApplication:
                     continue
                 run = self._application.run_store.load(output.run_id)
                 step = next(s for s in run.steps if s.step_id == output.step_id)
+                if (step.result or {}).get('execution_unit'):
+                    continue
                 first_item = len(items)
                 if step.tool_name in _MATRIX_CONTRACTS:
                     from .matrix_delivery import selects_matrix_port
@@ -1157,8 +1159,10 @@ class InteractiveAgentApplication:
             if (run.lifecycle_status.value != 'SUCCEEDED' or run.plan is None
                     or run.request.request_id != revision.request_id):
                 raise ValueError('Created result does not identify a successful execution.')
+            steps = {step.step_id: step for step in run.steps}
             for planned in run.plan.steps:
-                if (run.run_id, planned.step_id) in represented:
+                step = steps[planned.step_id]
+                if (run.run_id, step.step_id) in represented or (step.result or {}).get('execution_unit'):
                     continue
                 first_item = len(items)
                 if planned.tool_name in _MATRIX_CONTRACTS:
@@ -1188,7 +1192,7 @@ class InteractiveAgentApplication:
                             step_id=planned.step_id))
                     except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
                         pass
-                describe_new(first_item, run, next(s for s in run.steps if s.step_id == planned.step_id))
+                describe_new(first_item, run, step)
             self._application.sessions._validate_revision(revision)
             unique = {}
             for item in items:

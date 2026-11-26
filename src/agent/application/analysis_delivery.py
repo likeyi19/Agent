@@ -432,7 +432,12 @@ def _component(sessions, session_id, state, locator):
 def _component_methods(artifact, handle):
     if artifact.role == ROLE:
         return _methods(handle, artifact.manifest)
-    return dict(annotation=dict(method='iterative Gene Activity / CellMarker ORA / differential peak hierarchy',
+    from agent.tools.analysis.unified_annotation import METHOD
+    if 'marker_reference_id' in artifact.manifest['arguments']:
+        return dict(annotation=dict(method=METHOD, parameters={
+            k:artifact.manifest['arguments'][k] for k in ('maximum_levels','species','tissue')
+            if k in artifact.manifest['arguments']}, validation_state='not_assessed'))
+    return dict(annotation=dict(method=('ScType / three-reference V2 / differential peak hierarchy' if 'identity_reference_id' in artifact.manifest['arguments'] else 'iterative Gene Activity / CellMarker ORA / differential peak hierarchy'),
         parameters={k: artifact.manifest['arguments'][k] for k in
             ('maximum_levels','marker_alpha','ora_alpha','adjusted_p_threshold','minimum_peak_features')
             if k in artifact.manifest['arguments']}, validation_state='not_assessed'))

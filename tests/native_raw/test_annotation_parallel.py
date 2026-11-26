@@ -14,7 +14,7 @@ from agent.orchestration import AgentRuntime, FileRunStore, build_default_tool_r
 from agent.schemas import AgentPlan, AgentRequest, PlanStep
 from agent.tools._file_identity import file_sha256
 from agent.tools.analysis.sequence_prediction import library
-from agent.tools.data.cellmarker import CellMarkerEvidence
+from agent.tools.analysis.unified_annotation import installed
 
 pytestmark = pytest.mark.skipif(os.environ.get('RUN_RAW_NATIVE_QUALIFICATION') != '1',
     reason='Explicit installed native scientific qualification')
@@ -40,12 +40,12 @@ def test_genuine_parallel_annotation_matches_serial(tmp_path, monkeypatch):
     data.write_h5ad(source); before=file_sha256(source)
     genes=['Cd3d','Cd3e','Trac','Cd247']+[f'fixture_gene_{i}' for i in range(156)]
     gtf=root/'genes.gtf'
-    gtf.write_text(''.join(f'chr1\tHAVANA\tgene\t{1001+i*200}\t{1100+i*200}\t.\t+\t.\tgene_id "g{i}"; gene_name "{gene}";\n' for i,gene in enumerate(genes)))
-    lib=library();entry=next(e for e in lib.entries() if e['kind']=='cellmarker');evidence=CellMarkerEvidence(lib,entry['id'])
+    gtf.write_text(''.join(f'chr1\tHAVANA\ttranscript\t{1001+i*200}\t{1100+i*200}\t.\t+\t.\tgene_id "g{i}"; transcript_id "t{i}"; gene_name "{gene}";\n' for i,gene in enumerate(genes)))
+    entry=installed(library())
     args=dict(input_path=str(source),input_sha256=before,group_column='original',
-        activity_method='episcanpy.tl.geneactivity',activity_kwargs={'upstream':0},
-        gene_anno_path=str(gtf),gene_anno_sha256=file_sha256(gtf),cellmarker_id=entry['id'],
-        cellmarker_identity=evidence.identity,species='mouse',maximum_levels=2,
+        activity_kwargs={'upstream':0},
+        gene_anno_path=str(gtf),gene_anno_sha256=file_sha256(gtf),marker_reference_id=entry['id'],
+        tissue='UBERON:0001264',species='NCBITaxon:10090',maximum_levels=2,
         local_kwargs={'pp.select_features':{'n_features':140},'tl.spectral':{'n_comps':8,'random_state':0},'pp.knn':{'n_neighbors':10}})
     memory=4*1024**3
     monkeypatch.setenv('AGENT_NATIVE_MEMORY_BYTES',str(memory));monkeypatch.setenv('AGENT_NATIVE_CPU_COUNT','4')
@@ -74,7 +74,8 @@ def _verify_accepted(root):
     for mode in results:
         from agent.tools.analysis.hierarchical_annotation import read_evidence
         annotations=read_evidence(root/mode/'annotations.json',file_sha256(root/mode/'annotations.json'))
-        assert all(a['reference']['species_binding']=={'declared':'mouse','resolved':'Mouse'} for a in annotations.values())
+        assert annotations['initial']['schema'] == 's0-m4-d3.v1'
+        assert all('ranking' in c and 'original' in c['decision'] for a in annotations.values() for c in a['clusters'])
     store=FileRunStore(root/'state');runtime=AgentRuntime(registry=build_default_tool_registry(),run_store=store)
     from datetime import datetime
     measurements={}
@@ -93,19 +94,23 @@ def _verify_accepted(root):
         aa,bb=a['native_result'],b['native_result']
         assert aa['function_name']==bb['function_name']
         assert aa['parameters'].get('effective_native_parameters')==bb['parameters'].get('effective_native_parameters')
-        da,db=(ad.read_h5ad(n['matrix_path']) for n in (aa,bb))
+        da,db=(ad.read_h5ad(n.get('local_evidence_path') or n['matrix_path']) for n in (aa,bb))
         assert da.obs_names.equals(db.obs_names) and da.var_names.equals(db.var_names)
-        assert (sparse.csr_matrix(da.X)!=sparse.csr_matrix(db.X)).nnz==0
+        if aa.get('local_evidence_path'):
+            assert da.X is db.X is None
+            assert [r['function_name'] for r in aa['scientific_operations']] == [
+                r['function_name'] for r in bb['scientific_operations']]
+        else:
+            assert (sparse.csr_matrix(da.X)!=sparse.csr_matrix(db.X)).nnz==0
         if 'X_spectral' in da.obsm:np.testing.assert_allclose(da.obsm['X_spectral'],db.obsm['X_spectral'],rtol=1e-9,atol=1e-9)
-        if aa['function_name'].endswith('tl.diff_test'):
-            pd.testing.assert_frame_equal(da.uns['agent_native_return']['value'],db.uns['agent_native_return']['value'])
+        assert aa['function_name'] != 'snapatac2.tl.diff_test'
         scientific.append({'branch_id':a['branch_id'],'operation_id':a['operation_id'],'equivalent':True})
     from datetime import datetime
     diagnostics={}
     for mode in runs:
         diagnostics[mode]=[]
         for operation in runs[mode]['operations']:
-            n=operation['native_result'];p=Path(n['matrix_path']).parent
+            n=operation['native_result'];p=Path(n.get('local_evidence_path') or n['matrix_path']).parent
             d=json.loads((p.parent/('.'+p.name+'-execution.json')).read_text())
             d.update(branch_id=operation['branch_id'],operation_id=operation['operation_id'])
             diagnostics[mode].append(d)

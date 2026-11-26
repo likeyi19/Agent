@@ -758,10 +758,14 @@ def _role_sources(roles, binding, registry):
     return resolved
 
 
-def plan_source_path(value, steps):
+def plan_source_path(value, steps, *, retain_counts=False, group_column=None):
     from agent.orchestration.registry import build_default_tool_registry
-    from .source_observations import identity_source
-    return identity_source(value, {s.step_id:(s.tool_name,s.arguments) for s in steps}, build_default_tool_registry())
+    from .source_observations import count_preserving_sources, identity_source
+    selected = {s.step_id: (s.tool_name, s.arguments) for s in steps}
+    registry = build_default_tool_registry()
+    if retain_counts and value is not None:
+        value = tuple(count_preserving_sources(value, selected, registry, group_column=group_column))[-1]
+    return identity_source(value, selected, registry)
 
 
 def group_role_inputs(binding, roles, registry):
@@ -1745,6 +1749,7 @@ class LocalResourceAdmission:
 
 
     def _validate_group_consumption(self, binding, steps, *, resolved=False, plan=None):
+        from agent.orchestration.executor import PlanExecutor
         from agent.schemas.orchestration import StepOutputRef
 
         if not binding.roles:
@@ -1755,18 +1760,25 @@ class LocalResourceAdmission:
         def source_path(value):
             return plan_source_path(value, tuple(by_id.values()))
 
+        def role_path(step, port):
+            name = port.members[0].field_name
+            arguments = step.resolved_arguments if resolved else step.arguments
+            if step.tool_name == 'annotate_scATAC_cell_types' and port.name == 'source':
+                planned = by_id.get(step.step_id)
+                if planned is not None and isinstance(value := planned.arguments.get(name), StepOutputRef):
+                    return plan_source_path(value, by_id.values(), retain_counts=True,
+                                            group_column=arguments.get('group_column'))
+            return source_path(arguments.get(name))
+
         authorized = {}
         for role in binding.roles:
             port, _, _ = _group_port(registry, role['tool'], role['port'])
             path = binding.members[int(role['source'].split('.')[1])]['source_path']
             authorized.setdefault((role['tool'], role['port']), set()).add(path)
-            consumers = [s for s in steps if s.tool_name == role['tool'] and source_path(
-                (s.resolved_arguments if resolved else s.arguments).get(port.members[0].field_name)) == path]
+            consumers = [s for s in steps if s.tool_name == role['tool'] and role_path(s, port) == path]
             if len(consumers) != 1:
                 raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
             arguments = consumers[0].resolved_arguments if resolved else consumers[0].arguments
-            if source_path(arguments.get(port.members[0].field_name)) != path:
-                raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
             for member in port.members[1:]:
                 if arguments.get(member.field_name) != binding.members[int(role['source'].split('.')[1])]['source_sha256']:
                     raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
@@ -1774,6 +1786,7 @@ class LocalResourceAdmission:
         for step in steps:
             spec = registry.get(step.tool_name)
             arguments = step.resolved_arguments if resolved else step.arguments
+            planned = PlanExecutor.recorded_unit(by_id, step)[0] if resolved and plan is not None else None
             if step.tool_name == 'epizoo_embed_cells' and 'expected_resource_identity' in binding.execution_inputs:
                 if any(arguments.get(k) != binding.execution_inputs.get(k)
                        for k in ('species', 'checkpoint_path', 'expected_resource_identity')):
@@ -1793,7 +1806,6 @@ class LocalResourceAdmission:
                     actual = arguments.get(member.field_name)
                     if type(actual) is str and actual in selected_paths:
                         inspection = step.tool_name == 'inspect_scATAC' and port.name == 'dataset'
-                        planned = by_id.get(step.step_id) if resolved and plan is not None else None
                         reference = None if planned is None else planned.arguments.get(member.field_name)
                         inspected_source = (isinstance(reference, StepOutputRef)
                             and reference.step_id in planned.depends_on and source_path(reference) == actual)

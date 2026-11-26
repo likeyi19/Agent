@@ -164,6 +164,34 @@ def test_selected_dataset_may_flow_through_exact_inspection_output(selection):
         owner.validate_plan(submission(bound), SimpleNamespace(steps=(other, pca)))
 
 
+def test_first_acceptance_uses_inspection_source_from_execution_unit_entry(selection):
+    from agent.schemas import AgentPlan, PlanStep
+
+    owner, records, _ = selection
+    source = records[0].source_path
+    group = owner.compose_group([records[0].resource_id])
+    bound = owner.bind_group(group, [dict(tool='inspect_scATAC', port='dataset', source='source.0')])
+    inspection = PlanStep('inspect', 'inspect_scATAC', dict(path=source))
+    entry = PlanStep('entry', 'mock_embed_cells',
+                     dict(input_path=StepOutputRef('inspect', 'input_path')), ('inspect',))
+    terminal = PlanStep('terminal', 'mock_embed_cells',
+                        dict(input_path=StepOutputRef('entry', 'matrix_path')), ('entry',))
+    plan = AgentPlan('plan', 'request', 'Reuse the inspected source within one unit.', (inspection, entry, terminal))
+    resolved = [
+        SimpleNamespace(step_id='inspect', tool_name='inspect_scATAC', resolved_arguments=dict(path=source)),
+        SimpleNamespace(step_id='entry', tool_name='mock_embed_cells', resolved_arguments={}),
+        SimpleNamespace(step_id='terminal', tool_name='mock_embed_cells',
+                        resolved_arguments=dict(input_path=source, continuous_operations=[dict(step_id='terminal')])),
+    ]
+    owner.validate_plan(submission(bound), plan)
+    owner.validate_result(submission(bound), resolved, plan=plan)
+
+    unbound_entry = replace(entry, arguments={'input_path': source}, depends_on=())
+    changed = replace(plan, steps=(inspection, unbound_entry, terminal))
+    with pytest.raises(ResourceAdmissionError, match='exact selected inputs'):
+        owner.validate_result(submission(bound), resolved, plan=changed)
+
+
 @pytest.mark.parametrize('inspection_output', [False, True])
 @pytest.mark.parametrize('attachment_candidates', [False, True])
 def test_one_exact_source_can_be_explicitly_bound_to_inspection_and_pca(

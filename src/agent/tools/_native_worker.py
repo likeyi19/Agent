@@ -24,6 +24,7 @@ def main():
     os.environ.update(job['environment'])  # Activated operator runtime, never printed.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from agent.tools import _native_process as process
+    from agent.tools._cancellation import cancellation_scope
     from agent.tools.data.authority_context import authority_operation, restore_worker_context, snapshot_worker_context
     from agent.schemas.orchestration import _serialize
     context = restore_worker_context(job.get('context'))
@@ -32,7 +33,7 @@ def main():
     store = FileRunStore(job['store_root']) if job.get('store_root') else None
     token = process._CONTROLLED.set(True)
     try:
-        with authority_operation(context), prior_output_store(store):
+        with authority_operation(context), prior_output_store(store), cancellation_scope(None, files=job.get('cancellation_files', ())):
             result = dispatch(job['operation'], job['arguments'])
             response = dict(result=_serialize(result), context=snapshot_worker_context(context))
     except Exception as exc:

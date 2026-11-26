@@ -10,7 +10,6 @@ import math
 import h5py
 import numpy as np
 import pandas as pd
-from anndata.io import read_elem
 
 READ_VERSION = 'categorical-observations.v1'
 
@@ -34,6 +33,7 @@ def require_same_cells(left, right, *, left_source=None, right_source=None):
 
 def coordinates(path, sha, field='X_umap'):
     """Read only a pinned two-dimensional UMAP and its exact ordered obs axis."""
+    from anndata.io import read_elem
     from agent.tools._file_identity import checked_file
     with h5py.File(checked_file(path, sha), 'r') as handle:
         from .peak_h5ad import inspect
@@ -109,6 +109,20 @@ def _page(rows, offset, total):
     return dict(records=rows, total_records=total, offset=offset, returned_records=len(rows),
                 omitted_records=total-len(rows), complete=offset == 0 and len(rows) == total,
                 order='declared category order, otherwise first observed order; not a ranking')
+
+
+def grouping_summary(series, field, *, dbscan=False):
+    """Observed groups of one executed native assignment, including missing labels."""
+    counts = series.value_counts(sort=False)
+    rows = [dict(label=label.item() if isinstance(label, np.generic) else label, count=int(count))
+            for label, count in counts.items() if count]
+    labeled = sum(row['count'] for row in rows)
+    summary = dict(field=field, n_observations=len(series), n_missing=len(series) - labeled)
+    if dbscan:
+        groups = [row for row in rows if str(row['label']) != '-1']
+        summary['n_unassigned'] = labeled - sum(row['count'] for row in groups)
+        rows = groups
+    return dict(summary, n_groups=len(rows), groups=rows)
 
 
 def counts(series, *, offset=0, limit=8):
@@ -200,6 +214,7 @@ def _series(item):
     if 'categories' in item.attrs or item.parent.attrs.get('encoding-version') == '0.1.0':
         from anndata._io.specs.methods import read_series
         return read_series(item)
+    from anndata.io import read_elem
     return read_elem(item)
 
 

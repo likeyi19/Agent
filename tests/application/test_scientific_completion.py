@@ -24,6 +24,7 @@ class CompletionModel(ScriptedModel):
         delivery = ['explanation'] if explain else []
         super().__init__(profile, dict(kind='execute_plan', target='inspect_scATAC', delivery=delivery))
         self.phases, self.failure = [], failure
+        self.evidence = None
 
     def complete(self, *, prompt, response_schema):
         payload = json.loads(prompt)
@@ -40,6 +41,8 @@ class CompletionModel(ScriptedModel):
         if phase == 'dialogue_schema_version':
             assert payload['focus'] == 'completion'
             assert all(t['completion_role'] == 'created_by_this_run' for t in payload['evidence']['targets'])
+            assert payload['evidence']['task_context']['researcher_request']['text'] == payload['question']
+            self.evidence = payload['evidence']
             if self.failure == 'provider':
                 raise RuntimeError('Private provider failure')
             cells = next(c for c in payload['evidence']['claims'] if c['field'] == 'n_cells')
@@ -57,8 +60,10 @@ class CompletionModel(ScriptedModel):
             return json.dumps(dict(support='supported', paragraphs=[dict(
                 text=text,
                 kind='finding', citations=refs, comparisons=[])]))
-        if phase == 'grounding_review_version' and self.failure == 'review':
-            return json.dumps(dict(verdicts={p['id']: dict(verdict='unsupported', independent=True) for p in payload['paragraphs']}))
+        if phase == 'grounding_review_version':
+            assert payload['evidence'] == self.evidence
+            if self.failure == 'review':
+                return json.dumps(dict(verdicts={p['id']: dict(verdict='unsupported', independent=True) for p in payload['paragraphs']}))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -107,7 +112,10 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
     assert restarted.recover_turn('session', 'first') == view
     assert submit(restarted, source) == view and files(facade._application) == before
     assert facade._application.run_store.load(view.run_id).lifecycle_status.value == 'SUCCEEDED'
-    assert restarted.revision('session', view.revision_id).artifacts
+    artifacts = restarted.revision('session', view.revision_id).artifacts
+    assert artifacts
+    if failure == 'review':
+        assert restarted.artifact_content('session', view.revision_id, artifacts[0].handle).data
 
 
 def test_simple_completion_groups_aliases_and_exposes_exact_fields(tmp_path):

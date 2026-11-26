@@ -540,7 +540,7 @@ def test_prompt_is_compact_semantic_context_not_schema_or_serialization_manual(
             port[1] = modes[port[1]]
             if port[5] is not None: port[5].extend([None]*(5-len(port[5])))
     prepared=payload['catalog'].pop('application_prepared_ports')
-    assert prepared == {'annotate_scATAC_cell_types':['cellmarker_id'],
+    assert prepared == {'annotate_scATAC_cell_types':['marker_reference_id'],
                         'epizoo_embed_cells':[], 'run_episcanpy':[], 'run_snapatac2':[]}
     assert payload["catalog"] == json.loads(
         json.dumps(build_semantic_planning_catalog(request, registry))

@@ -230,14 +230,15 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         if not admitted.get('registered_input') and isinstance(admitted.get('inputs', {}).get('input_path'), str):
             sources = _direct_source_capture(admitted['inputs']['input_path'])
         if admitted.get('input_results') or admitted.get('context') == 'current':
-            accepted, _ = sessions.execution_context_for_interaction(state.session_id, interaction.turn_id, admitted=admitted)
+            accepted, locators = sessions.execution_context_for_interaction(
+                state.session_id, interaction.turn_id, admitted=admitted)
             if accepted is not None:
                 from agent.orchestration.prior_outputs import source_port
-                datasets = [item.binding for item in accepted.items if any(m.name == 'dataset' for m in
+                datasets = [item for item in accepted.items if any(m.name == 'dataset' for m in
                     source_port(app.registry, item.binding.tool_name, item.binding.source_port).members)]
-                # Context visibility is not a declaration of every visible source.
-                # Multiple datasets require consumer-scoped answers after selection.
-                sources = dict(sources, accepted_results=[datasets[0].to_dict()] if len(datasets) == 1 else [])
+                # A result's additional lineage offers do not dilute an exact displayed dataset.
+                datasets = [item for item in datasets if locators.get(item.handle)] or datasets
+                sources = dict(sources, accepted_results=[datasets[0].binding.to_dict()] if len(datasets) == 1 else [])
         record = records.start(state.session_id, interaction, interaction.utterance,
             sources=sources, context=dict(intake_owner=intake_owner, **resource_context))
         if sources.get('source_path') and not sources.get('source_sha256'):
@@ -384,6 +385,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 scoped = dict(admitted)
                 selected_resources = scoped_resources.get(step_id, {})
                 paths = source_scopes[step_id]
+                if tool.name == 'annotate_scATAC_cell_types':
+                    from .annotation_preparation import selected_grouped_source
+                    source = selected_grouped_source(sessions, admitted, captured_source, arguments)
+                    if source is not None:
+                        arguments = dict(arguments, input_path=source)
+                        paths = {accepted_source_identity(source.binding)}
                 scoped, _ = scoped_source_admission(admitted, intake_owner, captured_source, paths)
                 raw = scoped.get(str(intake_owner) + '_context', {})
                 if raw.get('adapter') != 'native-inputs.v1':

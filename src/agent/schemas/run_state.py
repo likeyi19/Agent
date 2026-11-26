@@ -992,7 +992,8 @@ def _decode_plan_step(value: object) -> PlanStep:
     mapping = _mapping(value, "plan step")
     _exact_keys(
         mapping,
-        {"step_id", "tool_name", "arguments", "depends_on", "description"},
+        {"step_id", "tool_name", "arguments", "depends_on", "description"}
+        | ({"materialize"} if "materialize" in mapping else set()),
         "plan step",
     )
     arguments = _mapping(mapping["arguments"], "plan step arguments")
@@ -1014,6 +1015,7 @@ def _decode_plan_step(value: object) -> PlanStep:
             for item in _sequence(mapping["depends_on"], "plan step.depends_on")
         ),
         None if description is None else _string(description, "plan step.description"),
+        mapping.get("materialize"),
     )
 
 

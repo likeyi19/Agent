@@ -171,6 +171,28 @@ def identity_source(value, selected, registry):
     return value
 
 
+def count_preserving_sources(value, selected, registry, *, group_column=None):
+    """Follow matrix handoffs known to keep X, both axes and the selected obs column."""
+    from agent.tools.analysis.cell_result import grouping_key, planned_count_preservation
+    seen = set()
+    while value is not None and value not in seen:
+        yield value
+        seen.add(value)
+        if not isinstance(value, StepOutputRef) or value.step_id not in selected:
+            break
+        parent = identity_parent(value, selected, registry)
+        if parent is None:
+            tool, args = selected[value.step_id]
+            if (value.output_key != 'matrix_path' or not planned_count_preservation(tool, args)
+                    or args.get('cell_subset') is not None
+                    or args.get('input_orientation', 'cells_by_features') != 'cells_by_features'
+                    or group_column is not None and grouping_key(tool.removeprefix('run_'),
+                        args['function_name'], args.get('kwargs', {})) == group_column):
+                break
+            parent = args.get('input_path')
+        value = parent
+
+
 def existing_object(value, selected, registry, *, store=None):
     value = identity_source(value, selected, registry)
     if isinstance(value, PriorOutputRef):

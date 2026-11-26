@@ -1803,18 +1803,17 @@ def planning_task(interaction, state, registry=None):
             annotation_declarations={k:v for k,v in _serialize(current['annotation']).items()
                 if k in ('species','assembly','measurement','context','grouping_provenance')},
             selected_group_column=current.get('annotation_arguments', {}).get('group_column'),
-            grouping_columns=_serialize(evidence['grouping_columns']),
-            selected_count_slot=current.get('annotation_arguments', {}).get('count_slot', 'X'))
+            grouping_columns=_serialize(evidence['grouping_columns']))
         if current['annotation'].get('generate_umap') is not None:
             task['annotation_umap'] = dict(generate=current['annotation']['generate_umap'],
                 instruction=('Compute optional UMAP using registered native scATAC methods in this same plan, '
                     'with its necessary representation prerequisites. Do not run Leiden to obtain UMAP. '
-                    'The uploaded source is assigned to annotation; native prerequisites can consume its registered inspect_scATAC dataset handoff. '
+                    'Native prerequisites can consume the registered inspect_scATAC dataset handoff of the selected accessibility input. '
                     'Native tools expose multiple output ports: explicitly select source_port=dataset for the processed AnnData '
                     'when chaining default inplace representation and UMAP operations; a bare step source is ambiguous. '
-                    'Keep annotation source on the original accessibility input and bind its supplied group_column. '
+                    'Use the UMAP dataset as the annotation source when the chain retains the selected accessibility counts, ordered axes and original grouping. Bind the supplied group_column on the retained obs. '
                     'Inspection and optional UMAP do not require annotation groups, activity or activity_source inputs. '
-                    'Construct missing Gene Activity inside annotation by selecting activity_method and applicable kwargs. '
+                    'The annotation coordinator prepares missing SnapATAC2 Gene Activity once. Retain explicit native kwargs. '
                     'Include UMAP and annotation in the accepted outputs.'
                     if current['annotation']['generate_umap'] else
                     'Skip optional UMAP computation. Continue annotation and its other available figures and downloads.'))
@@ -2048,6 +2047,7 @@ def execute(sessions, interaction, admitted, model, *, epizoo_resources=(), prep
                 'The current_utterance may add output-retention preferences while answering an earlier input prerequisite. Honor those preferences among the actual offered outputs; it never authorizes additional scientific steps. '
                 'A deterministic clarification-button label is not a new output-retention request and is omitted from current_utterance; preserve the original question and its requested scientific products. '
                 'Preserve multiple legitimate outputs when the user explicitly requests them. '
+                'For consecutive matrix operations on the same data, select the final matrix unless the user requests an intermediate matrix as a separate result. '
                 'The scientific_outputs metadata names reusable artifacts produced by this exact plan. Prefer retaining the relevant scientific artifact member (path or manifest) to scalar summaries alone; summaries remain readable through that artifact. Retain distinct requested artifacts separately, including DNA sequences when the requested result includes them. '
                 'For each selection, copy step_id exactly from an offered step and output_key exactly from that same step\'s outputs. '
                 'Never invent or repair step identities, output keys, scientific products or output relationships. '
@@ -2202,6 +2202,8 @@ def execute(sessions, interaction, admitted, model, *, epizoo_resources=(), prep
                 replace(i, status='submitted') if i.turn_id == interaction.turn_id else i
                 for i in state.interactions))
         sessions._store._update(sid, link)
+        from agent.orchestration.executor import retain_plan_outputs
+        return retain_plan_outputs(plan, selections)
 
     delegate = app.runtime.planner
     if prepared_plan is not None:

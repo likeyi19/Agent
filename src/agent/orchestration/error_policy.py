@@ -388,7 +388,7 @@ for _code in ('CHROMAP_UNAVAILABLE', 'CHROMAP_VERSION_UNSUPPORTED', 'CHROMAP_IND
 
 _ERROR_POLICY_CATALOG.update({
     "ANNOTATION_PREREQUISITE_INVALID": ErrorPolicyEntry(
-        "Annotation requires compatible original accessibility, accepted native grouping, Gene Activity inputs and installed CellMarker evidence. "
+        "Annotation requires compatible original accessibility, accepted native grouping, Gene Activity inputs and a managed unified marker reference. "
         "Cell Ranger .h5 must be converted with standard scientific software preserving cells, features and counts; "
         "renaming the extension is not conversion.", _USER),
     "EPIZOO_RESOURCE_IDENTITY_INVALID": ErrorPolicyEntry(

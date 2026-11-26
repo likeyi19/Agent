@@ -2,6 +2,8 @@
 from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
 import pytest
+
+pytestmark = pytest.mark.usefixtures("marker_options_fixture")
 from agent.application import preparation_state as records
 from agent.application.scientific_preparation import scoped_source_admission, _owner_requirements
 from agent.application.annotation_preparation import preparer
@@ -19,22 +21,20 @@ from agent.orchestration.semantic_compiler import (SemanticPlanCandidate, Semant
 
 def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_scoped(tmp_path, monkeypatch):
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
-    monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(entries=lambda:[dict(kind='cellmarker',id='installed')]))
-    monkeypatch.setattr(cellmarker,'CellMarkerEvidence',lambda *a:SimpleNamespace(identity={},metadata={'species':['Human','Mouse']}))
+
+    monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     import anndata as ad
     import numpy as np
     left_path=str(tmp_path/'left.h5ad');right_path=str(tmp_path/'right.h5ad')
     ad.AnnData(np.eye(3),obs=__import__('pandas').DataFrame({'groups':['a','a','b']})).write_h5ad(left_path)
-    ad.AnnData(np.eye(3),obs=__import__('pandas').DataFrame({'groups':['a','a','b']}),uns={'assembly':'mm10'}).write_h5ad(right_path)
+    ad.AnnData(np.eye(3),obs=__import__('pandas').DataFrame({'groups':['a','a','b']}),uns={'assembly':'mm10','species':'mouse'}).write_h5ad(right_path)
     registry=build_default_tool_registry()
     candidate=SemanticPlanCandidate(tuple(step for side,inp in [('left','reference_input_path'),('right','query_input_path')] for step in (
         SemanticPlanStep(side,'inspect_scATAC',(Input('dataset',inp),)),
         SemanticPlanStep(side+'_annotation','annotate_scATAC_cell_types',(
-            Output('source',side,'dataset'),Input('group_column','group_column'),
-            Choice('activity_method','episcanpy.tl.geneactivity'))))))
+            Output('source',side,'dataset'),Input('group_column','group_column'),Input('tissue','tissue'))))))
     request=AgentRequest('task','Annotate both sources with their declared context',dict(
-        reference_input_path=left_path,query_input_path=right_path,group_column='groups',output_dir='/out'))
+        reference_input_path=left_path,query_input_path=right_path,group_column='groups',tissue='ALL',output_dir='/out'))
     resources=[ScientificInputSet(name,name,dict(species=species,assembly=assembly,
         gene_anno_path=str(tmp_path/name),gene_anno_sha256=__import__('hashlib').sha256(name.encode()).hexdigest())).definition()
         for name,species,assembly in [('human1','human','hg38'),('human2','human','hg38'),('oldhuman','human','hg19'),('mouse','mouse','mm10'),('mouse2','mouse','mm10')]]
@@ -49,6 +49,8 @@ def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_sco
         def callback(tool,args,selected,*,step_id):
             scoped,applies=scoped_source_admission(admission,'annotation',{},
                 records.operation_sources(step_id,initial.operations,registry,lineage=True))
+            if not applies and step_id=='right_annotation':
+                scoped['source_coordinates']={'species':'mouse','assembly':'mm10'}
             try:
                 values=preparer(None,None,scoped,requirement_bindings=answers.get(step_id,{}))(tool,args,selected)
                 bound[step_id]=values
@@ -77,9 +79,9 @@ def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_sco
     answers=records.resource_bindings(chain,record)
     needs,bound=resolve(admitted,answers)
     assert bound['left_annotation']['gene_anno_path']==str(tmp_path/'human1')
-    assert bound['left_annotation']['species']=='Human'
+    assert bound['left_annotation']['species']=='NCBITaxon:9606'
     assert bound['right_annotation']['gene_anno_path']==str(tmp_path/'mouse')
-    assert 'species' not in bound['right_annotation']
+    assert bound['right_annotation']['species']=='NCBITaxon:10090'
     before=repr(chain)
     changed=dict(record,previous=chain[-1].turn_id,answers=[],declarations=[dict(member='assembly',old_value='hg38',value='hg19',
         scope=dict(owner='annotation',sources=[dict(source_path=left_path)]))])
@@ -90,7 +92,7 @@ def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_sco
     needs,bound=resolve(admission,answers)
     assert bound['left_annotation']['gene_anno_path']==str(tmp_path/'oldhuman')
     assert bound['right_annotation']['gene_anno_path']==str(tmp_path/'mouse')
-    assert 'species' not in bound['right_annotation']
+    assert bound['right_annotation']['species']=='NCBITaxon:10090'
     assert repr(chain)==before
 
 

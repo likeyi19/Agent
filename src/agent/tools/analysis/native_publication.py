@@ -6,8 +6,8 @@ closures are admitted by the existing VerificationContext and RunStore hooks.
 from pathlib import Path
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
-from agent.tools.data.authority_context import owned_verification
-from agent.tools._file_identity import file_closure, snapshot
+from agent.tools.data.authority_context import current, owned_verification
+from agent.tools._file_identity import file_closure, snapshot, snapshots, unchanged
 from .sequence_prediction import read
 
 
@@ -21,7 +21,9 @@ class NativePublication:
         self.verify_publication = owned_verification(kind)(self.verify_publication)
 
     def load(self,path,sha=None):
-        value = read(path,sha);root = Path(path).parent
+        context = current()
+        value = context.read_manifest(path, sha, read) if context is not None else read(path, sha)
+        root = Path(path).parent
         files = self.files(value) if callable(self.files) else self.files
         if (value['contract']!=self.contract or value['profile'] not in {self.profile, *self.historical_profiles} or root!=Path(value['arguments']['output_dir'])
                 or Path(path).name!='manifest.json' or value['native_completion']!='succeeded'
@@ -32,7 +34,7 @@ class NativePublication:
             # type check without reading and hashing those same bytes again.
             snapshot(path)
             return value,sha
-        return value,file_closure([path])[0]['sha256']
+        return value,(context.files([path]) if context is not None else file_closure([path]))[0]['sha256']
 
 
     def result(self,value,path,sha):
@@ -49,14 +51,28 @@ class NativePublication:
 
     def verify_publication(self,path,*,expected_sha256):
         value,sha = self.load(path,expected_sha256)
-        if file_closure(r['path'] for r in value['files']+value['sources'])!=sorted(value['files']+value['sources'],key=lambda r:r['path']):
+        expected = sorted(value['files'] + value['sources'], key=lambda row: row['path'])
+        paths = [row['path'] for row in expected]
+        context = current()
+        if context is None:
+            files = file_closure(paths)
+        else:
+            before = snapshots(paths)
+            files = context.files(paths)
+            unchanged(before)
+        if files != expected:
             raise AuthorityError('Native scientific publication or source integrity changed')
         return self.result(value,path,sha)
 
 
     def verify_result(self,args,output):
-        value,sha = self.load(output['manifest_path'],output['manifest_sha256'])
-        if value['arguments']!=self.arguments(args) or _serialize(output)!=self.verify_publication(output['manifest_path'],expected_sha256=sha):
+        path, sha = output['manifest_path'], output['manifest_sha256']
+        context = current()
+        if context is None:
+            value, _ = self.load(path, sha)
+        else:
+            value = context.describe(self.kind, Path(path), sha)[0]['manifest']
+        if value['arguments']!=self.arguments(args) or _serialize(output)!=self.verify_publication(path,expected_sha256=sha):
             raise AuthorityError('Native scientific result differs from its producing request')
 
 
@@ -89,12 +105,19 @@ class NativePublication:
         description,key = context.describe(self.kind,Path(output['manifest_path']),output['manifest_sha256'])
         value,sha = description['manifest'],description['manifest_sha256']
         serialized_output = _serialize(output)
-        if (value['profile']!=self.profile or tool_name!=self.tool or value['execution_identity']!=execution_identity or value['arguments']!=self.arguments(args)
+        profile = value['profile']
+        if profile != self.profile:
+            saved = context.accepted.get((str(output['manifest_path']), sha))
+            if (profile not in self.historical_profiles or saved is None
+                    or saved['record']['science_profile'] != profile
+                    or saved['record']['execution_identity'] != execution_identity):
+                raise AuthorityError('Historical scientific profiles require their existing accepted authority')
+        if (tool_name!=self.tool or value['execution_identity']!=execution_identity or value['arguments']!=self.arguments(args)
                 or _serialize(result_metadata)!=serialized_output or self.result(value,output['manifest_path'],sha)!=serialized_output):
             raise AuthorityError('Native scientific publication lacks its exact producing execution')
         return VerifiedArtifactAuthority(dict(schema_version=2,artifact_type='agent.'+self.kind,artifact_contract=self.contract,
             publication_path=output['manifest_path'],manifest_sha256=sha,files=description['files'],execution_identity=execution_identity,
             arguments_sha256=digest(self.arguments(args)),receipt_sha256=sha,upstream={'producer_inputs':digest(description['proof_identity'])},
-            resources=dict(scientific_proof_sha256=key,manifest_identity=value,result_metadata=serialized_output),science_profile=self.profile,
+            resources=dict(scientific_proof_sha256=key,manifest_identity=value,result_metadata=serialized_output),science_profile=profile,
             producer_qualification={},verifier=self.verifier,scope='scientific_correctness.v1',completion='succeeded',
             integrity_scope='artifact_integrity_lineage_historical_sources.v1',source_policy='historical_verified_sources.v1',historical_sources=description['historical_sources']))

@@ -44,6 +44,8 @@ class VerificationContext:
         self.locations = {}
         self.accepted = {}
         self._hashes = {}
+        self._run_states = {}
+        self._manifests = {}
         self.source_contexts = {}
         self.validate_anchors = lambda: None
         self.execution = None
@@ -84,6 +86,22 @@ class VerificationContext:
                 self._hashes[key] = freeze_json_mapping(entry, 'file_binding')
             entries.append(_serialize(self._hashes[key]))
         return entries
+
+    def read_manifest(self, path, sha, read):
+        name = str(path)
+        observed = snapshot(name)
+        key = (name, sha, observed)
+        if key not in self._manifests:
+            value = read(name, sha)
+            if snapshot(name) != observed:
+                raise AuthorityError('Scientific manifest changed during validation.')
+            if sha is not None:
+                self._hashes[name, observed] = freeze_json_mapping(
+                    dict(path=name, sha256=sha, size_bytes=observed[2]), 'manifest_pin')
+            if len(self._manifests) >= 16:
+                self._manifests.pop(next(iter(self._manifests)))
+            self._manifests[key] = value
+        return self._manifests[key]
 
     def describe(self, kind, path, sha):
         from agent.tools.scientific_authority import describe
@@ -210,6 +228,8 @@ def snapshot_worker_context(context):
         for p in context.proofs.values()],
         locations=[[list(key), list(value)] for key, value in context.locations.items()],
         accepted=[[list(key), _serialize(value)] for key, value in context.accepted.items()],
+        hashes=[[name, list(observed), _serialize(pin)]
+                for (name, observed), pin in context._hashes.items()],
         execution=None if context.execution is None else
             [context.execution[0], str(context.execution[1]), context.execution[2]])
 
@@ -228,6 +248,8 @@ def restore_worker_context(value):
     context.accepted = {tuple(key): dict(record=freeze_json_mapping(item['record'], 'worker_accepted'),
                                       identity=item['identity'])
                         for key, item in value['accepted']}
+    context._hashes = {(name, tuple(observed)): freeze_json_mapping(pin, 'worker_file')
+                       for name, observed, pin in value.get('hashes', [])}
     if value['execution'] is not None:
         context.register_execution(*value['execution'])
     return context

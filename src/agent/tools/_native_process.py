@@ -101,8 +101,10 @@ def call(operation, arguments, local):
             'Native execution requires a user systemd manager with cgroup v2 memory control.')
     cpus = native_cpu_count()
     context = current()
+    from ._cancellation import _files
     payload = dict(operation=operation, arguments=arguments, memory_bytes=memory,
         context=snapshot_worker_context(context), environment=worker_environment(),
+        cancellation_files=_files.get(),
         store_root=None if _STORE.get() is None else str(_STORE.get().root))
     root_value = arguments.get('values', arguments.get('arguments', {})).get('output_dir')
     root = Path(root_value) if root_value else None
@@ -168,6 +170,7 @@ def call(operation, arguments, local):
                     if time.monotonic()-started > timeout+10:
                         raise NativeExecutionError('NATIVE_EXECUTION_TIMEOUT', 'The native task exceeded its configured execution time.')
                     time.sleep(.1)
+                cancellation_checkpoint()
                 response_path = work/'response.json'
                 if not response_path.is_file() or response_path.stat().st_size > 64*1024**2:
                     raise NativeExecutionError('NATIVE_EXECUTION_FAILED', 'The native task returned no bounded execution response.')

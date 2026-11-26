@@ -7,11 +7,19 @@ from agent.schemas import StepOutputRef, PriorOutputRef
 from agent.orchestration.prior_outputs import accepted_step_digest, validate_binding
 from agent.orchestration.verification_authority import _accepted_step
 
-from agent.tools.analysis.cell_result import TOOLS as CATEGORICAL_TOOLS, describe, file as result_file
+from agent.tools.analysis.cell_result import TOOLS as CATEGORICAL_TOOLS, describe, file as result_file, unit_input_step
+
+
+def _input_step(state, stored, planned, argument):
+    if not stored.result.get('scientific_operations'):
+        return planned
+    return unit_input_step(planned.step_id, argument, {step.step_id: step for step in state.plan.steps},
+                           {result.step_id: result for result in state.steps})
 
 
 def dependency(store, run_id, step_id, argument):
-    stored, planned, _ = _accepted_step(store, run_id, step_id)
+    stored, planned, current = _accepted_step(store, run_id, step_id)
+    planned = _input_step(current, stored, planned, argument)
     ref = planned.arguments.get(argument)
     if isinstance(ref, StepOutputRef):
         if ref.step_id not in planned.depends_on:
@@ -31,7 +39,7 @@ def dependency(store, run_id, step_id, argument):
 
 def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
     """The recorded cell-analysis chain, shared by source and method readers."""
-    stored, planned, _ = _accepted_step(store, run_id, step_id)
+    stored, planned, state = _accepted_step(store, run_id, step_id)
     lineage = [(run_id, stored, planned)]
     seen = {(run_id, step_id)}
     while True:
@@ -44,10 +52,10 @@ def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
                 raise ValueError('Accepted native input digest changed.')
         else:
             break
-        if not isinstance(planned.arguments.get(argument), (StepOutputRef, PriorOutputRef)):
+        if not isinstance(_input_step(state, stored, planned, argument).arguments.get(argument), (StepOutputRef, PriorOutputRef)):
             break
         parent_run, parent_step = dependency(store, run_id, step_id, argument)
-        parent, parent_plan, _ = _accepted_step(store, parent_run, parent_step)
+        parent, parent_plan, state = _accepted_step(store, parent_run, parent_step)
         # Inspection passes the original file through; it neither constructs
         # a new scientific matrix nor terminates that file's native ancestry.
         if parent.tool_name=='inspect_scATAC' or (cell_axis and describe(parent.tool_name,parent.result) is None):

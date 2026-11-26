@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("marker_options_fixture")
+
 from agent.application import InteractiveAgentApplication
 from agent.application.input_sets import ScientificInputSet
 from agent.application.raw_handoff import AnnotationDeclaration, BamDeclaration, declaration_dict
@@ -34,8 +36,7 @@ def _proposal():
                 source=dict(kind="input", input="input_sha256")))
     steps.append(dict(step_id="labels", tool="annotate_scATAC_cell_types", control_dependencies=[], sources=[
         dict(target=target, source=dict(kind="step_port", step=step, source_port="dataset"))
-        for target, step in [("source", "matrix"), ("groups", "cluster"), ("activity_source", "import")]] + [
-        dict(target="activity_method", source=dict(kind="registered_choice", choice="snapatac2.pp.make_gene_matrix"))]))
+        for target, step in [("source", "matrix"), ("groups", "cluster"), ("activity_source", "import")]]))
     return dict(schema_version=4, decision=dict(kind="plan", steps=steps))
 
 
@@ -155,11 +156,9 @@ def test_bam_reference_and_regions_continue_with_one_population_answer(tmp_path,
 def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_planning(
         tmp_path, monkeypatch, failure):
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
-    monkeypatch.setattr(sequence_prediction, "library", lambda: SimpleNamespace(
-        entries=lambda: [dict(kind="cellmarker", id="installed")]))
-    monkeypatch.setattr(cellmarker, "CellMarkerEvidence", lambda *a: SimpleNamespace(
-        identity={}, metadata={"species": ["Human", "Mouse"]}))
+
+    monkeypatch.setattr(sequence_prediction, "library", lambda: SimpleNamespace(choices=lambda: (),check=lambda entry: entry,
+        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     calls = []
     continued = False
 
@@ -221,7 +220,7 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
     original = state.interactions[-1]
     assert original.preparation["candidate"]["version"] == 1
     assert "native_semantic_candidate" not in original.admitted
-    choice = next((c for c in first.clarification_choices if c.get("choice_identity") == "annotation-species:0"), None)
+    choice = next((c for c in first.clarification_choices if c.get("choice_identity") == "annotation-tissue:installed:ALL"), None)
     assert choice is not None,first.to_dict()
     assert not state.turns and not executor.plans
     count = len(calls)
@@ -285,6 +284,6 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
         plan = executor.plans[0]
         assert plan.steps[1].arguments["input_path"] == StepOutputRef("extract", "fragments_path")
         assert plan.steps[3].arguments["input_path"] == StepOutputRef("matrix", "matrix_path")
-        assert plan.steps[-1].arguments["species"] == "Human"
+        assert plan.steps[-1].arguments["species"] == "NCBITaxon:9606"
         assert plan.steps[-1].arguments["grouping_path"] == StepOutputRef("cluster", "matrix_path")
         assert plan.steps[-1].arguments["activity_source_path"] == StepOutputRef("import", "matrix_path")

@@ -1,3 +1,27 @@
+# Iterative cell-type annotation final closeout (2026-11-26)
+
+The registered annotation operation uses the managed phase6b-v2 database,
+SnapATAC2 Gene Activity, S0-M4, D3 Top-5/5%, and B-Q3-70 sibling support. The
+annotation coordinator uses the shared native matrix worker for parent-local
+refinement. Depth defaults to three levels. Standalone differential peaks and
+Scanpy grouping projection retain their native owners. Earlier annotation
+methods are available through accepted historical records.
+
+The researcher accepted Phase 8C-R3 and authorized this cumulative source review,
+scoped cleanup, one reviewed commit, and a normal push to `origin/main`. The
+[annotation guide](docs/guides/cell-type-annotation.md) describes current
+resource, execution and delivery behavior. The
+[closeout report](../agent-data/acceptance/iterative-cell-type-annotation/final-closeout/REPORT.md)
+records regression boundaries, scientific limitations and Git verification.
+
+# ICTA-S2-D-4 cell identity replacement (2026-11-22)
+
+The historical D-4 acceptance used frozen D-3B-3 V2 for initial and retained
+child identities and native SnapATAC2 differential peak evidence for child
+retention. The
+[D-4 acceptance report](../agent-data/acceptance/iterative-cell-type-annotation/icta-s2d4-v2-integration-2026-11-22/REPORT.md)
+records verification, scope and the replacement recommendation.
+
 # Native parameter and scientific I/O contract consolidation (2026-11-18)
 
 Selected SnapATAC2 BAM extraction prepares one effective barcode tag or regex

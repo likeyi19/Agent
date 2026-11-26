@@ -989,7 +989,12 @@ def _prepare_evidence(
     evidence_artifacts: list[dict[str, JsonValue]] = []
     registry_identities: list[dict[str, JsonValue]] = []
     ordered = plan.stable_topological_steps()
-    for step in ordered:
+    from agent.orchestration.executor import PlanExecutor, _TraceRecorder
+    executor = PlanExecutor(registry)
+    published = {s.step_id for s in run_result.steps
+                 if 'continuous_operations' not in s.resolved_arguments and 'execution_unit' not in s.result}
+    for unit in executor.execution_units(plan, already_published=published):
+        step = unit[-1]
         step_result = by_id[step.step_id][0]
         if (
             step_result.tool_name != step.tool_name
@@ -1027,9 +1032,10 @@ def _prepare_evidence(
                 "EVIDENCE_TOOL_SCHEMA_INCOMPATIBLE",
                 "A source tool contract is incompatible with AnalysisEvidence schema v1.",
             )
-        if not _resolved_arguments_match(
-            step, step_result.resolved_arguments, verified_results
-        ):
+        arguments_match = (_resolved_arguments_match(step, step_result.resolved_arguments, verified_results)
+            if len(unit) == 1 else _plain_json(executor.resolve_unit(unit, verified_results, _TraceRecorder()))
+                == _plain_json(step_result.resolved_arguments))
+        if not arguments_match:
             raise AnalysisEvidenceError(
                 "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
                 "Source resolved arguments do not match verified plan bindings.",
@@ -1043,10 +1049,10 @@ def _prepare_evidence(
             ) from exc
         dependencies = {
             dependency: verified_results[dependency]
-            for dependency in step.depends_on
+            for dependency in unit[0].depends_on
             if dependency in verified_results
         }
-        if len(dependencies) != len(step.depends_on):
+        if len(dependencies) != len(unit[0].depends_on):
             raise AnalysisEvidenceError(
                 "EVIDENCE_SOURCE_DEPENDENCY_INVALID",
                 "A source step dependency was not freshly verified.",
@@ -1069,6 +1075,18 @@ def _prepare_evidence(
                 "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
                 "Fresh source-step verification failed.",
             )
+
+        for member in executor.unit_members(unit, step_result):
+            if member != by_id[member.step_id][0]:
+                raise AnalysisEvidenceError('EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED',
+                    'Native operation evidence differs from the verified execution unit.')
+            evidence_steps.append(dict(step_id=member.step_id, tool_name=member.tool_name,
+                attempt_count=member.attempt_count,
+                facts={field: _plain_json(member.result[field]) for field in projection.fact_fields},
+                verification=dict(freshly_verified=True, passed=True, check_names=('verified_unit',)),
+                recovery_identity=projection.recovery_identity))
+            registry_identities.append(dict(tool_name=member.tool_name, result_contract=spec.result_contract.name,
+                recovery_identity=projection.recovery_identity))
 
         facts = {
             field: _plain_json(step_result.result[field], f"{step.step_id}.{field}")

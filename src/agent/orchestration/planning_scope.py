@@ -35,7 +35,7 @@ CAPABILITY_DESCRIPTIONS = MappingProxyType({
         "Adopt an external exact canonical cell-by-cCRE matrix; ordinary cell-by-peak projection is unsupported."
     ),
     "marker_annotation": (
-        "Automatic hierarchical scATAC annotation using accepted native clustering, Gene Activity, Scanpy Wilcoxon/BH, CellMarker 3.0 exact matching and ORA, local peak-space SnapATAC2 subdivision and differential peak evidence. Reuse compatible accepted sources; the Planner arranges missing registered prerequisites. The intended input is cell-by-peak accessibility. Branches below the depth budget reach native analysis without an Agent feature-space eligibility gate; native errors remain visible. Computational labels are not biological validation."
+        "Hierarchical scATAC annotation using accepted native grouping, SnapATAC2 Gene Activity, the managed unified marker resource, S0-M4, D3, and B-Q3-70 sibling retention. Reuse compatible accepted sources. The Planner arranges missing registered grouping prerequisites. Local refinement uses peak space when available."
     ),
 })
 

@@ -983,12 +983,18 @@ class AgentRuntime:
             raise ValueError('Persisted plan failed preflight.')
         stored = {s.step_id: s for s in state.steps}
         verified = {}; recovered = None
-        for step in state.plan.stable_topological_steps():
+        recovered_members = ()
+        published = {step.step_id for step in state.steps
+                     if (step.status in (StepStatus.SUCCEEDED, StepStatus.RUNNING)
+                         and 'continuous_operations' not in step.resolved_arguments
+                         and 'execution_unit' not in (step.result or {}))}
+        for unit in self._executor.execution_units(state.plan, already_published=published):
+            step = unit[-1]
             old = stored[step.step_id]
             if old.status not in (StepStatus.SUCCEEDED, StepStatus.RUNNING):
                 continue
-            args = self._executor._resolve_arguments(step, verified, trace)
-            if _copy_json_mapping(args, 'recovery.arguments') != dict(old.resolved_arguments):
+            args = self._executor.resolve_unit(unit, verified, trace)
+            if _copy_json_mapping(args, 'recovery.arguments') != _copy_json_mapping(old.resolved_arguments, 'stored.arguments'):
                 raise ValueError('Persisted arguments differ from the authoritative plan.')
             spec = self._registry.get(step.tool_name)
             self._registry.validate_arguments(step.tool_name, args)
@@ -1000,8 +1006,9 @@ class AgentRuntime:
                              # An in-flight coordinator may have published before its
                              # first verification checkpoint. Exact recovery and child
                              # completion below must pass before verify_step issues trust.
-                             or (old.status is StepStatus.RUNNING and spec.annotation_children
-                                 and spec.durable_hooks is not None)))
+                             or (old.status is StepStatus.RUNNING and spec.durable_hooks is not None
+                                 and (spec.annotation_children
+                                      or 'continuous_operations' in old.resolved_arguments))))
                     or (prior_references(state.plan) and supports_tool(step.tool_name, self._registry)
                         and hooks_for_tool(step.tool_name, self._registry) is None)):
                 from agent.tools.data.authority_context import current
@@ -1022,18 +1029,22 @@ class AgentRuntime:
                 value = _serialize(value)
             self._registry.validate_result(step.tool_name, value)
             verification = verify_step(step, args, value, self._registry,
-                dependency_results={d: verified[d] for d in step.depends_on}, **authority_options)
+                dependency_results={d: verified[d] for d in unit[0].depends_on}, **authority_options)
             if not verification.passed:
                 raise ValueError('Published outcome or dependency failed fresh verification.')
             verified[step.step_id] = value
             if old.status is StepStatus.RUNNING:
                 recovered = replace(old, status=StepStatus.SUCCEEDED, result=value,
                     verification=verification, finished_at=_utc_now(), duration_seconds=0.0)
+                recovered_members = self._executor.unit_members(unit, recovered)
+            elif any(stored[m.step_id] != m for m in self._executor.unit_members(unit, old)):
+                raise ValueError('Persisted native operations differ from the accepted execution unit.')
         if recovered is None:
             raise ValueError('No exact published outcome was recovered.')
         trace.add(TraceEventType.RECOVERY, 'Recovered an exact independently verified published outcome.',
             step_id=recovered.step_id, details={'decision':'recover_verified_publication','scientific_rerun':False})
-        steps = tuple(recovered if s.step_id == recovered.step_id else s for s in state.steps)
+        replacements = {member.step_id: member for member in (*recovered_members, recovered)}
+        steps = tuple(replacements.get(s.step_id, s) for s in state.steps)
         try:
             return self._update_state(state, steps=steps, trace=trace.events)
         except CancellationRequestedError:

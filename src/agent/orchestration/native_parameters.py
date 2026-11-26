@@ -108,7 +108,10 @@ def parameter_matches(steps, row, registry, admitted):
         if index >= len(members) or role not in roles:
             raise IntentError('invalid_reference')
         port, _, _ = _group_port(registry, row['tool'], row['port'])
-        selected = [s for s in selected if plan_source_path(s.arguments.get(port.members[0].field_name), steps)
+        annotation_source = row['tool'] == 'annotate_scATAC_cell_types' and port.name == 'source'
+        selected = [s for s in selected if plan_source_path(s.arguments.get(port.members[0].field_name), steps,
+                    retain_counts=annotation_source, group_column=(row['value'] if row['argument'] == 'group_column'
+                        else s.arguments.get('group_column')))
                     == members[index]['source_path']]
     if row.get('step_id') is not None:
         selected = [s for s in selected if s.step_id == row['step_id']]

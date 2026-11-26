@@ -262,13 +262,18 @@ class ScientificResourceLibrary:
             _fail('Unsupported scientific resource index.')
         identities = set()
         for row in value['resources']:
-            if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                    or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'epizoo', 'liftover_chain', 'epizoo_transfer', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker')
-                    or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]
-                    or row['id'] in identities):
+            self.validate_descriptor(row)
+            if row['id'] in identities:
                 _fail('Scientific resource identity is corrupt.')
             identities.add(row['id'])
         return tuple(value['resources'])
+
+    @staticmethod
+    def validate_descriptor(row):
+        if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'epizoo', 'liftover_chain', 'epizoo_transfer', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
+                or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
+            _fail('Scientific resource identity is corrupt.')
 
     def get(self, identity):
         matches = [r for r in self.entries() if r['id'] == identity]
@@ -286,9 +291,12 @@ class ScientificResourceLibrary:
             for e in entries if e['kind'] in ('sequence_predictor', 'sequence_generator')]
 
     def check(self, entry):
-        from agent.tools.data.authority_context import VerificationContext
+        from agent.tools.data.authority_context import VerificationContext, current
         if self.get(entry['id']) != entry: _fail('Scientific resource index changed.')
-        if VerificationContext().files(r['path'] for r in entry['files']) != entry['files']:
+        if entry['kind'] == 'unified_marker_reference':
+            from agent.tools.analysis.unified_annotation import pinned_files
+            pinned_files(entry)
+        if (current() or VerificationContext()).files(r['path'] for r in entry['files']) != entry['files']:
             _fail('Scientific resource bytes changed; install a new immutable version.')
         return entry['resource']
 
@@ -306,10 +314,10 @@ class ScientificResourceLibrary:
         if own_files:
             resource = self._own_files(kind, resource)
         qualifier = None
-        if kind == 'cellmarker':
-            from agent.tools.data import cellmarker
-            pins = cellmarker.resource_files(resource)
-            qualifier = lambda: cellmarker.qualify_resource(resource)
+        if kind == 'unified_marker_reference':
+            from agent.tools.analysis import unified_annotation as owner
+            pins = owner.resource_files(resource)
+            qualifier = lambda: owner.qualify(resource)
         elif kind == 'motif_collection':
             from agent.tools.analysis import chromvar
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('pfm','metadata')}
@@ -507,6 +515,8 @@ class ScientificResourceLibrary:
             return dict(path=str(path), sha256=sha, size_bytes=len(raw))
         if kind in ('regions', 'gene_annotation'):
             return dict(resource, file=copy(resource['file']))
+        if kind == 'unified_marker_reference':
+            return dict(resource, **{k: copy(resource[k]) for k in ('database', 'approved_hgnc')})
         if kind == 'genome':
             genome = dict(resource['genome'])
             return dict(resource, genome=dict(genome, fasta=copy(genome['fasta']), fai=copy(genome['fai'])))
@@ -563,7 +573,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'epizoo', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker'): continue
+            if row['kind'] in ('annotation', 'epizoo', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
             result.append(self.input_set(row))
         return tuple(result)
 
@@ -589,7 +599,7 @@ def install_private(resources, session_id, resource_id, *, shared_use):
     value = refs.check_record(resources, record)
     if record.input_type == 'scientific_reference':
         if 'annotation_spec_path' in value:
-            _fail('Retired annotation references remain historical records; install native gene annotation and CellMarker evidence separately.')
+            _fail('Retired annotation references remain historical records; install native gene annotation and unified marker support separately.')
         kind, resource = 'qc', value
     elif record.input_type in ('regulatory_reference', 'genome_reference'):
         from dataclasses import asdict

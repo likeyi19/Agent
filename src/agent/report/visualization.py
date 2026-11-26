@@ -400,7 +400,7 @@ def _verified_evidence_snapshot(
 
 def _cell_results(run_result):
     """Use the common capability contract on freshly verified execution records."""
-    from agent.tools.analysis.cell_result import describe, file
+    from agent.tools.analysis.cell_result import describe, file, unit_input_step
     from agent.schemas import StepOutputRef
     rows = {s.step_id: s for s in run_result.steps}
     planned = {s.step_id: s for s in run_result.plan.steps}
@@ -425,10 +425,11 @@ def _cell_results(run_result):
         if desc['preserves_counts']:
             origin = identity or step.resolved_arguments.get('source_sha256')
         argument = desc['input_argument']
-        ref = planned[sid].arguments.get(argument)
+        first = unit_input_step(sid, argument, planned, rows)
+        ref = first.arguments.get(argument)
         if isinstance(ref, StepOutputRef):
             parent = rows[ref.step_id]
-            if (ref.step_id not in planned[sid].depends_on
+            if (ref.step_id not in first.depends_on
                     or parent.result[ref.output_key] != step.resolved_arguments[argument]):
                 raise ValueError('Figure source ancestry changed')
             parent_view = view(ref.step_id)

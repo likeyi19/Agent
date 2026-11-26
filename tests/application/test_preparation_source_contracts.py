@@ -10,6 +10,8 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+
+pytestmark = pytest.mark.usefixtures("marker_options_fixture")
 from fastapi.testclient import TestClient
 
 from agent.application import InteractiveAgentApplication, preparation_state as records
@@ -59,7 +61,7 @@ def accepted_annotation_context(tmp_path, monkeypatch):
     from agent.schemas import PriorOutputRef, StepOutputRef
     from agent.schemas.prior_output import PriorOutputBinding
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
+
 
     library = ScientificResourceLibrary(tmp_path/'library')
     genes = []
@@ -69,10 +71,8 @@ def accepted_annotation_context(tmp_path, monkeypatch):
         genes.append(library.install('gene_annotation',
             dict(species='human', assembly='GRCh38', file=dict(path=str(path), sha256=pin(path))),
             label=f'Qualified genes {index}', version='1', provenance='Fixture', usage='Testing'))
-    monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(
-        entries=lambda: [dict(kind='cellmarker', id='installed')], choices=library.choices))
-    monkeypatch.setattr(cellmarker, 'CellMarkerEvidence', lambda *args: SimpleNamespace(
-        identity={}, metadata={'species': ['Human', 'Mouse']}))
+    monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(check=lambda entry: entry,
+        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')], choices=library.choices))
 
     counts = source_file(tmp_path, uns={'assembly':'GRCh38'})
     original = tmp_path/'original.h5ad'
@@ -124,7 +124,7 @@ def accepted_annotation_context(tmp_path, monkeypatch):
             dict(annotation=declaration_dict(declaration), resource_catalog=[]),
             {}, [], sessions, None, {})
         source = PriorOutputRef(binding, 'matrix_path')
-        args = dict(input_path=source, group_column='other_groups', activity_method='episcanpy.tl.geneactivity', **arguments)
+        args = dict(input_path=source, group_column='other_groups', tissue='ALL', **arguments)
         return tool.preparation_owner(args, context), context.receipts, source
 
     return prepare, genes
@@ -134,7 +134,7 @@ def test_accepted_species_and_assembly_inherit_the_qualified_gene_reference(acce
     prepare, genes = accepted_annotation_context
     arguments, records, source = prepare('counts', AnnotationDeclaration())
     assert arguments['input_path'] == source
-    assert arguments['species'] == 'human'
+    assert arguments['species'] == 'NCBITaxon:9606'
     assert arguments['gene_anno_sha256'] == genes[0]['resource']['file']['sha256']
     assert arguments['gene_anno_path'] == genes[0]['resource']['file']['path']
     accepted_source, reference = records
@@ -164,7 +164,7 @@ def test_explicit_scientific_choices_take_precedence_over_accepted_reference(acc
     component = alternative['resource']['file']
     supplied = dict(gene_anno_path=component['path'], gene_anno_sha256=component['sha256']) if selection == 'supplied' else {}
     arguments, records, _ = prepare('counts', declared, **supplied)
-    assert arguments['species'] == 'Human'
+    assert arguments['species'] == 'NCBITaxon:9606'
     assert arguments['gene_anno_sha256'] == component['sha256']
     assert records[-1]['reason'] == ('explicit' if selection == 'resource' else 'supplied_file')
     assert 'inherited_reference' not in records[-1]
@@ -277,7 +277,7 @@ class Model:
                 steps=[dict(step_id='method',tool='run_scanpy',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])]
             else:
                 source=dict(kind='step_port',step='inspect',source_port='dataset') if self.inspect else dict(kind='input',input='input_path')
-                steps=[dict(step_id='annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[dict(target='source',source=source),dict(target='activity_method',source=dict(kind='registered_choice',choice='episcanpy.tl.geneactivity'))])]
+                steps=[dict(step_id='annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[dict(target='source',source=source)])]
                 if self.inspect:steps.insert(0,dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]))
             return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
         if 'output_selection_schema_version' in value:
@@ -287,9 +287,8 @@ class Model:
 
 def app_fixture(tmp_path,monkeypatch,*,finite=False,inspect=False):
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
-    monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(entries=lambda:[dict(kind='cellmarker',id='installed')]))
-    monkeypatch.setattr(cellmarker,'CellMarkerEvidence',lambda *a:SimpleNamespace(identity={},metadata={'species':['Human','Mouse']}))
+
+    monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     registry=build_default_tool_registry();executor=WithholdScience(registry);model=Model(finite=finite,inspect=inspect)
     profile=PlanningModelProfile('offline','scripted',model.model_id)
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=registry,executor=executor,model_profiles=(profile,),default_profile_id='offline',approved_source_roots=(tmp_path,),planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _:model}))
@@ -311,6 +310,15 @@ def wait(client,turn):
     pytest.fail('HTTP interaction did not finish')
 
 
+def _scope_click(client, question, value, turn):
+    choice=next(c for c in question['clarification_choices'] if c.get('value')==value)
+    response=client.post('/api/v1/sessions/session/turns',json=dict(
+        turn_id=turn,expected_generation=0,utterance='',
+        clarification_choice=dict(question_turn_id=question['turn_id'],handle=choice['handle'])))
+    assert response.status_code==202,response.text
+    return wait(client,turn)
+
+
 @pytest.mark.parametrize('textual',[False,True])
 @pytest.mark.parametrize('inspect',[False,True])
 def test_http_human_then_source_field_converge_without_candidate_regeneration(tmp_path,monkeypatch,textual,inspect):
@@ -321,16 +329,17 @@ def test_http_human_then_source_field_converge_without_candidate_regeneration(tm
     with TestClient(web) as client:
         body=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据。',attachment_ids=[source.resource_id])
         assert client.post('/api/v1/sessions/session/turns',json=body).status_code==202
-        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='Human')
+        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='NCBITaxon:9606')
         captured=app._application.sessions.load('session').interactions[0]
         assert client.post('/api/v1/sessions/session/turns',json=dict(turn_id='human',expected_generation=0,utterance='',clarification_choice=dict(question_turn_id='task',handle=human['handle']))).status_code==202
-        second=wait(client,'human');fields=[c for c in second['clarification_choices'] if c.get('source_field')]
+        second=_scope_click(client,wait(client,'human'),'ALL','tissue')
+        fields=[c for c in second['clarification_choices'] if c.get('source_field')]
         assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'}
         assert all(c['source_field']['axis']=='obs' and c['source_field']['port']=='source' for c in fields)
         assert str(tmp_path) not in json.dumps(second['clarification_choices'])
         selected=next(c for c in fields if c['value']=='cellranger_graphclust')
         reply=dict(turn_id='field',expected_generation=0,utterance='请沿用文件中的 cellranger_graphclust 作为初始分组。' if textual else '')
-        if not textual:reply['clarification_choice']=dict(question_turn_id='human',handle=selected['handle'])
+        if not textual:reply['clarification_choice']=dict(question_turn_id='tissue',handle=selected['handle'])
         assert client.post('/api/v1/sessions/session/turns',json=reply).status_code==202
         final=wait(client,'field')
         assert final['error']['code']=='TEST_SCIENCE_WITHHELD',final
@@ -392,11 +401,12 @@ def test_http_field_answers_reject_forgery_changes_and_staleness(tmp_path,monkey
     app,model,executor,source,refs=app_fixture(tmp_path,monkeypatch)
     with TestClient(create_app(app,uploads=H5ADUploadAdmission(app.resources,app._application.workspace_root/'uploads'),input_sets=refs)) as client:
         client.post('/api/v1/sessions/session/turns',json=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据。',attachment_ids=[source.resource_id]))
-        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='Human')
+        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='NCBITaxon:9606')
         client.post('/api/v1/sessions/session/turns',json=dict(turn_id='human',expected_generation=0,utterance='',clarification_choice=dict(question_turn_id='task',handle=human['handle'])))
-        second=wait(client,'human');selected=next(c for c in second['clarification_choices'] if c.get('value')=='cellranger_graphclust')
+        second=_scope_click(client,wait(client,'human'),'ALL','tissue')
+        selected=next(c for c in second['clarification_choices'] if c.get('value')=='cellranger_graphclust')
         before=app._application.sessions.load('session')
-        choice=dict(question_turn_id='human',handle=selected['handle'])
+        choice=dict(question_turn_id='tissue',handle=selected['handle'])
         if invalid=='changed_bytes':Path(source.source_path).write_bytes(Path(source.source_path).read_bytes()+b'changed')
         elif invalid=='forged':choice['handle']+='forged'
         else:
@@ -406,7 +416,7 @@ def test_http_field_answers_reject_forgery_changes_and_staleness(tmp_path,monkey
         result=wait(client,'invalid')
         assert result['error']['code']==('LOCAL_RESOURCE_INTEGRITY_INVALID' if invalid=='changed_bytes' else 'INTERACTIVE_TURN_CONFLICT'),result
         assert len(executor.plans)==(1 if invalid=='stale' else 0)
-        assert app._application.sessions.load('session').interactions[:2]==before.interactions
+        assert app._application.sessions.load('session').interactions[:len(before.interactions)]==before.interactions
         assert sum('semantic_prompt_version' in c for c in model.calls)==1
         assert sum('turn_schema_version' in c for c in model.calls)==1
 
@@ -492,11 +502,14 @@ def test_a_single_observed_group_is_still_a_researcher_choice(tmp_path,monkeypat
     del data.obs['other_groups'];data.write_h5ad(path)
     registered=app.resources.register('single',path,input_type='h5ad',session_id='session',label='Single field',attribution='Controlled fixture')
     first=app.submit_turn('session','task','请注释人类数据。',expected_generation=0,attachment_ids=[registered.resource_id],input_sets=refs)
-    human=next(c for c in first.clarification_choices if c.get('value')=='Human')
+    human=next(c for c in first.clarification_choices if c.get('value')=='NCBITaxon:9606')
     second=app.submit_turn('session','human','',expected_generation=0,input_sets=refs,
         clarification_choice=dict(question_turn_id='task',handle=human['handle']))
-    fields=[c for c in second.clarification_choices if c.get('source_field')]
-    assert second.status=='clarification' and len(fields)==1
+    tissue=next(c for c in second.clarification_choices if c.get('value')=='ALL')
+    third=app.submit_turn('session','tissue','',expected_generation=0,input_sets=refs,
+        clarification_choice=dict(question_turn_id='human',handle=tissue['handle']))
+    fields=[c for c in third.clarification_choices if c.get('source_field')]
+    assert third.status=='clarification' and len(fields)==1
     assert fields[0]['value']=='cellranger_graphclust'
     assert not executor.plans and not app._application.sessions.load('session').turns
 
@@ -526,7 +539,7 @@ def test_later_authorized_source_answers_unselected_task_without_replacing_histo
         if value['utterance']=='Annotate whichever dataset I identify next.':
             decision=dict(kind='request_roles',target='annotate_scATAC_cell_types',required_roles=[],roles=[],arguments=[],annotation=declaration_dict(AnnotationDeclaration()))
         else:
-            decision=dict(kind='answer_roles',pending='@roles',roles=[],annotation=declaration_dict(AnnotationDeclaration(source='source.1',species='Human',assembly='GRCh38',generate_umap=False)),arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',source='source.1',mode='offered',value='cellranger_graphclust',literal='cellranger_graphclust',evidence=value['utterance'])])
+            decision=dict(kind='answer_roles',pending='@roles',roles=[],annotation=declaration_dict(AnnotationDeclaration(source='source.1',species='Human',assembly='GRCh38',context='ALL',generate_umap=False)),arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',source='source.1',mode='offered',value='cellranger_graphclust',literal='cellranger_graphclust',evidence=value['utterance'])])
         return json.dumps(dict(turn_schema_version=1,decision=decision))
     model.complete=complete
     first=app.submit_turn('session','task','Annotate whichever dataset I identify next.',expected_generation=0,

@@ -359,3 +359,15 @@ def native_double_values(values):
             restored = values.astype(np.float64).astype(values.dtype)
         if not np.array_equal(values, restored):
             raise ValueError('Integer measurements cannot be represented exactly as native R doubles')
+
+
+def has_region_matrix(path):
+    """Identify a coordinate feature axis for peak-space annotation consumers."""
+    from anndata.io import read_elem
+    with h5py.File(path, 'r') as handle:
+        n_cells, n_features = (_axis_size(handle, axis) for axis in ('obs', 'var'))
+        if not n_features or _numeric_shape(metadata_item(handle, 'X')) != (n_cells, n_features):
+            return False
+        var = handle['var']
+        features = read_elem(var[var.attrs['_index']])
+    return all(re.fullmatch(r'.+:\d+-\d+', feature) for feature in features)

@@ -21,7 +21,8 @@ from agent.tools._file_identity import file_closure, read_json
 from agent.tools.data.authority_context import current
 from agent.tools.data.scatac_matrix_contract import canonical
 from .native_publication import NativePublication
-from .sequence_prediction import arguments as path_arguments, read, write
+from . import unified_annotation as identity
+from .sequence_prediction import arguments as path_arguments, library, read, write
 
 TOOL = 'annotate_scATAC_cell_types'
 KIND = 'hierarchical_annotation'
@@ -39,17 +40,6 @@ RESULT_FIELDS = dict(status=(str,), contract_version=(str,), n_cells=(int,), n_b
 EVIDENCE_MAX_BYTES = 512 * 1024**2
 MARKER_COLUMNS = ('feature', 'identity', 'exclusion_reason', 'score', 'pvalue',
                   'pvalue_adj', 'positive', 'detection_fractions')
-DIFFERENTIAL_COLUMNS = ('feature name', 'log2(fold_change)', 'p-value', 'adjusted p-value')
-BACKGROUND_FIELDS = ('tested_features', 'universe', 'reference', 'candidates')
-
-
-def _statistical_table(rows, columns):
-    fields = set(columns)
-    if any(set(row) != fields for row in rows):
-        raise AuthorityError('Unexpected statistical table fields')
-    return dict(columns=list(columns), rows=[[row[k] for k in columns] for row in rows])
-
-
 def _statistical_records(table, columns=None):
     if columns is None and isinstance(table, dict):
         columns = table.get('columns')
@@ -59,31 +49,6 @@ def _statistical_records(table, columns=None):
             or any(not isinstance(row, list) or len(row) != len(columns) for row in table['rows'])):
         raise AuthorityError('Invalid annotation statistical table')
     return [dict(zip(columns, row)) for row in table['rows']]
-
-
-def annotation_tables(annotations):
-    """Self-contained marker tables: name each column once, retain every row.
-
-    This changes storage only. Rankings, repeated feature names, fraction arrays
-    and all native statistical values keep their original order and precision.
-    No external publication is needed to interpret the downloaded tables.
-    """
-    rounds, backgrounds = {}, []
-    for key, value in annotations.items():
-        background = {k: value[k] for k in BACKGROUND_FIELDS if k in value}
-        encoded = canonical(background)
-        index = next((i for i, row in enumerate(backgrounds) if canonical(row) == encoded), None)
-        if index is None:
-            index = len(backgrounds)
-            backgrounds.append(background)
-        clusters = []
-        for cluster in value['clusters']:
-            markers = cluster['markers']
-            table = _statistical_table(markers, MARKER_COLUMNS)
-            clusters.append(dict(cluster, markers=table))
-        rounds[key] = dict({k: v for k, v in value.items() if k not in BACKGROUND_FIELDS},
-            schema='marker-candidates.v2', background=index, clusters=clusters)
-    return dict(schema='annotation-evidence.v1', shared_backgrounds=backgrounds, rounds=rounds)
 
 
 def annotation_records(annotations):
@@ -136,9 +101,19 @@ def _native_parameters(native, *, encode):
 def scientific_evidence(value, name, *, encode=False):
     """The annotation owner's three self-contained sidecar representations."""
     if name == 'annotations.json':
-        return annotation_tables(value) if encode else annotation_records(value)
+        if encode:
+            if 'initial' not in value or any(v.get('schema') != identity.EVIDENCE for v in value.values()):
+                raise AuthorityError('New annotations require S0-M4 and D3 evidence in every round')
+            return value
+        return annotation_records(value)
     def native(row):
-        return dict(row, native_result=_native_parameters(row['native_result'], encode=encode)) if 'native_result' in row else row
+        if 'native_result' not in row:
+            return row
+        result = _native_parameters(row['native_result'], encode=encode)
+        if 'scientific_operations' in result:
+            result = dict(result, scientific_operations=[
+                _native_parameters(op, encode=encode) for op in result['scientific_operations']])
+        return dict(row, native_result=result)
     if name == 'hierarchy.json':
         updates = {}
         if 'input_results' in value:
@@ -146,6 +121,8 @@ def scientific_evidence(value, name, *, encode=False):
         if 'operations' in value:
             updates['operations'] = [native(r) for r in value['operations']]
         return dict(value, **updates)
+    if encode or all(v.get('schema') in ('b-q3-70.v1', 'b-q3-70.v2') for v in value.values()):
+        return value
     decisions = {}
     for key, decision in value.items():
         if not isinstance(decision, dict) or 'children' not in decision:
@@ -156,8 +133,7 @@ def scientific_evidence(value, name, *, encode=False):
             if 'differential' in child:
                 differential = native(child['differential'])
                 rows = differential['rows']
-                rows = _statistical_table(rows, tuple(rows[0]) if rows else DIFFERENTIAL_COLUMNS) if encode else (
-                    _statistical_records(rows) if isinstance(rows, dict) else rows)
+                rows = _statistical_records(rows) if isinstance(rows, dict) else rows
                 child = dict(child, differential=dict(differential, rows=rows))
             children.append(child)
         decisions[key] = dict(decision, parent=native(decision['parent']),
@@ -174,7 +150,7 @@ def read_evidence(path, sha):
 
 
 def annotation_column(name):
-    return name in {'cell_type_final','annotation_status','annotation_branch_id','annotation_depth'} or name.startswith(('cell_type_level_', 'annotation_branch_level_'))
+    return name in {'cell_type_final','annotation_status','annotation_branch_id','annotation_depth','annotation_resolution','annotation_relation','cell_type_observed','cell_ontology_id','agcell_id','cell_ontology_mapping'} or name.startswith(('cell_type_level_', 'annotation_branch_level_'))
 
 
 
@@ -195,6 +171,11 @@ def observation_columns(obs, hierarchy):
         columns['annotation_branch_level_' + str(level)] = [None] * len(obs)
     columns.update(cell_type_final=[None] * len(obs), annotation_status=[None] * len(obs),
         annotation_branch_id=[None] * len(obs), annotation_depth=[0] * len(obs))
+    if 'identity_reference' in hierarchy or 'marker_reference' in hierarchy:
+        for key in ('annotation_resolution', 'annotation_relation', 'cell_type_observed', 'cell_ontology_id'):
+            columns[key] = [None] * len(obs)
+    if 'marker_reference' in hierarchy:
+        columns.update(agcell_id=[None] * len(obs), cell_ontology_mapping=[None] * len(obs))
     rows = hierarchy['branches']
     by_id = {r['branch_id']: r for r in rows}
     if len(by_id) != len(rows):
@@ -224,7 +205,7 @@ def observation_columns(obs, hierarchy):
             raise AuthorityError('Children and residual lose or duplicate parent cells')
         stop = row['stopping_reason']
         if stop not in {'native_unassigned', 'maximum_levels',
-                        'no_candidate_subdivision', 'no_supported_subdivision',
+                        'peak_space_unavailable', 'no_candidate_subdivision', 'no_supported_subdivision',
                         'partial_supported_subdivision', 'supported_subdivision'}:
             raise AuthorityError('Incomplete or failed branch cannot become a biological stop')
         if stop == 'maximum_levels' and level != maximum:
@@ -246,7 +227,17 @@ def observation_columns(obs, hierarchy):
         for i in positions:
             columns['cell_type_level_' + str(level)][i] = label
             columns['annotation_branch_level_' + str(level)][i] = branch
-            if label is not None:
+            if 'reportable' in row:
+                final = row['reportable']
+                columns['cell_type_final'][i] = final['label']
+                columns['cell_ontology_id'][i] = final['concept'] or None
+                columns['cell_type_observed'][i] = label
+                columns['annotation_resolution'][i] = annotation['resolution'] if annotation else 'unassigned'
+                columns['annotation_relation'][i] = final['relation']
+                if 'marker_reference' in hierarchy:
+                    columns['agcell_id'][i] = final['identity']
+                    columns['cell_ontology_mapping'][i] = final['mapping']
+            elif label is not None:
                 columns['cell_type_final'][i] = label
             columns['annotation_status'][i] = status
             columns['annotation_branch_id'][i] = branch
@@ -340,53 +331,185 @@ class HierarchicalPublication(NativePublication):
                 if row['parent'] is None and (row['grouping_binding'] is not None or
                         row['positions'] != [i for i, label in enumerate(obs[grouping['groupby']]) if label == row['cluster']]):
                     raise AuthorityError('Initial branch differs from the supplied observation grouping')
-        for round_id, annotation in annotations.items():
-            markers = [op for op in hierarchy['operations']
-                       if op['branch_id'] == round_id and op['operation_id'] == 'markers']
-            if (len(markers) != 1 or annotation['provenance']['binding'] != markers[0]['binding']
-                    or annotation['provenance']['native_result'] != markers[0]['native_result']
-                    or annotation['reference']['resource'] != hierarchy['cellmarker']):
-                raise AuthorityError('Annotation evidence differs from its exact native or CellMarker source')
-        for row in hierarchy['branches']:
-            if row['annotation'] is not None:
-                round_result = annotations[row['annotation_round']]
-                if (not any(all(c[k] == v for k, v in row['annotation'].items()) for c in round_result['clusters'])
-                        or row['annotation']['cluster'] != row['cluster']):
-                    raise AuthorityError('Branch annotation differs from accepted current-round evidence')
-            if row['branch_id'] in subdivisions:
-                decision = subdivisions[row['branch_id']]
-                if decision['outcome'] != row['stopping_reason']:
-                    raise AuthorityError('Branch stopping reason differs from differential evidence')
-                children = [c for c in hierarchy['branches'] if c['parent'] == row['branch_id']]
-                if {c['cluster'] for c in children} != {c['cluster'] for c in decision['children'] if c['retained']}:
-                    raise AuthorityError('Published children differ from supported subdivision')
-                selection = decision['parent_membership']
-                if (selection['cell_ids'] != obs.index[row['positions']].tolist()
-                        or selection['groups'] != [row['cluster']]
-                        or decision['parent']['binding'] != row['grouping_binding']
-                        or row['grouping_binding'] is None and decision['parent'].get('source_grouping') != hierarchy['grouping']):
-                    raise AuthorityError('Subdivision does not describe the exact original parent cells')
-                positions = dict(zip(selection['positions'], row['positions']))
-                if row['residual_positions'] != [positions[i] for i in decision['residual_parent']['positions']]:
-                    raise AuthorityError('Published residual differs from tested native populations')
-                for child in children:
-                    accepted = next(c for c in decision['children'] if c['cluster'] == child['cluster'])
-                    if (child['positions'] != [positions[i] for i in accepted['source_positions']]
-                            or obs.index[child['positions']].tolist() != accepted['cell_ids']
-                            or child['grouping_binding'] != decision['local_steps'][-1]['binding']):
-                        raise AuthorityError('Published child differs from its supported native population')
+        manifest = read(path, expected_sha256)
+        if manifest['profile'] == self.profile:
+            verify_identity_evidence(manifest, obs, hierarchy, annotations, subdivisions)
         verify_h5ad(result['annotated_h5ad_path'], hierarchy)
         return result
 
 
+def verify_marker_reference(manifest, reference):
+    """Match the scientific evidence to the immutable ID prepared for this Run."""
+    from agent.application.shared_resources import ScientificResourceLibrary
+    from agent.tools._native_process import NativeExecutionError
+
+    args = manifest['arguments']
+    try:
+        resource_id = args['marker_reference_id']
+        if 'descriptor' in reference:
+            entry = reference['descriptor']
+        else:
+            # Phase 8B sidecars predate embedded descriptors. Resolve their
+            # immutable ID directly, independently of the deployment default.
+            entry = identity.installed(library(), resource_id, use_default=False)
+        ScientificResourceLibrary.validate_descriptor(entry)
+        pins = identity.pinned_files(entry)
+        resource = entry['resource']
+        sources = {row['path']: row for row in manifest['sources']}
+        matches = (entry['kind'] == identity.KIND
+            and entry['id'] == resource_id == reference['id']
+            and entry['version'] == reference['version']
+            and all(reference[field] == args[field] for field in ('species', 'tissue'))
+            and all(reference[key] == value for key, value in resource.items())
+            and all(sources.get(pin['path']) == pin for pin in pins))
+    except (OSError, ValueError, KeyError, TypeError, NativeExecutionError) as exc:
+        raise AuthorityError('Invalid bound marker resource descriptor') from exc
+    if not matches:
+        raise AuthorityError('Marker resource differs from the exact prepared scope')
+
+
+def verify_identity_evidence(manifest, obs, hierarchy, annotations, subdivisions):
+    """Check the produced evidence joins and every recorded retention decision."""
+    from itertools import combinations
+    from .local_subdivision import LOCAL_METHODS, Q3_THRESHOLD, subdivision_outcome
+    verify_marker_reference(manifest, hierarchy['marker_reference'])
+    branches = {row['branch_id']: row for row in hierarchy['branches']}
+    rows_by_parent = {}
+    for branch in branches.values():
+        rows_by_parent.setdefault(branch['parent'], {})[branch['cluster']] = branch
+    operations = {}
+    for row in hierarchy['operations']:
+        operations.setdefault(row['branch_id'], []).append(row)
+    if set(annotations) != {'initial', *subdivisions} or set(subdivisions) != set(operations) - {'initial'}:
+        raise AuthorityError('Native operations and annotation rounds differ')
+    projection = annotations['initial']['projection']
+    scores = {key for key, norm in zip(projection['candidate_ids'], projection['candidate_norms'], strict=True) if norm > 0}
+    for round_id, evidence in annotations.items():
+        if evidence['schema'] != identity.EVIDENCE:
+            raise AuthorityError('Invalid annotation round schema')
+        rows = {row['cluster']: row for row in evidence['clusters']}
+        parent = None if round_id == 'initial' else branches[round_id]
+        actual = rows_by_parent.get(None if parent is None else round_id, {})
+        positions = ({key: r['positions'] for key, r in actual.items() if key != '-1'} if parent is None
+                     else verify_subdivision(subdivisions[round_id], rows, parent, actual, operations[round_id], obs,
+                                             hierarchy['source']['sha256'], LOCAL_METHODS, Q3_THRESHOLD,
+                                             subdivision_outcome, combinations))
+        if set(rows) != set(positions) or len(rows) != len(evidence['clusters']):
+            raise AuthorityError('Ranking evidence differs from candidate memberships')
+        for label, row in rows.items():
+            members = positions[label]
+            ranking = row['ranking']
+            ranked_ids = [r[0] for r in ranking]
+            ranks, order = identity.rank_scores([r[2] for r in ranking], ranked_ids)
+            decision = row['decision']
+            leaders = [ranked_ids[i] for i in order if ranks[i] == 1]
+            original = decision['original']
+            if (row['member_sha256'] != digest(obs.index[members].tolist()) or row['n'] != len(members)
+                    or set(ranked_ids) != scores or len(ranking) != len(scores)
+                    or order != list(range(len(ranking))) or ranks.tolist() != [r[1] for r in ranking]
+                    or decision['leaders'] != leaders
+                    or bool(original) != (len(leaders) == 1 and ranking[0][2] > 0)
+                    or original and [original['id'], original['rank'], original['score']] != ranking[0]):
+                raise AuthorityError('Identity ranking differs from its exact membership or original leader')
+            final = decision['final']
+            selected = decision.get('selected')
+            if (selected is None and final != original or selected is not None and
+                    (final != selected['ancestor'] or [final['id'], final['rank'], final['score']] not in ranking
+                     or selected not in decision['pairs'] or not 1 < selected['competitor']['rank'] <= 5
+                     or not 0 <= float(selected['relative_gap']) <= .05)):
+                raise AuthorityError('Invalid D3 reporting evidence')
+        for label, branch in actual.items():
+            row = rows.get(label)
+            annotation = identity.branch_annotation(row) if row else None
+            if (branch['annotation'] != annotation or branch['annotation_round'] != round_id
+                    or branch['reportable'] != identity.reportable_identity(annotation)):
+                raise AuthorityError('Branch annotation differs from its D3 evidence')
+
+
+def verify_subdivision(record, rows, parent, branches, operations, obs, original_sha256,
+                       methods, threshold, outcome_for, combinations):
+    selection = record['parent_membership']
+    source = parent['positions']
+    if selection.get('groupby') is None:
+        exact_group = (parent['parent'] is None and selection['positions'] == source
+                       and selection['source_sha256'] == original_sha256)
+    else:
+        exact_group = selection['groups'] == [parent['cluster']] and selection['complete_group_membership']
+    if record['schema'] == 'b-q3-70.v2':
+        from .local_subdivision import projected_membership
+        if len(operations) != 1:
+            raise AuthorityError('Subdivision must identify one exact parent execution unit')
+        native = operations[0]['native_result']
+        actual, _, candidates, unassigned = projected_membership(native, source, obs.index[source].tolist())
+        exact_group = (actual == selection and actual['source_sha256'] == native['source_identity']['sha256']
+            and candidates == {child['cluster']: child['local_positions'] for child in record['children']}
+            and unassigned == record['unassigned_local_positions'])
+    elif record['schema'] == 'b-q3-70.v1':
+        exact_group = (exact_group and [r['native_result']['function_name'] for r in operations] == list(methods)
+                       and operations[0]['native_result']['parameters']['cell_subset'] == selection)
+    else:
+        exact_group = False
+    if (selection['cell_ids'] != obs.index[source].tolist() or not exact_group
+            or [r['binding'] for r in operations] != record['local_steps']):
+        raise AuthorityError('Subdivision differs from the accepted native parent operations')
+    children = {r['cluster']: r for r in record['children']}
+    local = [i for row in children.values() for i in row['local_positions']] + record['unassigned_local_positions']
+    # A single unchanged population is represented as no candidate split.
+    if (children or local) and len(local) != len(source):
+        raise AuthorityError('Subdivision does not partition the exact parent cells')
+    if local and sorted(local) != list(range(len(source))):
+        raise AuthorityError('Subdivision repeats or substitutes local cells')
+    positions = {key: [source[i] for i in row['local_positions']] for key, row in children.items()}
+    retained = set()
+    if len(record['comparisons']) != len(children) * (len(children) - 1) // 2:
+        raise AuthorityError('Missing sibling comparisons')
+    for (x, y), pair in zip(combinations(children, 2), record['comparisons'], strict=True):
+        left, right = rows[x]['decision']['original'], rows[y]['decision']['original']
+        if (pair['x'], pair['y'], pair['x_original'], pair['y_original']) != (x, y, left, right):
+            raise AuthorityError('Sibling comparison differs from the original identities')
+        first, second = pair['x_direction'], pair['y_direction']
+        eligible = left and right and left['id'] != right['id']
+        q3 = None
+        if eligible:
+            for key, direction in ((x, first), (y, second)):
+                total = len(positions[key])
+                counts = [direction[k] for k in ('support_n', 'ties', 'opposite_n')]
+                if (any(type(n) is not int or n < 0 for n in counts)
+                        or sum(counts) != total or direction['support'] != counts[0] / total):
+                    raise AuthorityError('Invalid Q3 denominator or per-cell counts')
+            q3 = min(first['support'], second['support'])
+        elif first is not None or second is not None:
+            raise AuthorityError('Ineligible sibling comparison cannot supply Q3')
+        qualifies = q3 is not None and q3 >= threshold
+        if q3 != pair['q3'] or qualifies != pair['qualifies']:
+            raise AuthorityError('Invalid B-Q3-70 comparison conclusion')
+        if qualifies:
+            retained.update((x, y))
+    if retained != set(branches) or retained != {key for key, row in children.items() if row['retained']}:
+        raise AuthorityError('Retained branches differ from qualifying sibling comparisons')
+    for key, row in branches.items():
+        if row['positions'] != positions[key] or row['grouping_binding'] != record['local_steps'][-1]:
+            raise AuthorityError('Retained branch differs from its accepted local membership')
+    kept = {i for key in retained for i in positions[key]}
+    residual = [i for i in source if i not in kept]
+    outcome = outcome_for(children, residual, retained)
+    if residual != parent['residual_positions'] or record['outcome'] != outcome or parent['stopping_reason'] != outcome:
+        raise AuthorityError('Parent residual differs from its retained children')
+    return positions
+
+
 publication = HierarchicalPublication(tool=TOOL, kind=KIND, contract='hierarchical-annotation.v1',
-    profile=digest(dict(contract='hierarchical-annotation.v1', science='ICTA-2/3B/3C', levels=5)),
+    profile=digest(dict(contract='hierarchical-annotation.v1', science=identity.METHOD)),
+    historical_profiles=(digest(dict(contract='hierarchical-annotation.v1', science='ICTA-2/3B/3C', levels=5)),
+                         digest(dict(contract='hierarchical-annotation.v1', science='D-3B-3 V2 / ICTA-3C'))),
     verifier=dict(id='agent.hierarchical-annotation-completion', compatibility_version='1'), files=FILES,
     arguments=arguments, outputs=dict(annotated_h5ad='annotated.h5ad', hierarchy='hierarchy.json',
                                      annotations='annotations.json', subdivisions='subdivisions.json'))
 
 
 def publish(args, execution_identity, hierarchy, annotations, subdivisions, *, resource_files):
+    if 'marker_reference' not in hierarchy:
+        raise AuthorityError('New publications require the unified marker reference')
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
@@ -394,14 +517,22 @@ def publish(args, execution_identity, hierarchy, annotations, subdivisions, *, r
     hierarchy = _serialize(hierarchy)
     sources = [hierarchy['source']['path'], *(r['path'] for r in resource_files), __file__,
                str(Path(__file__).with_name('iterative_annotation.py')),
-               str(Path(__file__).with_name('marker_candidates.py')),
+               str(Path(__file__).with_name('unified_annotation.py')),
+               str(Path(__file__).with_name('identity_decision.py')),
                str(Path(__file__).with_name('local_subdivision.py'))]
     expected = {r['path']: r for r in resource_files}
     for native in [*hierarchy['input_results'], *(op['native_result'] for op in hierarchy['operations'])]:
         manifest = read(native['manifest_path'], native['manifest_sha256'])
-        sources.extend([native['manifest_path'], *(r['path'] for r in manifest['files'] + manifest['sources'])])
-        expected.update({r['path']: r for r in manifest['files'] + manifest['sources']})
-    pins = file_closure(sources)
+        receipt_pin = next(r for r in manifest['files'] if Path(r['path']).name == 'native-receipt.json')
+        receipt = read(receipt_pin['path'], receipt_pin['sha256'])
+        # The accepted child owns its producing software. Its exact receipt and
+        # manifest retain those historical pins across native software updates.
+        implementation = {r['path']: r for r in receipt['implementation']}
+        scientific_files = manifest['files'] + [r for r in manifest['sources'] if r != implementation.get(r['path'])]
+        sources.extend([native['manifest_path'], *(r['path'] for r in scientific_files)])
+        expected.update({r['path']: r for r in scientific_files})
+    pin_files = current().files if current() is not None else file_closure
+    pins = pin_files(sources)
     if any(r['path'] in expected and r != expected[r['path']] for r in pins):
         raise AuthorityError('Accepted native evidence or resource bytes changed before final publication')
     if next(r for r in pins if r['path'] == hierarchy['source']['path']) != hierarchy['source']:
@@ -420,7 +551,7 @@ def publish(args, execution_identity, hierarchy, annotations, subdivisions, *, r
         verify_h5ad(target, hierarchy)
         for name, value in [('hierarchy.json', hierarchy), ('annotations.json', annotations), ('subdivisions.json', subdivisions)]:
             write(stage / name, scientific_evidence(value, name, encode=True))
-        if file_closure(sources) != pins:
+        if pin_files(sources) != pins:
             raise AuthorityError('Annotation scientific sources changed during publication')
         for name in FILES:
             with (stage / name).open('rb') as stream:
@@ -448,8 +579,8 @@ VERIFIER = publication.verifier
 DELIVERY_FILES = {
     'annotated.h5ad': ('Hierarchical annotated cells (H5AD)', 'application/x-hdf5'),
     'hierarchy.json': ('Complete annotation hierarchy', 'application/json'),
-    'annotations.json': ('Current-round marker and CellMarker ORA evidence', 'application/json'),
-    'subdivisions.json': ('Subdivision and differential peak evidence', 'application/json'),
+    'annotations.json': ('Current-round cell identity and marker evidence', 'application/json'),
+    'subdivisions.json': ('Native local subdivision and supporting comparisons', 'application/json'),
 }
 load = publication.load
 result = publication.result
@@ -471,9 +602,14 @@ def summary(hierarchy):
         n = len(row['residual_positions'])
         if n:
             terminal += 1
-            cells[status] += n
-            populations[status] += 1
-            if label is None:
+            evidence_status = ((annotation['resolution'] if annotation else 'unassigned')
+                if 'identity_reference' in hierarchy else status)
+            cells[evidence_status] += n
+            populations[evidence_status] += 1
+            if 'reportable' in row:
+                if row['reportable']['relation'] in ('inherited','parent_child_conflict'):
+                    inherited += n
+            elif label is None:
                 parent = row['parent']
                 while parent is not None:
                     ancestor = parents[parent]
@@ -483,10 +619,12 @@ def summary(hierarchy):
                     parent = ancestor['parent']
         if len(rows) < 50:
             rows.append(dict(branch_id=row['branch_id'], parent=row['parent'], level=row['level'],
-                n_cells=row['n_cells'], residual_cells=n, label=label, status=status, stopping_reason=row['stopping_reason']))
+                n_cells=row['n_cells'], residual_cells=n, label=label, status=status, stopping_reason=row['stopping_reason'],
+                **(dict(observed_resolution=annotation['resolution'] if annotation else 'Unknown',
+                        reportable=row['reportable']) if 'reportable' in row else {})))
     return dict(levels_reached=max((r['level'] for r in branches),default=0), terminal_populations=terminal,
         population_summary=[dict(status=k,populations=populations[k],cells=cells[k]) for k in
-            ('assigned','ambiguous','unresolved','insufficient_evidence','unassigned')],
+            (('Fine','Broad','Unknown','unassigned') if 'identity_reference' in hierarchy else ('assigned','ambiguous','unresolved','insufficient_evidence','unassigned'))],
         inherited_label_cells=inherited, branch_summary=rows, branches_omitted=max(0,len(branches)-len(rows)))
 
 
@@ -513,6 +651,15 @@ def presentation_data(path, sha, *, level=None):
     groups = [None if pd.isna(x) else str(x) for x in obs[branch_column]]
     group_order = list(dict.fromkeys(g for g in groups if g is not None))[:30]
     selected, genes = [], []
+    marker_features = {}
+    if 'marker_reference' in hierarchy:
+        projection = annotations['initial']['projection']
+        for col, record in zip(projection['candidate_columns'], projection['records'], strict=True):
+            feature, _, _, publications, _ = record
+            key = projection['candidate_ids'][col]
+            marker_features.setdefault(key, []).append((-publications, feature))
+        marker_features = {key: [projection['features'][position] for _, position in sorted(values)[:2]]
+                           for key, values in marker_features.items()}
     for row in hierarchy['branches']:
         if row['branch_id'] not in group_order:
             continue
@@ -520,9 +667,11 @@ def presentation_data(path, sha, *, level=None):
         cluster = next((r for r in round_evidence.get('clusters',[]) if r['cluster']==row['cluster']),None)
         if cluster is None:
             continue
-        # First positive accepted native markers, preserving recorded rank order.
-        for marker in [m for m in cluster['markers'] if m['positive'] and m['identity'] is not None][:2]:
-            gene = marker['feature']
+        if 'marker_reference' in hierarchy:
+            names = marker_features.get(row['reportable']['identity'], ())
+        else:
+            names = [m['feature'] for m in cluster['markers'] if m['positive'] and m['identity'] is not None][:2]
+        for gene in names:
             if gene not in genes and len(genes) < 12:
                 genes.append(gene)
             if gene in genes:
@@ -553,9 +702,10 @@ def presentation_data(path, sha, *, level=None):
         rows = values[np.asarray([g==group for g in groups])]
         mean.append(rows.mean(axis=0).tolist());fraction.append((rows>0).mean(axis=0).tolist())
     counts=Counter(labels)
-    status_cells = Counter(obs['annotation_status']) if 'annotation_status' in obs else Counter()
-    status_populations = Counter(status for _, status in dict.fromkeys(
-        zip(obs['annotation_branch_id'], obs['annotation_status']))) if status_cells else Counter()
+    status_column = 'annotation_resolution' if 'identity_reference' in hierarchy else 'annotation_status'
+    statuses = obs[status_column] if status_column in obs else ()
+    status_cells = Counter(statuses)
+    status_populations = Counter(status for _,status in dict.fromkeys(zip(obs['annotation_branch_id'],statuses)))
     sources=[dict(path=str(path),sha256=actual),*pins.values(),
         dict(path=activity['matrix_path'],sha256=activity['matrix_sha256'])]
     branch_views = []
@@ -568,7 +718,9 @@ def presentation_data(path, sha, *, level=None):
     return dict(cells=obs.index.tolist(),labels=labels,groups=groups,group_order=group_order,
         group_counts=[groups.count(g) for g in group_order],groups_omitted=max(0,len(set(groups)-{None})-len(group_order)),
         genes=genes,mean_activity=mean,fraction_positive=fraction,per_cell_activity=values.tolist(),
-        selected_marker_sources=selected,marker_selection='First two positive accepted native markers per displayed branch in recorded rank order; at most 12 distinct genes and 30 branches.',
+        selected_marker_sources=selected,marker_selection=(
+            'Up to two measured signature markers per displayed AGCELL identity, ordered by distinct publication count and feature position.'
+            if 'marker_reference' in hierarchy else 'First two directional V2 markers per displayed branch ordered by AUROC; at most 12 genes and 30 branches.' if 'identity_reference' in hierarchy else 'First two positive accepted native markers per displayed branch in recorded rank order; at most 12 distinct genes and 30 branches.'),
         ambiguous_marker_names=ambiguous,
         measurement='Accepted Gene Activity X; accessibility-derived, not measured RNA expression',
         composition=[dict(label=k,n_cells=v) for k,v in counts.items()],
@@ -576,8 +728,8 @@ def presentation_data(path, sha, *, level=None):
             *['cell_type_level_' + str(i) for i in range(1, reached + 1)]]
             for value in obs[column] if pd.notna(value)}),
         population_summary=[dict(status=status, cells=status_cells[status], populations=status_populations[status])
-            for status in ('assigned','ambiguous','unresolved','insufficient_evidence','unassigned')] if status_cells else [],
-        inherited_label_cells=int(sum(pd.notna(label) and status != 'assigned'
+            for status in (('Fine','Broad','Unknown','unassigned') if status_column=='annotation_resolution' else ('assigned','ambiguous','unresolved','insufficient_evidence','unassigned'))] if status_cells else [],
+        inherited_label_cells=int(obs['annotation_relation'].isin(['inherited','parent_child_conflict']).sum()) if 'annotation_relation' in obs else int(sum(pd.notna(label) and status != 'assigned'
             for label, status in zip(obs['cell_type_final'], obs['annotation_status']))) if 'annotation_status' in obs else 0,
         source_sha256=hierarchy['source']['sha256'],
         sources=sources,level=level,levels_reached=reached,
@@ -588,4 +740,4 @@ def presentation_data(path, sha, *, level=None):
         branches_omitted=max(0,len(hierarchy['branches'])-60))
 def scientific_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
-    return ScientificContract(inputs={'source':{'x':True}})
+    return ScientificContract()

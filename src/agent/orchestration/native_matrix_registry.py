@@ -40,6 +40,8 @@ def tool_spec(owner):
         matrix_semantics=arg((str,), 'Optional actual source measurement; no declaration is required for native invocation.',
             scientific_parameter=True, conversational_exact_string=True))
     if owner.package in ('snapatac2', 'scanpy', 'episcanpy'):
+        optional['continuous_operations'] = arg((list, tuple), 'Executor-owned ordered native operations.',
+            scientific_parameter=True)
         optional['gene_activity'] = arg((bool,),
             'Explicitly identify existing Gene Activity/Gene Score in selected X/layer; no reconstruction or normalization. '
             'Unknown construction stays unknown; uploaded uns metadata is not accepted execution authority.',
@@ -72,12 +74,14 @@ def tool_spec(owner):
         optional['root_cell'] = arg((str,), 'Explicit exact observation ID for DPT; adapted only on the task-local AnnData. Omission retains a valid source uns.iroot. Never infer a root.', scientific_parameter=True, conversational_exact_string=True)
     raw_fields = set()
     if owner.package == 'scanpy':
-        optional['group_column'] = arg((str,), 'Explicit source obs grouping for the existing Gene Activity projection; user-supplied, not an accepted clustering claim.', scientific_parameter=True)
+        optional['group_column'] = arg((str,), 'Explicit researcher-supplied obs column for grouping projection in tl.rank_genes_groups.', scientific_parameter=True)
         optional['grouping_path'] = arg((str, Path),
-            'Accepted native grouping for rank_genes_groups on reused Gene Activity; exact common source ancestry required.',
+            'Accepted grouping for tl.rank_genes_groups on reused Gene Activity; exact common source ancestry required.',
             source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
     if owner.package == 'snapatac2':
         from agent.tools.analysis import snapatac_raw as raw
+        optional['local_peaks'] = arg((bool,), 'Internal exact parent peak projection.',
+            scientific_parameter=True)
         optional['qc_thresholds'] = arg((str,),
             'Task choice for uncalled single-sample fragments: otsu retains all observed barcodes on import '
             '(min_num_fragments=0), then derives omitted filter_cells minima from native n_fragment '
@@ -134,7 +138,8 @@ def tool_spec(owner):
         accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1', 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')
             + (('native_fragments_file.v1',) if owner.package == 'snapatac2' else ())),
         *(scalar(k, required=k in required) for k in (*required, *optional)
-            if k not in {'input_path', 'second_path', 'grouping_path', 'require_asw', 'qc_selection', 'parameter_origin', *raw_fields})]
+            if k not in {'input_path', 'second_path', 'grouping_path', 'require_asw', 'qc_selection', 'parameter_origin',
+                         'continuous_operations', 'local_peaks', *raw_fields})]
     if owner.package == 'scanpy':
         ports.append(Consumer('grouping', (member('dataset', 'grouping_path'),), False,
             request_sources=(request('grouping_path', rm('dataset', 'grouping_path')),),

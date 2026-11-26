@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("marker_options_fixture")
+
 from agent.application import InteractiveAgentApplication
 from agent.application.input_sets import ScientificInputSet
 from agent.application.raw_handoff import AnnotationDeclaration, BamDeclaration, declaration_dict
@@ -18,11 +20,9 @@ from test_native_candidate_continuation import _proposal
 @pytest.mark.parametrize('textual_assembly,declared_assembly', [(False,False),(True,False),(False,True)])
 def test_bam_human_gtf_genome_continuation_keeps_sources_and_proposal(tmp_path, monkeypatch, textual_assembly, declared_assembly):
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
-    monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(
-        entries=lambda: [dict(kind='cellmarker', id='installed')]))
-    monkeypatch.setattr(cellmarker, 'CellMarkerEvidence', lambda *a: SimpleNamespace(
-        identity={}, metadata={'species': ['Human', 'Mouse']}))
+
+    monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(choices=lambda: (),check=lambda entry: entry,
+        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     calls=[]
     class Model:
         model_id='reference-lifecycle'
@@ -68,7 +68,7 @@ def test_bam_human_gtf_genome_continuation_keeps_sources_and_proposal(tmp_path, 
     def choose(turn, identity):
         return next(c['handle'] for c in turn.clarification_choices if c.get('choice_identity') == identity)
     human=app.submit_turn('session','human','',expected_generation=0,input_sets=references,
-        clarification_choice=dict(question_turn_id='initial',handle=choose(first,'annotation-species:0')))
+        clarification_choice=dict(question_turn_id='initial',handle=choose(first,'annotation-tissue:installed:ALL')))
     assert human.status=='clarification',human.to_dict()
     assert phase_count('turn_schema_version')==1 and phase_count('semantic_prompt_version')==planning_count
     assert state().interactions[-1].admitted['bam']['assembly']==('hg19' if declared_assembly else None)

@@ -17,7 +17,7 @@ from agent.application.session_state import digest, canonical
 from agent.application import dialogue_evidence as de
 from agent.orchestration import ToolRegistry
 from agent.report import evidence as ev
-from agent.schemas import (AgentRequest, AgentPlan, PlanStep, StepExecutionResult,
+from agent.schemas import (AgentRequest, AgentPlan, PlanStep, StepExecutionResult, StepOutputRef,
                           StepStatus, VerificationResult, VerificationCheck)
 from agent.schemas.run_state import (PersistedRunState, RunLifecycleStatus, fingerprint_plan,
     RecoveryPolicySnapshot, ToolRecoveryPolicySnapshot, fingerprint_recovery_policy)
@@ -27,7 +27,8 @@ def passed(kind, identity):
     return VerificationResult(True, kind, identity, (VerificationCheck('fixture', True, 'Fixture acceptance.'),))
 
 
-def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, copies=1, activate=True, arguments=None, additional_tool=None):
+def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, copies=1, activate=True,
+             arguments=None, additional_tool=None, step_arguments=None, dependencies=None, selected_steps=None):
     state = app.sessions.load('session')
     request = AgentRequest(name, 'Synthetic accepted metadata fixture.', {})
     spec = app.registry.get(tool)
@@ -39,11 +40,13 @@ def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, cop
     result.update(overrides or {})
     output_key = 'manifest_path' if 'manifest_path' in result else next(iter(result))
     selections = tuple(OutputSelection(f'output{i}', f'step{i}', output_key if t == tool else 'annotated_h5ad_path')
-                       for i, t in enumerate(tools))
+                       for i, t in enumerate(tools) if selected_steps is None or i in selected_steps)
     app.sessions.start_turn('session', name, request, selections, expected_generation=state.generation)
     app.sessions.link_run('session', name)
     effective, paths = app._prepare_request(request)
-    plan = AgentPlan(name + ':plan', name, 'fixture', tuple(PlanStep(f'step{i}', t, arguments or {}) for i, t in enumerate(tools)))
+    plan = AgentPlan(name + ':plan', name, 'fixture', tuple(
+        PlanStep(f'step{i}', t, (step_arguments or {}).get(i, arguments or {}),
+                 depends_on=(dependencies or {}).get(i, ())) for i, t in enumerate(tools)))
     results = [result if t == tool else {k: default[types[0]] for k, types in app.registry.get(t).result_contract.required_fields.items()}
                for t in tools]
     steps = tuple(StepExecutionResult(s.step_id, s.tool_name, StepStatus.SUCCEEDED, attempt_count=1,
@@ -62,7 +65,8 @@ def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, cop
     payload = dict(schema_version=1, artifact_type=ev.ANALYSIS_EVIDENCE_ARTIFACT_TYPE, status='success',
         run=dict(run_id=run.run_id, request_id=name, plan_id=plan.plan_id, planner_name=plan.planner_name,
             source_run_status='SUCCEEDED', plan_sha256=digest(plan.to_dict()), source_run_result_sha256=digest(run.to_dict())),
-        workflow=dict(ordered_steps=[dict(step_id=s.step_id, tool_name=s.tool_name, depends_on=[]) for s in steps]),
+        workflow=dict(ordered_steps=[dict(step_id=s.step_id, tool_name=s.tool_name, depends_on=list(s.depends_on))
+                                     for s in plan.steps]),
         steps=[dict(step_id=s.step_id, tool_name=s.tool_name, attempt_count=1,
                     facts={k: results[i][k] for k in ev._TOOL_PROJECTIONS[s.tool_name].fact_fields} | (extra_facts or {}),
                     verification=dict(passed=True, freshly_verified=True, check_names=['fixture']),
@@ -84,6 +88,34 @@ def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, cop
     else:
         revision = None
     return revision, evidence, payload
+
+
+def test_completion_reads_only_consumed_steps_from_one_pinned_evidence(app, monkeypatch):
+    revision_id, published, _ = accepted(app, 'inspect_scATAC', copies=3,
+        step_arguments={2: {'path': StepOutputRef('step0', 'input_path')}},
+        dependencies={2: ('step0', 'step1')}, selected_steps={2})
+    state = app.sessions.load('session')
+    revision, = state.revisions
+    assert revision.revision_id == revision_id
+    output, = revision.outputs
+    target = dict(revision_id=revision_id, output_name=output.name,
+                  accepted_step_sha256=output.accepted_step_sha256, subject=None)
+    opened = []
+    original_open = type(published).open
+
+    def observe_open(path, *args, **kwargs):
+        if path == published:
+            opened.append(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(published), 'open', observe_open)
+    selected, views, _, limitations = de.completion_views(app.sessions, state, [target], revision.run_id, {})
+    assert not limitations
+    assert opened == [published]
+    assert [view.source.output_locator['step_id'] for view in views] == ['step2', 'step0']
+    assert [t['revision_id'] for t in selected] == [revision_id] * 2
+    assert views[1].source.step_pointer == '/steps/0'
+    assert 'name' not in views[1].source.output_locator
 
 
 @pytest.fixture

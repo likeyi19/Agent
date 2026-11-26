@@ -181,22 +181,18 @@ class _AdmittedPlanner:
 
     def plan(self, request, registry):
         plan = self.prepare(self.delegate.plan(request, registry))
-        self.accept(request, plan)
-        return plan
+        return self.accept(request, plan) or plan
 
     def __getattr__(self, name):
         if name not in ('plan_with_recovery', 'plan_with_diagnostics'): raise AttributeError(name)
         method = getattr(self.delegate, name)  # Preserve absence for legacy planners.
         def delegated(request, registry, **kwargs):
             result = method(request, registry, **kwargs)
+            plan = self.prepare(result.attempt.plan if name == 'plan_with_recovery' else result.plan)
+            plan = self.accept(request, plan) or plan
             if name == 'plan_with_recovery':
-                plan = self.prepare(result.attempt.plan)
-                result = replace(result, attempt=replace(result.attempt, plan=plan))
-            else:
-                plan = self.prepare(result.plan)
-                result = replace(result, plan=plan)
-            self.accept(request, plan)
-            return result
+                return replace(result, attempt=replace(result.attempt, plan=plan))
+            return replace(result, plan=plan)
         return delegated
 
 

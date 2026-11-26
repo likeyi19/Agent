@@ -66,16 +66,24 @@ def _events(state, step_id, event):
 
 def _reservation_history(store, state, step_id):
     """Read exact reservations and continuation ancestors from the existing trace."""
-    reservations, ancestors, visited = {}, [], set()
+    reservations, older, ancestors, visited = {}, {}, [], set()
     while True:
         if state.run_id in visited:
             raise AuthorityError('Cyclic annotation continuation.')
         visited.add(state.run_id)
         for row in _events(state, step_id, 'reserved'):
             key = (row['branch_id'], row['operation_id'])
-            if key in reservations and reservations[key] != row:
-                raise AuthorityError('Conflicting annotation child reservation.')
-            reservations[key] = row
+            if key in older:
+                newer = older[key]
+                if newer == row:
+                    continue
+                original = row['request']['request_id'] + ':run'
+                if (newer.get('replaces_run_id') != original
+                        or newer['operation_sha256'] != row['operation_sha256']):
+                    raise AuthorityError('Conflicting annotation child reservation.')
+            else:
+                reservations[key] = row
+            older[key] = row
         parents = _events(state, step_id, 'continued')
         if not parents:
             return reservations, ancestors
@@ -237,6 +245,7 @@ class _AnnotationInvocation:
         self._running = set()
         self._completed = {}
         self._reservations, ancestors = _reservation_history(self._store, self._store.load(run_id), step.step_id)
+        self._explicit_continuation = bool(ancestors)
         for state in ancestors:
             # A failed parent DAG can contain accepted prerequisite steps. Its
             # exact continuation anchor, not copied path literals, carries those
@@ -431,8 +440,20 @@ class _AnnotationInvocation:
         if key in self._running:
             raise RuntimeError('The exact annotation operation is already active.')
         reservation = self._reservations.get(key)
+        replaces_run_id = None
+        if reservation is not None and reservation['operation_sha256'] != digest(operation):
+            raise AuthorityError('Reserved child operation or exact inputs changed.')
+        if reservation is not None and self._explicit_continuation and args.get('local_peaks'):
+            previous_run_id = reservation['request']['request_id'] + ':run'
+            try:
+                previous = self._store.load(previous_run_id)
+            except RunNotFoundError:
+                previous = None
+            if previous is not None and previous.lifecycle_status in _TERMINAL:
+                replaces_run_id = previous_run_id
+                reservation = None
         if reservation is None:
-            reservation = self._editable_reservation(key, operation)
+            reservation = None if replaces_run_id else self._editable_reservation(key, operation)
             if reservation is not None:
                 self._checkpoint('reserved', **{k:v for k,v in reservation.items() if k not in ('schema','event')})
                 self._reservations[key] = reservation
@@ -457,10 +478,10 @@ class _AnnotationInvocation:
                 parent_run_id=self._run_id, parent_step_id=self._step.step_id, parent_execution_identity=self._identity,
                 operation_sha256=digest(operation), parent_inputs=sources, request=request.to_dict(), plan=plan.to_dict(),
                 plan_fingerprint=fingerprint_plan(plan), output_dir=str(destination), dependencies=dependencies)
+            if replaces_run_id is not None:
+                reservation['replaces_run_id'] = replaces_run_id
             self._checkpoint('reserved', **{k: v for k, v in reservation.items() if k not in ('schema', 'event')})
             self._reservations[key] = reservation
-        elif reservation['operation_sha256'] != digest(operation):
-            raise AuthorityError('Reserved child operation or exact inputs changed.')
         request, plan = _reserved_plan(reservation)
         run_id = request.request_id + ':run'
         self._running.add(key)
@@ -533,8 +554,17 @@ def progress_view(store, state, step_id):
                     status = child.lifecycle_status.value
                 except RunNotFoundError:
                     status = 'PENDING'
+            function = row['plan']['steps'][0]['arguments'].get('function_name')
+            if status == 'RUNNING':
+                from agent.tools.analysis.native_matrix import operation_progress_path
+                from agent.tools._file_identity import read_json
+                try:
+                    progress = read_json(operation_progress_path(row['output_dir']))
+                    function = progress['function_name']
+                except (OSError, ValueError, KeyError):
+                    pass  # The worker may still be loading its exact input.
             children[rid] = dict(branch_id=row['branch_id'],operation_id=row['operation_id'],
-                function_name=row['plan']['steps'][0]['arguments'].get('function_name'), status=status)
+                function_name=function, status=status)
     # Exact continuation may reuse ancestor reservations. Its own durable
     # outcomes still identify every completed child, without reopening them.
     for rid, row in outcomes.items():

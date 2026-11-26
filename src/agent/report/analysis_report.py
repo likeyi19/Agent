@@ -1119,7 +1119,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:
         from .annotation import METHOD_FIELDS
-        fields = (*fields, *METHOD_FIELDS)
+        fields = (*fields, *(key for key in METHOD_FIELDS if key in raw_facts))
     if tool_name == 'run_macs3' and 'result_files' in raw_facts:
         fields = (*fields, 'result_files')
     if tool_name == 'run_motifmatchr' and 'n_positions' in raw_facts:
@@ -1395,7 +1395,7 @@ def render_annotation_facts(facts, *, technical=False):
     from agent.schemas.orchestration import _serialize
     facts = _serialize(facts)
     lines = ['### Hierarchical cell-type annotation', '',
-        'Current-round labels use native Gene Activity markers and CellMarker ORA evidence. '
+        '当前群的身份及其证据记录在 annotations.json。 '
         '`cell_type_final` may be inherited from an ancestor; `annotation_status` records current-round evidence. '
         'Inherited labels are not independent confident subtype assignments. Branch and cluster IDs identify '
         'computational populations, not biological truth.', '']
@@ -1403,17 +1403,36 @@ def render_annotation_facts(facts, *, technical=False):
         ('Analyzed cells', facts.get('n_cells')), ('Levels reached', facts.get('levels_reached')),
         ('Branches', facts.get('n_branches')), ('Terminal populations', facts.get('terminal_populations'))])
     rows = facts.get('population_summary', [])
+    if any(row['status'] in ('Fine','Broad','Unknown') for row in rows):
+        lines += ['本次采用 ScType 三库 V2。Fine 表示在已测对手中获得鉴别证据，Broad 表示证据支持的上位身份，Unknown 表示本群身份未决。子群独立观测、继承及冲突分别保留。', '']
     lines += _annotation_table(['Status', 'Terminal populations', 'Cells'],
         [(r['status'], r['populations'], r['cells']) for r in rows])
-    lines += ['', 'Gene Activity is accessibility-derived, not measured RNA expression. '
-        'Markers, ORA and differential peaks are computational evidence, not independent biological validation.',
+    lines += ['', 'Gene Activity describes accessibility at gene regions.',
+        ('S0-M4 and D3 produce computational identities. Q3 is within-data sibling support.'
+         if facts.get('marker_reference_sha256') else
+         'The accepted historical method used marker and differential peak evidence.'),
         'The complete hierarchical H5AD and evidence are available in Downloads & reports. '
         'Figures reuse qualified accepted UMAP coordinates when available; no global UMAP is refitted.']
-    lines += ['', 'Final annotation view. Inherited ancestor labels: ' + str(facts.get('inherited_label_cells', 0)) + ' cells.', '']
+    residual = facts.get('residual_inheritance')
+    if residual is not None:
+        lines += ['', f"After partial subdivision, {residual['cells']} cells kept their parent identity. "
+                  f"The residual population count was {residual['populations']}. "
+                  'Retained children have independently scored identities.', '']
+    else:
+        lines += ['', 'Final annotation view. Inherited ancestor labels: ' + str(facts.get('inherited_label_cells', 0)) + ' cells.', '']
     if facts.get('branch_summary'):
-        lines += _annotation_table(['Branch prefix', 'Level', 'Cells', 'Current-round label', 'Evidence status', 'Stopping outcome'],
-            [(r['branch_id'][:16],r['level'],r['n_cells'],r.get('label') or '(unassigned)',r['status'],r['stopping_reason'])
-             for r in facts['branch_summary'][:10]])
+        branches = facts['branch_summary'][:10]
+        if all('reportable' in r for r in branches):
+            relations = dict(observed='本群观测', same_identity='与父级一致', inherited='继承父级',
+                supported_refinement='已支持的细化', parent_child_conflict='父子冲突，保留父级供复核', unresolved='身份未决')
+            lines += _annotation_table(['分支', '层级', '细胞数', '本群观测', '观测状态', '可报告身份', '父子关系', '停止原因'],
+                [(r['branch_id'][:16], r['level'], r['n_cells'], r.get('label') or '未定',
+                  r['observed_resolution'], r['reportable']['label'] or '未定',
+                  relations[r['reportable']['relation']], r['stopping_reason']) for r in branches])
+        else:
+            lines += _annotation_table(['Branch prefix', 'Level', 'Cells', 'Current-round label', 'Evidence status', 'Stopping outcome'],
+                [(r['branch_id'][:16],r['level'],r['n_cells'],r.get('label') or '(unassigned)',r['status'],r['stopping_reason'])
+                 for r in branches])
         lines += [str(max(0, facts.get('n_branches',0)-min(10,len(facts['branch_summary'])))) +
             ' additional branch records omitted from this summary; see the complete hierarchy.', '']
     if not technical:
@@ -1422,7 +1441,9 @@ def render_annotation_facts(facts, *, technical=False):
         'Maximum level budget: ' + _inline_code(facts.get('maximum_levels')) + '.',
         'Initial grouping: ' + _inline_code(facts.get('initial_grouping')) + '.',
         'Interpretation parameters: ' + _inline_code(facts.get('interpretation_parameters')) + '.',
-        'CellMarker resource identity: ' + _inline_code(facts.get('cellmarker_identity')) + '.', '']
+        'Identity reference: ' + _inline_code(facts.get('identity_reference', facts.get('cellmarker_identity'))) + '.', '']
+    if facts.get('marker_reference_sha256'):
+        lines.append('Marker database SHA-256 ' + _inline_code(facts['marker_reference_sha256']) + '.')
     for operation in facts.get('native_methods', ()):
         lines += ['- ' + _inline_code(operation['branch_id']) + ' / ' + _inline_code(operation['operation_id'])
             + ': ' + _inline_code(operation['function']),

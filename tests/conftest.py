@@ -65,3 +65,14 @@ def native_research_subprocess(monkeypatch):
         pytest.skip('Optional SnapATAC2 runtime unavailable')
     monkeypatch.setenv('AGENT_SNAPATAC2_PYTHON', str(runtime))
     monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+
+
+@pytest.fixture
+def marker_options_fixture(monkeypatch):
+    """Small canonical catalog for preparation tests that withhold science."""
+    from agent.tools.analysis import unified_annotation as marker
+    monkeypatch.setattr(marker, 'resource_files', lambda resource: {})
+    monkeypatch.setattr(marker, 'options', lambda resource: (
+        {'NCBITaxon:9606': 'Homo sapiens', 'NCBITaxon:10090': 'Mus musculus',
+         'NCBITaxon:7955': 'Danio rerio', 'NCBITaxon:9989': 'Rodentia'},
+        {'UBERON:0001264': 'pancreas', 'UBERON:0000178': 'blood'}))

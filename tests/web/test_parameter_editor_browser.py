@@ -1,4 +1,4 @@
-"""Real Firefox controls and HTTP; scripted planning, unopened tiny BAM, no science."""
+"""Real Firefox controls and HTTP with scripted planning and no scientific execution."""
 import json
 import os
 from pathlib import Path
@@ -98,7 +98,8 @@ def firefox(tmp_path):
 @pytest.mark.parametrize('member,value', [
     ('barcode_tag', 'RG'), ('barcode_regex', '(?P<barcode>[ACGT]+)'),
 ])
-def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox, member, value):
+@pytest.mark.parametrize('valid_bam', [True, False], ids=['bam', 'invalid-file'])
+def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox, member, value, valid_bam):
     model = Model('run_snapatac2', 'pp.make_fragment_file', roles=False)
     original_complete = model.complete
     def complete(**kwargs):
@@ -111,7 +112,13 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
     model.complete = complete
     service, executor = setup(tmp_path, model)
     source = tmp_path / 'source.bam'
-    source.write_bytes(b'Unopened technical browser fixture')
+    if valid_bam:
+        import pysam
+        with pysam.AlignmentFile(source, 'wb', header={'HD': {'VN': '1.6'},
+                                                       'SQ': [{'SN': 'chr1', 'LN': 100}]}):
+            pass
+    else:
+        source.write_bytes(b'Invalid BAM negative control')
     initial = service.submit_turn('session', 'task', 'Convert this BAM to fragments.',
         expected_generation=0, execution_inputs=dict(input_path=str(source)))
     assert initial.status == 'clarification', initial.to_dict()
@@ -135,6 +142,25 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
     server = uvicorn.Server(uvicorn.Config(application, log_level='warning'))
     thread = Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
     thread.start()
+
+    def settled_turn(count):
+        def observe():
+            rows = sessions.load('session').interactions
+            if len(rows) != count:
+                return None
+            view = service.turn('session', rows[-1].turn_id)
+            if view.status in {'clarification', 'failed', 'completed', 'answered', 'cancelled'}:
+                persisted = sessions.load('session').interactions[-1]
+                if persisted.turn_id == view.turn_id:
+                    return persisted, view
+        try:
+            row, view = eventually(observe)
+        except AssertionError as exc:
+            rows = sessions.load('session').interactions
+            views = [service.turn('session', item.turn_id).to_dict() for item in rows]
+            raise AssertionError(f'Expected public terminal turn {count}. Observed {views!r}') from exc
+        return row, view
+
     try:
         eventually(lambda: server.started)
         firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
@@ -146,23 +172,18 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
         selector = lambda turn, handle: f'article[data-turn-id="{turn}"] button[data-action-key="clarification-choice:{handle}"]'
         eventually(lambda: firefox.element(selector('task', mechanism['handle'])))
         firefox.click(selector('task', mechanism['handle']))
-        def mechanism_answer():
-            rows = sessions.load('session').interactions
-            return rows[-1] if len(rows) == 2 and rows[-1].status == 'clarification' else None
-        selected = eventually(mechanism_answer)
-        editor = next(c for c in service.turn('session', selected.turn_id).clarification_choices
+        selected, selection = settled_turn(2)
+        assert selection.status == 'clarification' and selection.clarification_choices, selection.to_dict()
+        editor = next(c for c in selection.clarification_choices
             if c.get('member') == member and c['step_id'] == 'method')
         eventually(lambda: firefox.element(selector(selected.turn_id, editor['handle'])))
         firefox.click(selector(selected.turn_id, editor['handle']))
         eventually(lambda: firefox.element(f'#parameter-steps input[aria-label="method {member}"]'))
         firefox.type(f'#parameter-steps input[aria-label="method {member}"]', value)
         firefox.click('#run-parameters')
-        def scalar_answer():
-            rows = sessions.load('session').interactions
-            return rows[-1] if len(rows) == 3 and rows[-1].status == 'clarification' else None
         actual = eventually(lambda: next((r for r in requests if r['body'].get('parameter_overrides')), None))
         assert actual['status'] == 202, actual
-        answered = eventually(scalar_answer)
+        answered, remaining = settled_turn(3)
         assert actual['body']['parameter_overrides'] == [dict(tool='run_snapatac2',
             native_function='pp.make_fragment_file', step_id='method', argument='kwargs', value={member: value})]
         assert actual['body']['clarification_choice'] == dict(question_turn_id=selected.turn_id, handle=editor['handle'])
@@ -172,15 +193,22 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
         assert answered.preparation['task_id'] == origin.preparation['task_id']
         assert answered.preparation['candidate_id'] == origin.preparation['candidate_id']
         assert sessions.load('session').interactions[0] == origin
-        remaining = service.turn('session', answered.turn_id)
+        assert not executor.plans and not sessions.load('session').turns and not sessions.load('session').revisions
+        if not valid_bam:
+            assert remaining.status == 'failed', remaining.to_dict()
+            assert remaining.error.code == 'SCIENTIFIC_INPUT_PROPERTY_REQUIRED', remaining.to_dict()
+            assert preparation_state.observation(answered)['status'] == 'INVALID'
+            return
+        assert remaining.status == 'clarification' and remaining.clarification_choices, remaining.to_dict()
         assert preparation_state.observation(answered)['status'] == 'NEEDS_INPUT'
         assert {c['step_id'] for c in remaining.clarification_choices} == {'other'}
-        assert not executor.plans and not sessions.load('session').turns and not sessions.load('session').revisions
         # Recheck is another actual UI submission; no execution or reinterpretation.
         eventually(lambda: firefox.element(f'article[data-turn-id="{answered.turn_id}"] .assistant'))
         firefox.click(f'article[data-turn-id="{answered.turn_id}"] .assistant > button')
-        rechecked = eventually(lambda: (rows[-1] if len(rows := sessions.load('session').interactions) == 4
-            and rows[-1].status == 'clarification' else None))
+        rechecked, recheck = settled_turn(4)
+        assert recheck.status == 'clarification' and recheck.clarification_choices, recheck.to_dict()
+        assert {c['step_id'] for c in recheck.clarification_choices} == {'other'}
+        assert preparation_state.observation(rechecked)['status'] == 'NEEDS_INPUT'
         assert rechecked.preparation['candidate_id'] == origin.preparation['candidate_id']
         assert not executor.plans and not sessions.load('session').turns
         assert sum('turn_schema_version' in c for c in model.calls) == 1
@@ -194,7 +222,8 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
     finally:
         destination = Path(os.environ.get('AGENT_EDITOR_EVIDENCE_DIR', tmp_path))
         destination.mkdir(parents=True, exist_ok=True)
-        (destination / f'{member}-observed-http.json').write_text(json.dumps(dict(requests=requests,
+        fixture = 'bam' if valid_bam else 'invalid-file'
+        (destination / f'{member}-{fixture}-observed-http.json').write_text(json.dumps(dict(requests=requests,
             session=_serialize(sessions.load('session').to_dict()), webdriver_actions=firefox.actions), indent=2))
         server.should_exit = True
         thread.join(timeout=15)

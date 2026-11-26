@@ -478,14 +478,27 @@ def annotation_operations(run, store, registry, *, hierarchies=None):
         hierarchy = read(parent.result['hierarchy_path'], parent.result['hierarchy_sha256'])
         if hierarchies is not None:
             hierarchies[parent.step_id] = hierarchy
+        if 'marker_reference' not in hierarchy:
+            continue
         for operation in hierarchy['operations']:
             binding = PriorOutputBinding(**operation['binding'])
             child = validate_binding(binding, store=store, registry=registry)
             if _serialize(child.result) != operation['native_result']:
                 raise ValueError('Selected annotation child differs from accepted evidence')
-            handle = parent.step_id + '.child.' + digest(dict(branch=operation['branch_id'],operation=operation['operation_id']))[:32]
-            result[handle] = dict(parent_step_id=parent.step_id, branch_id=operation['branch_id'],
-                operation_id=operation['operation_id'], run_id=binding.run_id, step=child)
+            native = operation['native_result']
+            branch = operation['branch_id']
+            members = [(operation['operation_id'], child)]
+            if 'scientific_operations' in native:
+                arguments = _serialize(child.resolved_arguments)
+                successors = arguments.pop('continuous_operations')
+                arguments.pop('local_peaks')
+                members = [
+                    (args['function_name'], replace(child, resolved_arguments=args, result=record))
+                    for args, record in zip([arguments, *successors], native['scientific_operations'], strict=True)]
+            for operation_id, member in members:
+                handle = parent.step_id + '.child.' + digest(dict(branch=branch, operation=operation_id))[:32]
+                result[handle] = dict(parent_step_id=parent.step_id, branch_id=branch,
+                    operation_id=operation_id, run_id=binding.run_id, step=member)
     return result
 
 def result_parameters(sessions, session_id, revision_id):
@@ -498,12 +511,14 @@ def result_parameters(sessions, session_id, revision_id):
     for step in executed:
         if step.result is None or step.verification is None or not step.verification.passed:
             continue
-        function = step.resolved_arguments.get('function_name')
+        arguments = _serialize(step.resolved_arguments)
+        if 'continuous_operations' in arguments:
+            arguments = arguments['continuous_operations'][-1]
+        function = arguments.get('function_name')
         spec = catalog(registry, step.tool_name, function)
         spec = spec[0] if spec else dict(parameters=[])
         recorded = _serialize(step.result.get('parameters', {}))
-        arguments = _serialize(step.resolved_arguments)
-        native_kwargs = recorded_native_kwargs(step, recorded=recorded)
+        native_kwargs = {**arguments.get('kwargs', {}), **recorded.get('effective_native_parameters', {})}
         fields = []
         for kwarg, rows in ((False, spec['parameters']), (True, spec.get('kwargs', ()))):
             for field in rows:
@@ -513,9 +528,12 @@ def result_parameters(sessions, session_id, revision_id):
                                 **{k:v for k,v in recorded.items() if k == name and k != 'parameter_selection'},
                                 **{k:_serialize(v) for k,v in step.result.items() if k == name}})
                 if step.tool_name == 'annotate_scATAC_cell_types':
-                    if name not in {'maximum_levels','marker_alpha','ora_alpha','adjusted_p_threshold','minimum_peak_features','species','identity_kind','identity_column'}:
+                    if name not in {'maximum_levels','species','tissue'}:
                         continue
-                    values.update(hierarchies[step.step_id]['interpretation'])
+                    hierarchy = hierarchies[step.step_id]
+                    values['maximum_levels'] = hierarchy['maximum_levels']
+                    if 'marker_reference' in hierarchy:
+                        values.update({k: hierarchy['marker_reference'][k] for k in ('species', 'tissue')})
                 if function and not kwarg and name not in values:
                     continue
                 # Current installed defaults are not evidence of a past execution.
@@ -524,10 +542,11 @@ def result_parameters(sessions, session_id, revision_id):
                 editable = value is None or isinstance(value, (str, int, float, bool)) or (
                     isinstance(value, list) and (all(isinstance(v, str) for v in value) or
                     all(type(v) in (int, float) for v in value)))
+                if step.tool_name == 'annotate_scATAC_cell_types':
+                    editable = editable and 'marker_reference_id' in arguments
                 if step.step_id in children:
-                    operation=children[step.step_id]['operation_id']
-                    locked = {'groupby','groups','reference','method','corr_method','use_raw','layer','n_genes'} if operation=='markers' else {'cell_group1','cell_group2','direction'} if operation.startswith('diff-') else set()
-                    editable = editable and (name not in locked if kwarg else name in {'count_slot','parameter_selection'})
+                    operation = children[step.step_id]['operation_id']
+                    editable = editable and (kwarg or operation != 'activity' and name in {'count_slot','parameter_selection'})
                 fields.append(dict(field, kwarg=kwarg, recorded=name in values,
                     value=value, editable=editable))
         steps.append(dict(step_id=step.step_id, tool=step.tool_name, native_function=function,
@@ -665,6 +684,9 @@ def prepare_result_edit(sessions, interaction):
     while True:
         expanded = affected | {s.step_id for s in plan.steps if affected.intersection(s.depends_on)
             or any(isinstance(v, StepOutputRef) and v.step_id in affected for v in s.arguments.values())}
+        units = {row.result.get('execution_unit') for row in run.steps if row.step_id in expanded and row.result}
+        units.update(expanded)
+        expanded |= {row.step_id for row in run.steps if row.result and row.result.get('execution_unit') in units - {None}}
         if expanded == affected:
             break
         affected = expanded
@@ -682,6 +704,17 @@ def prepare_result_edit(sessions, interaction):
         if step.tool_name == 'annotate_scATAC_cell_types':
             prior = bind_output(sessions._application.run_store,registry,run.run_id,step.step_id,'annotation')
             args['previous_annotation_path']=PriorOutputRef(prior,'manifest_path')
+            if any(r['step_id'] == step.step_id and r['argument'] in ('species', 'tissue') for r in ordinary):
+                from agent.tools.analysis import unified_annotation as marker
+                from agent.tools.analysis.sequence_prediction import library
+                lib = library()
+                entry = marker.installed(lib, args['marker_reference_id'], use_default=False)
+                species, tissues = marker.options(lib.check(entry))
+                scoped = dict(species=marker.canonical(args.get('species'), species),
+                              tissue=marker.canonical(args.get('tissue'), {**tissues, marker.ALL: "I'm not sure"}))
+                if not all(scoped.values()):
+                    raise ParameterEditUnavailable('Select canonical species and tissue values from the managed marker reference.')
+                args.update(scoped)
         semantic = registry.get(step.tool_name).semantic_planning
         for name, value in args.items():
             if isinstance(value, StepOutputRef) and value.step_id not in affected:

@@ -211,6 +211,7 @@ class PlanStep(_JsonModel):
     arguments: Mapping[str, PlanArgument]
     depends_on: tuple[str, ...] = ()
     description: str | None = None
+    materialize: bool | None = field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.step_id, "step_id")
@@ -225,6 +226,8 @@ class PlanStep(_JsonModel):
             raise ValueError(f"Step {self.step_id!r} cannot depend on itself.")
         if self.description is not None and not isinstance(self.description, str):
             raise TypeError("`description` must be a string or None.")
+        if self.materialize is not None and type(self.materialize) is not bool:
+            raise TypeError("Materialization must be a boolean.")
         object.__setattr__(self, "arguments", _freeze_plan_arguments(self.arguments))
 
 

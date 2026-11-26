@@ -364,7 +364,8 @@ def schema(field='fastq'):
         grouping_file = dict(identity, description='A distinct uploaded cell_id/group TSV attachment only. '
             'Use null for a grouping column inside the original H5AD; bind that column through group_column instead.')
         return _object(dict(source=identity, groups_source=grouping_file, groups_result=identity,
-            **{k:text for k in ('species','assembly','context','measurement','grouping_provenance')},
+            **{k:text for k in ('species','assembly','measurement','grouping_provenance')},
+            context=dict(text, description="Specimen tissue. Use ALL only for explicitly unknown or unrestricted tissue; null means omitted."),
             grouping_strategy=optional(('reuse_only','compute_if_needed')), resource=identity,
             generate_umap={'anyOf': [{'type': 'boolean'}, {'type': 'null'}]}))
     if field == 'fragments':
@@ -409,7 +410,7 @@ def resources(input_sets, field='fastq'):
         from .epizoo_handoff import resources as epizoo_resources
         return epizoo_resources(input_sets)
     if field == 'annotation':
-        return ()  # CellMarker and native references are resolved by annotation_preparation.
+        return ()  # Identity and native references are resolved by annotation_preparation.
     if field == 'fragments':
         return tuple(s for s in input_sets if s.fragments_companion)
     if field == 'bam':

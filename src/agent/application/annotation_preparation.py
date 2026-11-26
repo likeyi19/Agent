@@ -6,6 +6,7 @@ resources to those selections; the scientific owner still qualifies and executes
 from agent.orchestration.scientific_inputs import ScientificDiagnostic
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 
 from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
@@ -84,8 +85,12 @@ def admit(sessions, interaction, decision, input_sets):
         old_rows = _serialize(previous.admitted['resource_catalog'])
         rows = _extend_catalog(old_rows, rows)
     addition = getattr(decision, 'annotation', None) or AnnotationDeclaration()
+    unknown_fields = () if initial else tuple(decision.unknown_fields)
+    if 'context' in unknown_fields:
+        addition = replace(addition, context='ALL')
+        unknown_fields = tuple(field for field in unknown_fields if field != 'context')
     declared = merge(AnnotationDeclaration() if previous is None else declaration(_serialize(previous.admitted['annotation']), 'annotation'),
-                     addition, pending=True, unknown_fields=() if initial else decision.unknown_fields)
+                     addition, pending=True, unknown_fields=unknown_fields)
     input_roles = ([vars(role) for role in decision.roles] if initial
                    else _serialize(previous.admitted.get('roles', ())))
     from .dialogue_execution import _source_field_roles, _input_roles
@@ -122,8 +127,8 @@ def admit(sessions, interaction, decision, input_sets):
         result.update(_research_intent(interaction, decision))
         result['context'] = decision.context
     else:
-        if decision.unknown_fields:
-            result['unknown_fields'] = list(decision.unknown_fields)
+        if unknown_fields:
+            result['unknown_fields'] = list(unknown_fields)
         result['context'] = (origin.admitted or {}).get('context', 'none')
     observed = result.get('annotation_source_evidence')
     questions, options = [], []
@@ -131,13 +136,7 @@ def admit(sessions, interaction, decision, input_sets):
             and not result.get('input_results')):
         questions = ['Supply and identify the original count dataset to annotate.']
     if observed is not None:
-        unknown = [name for name in ('species', 'assembly')
-            if getattr(declared, name) is None and observed['declarations'].get(name) is None]
-        if unknown:
-            questions = ['Please specify the sample ' + ' and '.join(unknown)
-                + ' so the native gene annotation and CellMarker evidence can be matched. '
-                'You may also identify the original grouping column to reuse.']
-        elif declared.generate_umap is None and not umap_available(sessions, interaction, result):
+        if declared.generate_umap is None and declared.species and declared.context and not umap_available(sessions, interaction, result):
             questions = ['Generate UMAP? No compatible UMAP coordinates were found. Would you like to compute UMAP for visualization? This will run an additional scientific analysis.']
             options = [dict(handle='annotation-umap:' + action, label=label, description=label)
                 for action, label in (('generate', 'Generate UMAP'), ('skip', 'Skip UMAP'))]
@@ -250,24 +249,111 @@ def _native_grouping_reference(reference, selected):
     return reference if isinstance(reference, PriorOutputRef) else None
 
 
+def selected_grouped_source(sessions, admitted, captured_source, arguments):
+    """Keep the exact selected matrix when the candidate names its peak-only ancestor twice."""
+    from agent.schemas.prior_output import PriorOutputBinding
+    from .result_reading import analysis_lineage
+
+    declaration = admitted.get('annotation', {})
+    bindings = captured_source.get('accepted_results', ())
+    proposed = arguments.get('input_path')
+    if (declaration.get('grouping_strategy') != 'reuse_only' or not declaration.get('groups_result')
+            or len(bindings) != 1 or not isinstance(proposed, PriorOutputRef)
+            or proposed.output_key != 'matrix_path' or arguments.get('grouping_path') != proposed
+            or 'input_sha256' in arguments):
+        return None
+    selected = PriorOutputRef(PriorOutputBinding(**_serialize(bindings[0])), 'matrix_path')
+    if selected == proposed:
+        return None
+    producer = annotation_groups.accepted_producer(sessions, selected)
+    if producer is None or 'groups.' + digest({key: producer[key] for key in
+            ('run_id', 'step_id', 'accepted_step_sha256')}) != declaration['groups_result']:
+        return None
+    lineage = analysis_lineage(sessions._application.run_store, selected.binding.run_id, selected.binding.step_id)
+    if any((run, step.step_id) == (proposed.binding.run_id, proposed.binding.step_id)
+           for run, step, _ in lineage[1:]):
+        return selected
+    return None
+
+
+def _umap_source(arguments, context):
+    """Use a unique planned UMAP that retains the selected annotation object."""
+    from agent.tools.analysis.cell_result import planned_count_preservation, representation_key
+    from .source_observations import count_preserving_sources, identity_source
+
+    source = arguments.get('input_path')
+    if source is None or 'input_sha256' in arguments:
+        return source
+    original = identity_source(source, context.selected, context.registry) or source
+    candidates = []
+    for step_id, (tool, native) in context.selected.items():
+        kwargs = native.get('kwargs', {})
+        if not (planned_count_preservation(tool, native)
+                and native.get('function_name') == 'tl.umap'
+                and representation_key(tool.removeprefix('run_'), 'tl.umap', kwargs) == 'X_umap'):
+            continue
+        output = StepOutputRef(step_id, 'matrix_path')
+        lineage = count_preserving_sources(output, context.selected, context.registry,
+                                           group_column=arguments.get('group_column'))
+        if any(ancestor in (source, original) for ancestor in lineage):
+            candidates.append(output)
+    return candidates[0] if len(candidates) == 1 else source
+
+
+def _fragment_activity_source(source, context):
+    """Bind the accepted, population-aligned fragment input of peak construction."""
+    from agent.orchestration.prior_outputs import bind_output
+    from agent.orchestration.verification_authority import accepted_authorities
+    from agent.tools.analysis.native_gene_activity import corresponding_positions, population_ancestry
+    from .result_reading import analysis_lineage, dependency
+
+    if not isinstance(source, PriorOutputRef) or context.sessions is None:
+        return None
+    from agent.tools.analysis.peak_h5ad import scientific_properties
+    original = context.existing(source)
+    if scientific_properties(original.path, ('fragment_storage',))['fragment_storage']:
+        return None
+    store = context.sessions._application.run_store
+    run_id, step_id = source.binding.run_id, source.binding.step_id
+    for run, step, plan in analysis_lineage(store, run_id, step_id):
+        if step.tool_name != 'run_snapatac2' or plan.arguments.get('function_name') != 'pp.make_peak_matrix':
+            continue
+        if not isinstance(plan.arguments.get('input_path'), (StepOutputRef, PriorOutputRef)):
+            break
+        fragment_run, fragment_step = dependency(store, run, step.step_id, 'input_path')
+        binding = bind_output(store, context.registry, fragment_run, fragment_step, 'dataset')
+        reference = PriorOutputRef(binding, 'matrix_path')
+        fragment = context.existing(reference)
+        if not scientific_properties(fragment.path, ('fragment_storage',))['fragment_storage']:
+            return None
+        with accepted_authorities(store, run_id) as authority:
+            lineage = population_ancestry(original.path, original.sha256, authority)
+            fragment_axis = population_ancestry(fragment.path, fragment.sha256, authority)
+            location = (fragment.path, fragment.sha256)
+            if lineage.get(location) == fragment_axis[location]:
+                corresponding_positions(original.path, original.sha256, fragment.path, fragment.sha256, authority)
+                return reference
+        break
+    return None
+
+
 def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bindings=None):
     """Bind installed evidence and exact selected sources; planning owns methods."""
     def prepare(tool, arguments, selected):
         if tool.name != 'annotate_scATAC_cell_types':
             return arguments
         from agent.tools.analysis.sequence_prediction import library
-        from agent.tools.data.cellmarker import CellMarkerEvidence, resolve_species
         from .raw_handoff import AnnotationDeclaration, declaration
-        lib = library()
+        from agent.tools.analysis import unified_annotation as marker
+        from agent.tools.data.scatac_reference import species_identity
         values = dict(arguments)
         def missing(port, argument, messages, options=(), *, kind='resource'):
             return ScientificInputRequired(ScientificInputRequirement(port, argument, kind,
                 dependencies=(('source:bytes', 'declaration:groups_source', 'declaration:groups_result',
                                'declaration:grouping_strategy', 'declaration:grouping_provenance') if argument in ('group_column', 'grouping_path') else
-                              ('source:bytes', 'declaration:species') if argument == 'species' else
                               ('source:bytes', 'declaration:species', 'declaration:assembly')),
                 applicability=dict(source=_serialize(values.get('input_path')),
-                    species=values.get('species'), cellmarker_identity=values.get('cellmarker_identity')),
+                    species=values.get('species'), marker_reference_id=values.get('marker_reference_id')),
                 offers=tuple(options), messages=tuple(messages)), bindings=values)
         annotation = admitted.get('annotation', admitted.get('downstream_annotation'))
         declared = declaration(_serialize(annotation), 'annotation') if annotation else AnnotationDeclaration()
@@ -276,10 +362,7 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
         # raw declarations or invoking a second answer dispatcher.
         for argument, answer in (requirement_bindings or {}).items():
             handle = answer['handle']
-            if argument == 'species' and handle.startswith('annotation-species:'):
-                declared = replace(declared, species=answer['value'])
-                values['species'] = answer['value']
-            elif argument == 'group_column' and handle.startswith('annotation-column:'):
+            if argument == 'group_column' and handle.startswith('annotation-column:'):
                 from agent.tools._file_identity import file_sha256
                 source = values.get('input_path')
                 if not isinstance(source, (str, Path)) or file_sha256(source) != answer['source_sha256']:
@@ -287,34 +370,49 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                 values['group_column'] = answer['value']
             elif argument == 'gene_anno_path' and handle.startswith('resource.'):
                 declared = replace(declared, resource=handle)
-        def species_name(value):
-            return value.casefold()
-        if declared.species is not None:
-            if species_name(values.get('species', declared.species)) != species_name(declared.species):
-                raise ValueError('Selected annotation species differs from the captured declaration')
-            values['species'] = declared.species
         source_coordinates = admitted.get('source_coordinates', {})
         accepted_source = source_coordinates.get('accepted_source', {})
-        if 'species' not in values and source_coordinates.get('species') is not None:
-            values['species'] = source_coordinates['species']
-        entries = [entry for entry in lib.entries() if entry['kind'] == 'cellmarker'
-                   and ('cellmarker_id' not in values or entry['id'] == values['cellmarker_id'])]
-        if len(entries) != 1:
-            raise missing('cellmarker_id', 'cellmarker_id', ('Select the installed CellMarker 3.0 evidence resource.',))
-        evidence = CellMarkerEvidence(lib, entries[0]['id'])
-        if values.get('cellmarker_identity', evidence.identity) != evidence.identity:
-            raise ValueError('Captured CellMarker evidence identity changed')
-        values.update(cellmarker_id=entries[0]['id'], cellmarker_identity=evidence.identity)
-        if values.get('species') is not None:
-            try:
-                # Preserve the declaration in the captured context and plan;
-                # the evidence owner resolves the exact query and records both.
-                resolve_species(values['species'], evidence.metadata['species'])
-            except ValueError as exc:
-                options = [dict(handle='annotation-species:' + str(i), label=species,
-                    description='Use the exact CellMarker species value ' + species,
-                    value=species) for i, species in enumerate(evidence.metadata['species'])]
-                raise missing('species', 'species', (str(exc) + '. Select the sample species from the pinned CellMarker reference.',), options) from exc
+        from agent.tools._native_process import NativeExecutionError
+        from .reference_supplementation import ReferenceSupplementError
+        try:
+            lib = library()
+            entry = marker.installed(lib, values.get('marker_reference_id'))
+            species_options, tissue_options = marker.options(lib.check(entry))
+        except (OSError, ValueError, sqlite3.Error, NativeExecutionError) as exc:
+            reason = exc.message if isinstance(exc, ReferenceSupplementError) else str(exc)
+            raise ScientificDiagnostic('ANNOTATION_MARKER_RESOURCE_UNAVAILABLE',
+                'The managed unified marker reference could not be bound: ' + reason) from exc
+        values['marker_reference_id'] = entry['id']
+        native_names = {key: species_identity(key)['scientific_name'] for key in ('human', 'mouse')}
+        choices_by_field = dict(species=species_options, tissue={**tissue_options, marker.ALL: "I'm not sure"})
+        declarations = dict(species=values.get('species') or declared.species or source_coordinates.get('species'),
+                            tissue=values.get('tissue') or declared.context)
+        if str(declarations['tissue']).strip().casefold() in {'unknown', 'unsure', 'not sure', "i’m not sure"}:
+            declarations['tissue'] = marker.ALL
+        raw_species = declarations['species']
+        if isinstance(raw_species, str):
+            declarations['species'] = native_names.get(raw_species.strip().casefold(), raw_species)
+        required = []
+        for field, choices in choices_by_field.items():
+            prefix = f'annotation-{field}:{entry["id"]}:'
+            answer = (requirement_bindings or {}).get(field)
+            if answer is not None:
+                chosen = answer['value']
+                if answer['handle'] != prefix + str(chosen) or chosen not in choices:
+                    raise ScientificDiagnostic('ANNOTATION_SCOPE_CHANGED', f'The selected {field} is not available in the bound marker resource.')
+            else:
+                chosen = marker.canonical(declarations[field], choices)
+            if chosen is None:
+                values.pop(field, None)
+                required.append(ScientificInputRequirement(field, field, 'resource',
+                    dependencies=('source:bytes', 'declaration:' + ('context' if field == 'tissue' else field)),
+                    applicability=dict(marker_reference_id=entry['id']),
+                    offers=tuple(dict(handle=prefix+key, label=name, value=key) for key, name in choices.items()),
+                    messages=(f'Select the specimen {field}.',)))
+            else:
+                values[field] = chosen
+        if required:
+            raise ScientificInputRequired(*required, bindings=values)
         if declared.groups_result is not None:
             rows = [row for row in annotation_groups.choices(sessions, interaction)
                     if row['handle'] == declared.groups_result]
@@ -323,9 +421,15 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
             producer = rows[0]
             if 'grouping_path' in values:
                 planned = _native_grouping_reference(values['grouping_path'], selected)
-                if not annotation_groups.same_producer(annotation_groups.accepted_producer(sessions, planned), producer):
-                    raise ScientificDiagnostic('ANNOTATION_GROUP_SOURCE_CONFLICT',
-                        'Selected initial clustering conflicts with the planned source')
+                proposed = annotation_groups.accepted_producer(sessions, planned)
+                if not annotation_groups.same_producer(proposed, producer):
+                    # A selected result can already carry the requested groups, while a
+                    # proposed accepted ancestor may carry the counts alone.
+                    if (proposed is not None or not isinstance(planned, PriorOutputRef)
+                            or not annotation_groups.same_producer(annotation_groups.accepted_producer(
+                                sessions, values.get('input_path')), producer)):
+                        raise ScientificDiagnostic('ANNOTATION_GROUP_SOURCE_CONFLICT',
+                            'Selected initial clustering conflicts with the planned source')
             values['grouping_path'] = annotation_groups.producer_reference(sessions, producer)
         supplied = values.get('group_column')
         if supplied is not None and values.get('grouping_path') == values.get('input_path'):
@@ -350,19 +454,15 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
             if name in values and not isinstance(values[name],(PriorOutputRef,StepOutputRef)):
                 raise missing({'grouping_path': 'groups', 'activity_path': 'activity', 'activity_source_path': 'activity_source'}[name], name, ('Select compatible accepted ' + label + '; a file locator alone does not establish its scientific source identity.',))
         if 'activity_path' not in values:
-            if 'activity_method' not in values:
-                raise missing('activity_method', 'activity_method', ('Select compatible accepted Gene Activity or its applicable native construction.',))
             from .input_sets import ScientificInputSet
             from .native_raw_handoff import resource_evidence
             configured = tuple(ScientificInputSet(**_serialize(row)) for row in admitted.get('resource_catalog', ()))
             captured_ids = {choice.input_set_id for choice in configured}
             installed = tuple(choice for choice in lib.choices()
-                              if choice.input_set_id not in captured_ids) if accepted_source else ()
+                              if choice.input_set_id not in captured_ids)
             catalog = resource_evidence(configured + installed)
-            reference_species=values.get('species', declared.species)
-            if reference_species is not None:
-                reference_species=next((key for key in ('human','mouse')
-                    if species_name(reference_species)==species_name(key)),reference_species)
+            scientific_name = species_options[values['species']]
+            reference_species = next((key for key, name in native_names.items() if scientific_name == name), scientific_name)
             receipt = dict(catalog=catalog, custom={}, species=reference_species,
                 assembly=declared.assembly or source_coordinates.get('assembly'),
                 selected=None if declared.resource is None else declared.resource.removeprefix('resource.'))
@@ -383,7 +483,7 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                 receipt['inherited_components'] = {'gene_anno': [pin['sha256'] for pin in inherited]}
             # Read claims only from this consumer's exact source (or its
             # identity-preserving inspection handoff), never another upload.
-            source = values.get('input_path')
+            source = values.get('activity_source_path', values.get('input_path'))
             seen = set()
             while isinstance(source, StepOutputRef) and source.step_id in (selected or {}) and source.step_id not in seen:
                 seen.add(source.step_id)
@@ -397,7 +497,8 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                 source = resolve(source)
             from .native_raw_handoff import gene_annotation_component
             resource, chosen, reason, observations, assembly = gene_annotation_component(receipt, source,
-                source_sha256=values.get('input_sha256'), supplied=values.get('gene_anno_path'),
+                source_sha256=None if 'activity_source_path' in values else values.get('input_sha256'),
+                supplied=values.get('gene_anno_path'),
                 supplied_sha256=values.get('gene_anno_sha256'), explicit=declared.resource is not None)
             values.update(gene_anno_path=resource['path'], gene_anno_sha256=resource['sha256'])
             if bindings is not None:
@@ -407,9 +508,6 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                     source_observations=observations,
                     **({'inherited_reference': next(pin for pin in inherited if pin['sha256'] == resource['sha256'])}
                        if reason == 'accepted_lineage' else {})))
-            if (values['activity_method'] == 'snapatac2.pp.make_gene_matrix'
-                    and not values.get('activity_kwargs', {}).get('use_x') and 'activity_source_path' not in values):
-                raise missing('activity_source', 'activity_source_path', ('Select the accepted fragment/insertion source for native SnapATAC2 Gene Activity.',))
         return values
     return prepare
 
@@ -423,5 +521,14 @@ def prepare_operation(arguments, context):
     if accepted is not None and (accepted['coordinates'] or accepted['references']):
         context.receipts.append(dict(tool=context.tool.name, step_id=context.step_id, port='source',
                                      accepted_source=accepted))
-    return preparer(context.sessions, context.interaction, admitted,
+    if (not {'activity_path', 'activity_source_path'}.intersection(arguments)
+            and arguments.get('activity_kwargs', {}).get('use_x') is not True):
+        fragment = _fragment_activity_source(source, context)
+        if fragment is not None:
+            arguments = dict(arguments, activity_source_path=fragment)
+    values = preparer(context.sessions, context.interaction, admitted,
         requirement_bindings=context.answers, bindings=context.receipts)(context.tool, arguments, context.selected)
+    if (values.get('input_path') is not None
+            and (admitted.get('annotation') or {}).get('generate_umap') is not False):
+        values['input_path'] = _umap_source(values, context)
+    return values

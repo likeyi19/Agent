@@ -1,0 +1,137 @@
+"""Exercise real library selection and preparation without changing installed science."""
+from copy import deepcopy
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from agent.application.annotation_preparation import preparer
+from agent.application.reference_supplementation import ReferenceSupplementError
+from agent.application.shared_resources import ScientificResourceLibrary
+from agent.orchestration.scientific_inputs import ScientificInputRequired
+from agent.schemas.verification_authority import AuthorityError
+from agent.tools._file_identity import file_sha256
+from agent.tools.analysis import hierarchical_annotation as publication
+from agent.tools.analysis import sequence_prediction, unified_annotation as marker
+
+
+def install(lib, version, *, extra=False, incompatible=False):
+    folder = lib.root / version
+    folder.mkdir()
+    database = folder / 'markers.sqlite'
+    vocabulary = folder / 'hgnc.tsv'
+    with sqlite3.connect(database) as db:
+        db.execute('PRAGMA application_id = 1095191890')
+        db.execute(f'PRAGMA user_version = {marker.SCHEMA}')
+        for name, columns in marker.REQUIRED_COLUMNS.items():
+            if incompatible and name == 'genes':
+                columns = columns - {'gene_symbol'}
+            types = {'record_count': 'INTEGER', 'reference_count': 'INTEGER'}
+            definitions = ', '.join(f"{c} {types.get(c, 'TEXT')}" for c in sorted(columns))
+            db.execute(f"CREATE TABLE {name} ({definitions})")
+        db.execute("INSERT INTO species VALUES ('NCBITaxon:9606','Homo sapiens')")
+        db.execute("INSERT INTO tissues VALUES ('UBERON:0000178','blood')")
+        if extra:
+            db.execute("INSERT INTO tissues VALUES ('UBERON:0001264','pancreas')")
+            db.execute("""INSERT INTO marker_support
+                (species_id, scope_key, cell_type_id, gene_id, record_count, reference_count)
+                VALUES ('NCBITaxon:9606','ALL','fixture-cell','fixture-gene',2,1)""")
+            db.execute("""INSERT INTO cell_types (cell_type_id, cell_type_name, cl_id, cl_relation)
+                VALUES ('fixture-cell','Fixture cell','','unmapped')""")
+            db.execute('CREATE TABLE fixture_storage (content BLOB)')
+            db.execute('INSERT INTO fixture_storage VALUES (zeroblob(65536))')
+    vocabulary.write_text('\t'.join(sorted(marker.HGNC_COLUMNS)) + '\n')
+    return lib.install(marker.KIND, dict(schema_version=marker.SCHEMA,
+        database=dict(path=str(database), sha256=file_sha256(database)),
+        approved_hgnc=dict(path=str(vocabulary), sha256=file_sha256(vocabulary))),
+        version=version, label='SQLite fixture', provenance='Isolated test catalog 測試', usage='Test only')
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    lib = ScientificResourceLibrary(tmp_path / 'library')
+    monkeypatch.setattr(sequence_prediction, 'library', lambda: lib)
+    monkeypatch.setattr(publication, 'library', lambda: lib)
+    monkeypatch.delenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', raising=False)
+    return lib
+
+
+def test_resolve_and_prepare_scope(library, monkeypatch):
+    prepare = preparer(None, None, {})
+    tool = SimpleNamespace(name=publication.TOOL)
+    with pytest.raises(ValueError, match='No managed unified marker reference'):
+        prepare(tool, {}, {})
+    first = install(library, 'catalog-a')
+    assert marker.installed(library) == first
+    with pytest.raises(ScientificInputRequired) as pending:
+        prepare(tool, {}, {})
+    offered = pending.value.requirements
+    assert {r.argument for r in offered} == {'species', 'tissue'}
+    tissue, = [r for r in offered if r.argument == 'tissue']
+    assert any(o['label'] == "I'm not sure" and o['value'] == marker.ALL for o in tissue.offers)
+    species, = [r for r in offered if r.argument == 'species']
+    assert [o['value'] for o in species.offers] == ['NCBITaxon:9606']
+
+    second = install(library, 'catalog-b', extra=True)
+    assert first['resource']['database']['sha256'] != second['resource']['database']['sha256']
+    assert Path(first['resource']['database']['path']).stat().st_size != Path(second['resource']['database']['path']).stat().st_size
+    with pytest.raises(ValueError, match='Multiple managed unified marker references'):
+        prepare(tool, {}, {})
+    monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', second['id'])
+    assert marker.installed(library) == second
+    resource = library.check(second)
+    reference = marker.load_reference(resource['database']['path'], 'NCBITaxon:9606', marker.ALL,
+                                      approved_hgnc=resource['approved_hgnc']['path'])
+    assert reference.support == {'fixture-cell': {'fixture-gene': (2, 1)}}
+    with pytest.raises(ScientificInputRequired) as pending:
+        prepare(tool, {'species': 'human'}, {})
+    tissue, = pending.value.requirements
+    assert [o['label'] for o in tissue.offers] == ['blood', 'pancreas', "I'm not sure"]
+    with pytest.raises(ScientificInputRequired) as pending:
+        prepare(tool, {'marker_reference_id': first['id'], 'tissue': "I'm not sure"}, {})
+    assert [r.argument for r in pending.value.requirements] == ['species']
+    monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', 'missing')
+    with pytest.raises(ValueError, match='selected managed unified marker reference is unavailable'):
+        prepare(tool, {}, {})
+    assert marker.installed(library, first['id'], use_default=False) == first
+
+
+def test_incompatible_schema_and_changed_bytes(library):
+    with pytest.raises(ValueError, match='Incompatible unified marker database table genes'):
+        install(library, 'incompatible', incompatible=True)
+    entry = install(library, 'catalog')
+    path = Path(entry['resource']['approved_hgnc']['path'])
+    assert library.check(entry) == entry['resource']
+    original = path.read_bytes()
+    path.write_bytes(original.replace(b'status', b'STATUS'))
+    assert path.stat().st_size == len(original)
+    with pytest.raises(ReferenceSupplementError):
+        library.check(entry)
+    with pytest.raises(ValueError, match='Scientific resource bytes changed'):
+        preparer(None, None, {})(SimpleNamespace(name=publication.TOOL), {}, {})
+
+
+def test_publication_pins_bound_release_after_default_switch(library, monkeypatch):
+    first = install(library, 'catalog-a')
+    second = install(library, 'catalog-b', extra=True)
+    monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', second['id'])
+    args = dict(marker_reference_id=first['id'], species='NCBITaxon:9606', tissue=marker.ALL)
+    facts = dict(id=first['id'], version=first['version'], species=args['species'], tissue=args['tissue'],
+                 **first['resource'])
+    manifest = dict(arguments=args, sources=first['files'])
+    publication.verify_marker_reference(manifest, dict(facts, descriptor=first))
+    publication.verify_marker_reference(manifest, facts)  # Phase 8B evidence shape.
+    for change in (dict(descriptor=second), dict(tissue='UBERON:0000178'), dict(approved_hgnc=second['resource']['approved_hgnc'])):
+        forged = dict(facts, descriptor=first)
+        forged.update(change)
+        with pytest.raises(AuthorityError):
+            publication.verify_marker_reference(manifest, forged)
+    forged = deepcopy(first)
+    forged['provenance'] = 'Different issuer'
+    with pytest.raises(AuthorityError):
+        publication.verify_marker_reference(manifest, dict(facts, descriptor=forged))
+    sources = deepcopy(first['files'])
+    sources[0]['size_bytes'] += 1
+    with pytest.raises(AuthorityError):
+        publication.verify_marker_reference(dict(manifest, sources=sources), dict(facts, descriptor=first))

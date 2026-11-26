@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("marker_options_fixture")
+
 from agent.application import InteractiveAgentApplication, ResearchAgentApplication
 from agent.providers import PlanningModelFactoryRegistry
 from test_structured_interaction import setup, PROFILE
@@ -127,16 +129,15 @@ def test_resume_recaptures_added_reference_without_replanning(tmp_path, monkeypa
 
  root=tmp_path
  from agent.tools.analysis import sequence_prediction
- from agent.tools.data import cellmarker
- monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(entries=lambda:[dict(kind='cellmarker',id='installed')]))
- monkeypatch.setattr(cellmarker,'CellMarkerEvidence',lambda *a:SimpleNamespace(identity={},metadata={'species':['Human','Mouse']}))
+
+ monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
  calls=[]
  class Model:
   model_id='review-reference-catalog'
   def complete(self,*,prompt,response_schema):
    value=json.loads(prompt);calls.append(value)
    if 'turn_schema_version' in value:
-    return json.dumps(dict(turn_schema_version=1,decision=dict(kind='request_roles',target='run_snapatac2',required_roles=[],roles=[],bam=declaration_dict(BamDeclaration(source='source.0',assay='SCATAC',species='Homo sapiens',assembly='hg19')),annotation=declaration_dict(AnnotationDeclaration(species='Homo sapiens')))))
+    return json.dumps(dict(turn_schema_version=1,decision=dict(kind='request_roles',target='run_snapatac2',required_roles=[],roles=[],bam=declaration_dict(BamDeclaration(source='source.0',assay='SCATAC',species='Homo sapiens',assembly='hg19')),annotation=declaration_dict(AnnotationDeclaration(species='Homo sapiens',context='ALL')))))
    if 'semantic_prompt_version' in value:return json.dumps(_proposal())
    raise AssertionError(list(value))
  registry=build_default_tool_registry();executor=WithholdScience(registry)
@@ -279,15 +280,14 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
     import hashlib
     from types import SimpleNamespace as N
     from agent.tools.analysis import annotation_input,sequence_prediction
-    from agent.tools.data import cellmarker
+
     from agent.application.input_sets import ScientificInputSet
     from agent.application.raw_handoff import AnnotationDeclaration,declaration_dict
     from agent.application import preparation_state as records
     from agent.orchestration import build_default_tool_registry
     from test_human_epizoo_mapping import WithholdScience
     monkeypatch.setattr(annotation_input,'observe',annotation_input._observe)
-    monkeypatch.setattr(sequence_prediction,'library',lambda:N(entries=lambda:[dict(kind='cellmarker',id='fixture')]))
-    monkeypatch.setattr(cellmarker,'CellMarkerEvidence',lambda *a:N(identity={},metadata={'species':['Human','Mouse']}))
+    monkeypatch.setattr(sequence_prediction,'library',lambda:N(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='fixture')]))
     calls=[]
     class Model:
         model_id=PROFILE.model_id
@@ -298,7 +298,7 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
                     d=dict(kind='answer_roles',pending='@roles',roles=[],annotation=declaration_dict(AnnotationDeclaration(**declared)))
                 else:
                     d=dict(kind='request_roles',target='annotate_scATAC_cell_types',required_roles=[],roles=[],
-                        annotation=declaration_dict(AnnotationDeclaration(species='Human',assembly='hg38',generate_umap=False)))
+                        annotation=declaration_dict(AnnotationDeclaration(species='Human',assembly='hg38',context='ALL',generate_umap=False)))
                 return json.dumps(dict(turn_schema_version=1,decision=d))
             assert 'semantic_prompt_version' in p,list(p)
             steps=[]
@@ -306,8 +306,7 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
                 steps += [dict(step_id=side,tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input=key))]),
                     dict(step_id=side+'_annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[
                         dict(target='source',source=dict(kind='step_port',step=side,source_port='dataset')),
-                        dict(target='group_column',source=dict(kind='input',input='group_column')),
-                        dict(target='activity_method',source=dict(kind='registered_choice',choice='episcanpy.tl.geneactivity'))])]
+                        dict(target='group_column',source=dict(kind='input',input='group_column'))])]
             # An independently missing native function keeps preparation open
             # while both annotation resource answers are exercised.
             steps.append(dict(step_id='followup',tool='run_scanpy',control_dependencies=[],
@@ -333,6 +332,12 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
     assert first.status=='clarification',first.to_dict()
     origin=app._application.sessions.load('session').interactions[0]
     question=first
+    while any(c.get('argument') in ('species','tissue') for c in question.clarification_choices):
+        choice=next(c for c in question.clarification_choices if c.get('argument') in ('species','tissue')
+            and c.get('value')==('ALL' if c['argument']=='tissue' else 'NCBITaxon:10090' if c['step_id']=='right_annotation' else 'NCBITaxon:9606'))
+        question=app.submit_turn('session',choice['step_id']+'-'+choice['argument'],'',expected_generation=0,
+            input_sets=references,clarification_choice=dict(question_turn_id=question.turn_id,handle=choice['handle']))
+        assert question.status=='clarification'
     for sid,identity in [('left_annotation','resource.human1'),('right_annotation','resource.mouse')]:
         choice=next(c for c in question.clarification_choices if c['step_id']==sid and c.get('choice_identity')==identity)
         question=app.submit_turn('session',sid,'',expected_generation=0,input_sets=references,

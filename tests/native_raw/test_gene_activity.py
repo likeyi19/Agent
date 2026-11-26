@@ -123,6 +123,34 @@ def test_native_snap_counts_transcripts_use_x_and_source_preservation(native, sa
     np.testing.assert_array_equal(ad.read_h5ad(source['matrix_path']).obsm['fragment_paired'].data, original.obsm['fragment_paired'].data)
 
 
+def test_native_snap_gene_activity_accepts_lossless_float_counts(native, sample):
+    matrix = ad.read_h5ad(sample['peaks'])
+    matrix.X = matrix.X.astype(np.float32)
+    source = sample['root'] / 'float-peaks.h5ad'
+    matrix.write_h5ad(source)
+    before = sha(source)
+
+    converted = activity(sample, SNAPATAC2, source, 'float-use-x', upstream=0, use_x=True)
+    native_input = activity(sample, SNAPATAC2, sample['peaks'], 'integer-use-x', upstream=0, use_x=True)
+    np.testing.assert_array_equal(values(converted), values(native_input))
+    observed = ad.read_h5ad(converted['matrix_path'])
+    expected = ad.read_h5ad(native_input['matrix_path'])
+    assert observed.obs_names.equals(expected.obs_names)
+    assert observed.var_names.equals(expected.var_names)
+    assert converted['source_identity']['sha256'] == before == sha(source)
+    assert converted['parameters']['gene_activity_count_encoding'] == {
+        'slot': 'X', 'source_dtype': 'float32', 'native_dtype': 'uint32',
+    }
+
+    matrix.X.data[0] = 1.5
+    fractional = sample['root'] / 'fractional-peaks.h5ad'
+    matrix.write_h5ad(fractional)
+    with pytest.raises(ValueError, match='whole counts'):
+        SNAPATAC2._execute(dict(function_name='pp.make_gene_matrix', input_path=str(fractional),
+            output_dir=str(sample['root'] / 'fractional-use-x'), gene_anno_path=str(sample['gtf']),
+            kwargs=dict(upstream=0, use_x=True)))
+
+
 def test_native_snap_omitted_defaults_inplace_and_bad_representation(native, sample):
     source = imported(sample)
     out = activity(sample, SNAPATAC2, source['matrix_path'], 'defaults')
@@ -343,6 +371,112 @@ def test_native_accepted_source_prior_binding_and_download(native, sample, owner
     assert portable['description']['interface'] == 'gene-activity.v1'
     assert portable['source_identity']['accepted_publication'] == dict(manifest_sha256=original['manifest_sha256'])
     assert sha(source) == before
+
+
+def test_registered_scanpy_ranks_activity_with_separate_accepted_grouping(native, sample):
+    from agent.application import OutputSelection, ResearchAgentApplication
+    from agent.application.workspace import ManagedWorkspace
+    from agent.orchestration import AgentPlan, AgentRequest, PlanStep
+    from agent.orchestration.prior_outputs import bind_output, validate_binding
+    from agent.schemas.orchestration import _serialize
+    from agent.schemas.prior_output import PriorOutputRef
+    from agent.tools._file_identity import file_closure
+
+    root = sample['root'] / 'registered-grouping'
+    app = ResearchAgentApplication(root)
+    state = app.sessions.create('ranking')
+    template = ad.read_h5ad(sample['peaks'])
+    counts = np.array([[20 + i, 1] for i in range(8)] + [[1, 20 + i] for i in range(8)])
+    labels = ['A'] * 8 + ['B'] * 8
+    source = ad.AnnData(sparse.csr_matrix(counts),
+        obs=pd.DataFrame({'research_group': pd.Categorical(labels)}, index=[f'cell-{i}' for i in range(16)]),
+        var=template.var.copy(), uns=dict(template.uns))
+    clique = np.ones((8, 8)) - np.eye(8)
+    source.obsp['distances'] = sparse.block_diag([clique, clique], format='csr')
+    source.write_h5ad(sample['peaks'])
+    positions = [14, 3, 12, 1, 10, 5, 9, 7, 8, 0, 15, 6]
+
+    def run(name, steps, output):
+        nonlocal state
+        scientific = root / 'runs' / ManagedWorkspace.run_digest(name + ':run') / 'scientific'
+        plan = AgentPlan(name, name, 'Explicit registered native functions', tuple(
+            PlanStep(step, tool, dict(args, output_dir=str(scientific / step))) for step, tool, args in steps))
+        state = app.sessions.run('ranking', name, AgentRequest(name, 'Explicit registered native functions', {}),
+            (OutputSelection('dataset', output, 'matrix_path'),),
+            expected_generation=state.generation, prepared_plan=plan)
+        saved = app.run_store.load(name + ':run')
+        assert state.turn(name).status == 'activated', saved.errors
+        assert all(s.verification.passed and s.verification.artifact_authority for s in saved.steps)
+        return saved
+
+    source_path = str(sample['peaks'])
+    inputs = run('sources', [
+        ('activity', 'run_episcanpy', dict(input_path=source_path, function_name='tl.geneactivity',
+            gene_anno_path=str(sample['gtf']), kwargs={'upstream': 0})),
+        ('groups', 'run_snapatac2', dict(input_path=source_path, function_name='tl.leiden',
+            cell_subset={'positions': positions}, kwargs={'resolution': 0.05})),
+    ], 'groups')
+    activity_result, grouped = (next(s.result for s in inputs.steps if s.step_id == name)
+                                for name in ('activity', 'groups'))
+    activity_ref, group_ref = (PriorOutputRef(bind_output(app.run_store, app.registry, inputs.run_id, name, 'dataset'),
+                                            'matrix_path') for name in ('activity', 'groups'))
+    activity_data = ad.read_h5ad(activity_result['matrix_path'])
+    grouped_data = ad.read_h5ad(grouped['matrix_path'])
+    assert grouped_data.obs_names.tolist() == source.obs_names[positions].tolist()
+    assert grouped_data.obs.groupby('leiden', observed=True)['research_group'].nunique().tolist() == [1, 1]
+    grouped_before = sha(grouped['matrix_path'])
+    activity_before = sha(activity_result['matrix_path'])
+
+    args = dict(input_path=activity_ref, function_name='tl.rank_genes_groups')
+    ranked_run = run('rank', [
+        ('projected', 'run_scanpy', dict(args, grouping_path=group_ref,
+            kwargs=dict(groupby='leiden', method='wilcoxon', use_raw=False))),
+        ('explicit', 'run_scanpy', dict(args, grouping_path=group_ref, group_column='research_group',
+            kwargs=dict(groupby='research_group', method='wilcoxon', use_raw=False))),
+        ('direct', 'run_scanpy', dict(args, kwargs=dict(groupby='research_group', method='wilcoxon', use_raw=False))),
+    ], 'projected')
+    ranked, explicit, direct = (next(s for s in ranked_run.steps if s.step_id == name)
+                                for name in ('projected', 'explicit', 'direct'))
+    actual = ad.read_h5ad(ranked.result['matrix_path'])
+    supplied = ad.read_h5ad(explicit.result['matrix_path'])
+    direct_data = ad.read_h5ad(direct.result['matrix_path'])
+    np.testing.assert_array_equal(values(ranked.result), values(activity_result)[positions])
+    np.testing.assert_array_equal(values(explicit.result), values(activity_result)[positions])
+    np.testing.assert_array_equal(values(direct.result), values(activity_result))
+    assert actual.obs_names.tolist() == grouped_data.obs_names.tolist()
+    pd.testing.assert_series_equal(actual.obs['leiden'], grouped_data.obs['leiden'])
+    assert direct_data.obs_names.tolist() == activity_data.obs_names.tolist()
+    assert direct_data.obs['research_group'].tolist() == labels
+    pd.testing.assert_series_equal(supplied.obs['research_group'], grouped_data.obs['research_group'])
+    assert explicit.result['parameters']['grouping_projection']['origin'] == 'user_supplied'
+    assert supplied.uns['rank_genes_groups']['names']['A'][0] == 'Alpha'
+    assert supplied.uns['rank_genes_groups']['names']['B'][0] == 'Beta'
+    assert 'grouping_projection' not in direct.result['parameters']
+    assert 'uns.rank_genes_groups' in ranked.result['result_slots']
+    for group, observations in grouped_data.obs.groupby('leiden', observed=True):
+        expected_gene = {'A': 'Alpha', 'B': 'Beta'}[observations['research_group'].iloc[0]]
+        assert actual.uns['rank_genes_groups']['names'][group][0] == expected_gene
+        assert actual.uns['rank_genes_groups']['scores'][group][0] > 0
+    assert direct_data.uns['rank_genes_groups']['names']['A'][0] == 'Alpha'
+    assert direct_data.uns['rank_genes_groups']['names']['B'][0] == 'Beta'
+    pin = file_closure([grouped['matrix_path']])[0]
+    projection = dict(source=pin, activity_positions=positions, groupby='leiden', accepted_publication={
+        k: grouped[k] for k in ('manifest_path', 'manifest_sha256')})
+    assert _serialize(ranked.result['parameters']['grouping_projection']) == projection
+    assert json.loads(actual.uns['agent_native_invocation']['parameters_json'])['grouping_projection'] == projection
+    assert sha(grouped['matrix_path']) == grouped_before and sha(activity_result['matrix_path']) == activity_before
+    manifest = json.loads(Path(ranked.result['manifest_path']).read_text())
+    assert manifest['arguments']['grouping_path'] == grouped['matrix_path'] and pin in manifest['sources']
+    binding = bind_output(app.run_store, app.registry, ranked_run.run_id, 'projected', 'dataset')
+    validate_binding(binding, store=app.run_store, registry=app.registry, integrity=True)
+    path = Path(grouped['matrix_path'])
+    original = path.read_bytes()
+    try:
+        path.write_bytes(original + b'tamper')
+        with pytest.raises(AuthorityError, match='integrity changed'):
+            SCANPY.verify_publication(ranked.result['manifest_path'], expected_sha256=ranked.result['manifest_sha256'])
+    finally:
+        path.write_bytes(original)
 
 
 @pytest.mark.parametrize('change', ['cells', 'features', 'attributes', 'index_name'])

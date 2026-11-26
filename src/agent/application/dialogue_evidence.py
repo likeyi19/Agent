@@ -233,25 +233,37 @@ def _bytes(value):
 
 
 def _accepted(sessions, state, revision, output):
-    app = sessions._application
     sessions._validate_revision(revision)
-    run = app.run_store.load(output.run_id).to_run_result()
-    turn = _one([t for t in state.turns if t.run_id == output.run_id and t.completion_files])
+    run, value, evidence_sha = _accepted_run(sessions, state, output.run_id)
+    step, planned = _run_step(run, output.step_id)
+    if (step.result is None or digest(step.to_dict()) != output.accepted_step_sha256
+            or output.output_key not in step.result):
+        raise _Unavailable('source_step_not_accepted')
+    return run, step, planned, value, evidence_sha
+
+
+def _run_step(run, step_id):
+    step = _one([s for s in run.steps if s.step_id == step_id])
+    planned = _one([s for s in run.plan.steps if s.step_id == step_id])
+    if (step.status.value != 'SUCCEEDED' or step.result is None or step.error is not None
+            or step.tool_name != planned.tool_name or step.verification is None
+            or not step.verification.passed or step.verification.target_type != 'step'
+            or step.verification.target_id != step.step_id):
+        raise _Unavailable('source_step_not_accepted')
+    return step, planned
+
+
+def _accepted_run(sessions, state, run_id):
+    app = sessions._application
+    run = app.run_store.load(run_id).to_run_result()
+    turn = _one([t for t in state.turns if t.run_id == run_id and t.completion_files])
+    run_sha = digest(run.to_dict())
     if (turn.status not in {'activated', 'stale'} or run.status.value != 'SUCCEEDED'
             or run.planning_only or run.plan is None or run.verification is None
             or not run.verification.passed or run.verification.target_type != 'run'
             or run.verification.target_id != run.plan.plan_id or run.errors
-            or digest(run.to_dict()) != turn.run_result_sha256):
+            or run_sha != turn.run_result_sha256):
         raise _Unavailable('source_run_not_accepted')
-    step = _one([s for s in run.steps if s.step_id == output.step_id])
-    planned = _one([s for s in run.plan.steps if s.step_id == output.step_id])
-    if (step.status.value != 'SUCCEEDED' or step.result is None or step.error is not None
-            or step.tool_name != planned.tool_name or step.verification is None
-            or not step.verification.passed or step.verification.target_type != 'step'
-            or step.verification.target_id != step.step_id
-            or digest(step.to_dict()) != output.accepted_step_sha256
-            or output.output_key not in step.result):
-        raise _Unavailable('source_step_not_accepted')
 
     # run_paths() creates missing directories; derive this existing canonical path
     # using the workspace's identity function instead. Reads must not repair state.
@@ -282,18 +294,16 @@ def _accepted(sessions, state, revision, output):
     if (value.get('status') != 'success' or value.get('run') != dict(
             run_id=run.run_id, request_id=run.request_id, plan_id=run.plan.plan_id,
             planner_name=run.plan.planner_name, source_run_status=run.status.value,
-            plan_sha256=digest(run.plan.to_dict()), source_run_result_sha256=digest(run.to_dict()))):
+            plan_sha256=digest(run.plan.to_dict()), source_run_result_sha256=run_sha)):
         raise _Unavailable('evidence_source_mismatch')
-    return run, step, planned, value, completion.sha256
+    if (value['provenance']['evidence_projection_version'] != ANALYSIS_EVIDENCE_SCHEMA_VERSION
+            or value['provenance']['trace_sha256'] != digest([e.to_dict() for e in run.trace])):
+        raise _Unavailable('evidence_provenance_mismatch')
+    return run, value, completion.sha256
 
 
 def _step_summary(sessions, run, step, planned, value):
     """Read one exact accepted step summary, including a named same-run source."""
-    if (step.status.value != 'SUCCEEDED' or step.result is None or step.error is not None
-            or step.tool_name != planned.tool_name or step.verification is None
-            or not step.verification.passed or step.verification.target_type != 'step'
-            or step.verification.target_id != step.step_id):
-        raise _Unavailable('source_step_not_accepted')
     projection = _TOOL_PROJECTIONS.get(step.tool_name)
     if projection is None:
         raise _Unsupported('unsupported_tool')
@@ -309,9 +319,6 @@ def _step_summary(sessions, run, step, planned, value):
     if identity != dict(tool_name=step.tool_name, result_contract=spec.result_contract.name,
                         recovery_identity=projection.recovery_identity):
         raise _Unsupported('unsupported_result_contract')
-    if (value['provenance']['evidence_projection_version'] != ANALYSIS_EVIDENCE_SCHEMA_VERSION
-            or value['provenance']['trace_sha256'] != digest([e.to_dict() for e in run.trace])):
-        raise _Unavailable('evidence_provenance_mismatch')
     index, evidence = _one([(i, s) for i, s in enumerate(value['steps']) if s['step_id'] == step.step_id])
     if (evidence['tool_name'] != step.tool_name or evidence['recovery_identity'] != projection.recovery_identity
             or evidence['attempt_count'] != step.attempt_count
@@ -502,13 +509,80 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
         artifact_sha256=digest(records), artifact_name='accepted_session_interactions'),)
 
 
-def _project(sessions, state, revision, output, fields, detail):
-    run, step, planned, value, evidence_sha = _accepted(sessions, state, revision, output)
+def _historical_group_summary(run, step, cache):
+    """Read a missing legacy summary only from the exact surviving grouping slot."""
+    from agent.tools.analysis import categorical, cell_result
+    from agent.tools._file_identity import snapshot
+    if 'grouping_summary' in step.result['parameters']:
+        return None
+    owner = step
+    if unit_id := step.result.get('execution_unit'):
+        owner, _ = _run_step(run, unit_id)
+    result = owner.result
+    descriptor = cell_result.describe(step.tool_name, dict(
+        step.result, contract_version=result['contract_version'], matrix_path=result['matrix_path']))
+    if descriptor is None or not descriptor['grouping']:
+        return None
+    field = descriptor['grouping']
+    slot = 'obs.' + field
+    operations = result.get('scientific_operations', ())
+    if operations:
+        # The aggregate can retain earlier slots. Attribute the observation to
+        # its last writer only, with an unchanged population through publication.
+        writers = [i for i, operation in enumerate(operations) if slot in operation['result_slots']]
+        if not writers or slot not in result['result_slots']:
+            return None
+        index = writers[-1]
+        from agent.orchestration.executor import PlanExecutor
+        unit = PlanExecutor.recorded_unit({p.step_id: p for p in run.plan.steps}, owner)
+        if (len(unit) == len(operations) and unit[index].step_id != step.step_id
+                or len(unit) != len(operations) and index != len(operations) - 1):
+            return None
+        if any(op['n_cells'] != step.result['n_cells']
+               or not cell_result.describe(step.tool_name, dict(op,
+                   contract_version=result['contract_version'], matrix_path=result['matrix_path']))['preserves_cell_identity']
+               for op in operations[index + 1:]):
+            return None
+    path, sha = result['matrix_path'], result['matrix_sha256']
+    try:
+        observed = snapshot(path)
+        key = (path, sha, field, observed)
+        if key not in cache:
+            _, values = categorical.observations(path, sha, field)
+            cache[key] = categorical.grouping_summary(
+                values, field, dbscan=step.result['function_name'] == 'snapatac2.tl.dbscan')
+        summary = cache[key]
+        if snapshot(path) != observed or summary['n_observations'] != step.result['n_cells']:
+            raise ValueError('Accepted grouping population or artifact changed.')
+    except (ValueError, OSError, KeyError, TypeError):
+        return EvidenceFact('grouping_summary', 'unavailable', reason='accepted_grouping_unavailable')
+    return EvidenceFact('grouping_summary', 'available', summary, '/obs/' + field,
+        artifact_name='accepted_categorical_observations', artifact_sha256=sha,
+        derivation=dict(read_version=categorical.READ_VERSION, sources=[dict(
+            artifact_sha256=sha, field=field, location='result', role='computational_assignment',
+            run_id=run.run_id, step_id=owner.step_id, accepted_step_sha256=digest(owner.to_dict()))]))
+
+
+def _project(sessions, state, revision, locator, fields, detail, *, accepted,
+             historical_counts=None, operation=None):
+    run, step, planned, value, evidence_sha = accepted
     spec, projection, index, evidence = _step_summary(sessions, run, step, planned, value)
-    facts = evidence['facts']
-    parameters = {fact.field: fact for fact in (
-        *_selection_parameter_facts(sessions, run, step, planned, evidence),
-        *_explicit_user_parameter_facts(sessions, state, run, step, planned))}
+    facts, step_pointer, parameters = evidence['facts'], f'/steps/{index}', {}
+    operation_pointer = None
+    if operation is None:
+        parameters.update((fact.field, fact) for fact in (
+            *_selection_parameter_facts(sessions, run, step, planned, evidence),
+            *_explicit_user_parameter_facts(sessions, state, run, step, planned)))
+    else:
+        operation_index, record = operation
+        facts = {key: record[key] for key in projection.fact_fields}
+        run_index = next(i for i, item in enumerate(run.steps) if item.step_id == step.step_id)
+        operation_pointer = f'/steps/{run_index}/result/scientific_operations/{operation_index}'
+    if (operation is None and historical_counts is not None
+            and step.tool_name in ('run_snapatac2', 'run_scanpy', 'run_episcanpy')):
+        grouping = _historical_group_summary(run, step, historical_counts)
+        if grouping is not None:
+            parameters[grouping.field] = grouping
     if len(set(facts) | set(parameters)) > MAX_FIELDS:
         raise _Unavailable('evidence_field_limit')
     authority = None if step.verification.artifact_authority is None else VerifiedArtifactAuthority(
@@ -517,9 +591,9 @@ def _project(sessions, state, revision, output, fields, detail):
                        output_key=r.output_key, accepted_step_sha256=r.binding.accepted_step_sha256,
                        authority_sha256=r.binding.authority_sha256)
                   for k, r in planned.arguments.items() if isinstance(r, PriorOutputRef))
-    source = EvidenceSource(asdict(output), digest(run.to_dict()), step.tool_name,
+    source = EvidenceSource(locator, value['run']['source_run_result_sha256'], step.tool_name,
         spec.result_contract.name, projection.recovery_identity, evidence_sha,
-        value['schema_version'], f'/steps/{index}', tuple(evidence['verification']['check_names']),
+        value['schema_version'], step_pointer, tuple(evidence['verification']['check_names']),
         None if authority is None else authority.identity_sha256,
         None if authority is None else authority.record['scope'], planned.depends_on, prior)
 
@@ -531,16 +605,18 @@ def _project(sessions, state, revision, output, fields, detail):
             return parameter
         if key not in facts:
             return EvidenceFact(key, 'unavailable', reason='not_in_accepted_summary')
-        pointer = f'/steps/{index}/facts/' + key.replace('~', '~0').replace('/', '~1')
+        pointer = (operation_pointer or f'{step_pointer}/facts') + '/' + key.replace('~', '~0').replace('/', '~1')
         if len(_bytes(facts[key])) > MAX_FACT_BYTES:
             return EvidenceFact(key, 'omitted', source_pointer=pointer, reason='field_size_limit')
-        return EvidenceFact(key, 'available', facts[key], pointer)
+        return EvidenceFact(key, 'available', facts[key], pointer,
+            artifact_name=None if operation_pointer is None else 'accepted_run_result',
+            artifact_sha256=None if operation_pointer is None else source.source_run_result_sha256)
 
     selected = tuple(sorted(set(facts) | set(parameters))) if fields is None else fields
     # Preserve the existing annotation coverage counter even for field-selected
     # access. No group lookup or annotation semantics are implemented here.
     coverage = (fact('branches_omitted'),) if step.tool_name == 'annotate_scATAC_cell_types' else ()
-    result = DialogueEvidence(state.session_id, revision.revision_id, output.name, 'available',
+    result = DialogueEvidence(state.session_id, revision.revision_id, locator.get('name', step.step_id), 'available',
         generation=state.generation, is_active=state.active_revision_id == revision.revision_id,
         source=source, facts=tuple(fact(k) for k in selected), coverage=coverage,
         unselected_fields=tuple(sorted((set(facts) | set(parameters)) - set(selected))))
@@ -567,11 +643,159 @@ def _project(sessions, state, revision, output, fields, detail):
                 'Detail is a bounded owner-order subset, not a ranking; omissions are not scientific absence.',) + (
                 ('Categorical metadata and statistics are read after acceptance; derived statistics were not part of the original historical publication.',)
                 if categorical else ()) + (
-                ('Annotation detail is bounded by branch, native marker order and recorded ORA test order. Complete tests and source evidence remain in the accepted sidecars.',)
+                ('Annotation detail is bounded by branch, recorded marker and candidate evidence. Complete tests and source evidence remain in the accepted sidecars.',)
                 if detail.section == 'annotation_rationale' and detail.subject is None else ()))
     if len(_bytes(result)) > MAX_VIEW_BYTES:
         raise _Unavailable('evidence_view_size_limit')
     return result
+
+
+def completion_views(sessions, state, targets, current, historical_counts):
+    """Project the data dependencies of this completion's newly accepted outputs.
+
+    Load each pinned run summary once. A scheduling edge alone does not consume
+    a scientific result. A prior reference resolves in its producing revision.
+    """
+    revisions = {r.revision_id: r for r in state.revisions}
+    origins = {r.run_id: r for r in state.revisions}
+    envelopes, views, selected, pending, limitations, internal = {}, [], [], [], [], []
+    seen, traversed = set(), set()
+
+    def envelope(run_id):
+        if run_id not in envelopes:
+            envelopes[run_id] = _accepted_run(sessions, state, run_id)
+        return envelopes[run_id]
+
+    def visit(revision, run_id, step_id, expected, *, output=None, target=None, reference=None):
+        run, value, sha = envelope(run_id)
+        step, planned = _run_step(run, step_id)
+        step_sha = digest(step.to_dict())
+        if ((expected is not None and step_sha != expected)
+                or (output is not None and (step_sha != output.accepted_step_sha256
+                                            or output.output_key not in step.result))):
+            raise _Unavailable('source_step_not_accepted')
+        if reference is not None and reference.output_key not in step.result:
+            raise _Unavailable('source_step_not_accepted')
+        key = (run_id, step_id)
+        traverse = key not in traversed and (target is None or run_id == current)
+        if traverse:
+            traversed.add(key)
+            for ref in dict.fromkeys(r for r in planned.arguments.values()
+                                    if isinstance(r, (StepOutputRef, PriorOutputRef))):
+                if isinstance(ref, PriorOutputRef):
+                    pending.append((ref.binding.run_id, ref.binding.step_id,
+                                    ref.binding.accepted_step_sha256, ref))
+                elif ref.step_id in planned.depends_on:
+                    pending.append((run_id, ref.step_id, None, None))
+        if target is None and key in seen:
+            return
+        seen.add(key)
+        locator = (asdict(output) if output is not None else
+            dict(run_id=run_id, step_id=step_id, accepted_step_sha256=step_sha))
+        view = _project(sessions, state, revision, locator, None, None,
+            accepted=(run, step, planned, value, sha), historical_counts=historical_counts)
+        views.append(view)
+        selected.append(target or dict(revision_id=revision.revision_id, output_name=view.output_name,
+                                      accepted_step_sha256=step_sha, subject=None))
+        # Explicit native sequences have one plan step. In a compiler-formed
+        # unit the earlier operations already have independent plan step IDs.
+        operations = planned.arguments.get('continuous_operations')
+        if traverse and operations and len(step.result.get('scientific_operations', ())) > 1:
+            internal.append((revision, locator, (run, step, planned, value, sha)))
+
+    for target in targets:
+        revision = revisions[target['revision_id']]
+        output = _one([o for o in revision.outputs if o.name == target['output_name']])
+        visit(revision, output.run_id, output.step_id, target['accepted_step_sha256'],
+              output=output, target=target)
+    for run_id, step_id, expected, reference in pending:
+        try:
+            origin = origins[run_id]
+            run, value, _ = envelope(run_id)
+            if origin.run_result_sha256 != value['run']['source_run_result_sha256']:
+                raise _Unavailable('source_revision_not_accepted')
+            if reference is not None:
+                step, _ = _run_step(run, step_id)
+                if step.tool_name != reference.binding.tool_name:
+                    raise _Unavailable('source_step_not_accepted')
+            output = min((o for o in origin.outputs if o.run_id == run_id and o.step_id == step_id),
+                         key=lambda o: (o.name, o.output_key), default=None)
+            visit(origin, run_id, step_id, expected, output=output, reference=reference)
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError):
+            limitations.append(f'Accepted summary unavailable for dependency {step_id} in {run_id}.')
+    for origin, locator, accepted in internal:
+        operations = accepted[1].result['scientific_operations']
+        for index, operation in enumerate(operations[:-1]):
+            producing = {k: locator[k] for k in ('run_id', 'step_id', 'accepted_step_sha256')}
+            producing['operation_index'] = index
+            op_name = f"{locator['step_id']} operation {index + 1}"
+            view = _project(sessions, state, origin, producing, None, None,
+                            accepted=accepted, operation=(index, operation))
+            views.append(replace(view, output_name=op_name))
+            selected.append(dict(revision_id=origin.revision_id, output_name=op_name,
+                accepted_step_sha256=locator['accepted_step_sha256'], subject=None))
+    return selected, views, {key: value[0] for key, value in envelopes.items()}, limitations
+
+
+def completion_fields(view, run, values, method_fields):
+    """Keep receipt fields usable without sending native search diagnostics."""
+    locator = view.source.output_locator
+    step, _ = _run_step(run, locator['step_id'])
+    owner_id = step.result.get('execution_unit', step.step_id)
+    shared_dimensions = False
+    later_slots = set()
+    if owner_id != step.step_id or 'operation_index' in locator:
+        from agent.orchestration.executor import PlanExecutor
+        from agent.tools.analysis.cell_result import describe
+        owner, _ = _run_step(run, owner_id)
+        publications = owner.result['scientific_operations']
+        scope = dict(contract_version=owner.result['contract_version'], matrix_path=owner.result['matrix_path'])
+        descriptors = (describe(step.tool_name, dict(record, **scope)) for record in publications)
+        shared_dimensions = all(d is not None and d['preserves_counts'] for d in descriptors)
+        position = locator.get('operation_index')
+        if position is None:
+            unit = PlanExecutor.recorded_unit({p.step_id: p for p in run.plan.steps}, owner)
+            position = next(i for i, member in enumerate(unit) if member.step_id == step.step_id)
+        later_slots = {slot for record in publications[position + 1:] for slot in record['result_slots']}
+    for key, value, pointer in values:
+        if key in ('n_cells', 'n_features', 'measurement') and shared_dimensions:
+            continue  # The terminal receipt describes the same matrix throughout this unit.
+        if key in ('limitations', 'software_versions'):
+            scope = view.source.tool_name if key == 'limitations' else (run.run_id, owner_id)
+            identity = key, scope, _bytes(value)
+            if identity in method_fields:
+                continue
+            method_fields.add(identity)
+        if key != 'parameters' or not isinstance(value, Mapping):
+            yield key, value, pointer
+            continue
+        for field, item in value.items():
+            child = pointer + '/' + field.replace('~', '~0').replace('/', '~1')
+            if field in ('kwargs', 'agent_selected_parameters') and 'effective_native_parameters' in value:
+                continue
+            if field in ('graph_inputs', 'cell_subset'):
+                # Graph identity stays in the accepted receipt. The effective
+                # representation, dimensions and selection criterion are below.
+                continue
+            if field == 'parameter_selection' and isinstance(item, Mapping):
+                for name in ('origin', 'status', 'parameter', 'criterion', 'sample_count',
+                             'selected_value', 'native_method_parameters'):
+                    if name in item:
+                        yield 'parameters.parameter_selection.' + name, item[name], child + '/' + name
+                representation = (item.get('input') or {}).get('representation')
+                if representation is not None:
+                    yield ('parameters.parameter_selection.representation', representation,
+                           child + '/input/representation')
+                if item.get('status') == 'selected':
+                    for i, candidate in enumerate(item['candidates']):
+                        if candidate['value'] == item['selected_value']:
+                            yield 'parameters.parameter_selection.selected_candidate', candidate, f'{child}/candidates/{i}'
+                            break
+            elif field == 'grouping_summary':
+                if 'obs.' + item['field'] not in later_slots:
+                    yield 'grouping_summary', item, child
+            else:
+                yield 'parameters.' + field, item, child
 
 
 def detail_sections(tool):
@@ -695,21 +919,38 @@ def _detail(sessions, step, request):
             emit('assignment.' + str(index), value, 'hierarchy.json', pins['hierarchy.json']['sha256'],
                  '/branches/' + str(position))
             round_id = row['annotation_round']
-            clusters = annotations[round_id]['clusters']
+            clusters = annotations.get(round_id, {}).get('clusters', [])
             matches = [(i,c) for i,c in enumerate(clusters) if c['cluster']==row['cluster']]
             if not matches:
                 continue  # Native unassigned group has no marker comparison.
             ci, cluster = _one(matches)
             prefix = ('/rounds' if shared_backgrounds else '') + '/' + round_id.replace('~','~0').replace('/','~1') + '/clusters/' + str(ci)
-            tests = [(i,t) for i,t in enumerate(cluster['tests']) if request.candidate is None
-                     or t['candidate']['cell_name'] == request.candidate]
+            if annotations[round_id].get('schema') == 's0-m4-d3.v1':
+                label = row['branch_id']
+                emit(f'd3.{index}', dict(branch_id=label, **cluster['decision']),
+                     'annotations.json', pins['annotations.json']['sha256'], prefix + '/decision')
+                ranking = [(i, item) for i, item in enumerate(cluster['ranking'])
+                           if request.candidate is None or request.candidate == item[0]]
+                if request.candidate is not None and not ranking:
+                    raise _Unavailable('unknown_or_ambiguous_detail_candidate')
+                for n, (i, (agcell, rank, score)) in enumerate(ranking[:request.limit]):
+                    emit(f'candidate.{index * request.limit+n}',
+                         dict(branch_id=label, agcell=agcell, rank=rank, score=score),
+                         'annotations.json', pins['annotations.json']['sha256'], f'{prefix}/ranking/{i}')
+                emit(f'candidate.records_omitted.{index}', max(0,len(ranking)-request.limit),
+                     'annotations.json', pins['annotations.json']['sha256'], prefix + '/ranking')
+                continue
+            key = 'candidates' if 'decision' in cluster else 'tests'
+            tests = [(i,t) for i,t in enumerate(cluster[key]) if request.candidate is None
+                     or (request.candidate in (t['id'], t['name']) if key=='candidates'
+                         else t['candidate']['cell_name'] == request.candidate)]
             if request.candidate is not None and len(tests)!=1:
                 raise _Unavailable('unknown_or_ambiguous_detail_candidate')
             for n,(i,test) in enumerate(tests[:request.limit]):
                 emit(f'candidate.{index * request.limit+n}', dict(branch_id=row['branch_id'], **test),
-                    'annotations.json', pins['annotations.json']['sha256'],prefix+'/tests/'+str(i))
+                    'annotations.json', pins['annotations.json']['sha256'],f'{prefix}/{key}/{i}')
             emit(f'candidate.records_omitted.{index}', max(0,len(tests)-request.limit),
-                'annotations.json', pins['annotations.json']['sha256'],prefix+'/tests')
+                'annotations.json', pins['annotations.json']['sha256'],f'{prefix}/{key}')
             markers = [(i,m) for i,m in enumerate(cluster['markers']) if m['positive']]
             marker_pointer = prefix + '/markers' + ('/rows' if round_id in table_rounds else '')
             for n,(i,marker) in enumerate(markers[:request.limit]):
@@ -772,7 +1013,8 @@ def read_evidence(sessions, session_id, revision_id, output_name, *, fields=None
         state = sessions.load(session_id)
         revision = _one([r for r in state.revisions if r.revision_id == revision_id])
         output = _one([o for o in revision.outputs if o.name == output_name])
-        return _project(sessions, state, revision, output, fields, detail)
+        return _project(sessions, state, revision, asdict(output), fields, detail,
+                        accepted=_accepted(sessions, state, revision, output))
     except _Unsupported as exc:
         return DialogueEvidence(session_id, revision_id, output_name, 'unsupported', str(exc))
     except _Unavailable as exc:
@@ -873,7 +1115,7 @@ METHOD_FIELDS = frozenset(('parameters', 'function_name', 'software_versions',
     'min_dist', 'spread', 'n_components', 'coordinate_dtype', 'clustering_present'))
 
 
-def field_semantics(registry, tool, field):
+def field_semantics(registry, tool, field, *, function=None):
     """Shared reviewed meanings for R5 and interactive evidence; no new facts."""
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
@@ -950,6 +1192,22 @@ def field_semantics(registry, tool, field):
         reviewed = annotation_field_semantics(field)
         if reviewed is not None:
             semantics.update(reviewed, description_source='reviewed_native_annotation_summary')
+    meaning = None
+    if field == 'n_cells' and function in ('snapatac2.pp.import_fragments', 'snapatac2.metrics.tsse'):
+        meaning = ('Observation count of the exact barcode population at this operation. '
+                   'A barcode observation in an uncalled population does not establish a cell.')
+    elif field == 'n_cells' and function == 'snapatac2.pp.filter_cells':
+        meaning = 'Observations retained as cells by the applied native QC filters for this population.'
+    elif field == 'parameters.effective_native_parameters':
+        meaning = 'Effective native invocation settings recorded for this operation, including defaults and applied choices.'
+    elif field.startswith('parameters.parameter_selection.'):
+        meaning = ('Recorded parameter-selection evidence for this operation and evaluated population. '
+                   'ASW is an internal separation criterion. It does not establish biological correctness.')
+    elif field == 'grouping_summary':
+        meaning = ('Observed group sizes for the named native assignment on this operation’s exact cell axis. '
+                   'Missing labels are counted separately. Groups are computational assignments.')
+    if meaning is not None:
+        semantics.update(description=meaning, description_source='reviewed_operation_evidence')
     semantics.setdefault('kind', 'execution_parameter' if field in spec.optional_arguments
                          else 'unclassified_accepted_field')
     return semantics
@@ -963,6 +1221,8 @@ def public_citation_source(source):
     if 'output_locator' in source:
         result['output_locator'] = {k:source['output_locator'][k] for k in
             ('name','run_id','step_id','output_key','accepted_step_sha256')}
+    if 'producing_step' in source:
+        result['producing_step'] = _serialize(source['producing_step'])
     if 'derivation' in source:
         value = source['derivation']
         result['derivation'] = {k:_serialize(value[k]) for k in ('read_version','cell_order_sha256') if k in value}

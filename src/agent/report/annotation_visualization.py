@@ -18,7 +18,7 @@ from . import visualization as v
 
 CAPTIONS = {
     'annotation_composition': 'Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth. Display omissions are explicit.',
-    'marker_activity_dot': 'Genuine per-cell Gene Activity: color is log1p(mean Gene Activity), size is fraction activity > 0 in each recorded group. Representative genes follow positive native marker order. Accessibility-derived activity is not measured RNA expression; markers are dependent annotation evidence.',
+    'marker_activity_dot': 'Genuine per-cell Gene Activity: color is log1p(mean Gene Activity), size is fraction activity > 0 in each recorded group. Representative genes follow recorded directional marker order. Accessibility-derived activity is not measured RNA expression; markers are dependent annotation evidence.',
     'marker_activity_heatmap': 'log1p of mean accepted Gene Activity X per displayed branch and representative marker. Display transformation only; no normalization or new marker ranking. Accessibility-derived activity is not measured RNA expression.',
     'annotation_hierarchy': 'Accepted branch relationships and cell counts; at most 60 branches. Nodes show assigned current-round candidates or the recorded evidence status. Small ID prefixes trace the complete hierarchy in Downloads & reports. Descendants may inherit an ancestor label; this is not independent subtype confidence.',
     'annotation_umap': 'Exact accepted UMAP coordinates colored by hierarchical annotations, joined through exact original-source ancestry and ordered cells. Final labels may be inherited from an ancestor; annotation_status retains the current-round evidence state. Gray denotes unassigned cells. No UMAP refit or biological validation.',
@@ -258,7 +258,7 @@ def render(figure,data):
         dots=ax.scatter(x.ravel(),y.ravel(),s=200*fraction.ravel(),c=np.log1p(means).ravel(),cmap='viridis',vmin=0)
         ax.set_xticks(range(len(value['genes'])),value['genes'],rotation=50,ha='right',fontsize=8)
         ax.set_yticks(range(len(value['group_order'])),_marker_group_labels(value),fontsize=7);ax.invert_yaxis();ax.set_ylabel('Current-round label / evidence')
-        ax.set_title('Native markers: accessibility-derived Gene Activity' + (f" (showing {len(value['group_order'])}/{len(value['group_order'])+value['groups_omitted']} groups)" if value['groups_omitted'] else ''))
+        ax.set_title('Directional markers: accessibility-derived Gene Activity' + (f" (showing {len(value['group_order'])}/{len(value['group_order'])+value['groups_omitted']} groups)" if value['groups_omitted'] else ''))
         figure.colorbar(dots,ax=ax,label='log1p(mean Gene Activity)',fraction=.04)
         handles=[ax.scatter([],[],s=200*f,color='#555555',label=f'{f:.0%}') for f in (.1,.5,1)]
         ax.legend(handles=handles,title='Fraction activity > 0',loc='upper left',bbox_to_anchor=(1.30,1),fontsize=6,title_fontsize=6)

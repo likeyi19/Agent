@@ -163,7 +163,7 @@ older milestone descriptions of the replaced mechanisms are historical.
 replaces the single production annotation operation with deterministic iterative
 native science and hierarchical H5AD publication. See the
 [cell-type annotation guide](docs/guides/cell-type-annotation.md) for exact source
-binding, Gene Activity and CellMarker evidence, figures, downloads, child progress
+binding, SnapATAC2 Gene Activity, S0-M4 and D3 identity evidence, Q3 comparisons, figures, downloads, child progress
 and result-scoped editing. Runtime, RunStore, Revision and native scientific
 owners remain shared. The MAESTRO executable route is retired; historical R6
 acceptance records retain their original meanings and files.

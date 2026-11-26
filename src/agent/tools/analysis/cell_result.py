@@ -76,6 +76,16 @@ def describe(tool, result):
     package = tool.removeprefix('run_')
     if result.get('contract_version') != 'native-' + package + '-matrix.v1' or not result.get('matrix_path'):
         return None
+    if operations := result.get('scientific_operations'):
+        retained = set(result['result_slots'])
+        views = [describe(tool, dict(member, contract_version=result['contract_version'],
+                                    matrix_path=result['matrix_path'],
+                                    result_slots=retained.intersection(member['result_slots']))) for member in operations]
+        grouping = next((view['grouping'] for view in reversed(views) if view['grouping']), None)
+        coordinates = next((view['coordinates'] for view in reversed(views) if view['coordinates']), None)
+        return dict(views[-1], grouping=grouping, coordinates=coordinates,
+                    preserves_counts=all(view['preserves_counts'] for view in views),
+                    preserves_cell_identity=all(view['preserves_cell_identity'] for view in views))
     full = result.get('function_name', '')
     if not full.startswith(package + '.'):
         return None
@@ -98,6 +108,19 @@ def describe(tool, result):
             package=='episcanpy' and function in ('pp.tfidf','pp.lsi'))
             and parameters.get('input_orientation')!='features_by_cells',
         input_argument='input_path')
+
+
+def unit_input_step(step_id, argument, planned, results):
+    """Locate the actual published or external operand of a verified matrix unit."""
+    from agent.schemas import StepOutputRef
+
+    step = planned[step_id]
+    while isinstance(ref := step.arguments.get(argument), StepOutputRef):
+        previous = results[ref.step_id]
+        if not previous.result or previous.result.get('execution_unit') != step_id:
+            break
+        step = planned[ref.step_id]
+    return step
 
 
 def file(tool, result):

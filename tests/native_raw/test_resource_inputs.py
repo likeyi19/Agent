@@ -901,23 +901,25 @@ def test_exact_component_answers_finish_preparation_and_restart_without_science(
 
 
 @pytest.mark.parametrize('explicit_annotation', [False, True])
-def test_annotation_activity_receives_the_same_exact_raw_reference_scope(inputs, monkeypatch, explicit_annotation):
+def test_annotation_activity_receives_the_same_exact_raw_reference_scope(inputs, monkeypatch, marker_options_fixture, explicit_annotation):
     from agent.application.resource_continuation import catalog
     from agent.application.annotation_preparation import preparer
     from agent.application.raw_handoff import AnnotationDeclaration
     from agent.tools.analysis import sequence_prediction
-    from agent.tools.data import cellmarker
+
     from agent.orchestration import build_default_tool_registry
-    monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(entries=lambda:[dict(kind='cellmarker',id='installed')]))
-    monkeypatch.setattr(cellmarker,'CellMarkerEvidence',lambda *args:SimpleNamespace(identity={},metadata={'species':['Human','Mouse']}))
+    monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(
+        check=lambda entry: entry, choices=lambda: (),
+        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', id='installed', resource={})]))
     other=inputs.component('other-genes','gene_anno',inputs.bed2)
-    annotation=AnnotationDeclaration(species='Human',resource='resource.other-genes' if explicit_annotation else None)
+    annotation=AnnotationDeclaration(species='Human', context='ALL',
+        resource='resource.other-genes' if explicit_annotation else None)
     admitted=dict(downstream_annotation=declaration_dict(annotation),
         resource_catalog=catalog((inputs.genome,inputs.genes,other)),
         bam_context=dict(adapter='native-inputs.v1',assembly=None,selected='genome',
             component_selections=dict(chrom_sizes='genome',gene_anno='genes')))
     args=dict(input_path=StepOutputRef('matrix','matrix_path'),grouping_path=StepOutputRef('cluster','matrix_path'),
-        activity_source_path=StepOutputRef('import','matrix_path'),activity_method='snapatac2.pp.make_gene_matrix')
+        activity_source_path=StepOutputRef('import','matrix_path'))
     with pytest.raises(ScientificInputRequired,match='assembly'):
         preparer(None,None,admitted)(build_default_tool_registry().get('annotate_scATAC_cell_types'),args,{})
     # A selected GTF is not a source assembly declaration. Establish the known

@@ -210,8 +210,12 @@ class Interaction:
     presentation: object = None
     prerequisite: object = None
     preparation: object = None
+    language: str | None = None
 
     def __post_init__(self):
+        from .responses import LANGUAGES
+        if self.language is not None and self.language not in LANGUAGES:
+            raise SessionError('Invalid interaction language.')
         text(self.turn_id)
         if self.utterance != '' or not self.submission or not (self.submission.get('resume_task_id') or self.submission.get('rerun_revision_id') or self.submission.get('parameter_overrides') or self.submission.get('clarification_choice')):
             text(self.utterance)
@@ -427,7 +431,7 @@ class AnalysisSession:
                  for f in fields(self) if f.name != 'interactions'}
         if self.interactions:
             value['interactions'] = tuple({f.name: _serialize(getattr(i, f.name)) for f in fields(i)
-                if f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation'}
+                if f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language'}
                 or getattr(i, f.name) is not None} for i in self.interactions)
         for turn in value['turns']:
             for selection in turn['selections']:
@@ -455,7 +459,7 @@ class AnalysisSession:
                 data = dict(data, retained_outputs=[])
             if model is Interaction and type(data) is dict:
                 data = dict(data)
-                for key in ('guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation'):
+                for key in ('guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language'):
                     data.setdefault(key, None)
             if type(data) is not dict or set(data) != set(model.__dataclass_fields__):
                 raise SessionError('Invalid session record shape.')

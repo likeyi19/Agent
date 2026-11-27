@@ -20,6 +20,7 @@ const state = {
   viewedRevisionId: null, revision: null, revisionEpoch: 0,
   evidenceEpoch: 0, evidence: null, artifactUrl: null, artifactEpoch: 0,
   attachments: [], attachmentSession: null, restoringAttachments: false,
+  attachmentPicker: "attachment", referenceQuestion: null,
   resources: [], resourcesEnabled: false, uploadMaxBytes: null, upload: null,
   selectedResourceIds: [],
   parameterEditor: null, requestOptions: null, optionsEpoch: 0,
@@ -54,33 +55,38 @@ function recentSessions() {
   } catch (_) { return []; }
 }
 
-function conversationDescription(view) {
-  // Describe the earliest recorded task, regardless of its execution outcome.
-  if (view.history_truncated) return null;
-  const task = view.turns.find((turn) => turn.steps?.length);
-  if (!task) return null;
-  const steps = task.steps;
-  const descriptions = [];
-  if (steps.some((step) => step.tool_name === "annotate_scATAC_cell_types")) descriptions.push("Cell annotation");
-  if (steps.some((step) => step.function_name?.endsWith("tl.umap"))) descriptions.push("UMAP");
-  if (!descriptions.length) descriptions.push(...[...new Set(steps.map(stepLabel))].slice(0, 2));
-  const h5ad = task.attachments?.some((attachment) => attachment.input_type === "h5ad");
-  return `${h5ad ? "scATAC H5AD · " : ""}${descriptions.join(" · ")}`.slice(0, 80);
+function writeRecentSessions(rows) {
+  try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(rows)); } catch (_) {}
 }
 
-function rememberSession(view) {
+function rememberSession(view, add) {
   const rows = recentSessions();
   const previous = rows.find((r) => r.id === view.session_id);
-  const row = {id: view.session_id, label: conversationDescription(view) || previous?.label || "New conversation"};
-  const updated = [row, ...rows.filter((r) => r.id !== row.id)].slice(0, 30);
-  try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(updated)); } catch (_) {}
+  if (!view.conversation_title && previous) {
+    writeRecentSessions(rows.filter((r) => r.id !== view.session_id));
+  } else if (view.conversation_title && (previous || add)) {
+    const row = {id: view.session_id, label: view.conversation_title};
+    if (add) writeRecentSessions([row, ...rows.filter((r) => r.id !== row.id)].slice(0, 30));
+    else if (previous.label !== row.label) writeRecentSessions(rows.map((r) => r === previous ? row : r));
+  }
+  renderRecentSessions();
+}
+
+function renderRecentSessions() {
+  const rows = recentSessions();
   const select = element("recent-sessions");
-  select.replaceChildren(...updated.map((r) => {
+  const prompt = document.createElement("option");
+  prompt.value = ""; prompt.textContent = rows.length ? "Open a recent conversation…" : "No recent conversations";
+  select.replaceChildren(prompt, ...rows.map((r) => {
     const option = document.createElement("option");
-    option.value = r.id; option.textContent = r.label; option.title = r.id;
+    const duplicate = rows.some((other) => other !== r && other.label === r.label);
+    option.value = r.id;
+    option.textContent = duplicate ? `${r.label.slice(0, 72)} · ${r.id.slice(0, 8)}` : r.label.slice(0, 80);
+    option.title = r.id;
     return option;
   }));
-  select.value = view.session_id;
+  select.value = rows.some((row) => row.id === state.session?.session_id) ? state.session.session_id : "";
+  element("clear-recent-sessions").disabled = !rows.length;
 }
 
 function saveConveniences() {
@@ -135,8 +141,12 @@ function revisionPath(sessionId, revisionId) {
 
 function showError(error) {
   const banner = element("client-error");
-  banner.textContent = error ? `${error.code || "CLIENT_ERROR"}: ${error.message}` : "";
+  banner.textContent = error ? errorText(error, state.activeTurn?.language || state.session?.language) : "";
   banner.hidden = !error;
+}
+
+function errorText(error, language) {
+  return `${error.code || "CLIENT_ERROR"}: ${preparationText(language, error.message)}`;
 }
 
 function terminal(turn) {
@@ -144,7 +154,9 @@ function terminal(turn) {
 }
 
 function checkpointText(turn) {
-  return `Turn ${turn.turn_id} · ${turn.status}${turn.profile_id ? ` · ${turn.profile_id}` : ""}`;
+  const wording = (text) => preparationText(turn.language, text);
+  return `${wording("Turn")} ${turn.turn_id} · ${wording(statusLabel(turn.status, turn.response?.kind,
+    turn.revision_id, turn.run_id, turn.steps))}${turn.profile_id ? ` · ${turn.profile_id}` : ""}`;
 }
 
 function shortIdentity(value) {
@@ -167,7 +179,7 @@ function messageNode(label, text, className) {
   return message;
 }
 
-function guidanceNode(guidance) {
+function guidanceNode(guidance, language) {
   const section = document.createElement("section");
   section.className = "guidance";
   const heading = document.createElement("h3");
@@ -191,7 +203,7 @@ function guidanceNode(guidance) {
     const diagnostics = document.createElement("details");
     diagnostics.dataset.detailKey = `candidate:${candidate.candidate_id}`;
     const diagnosticsLabel = document.createElement("summary");
-    diagnosticsLabel.textContent = "Scientific details";
+    diagnosticsLabel.textContent = preparationText(language, "Details");
     diagnosticsLabel.dataset.actionKey = `candidate-details:${candidate.candidate_id}`;
     diagnostics.append(diagnosticsLabel, metadata, context, textList(candidate.limitations));
     card.append(diagnostics);
@@ -271,7 +283,9 @@ function formatBytes(bytes) {
 
 function resultLabel(revisionId) {
   const index = state.session ? state.session.revisions.findIndex((r) => r.revision_id === revisionId) : -1;
-  return index < 0 ? "Result outside available history" : `${state.session.history_truncated ? "Recent result" : "Result"} ${index + 1}`;
+  const language = state.session?.language;
+  return index < 0 ? preparationText(language, "Result outside available history")
+    : `${preparationText(language, state.session.history_truncated ? "Recent result" : "Result")} ${index + 1}`;
 }
 
 function showWorkspacePanel(panel, focus = false) {
@@ -302,11 +316,12 @@ function showResult(revisionId) {
 
 function renderRevisionHistory() {
   const revisions = state.session ? state.session.revisions : [];
+  const current = preparationText(state.session?.language, "Current");
   element("result-choice").disabled = !revisions.length;
   element("result-choice").replaceChildren(...revisions.map((revision) => {
     const option = document.createElement("option");
     option.value = revision.revision_id;
-    option.textContent = `${resultLabel(revision.revision_id)}${revision.is_active ? " · Current" : ""}`;
+    option.textContent = `${resultLabel(revision.revision_id)}${revision.is_active ? ` · ${current}` : ""}`;
     return option;
   }));
   element("result-choice").value = state.viewedRevisionId || state.session?.active_revision_id || "";
@@ -331,11 +346,12 @@ function clearRevisionView() {
   state.revision = null;
   state.evidence = null;
   state.viewedRevisionId = null;
-  element("result-method").textContent = "Scientific results";
+  const wording = (text) => preparationText(state.session?.language, text);
+  element("result-method").textContent = wording("Results");
   clearArtifactView();
   element("revision-view").hidden = true;
   element("scientific-empty").hidden = false;
-  element("scientific-empty").textContent = "Your accepted results will appear here. Start with a question or attach data in the conversation.";
+  element("scientific-empty").textContent = wording("Your accepted results will appear here. Start with a question or attach data in the conversation.");
   updateControls();
 }
 
@@ -357,7 +373,7 @@ async function loadRevision(revisionId) {
   clearArtifactView();
   element("revision-view").hidden = true;
   element("scientific-empty").hidden = false;
-  element("scientific-empty").textContent = "Loading accepted scientific state…";
+  element("scientific-empty").textContent = preparationText(state.session.language, "Loading results…");
   updateControls();
   try {
     const revision = await api(revisionPath(sessionId, revisionId));
@@ -374,24 +390,97 @@ async function loadRevision(revisionId) {
 }
 
 function renderRevisionContext(revision) {
-  element("result-heading").textContent = `${resultLabel(revision.revision_id)} · ${revision.is_active ? "Current" : "Earlier result"} · ${statusLabel(revision.status)}`;
+  const wording = (text) => preparationText(revision.language, text);
+  element("result-heading").textContent = `${resultLabel(revision.revision_id)} · ${wording(revision.is_active ? "Current" : "Earlier result")} · ${wording(statusLabel(revision.status))}`;
   element("result-heading").title = revision.revision_id;
 
 }
 
+function renderResultMethods(revision, wording) {
+  const steps = new Map((revision.steps || []).map((step) => [step.step_id, step]));
+  const origins = {
+    accepted_argument: "Accepted argument", accepted_effective: "Accepted and effective",
+    recorded_effective: "Recorded effective value", recorded_invocation: "Recorded invocation",
+    automatic: "Selected by ASW", retained_fitted: "Retained fitted value",
+    explicit: "Explicit value", native_default: "Recorded native default",
+    agent_selected: "Selected by Agent",
+  };
+  const contextLabels = {n_cells: "Cells", n_features: "Features", n_peaks: "Peaks",
+    input_barcodes: "QC input barcodes", output_barcodes: "QC retained barcodes",
+    n_branches: "N branches", levels_reached: "Levels reached", terminal_populations: "Terminal populations",
+    method: "Annotation method", marker_reference: "Marker reference", activity_function: "Gene Activity function",
+    activity_use_x: "Gene Activity use_x"};
+  const scope = element("methods-scope");
+  scope.textContent = wording("Execution steps for this revision");
+  if (revision.parent_revision_id) scope.textContent += " · " + wording("Earlier operations remain in their own results");
+  const methods = [], provenance = [];
+  for (const method of revision.methods || []) {
+    const step = steps.get(method.step_id);
+    if (!step) continue;
+    const operation = step.tool_name === "call_scATAC_peaks" ? "MACS3 callpeak" : step.function_name || step.tool_name;
+    const item = document.createElement("li");
+    item.dataset.stepId = step.step_id;
+    const disclosure = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = operation + " · " + wording(readableLabel(step.status.toLowerCase()));
+    disclosure.append(summary);
+    const values = document.createElement("dl"); values.className = "step-parameters";
+    for (const [key, value] of Object.entries(method.context)) {
+      const label = document.createElement("dt"); label.textContent = wording(contextLabels[key] || readableLabel(key));
+      const row = document.createElement("dd"); row.textContent = String(value);
+      values.append(label, row);
+    }
+    for (const parameter of method.parameters) {
+      const label = document.createElement("dt"); label.textContent = parameter.name;
+      const row = document.createElement("dd");
+      const value = document.createElement("code"); value.textContent = JSON.stringify(parameter.value);
+      const origin = document.createElement("span"); origin.className = "muted small";
+      origin.textContent = wording(origins[parameter.origin] || parameter.origin);
+      row.append(value, origin);
+      if (Object.hasOwn(parameter, "accepted_argument")) {
+        const accepted = document.createElement("span"); accepted.className = "accepted-argument muted small";
+        accepted.textContent = wording("Accepted argument") + " · " + JSON.stringify(parameter.accepted_argument);
+        row.append(accepted);
+      }
+      values.append(label, row);
+    }
+    if (!method.parameters.length) {
+      const missing = document.createElement("p"); missing.className = "muted small";
+      missing.textContent = wording("No parameters recorded for this step.");
+      disclosure.append(missing);
+    }
+    if (values.childElementCount) disclosure.append(values);
+    item.append(disclosure); methods.push(item);
+
+    const detail = document.createElement("details");
+    const title = document.createElement("summary"); title.textContent = operation + " · " + step.step_id;
+    detail.append(title);
+    detail.addEventListener("toggle", () => {
+      if (!detail.open || detail.childElementCount !== 1) return;
+      detail.append(evidenceValueNode(method.provenance));
+      const hierarchy = revision.scientific_artifacts?.find((file) =>
+        file.source_step?.run_id === revision.run_id && file.source_step.step_id === step.step_id
+        && file.filename === "hierarchy.json" && file.artifact_type === "scientific_annotation");
+      if (hierarchy) detail.append(scientificFileNode(state.session.session_id, hierarchy, revision.language));
+    });
+    provenance.push(detail);
+  }
+  element("result-operations").replaceChildren(...methods);
+  const technical = element("step-provenance");
+  technical.hidden = !provenance.length;
+  technical.open = false;
+  element("step-provenance-rows").replaceChildren(...provenance);
+}
+
 function renderRevision(revision) {
+  const wording = (text) => preparationText(revision.language, text);
   element("scientific-empty").hidden = true;
   element("revision-view").hidden = false;
   renderRevisionContext(revision);
-  element("result-operations").replaceChildren(...(revision.steps || []).map((step) => {
-    const item = document.createElement("li");
-    item.textContent = `${stepLabel(step)} · ${readableLabel(step.status.toLowerCase())}`;
-    if (step.training_notice) item.textContent += ` — ${step.training_notice}`;
-    return item;
-  }));
+  renderResultMethods(revision, wording);
   const groups = revision.result_groups || [];
-  element("detail-comparison").replaceChildren(...[["", "Same result"],
-    ...groups.map((group) => [group.canonical_output, group.label])].map(([value, label]) => {
+  element("detail-comparison").replaceChildren(...[["", wording("Same result")],
+    ...groups.map((group) => [group.canonical_output, wording(group.label)])].map(([value, label]) => {
       const option = document.createElement("option"); option.value = value; option.textContent = label; return option;
     }));
   element("evidence-output").replaceChildren(...revision.evidence_outputs.map((output) => {
@@ -399,19 +488,19 @@ function renderRevision(revision) {
     const field = group?.outputs.find((entry) => entry.name === output)?.field;
     const option = document.createElement("option");
     option.value = output;
-    option.textContent = group ? `${group.label} · ${readableLabel(field)} (${output})` : output;
+    option.textContent = group ? `${wording(group.label)} · ${wording(readableLabel(field))} (${output})` : output;
     return option;
   }));
   element("evidence-output").disabled = !revision.evidence_outputs.length;
   element("load-evidence").disabled = !revision.evidence_outputs.length;
-  element("result-method").textContent = "Scientific results";
-  element("result-facts").textContent = "No accepted summary is available.";
+  element("result-method").textContent = wording("Results");
+  element("result-facts").textContent = wording("No accepted summary is available.");
   element("evidence-content").replaceChildren();
   element("detail-content").replaceChildren();
   element("detail-form").hidden = true;
   element("detail-subject").value = "";
   if (!revision.evidence_outputs.length) {
-    element("evidence-content").textContent = "Accepted evidence is unavailable for these output names.";
+    element("evidence-content").textContent = wording("Accepted evidence is unavailable for these output names.");
   }
 }
 
@@ -462,10 +551,42 @@ function resultFigureArtifacts(group = null, presentation = null) {
   return distinctFigureArtifacts(matching);
 }
 
-function resultFigureGallery(artifacts) {
+function annotationLevelLabel(level, language) {
+  return level === "final" ? (language ? preparationText(language, "Final annotation") : "Final annotation")
+    : language === "zh" ? "第 " + level + " 层" : "Level " + level;
+}
+
+function figureTitles(artifacts, language) {
+  const names = new Map(), counts = new Map();
+  const wording = (text) => language ? preparationText(language, text) : text;
+  for (const artifact of artifacts) {
+    if (artifact.artifact_type !== "analysis_figure") continue;
+    const figure = artifact.figure;
+    const title = [wording(figure ? readableLabel(figure.kind) : "Analysis figure")];
+    if (figure?.kind === "annotation_umap" && figure.annotation_level != null) {
+      title.push(annotationLevelLabel(figure.annotation_level, language));
+    }
+    const field = figure?.sources?.find((source) => source.role === "categories")?.field;
+    if (figure?.kind === "umap_categorical" && field) title.push(field);
+    if (figure?.activity?.genes?.length === 1) title.push(figure.activity.genes[0]);
+    const name = title.join(" · ");
+    names.set(artifact.handle, name);
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  for (const artifact of artifacts) {
+    const name = names.get(artifact.handle);
+    if (name && (!artifact.figure || counts.get(name) > 1)) {
+      names.set(artifact.handle, name + " · " + shortIdentity(artifact.handle));
+    }
+  }
+  return names;
+}
+
+function resultFigureGallery(artifacts, language = null, titles = figureTitles(artifacts, language)) {
   if (!artifacts.length) return null;
+  const wording = (text) => language ? preparationText(language, text) : text;
   const section = document.createElement("section"); section.className = "result-figures";
-  const heading = document.createElement("h3"); heading.textContent = "Scientific figures";
+  const heading = document.createElement("h3"); heading.textContent = wording("Figures");
   section.append(heading);
   const captions = {
     qc_metrics: "Saved native QC measurements and recorded producer populations. Missing values are explicit; profiles are not recomputed after filtering. Thresholds describe the selected filtering result.",
@@ -480,20 +601,23 @@ function resultFigureGallery(artifacts) {
     umap_categorical: "Accepted UMAP coordinates colored by the recorded categorical field. Supplied or predicted labels are not independent validation.",
     clustering_metrics: "Clustering agreement with the recorded reference labels. Interpretation depends on the reference's provenance and independence.",
   };
-  const levels = [...new Set(artifacts.filter(a => a.figure.kind === "annotation_umap")
-    .map(a => String(a.figure.annotation_level)))];
-  const levelCards = [];
-  if (levels.length > 1) {
-    const label = document.createElement("label"); label.textContent = "Annotation level ";
-    const select = document.createElement("select"); select.setAttribute("aria-label", "Annotation level");
-    for (const level of levels) {
-      const option = document.createElement("option"); option.value = level;
-      option.textContent = level === "final" ? "Final annotation" : `Level ${level}`;
+  const overlays = artifacts.filter((a) => a.figure.kind === "annotation_umap" && a.figure.annotation_level != null);
+  const levels = new Set(overlays.map((a) => a.figure.annotation_level));
+  const choices = new Map(overlays.map((a) =>
+    [a.handle, levels.size === overlays.length ? String(a.figure.annotation_level) : a.handle]));
+  const selected = overlays.find((a) => a.figure.annotation_level === "final") || overlays[0];
+  const overlayCards = [];
+  if (overlays.length > 1) {
+    const label = document.createElement("label"); label.textContent = wording("Annotation level") + " ";
+    const select = document.createElement("select"); select.setAttribute("aria-label", wording("Annotation level"));
+    for (const artifact of overlays) {
+      const option = document.createElement("option"); option.value = choices.get(artifact.handle);
+      option.textContent = titles.get(artifact.handle);
       select.append(option);
     }
-    select.value = "final";
+    select.value = choices.get(selected.handle);
     select.addEventListener("change", () => {
-      for (const [card, level] of levelCards) card.hidden = level !== select.value;
+      for (const [card, handle] of overlayCards) card.hidden = choices.get(handle) !== select.value;
     });
     label.append(select); section.append(label);
   }
@@ -501,21 +625,24 @@ function resultFigureGallery(artifacts) {
   // PNG remains in the source-bound inventory below.
   for (const artifact of artifacts) {
     const card = document.createElement("figure");
-    const title = document.createElement("h4"); title.textContent = readableLabel(artifact.figure.kind) + (artifact.figure.annotation_level !== undefined ? ` · ${artifact.figure.annotation_level === 'final' ? 'Final annotation' : 'Level ' + artifact.figure.annotation_level}` : '');
+    const title = document.createElement("h4"); title.textContent = titles.get(artifact.handle);
     const image = document.createElement("img"); image.className = "analysis-figure";
     image.loading = "lazy"; image.alt = title.textContent;
     image.src = `/api/v1${artifactPath(state.session.session_id, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
     const caption = document.createElement("figcaption"); caption.className = "small";
-    caption.textContent = captions[artifact.figure.kind] || "Published scientific figure; exact sources are available below.";
-    if (artifact.figure.ambiguous_marker_count > 0) caption.textContent += ` ${artifact.figure.ambiguous_marker_count} repeated selected names omitted because native ranks do not identify a unique feature column; see the complete marker evidence.`;
-    if (artifact.figure.compatible_umap_available === false) caption.textContent += " No compatible accepted UMAP was available for this publication.";
+    caption.textContent = wording(captions[artifact.figure.kind] || "Published figure. See source details below.");
+    if (artifact.figure.ambiguous_marker_count > 0) {
+      const count = artifact.figure.ambiguous_marker_count;
+      caption.textContent += language === "zh" ? ` 已省略 ${count} 个重名标志，因为原生排名无法唯一确定特征列。详情见完整标志证据。`
+        : ` ${count} repeated selected names omitted because native ranks do not identify a unique feature column; see the complete marker evidence.`;
+    }
+    if (artifact.figure.compatible_umap_available === false) caption.textContent += " " + wording("No compatible accepted UMAP was available for this publication.");
     image.addEventListener("error", () => {
       image.hidden = true;
-      caption.textContent = "Figure preview unavailable. Download the saved PNG to inspect it; no analysis was rerun.";
+      caption.textContent = wording("Figure preview unavailable. Download the saved PNG to inspect it; no analysis was rerun.");
     });
-    if (artifact.figure.kind === "annotation_umap" && levels.length > 1) {
-      const level = String(artifact.figure.annotation_level);
-      levelCards.push([card, level]); card.hidden = level !== "final";
+    if (overlays.length > 1 && choices.has(artifact.handle)) {
+      overlayCards.push([card, artifact.handle]); card.hidden = artifact.handle !== selected.handle;
     }
     card.append(title, image, caption); section.append(card);
   }
@@ -566,13 +693,15 @@ function workflowSummaryFacts(groups) {
 
 function renderResultSelection() {
   if (!state.revision) return;
+  const language = state.revision.language;
+  const wording = (text) => language ? preparationText(language, text) : text;
   state.evidenceEpoch += 1;
   const groups = state.revision.result_groups || [];
   const presentations = presentationChoices();
   const presentation = {presentations: presentations.flatMap((p) => p.presentations), artifacts: presentations.flatMap((p) => p.artifacts)};
   const retained = new Set(state.revision.retained_outputs || []);
   const visible = groups.filter((g) => g.outputs.some((o) => !retained.has(o.name)));
-  element("result-method").textContent = "Scientific results";
+  element("result-method").textContent = wording("Results");
   const nodes = [];
   const technicalNodes = [];
   const limitations = [];
@@ -581,7 +710,7 @@ function renderResultSelection() {
   if (summaryFacts.length) {
     const values = document.createElement("dl"); values.className = "result-values workflow-summary";
     for (const fact of summaryFacts) {
-      const name = document.createElement("dt"); name.textContent = fact.label;
+      const name = document.createElement("dt"); name.textContent = wording(fact.label);
       const value = document.createElement("dd"); value.append(evidenceValueNode(fact.value));
       if (fact.sources.length > 1) value.title = `Recorded for ${fact.sources.length} accepted outputs: ${fact.sources.join("; ")}. Equal counts alone do not establish shared cells.`;
       values.append(name, value);
@@ -592,22 +721,24 @@ function renderResultSelection() {
   limitations.push(...visible.flatMap((group) => group.evidence?.limitations || []));
   if (limitations.length) {
     const record = document.createElement("details");
-    const title = document.createElement("summary"); title.textContent = "Evidence scope & technical qualifications";
-    const text = document.createElement("p"); text.textContent = [...new Set(limitations)].join(" ");
+    const title = document.createElement("summary"); title.textContent = wording("Evidence scope & technical qualifications");
+    const text = document.createElement("p"); text.textContent = [...new Set(limitations)].map(wording).join(" ");
     record.append(title, text); technicalNodes.push(record);
   }
-  const gallery = resultFigureGallery(resultFigureArtifacts(null, presentation));
+  const artifacts = distinctFigureArtifacts([...presentation.presentations, ...state.revision.artifacts]);
+  const figureNames = figureTitles(artifacts, language);
+  const gallery = resultFigureGallery(resultFigureArtifacts(null, presentation), language, figureNames);
   element("result-figures").replaceChildren(...(gallery ? [gallery] : []));
   for (const group of visible) {
     const section = document.createElement("section");
     section.className = "scientific-result";
     const heading = document.createElement("h3");
     const fn = group.evidence?.facts.find((f) => f.field === "function_name" && f.status === "available");
-    heading.textContent = fn?.value || group.label;
-    section.append(heading);
+    heading.textContent = fn?.value || wording(group.label);
+    if (!group.factual_report) section.append(heading);
     if (group.evidence?.facts.some((f) => f.field === "n_features" && f.value === 0 && f.status === "available")) {
       const context = document.createElement("p"); context.className = "muted small";
-      context.textContent = "This native observation stage has no feature matrix yet. Its feature count describes this step, not the final count matrix.";
+      context.textContent = wording("This native observation stage has no feature matrix yet. Its feature count describes this step, not the final count matrix.");
       section.append(context);
     }
     if (group.factual_report) {
@@ -620,7 +751,7 @@ function renderResultSelection() {
         .filter((fact) => !summaryFacts.some((shown) => shown.field === fact.field && shown.value === fact.value));
       const values = document.createElement("dl"); values.className = "result-values";
       for (const fact of facts) {
-        const label = document.createElement("dt"); label.textContent = view.field_labels[fact.field] || readableLabel(fact.field);
+        const label = document.createElement("dt"); label.textContent = wording(view.field_labels[fact.field] || readableLabel(fact.field));
         const value = document.createElement("dd");
         if (fact.status !== "available") value.textContent = `${fact.status}: ${fact.reason || "No accepted value"}`;
         else if (["branch_summary", "population_summary", "metrics"].includes(fact.field)) {
@@ -628,13 +759,13 @@ function renderResultSelection() {
           value.append(evidenceValueNode(preview));
           if (fact.field === "branch_summary") {
             const note = document.createElement("p"); note.className = "muted small";
-            note.textContent = "Recorded branch summary; omitted branches do not establish absence. Full results remain available in downloads.";
+            note.textContent = wording("Recorded branch summary; omitted branches do not establish absence. Full results remain available in downloads.");
             value.append(note);
           }
         } else if (fact.value !== null && typeof fact.value === "object") {
           const records = document.createElement("details");
           records.open = fact.field === "score_examples";
-          const summary = document.createElement("summary"); summary.textContent = "Structured accepted records";
+          const summary = document.createElement("summary"); summary.textContent = wording("Structured accepted records");
           const preview = fact.field === "score_examples" && Array.isArray(fact.value)
             ? fact.value.map(({sequence_id, condition, mean, fold_std, fold_0, fold_1, fold_3}) =>
                 ({sequence_id, condition, mean, fold_std, fold_0, fold_1, fold_3})) : fact.value;
@@ -643,39 +774,32 @@ function renderResultSelection() {
         values.append(label, value);
       }
       if (values.childElementCount) section.append(values);
-      if (!group.factual_report && !view.facts.some((fact) => group.summary_fields.includes(fact.field))) {
+      if (!group.factual_report && group.summary_fields.length
+          && !view.facts.some((fact) => group.summary_fields.includes(fact.field))) {
         const empty = document.createElement("p");
-        empty.textContent = `Summary: ${view.reason || view.status}. Accepted fields remain in details.`;
+        empty.textContent = `${wording("Summary")}: ${view.reason || view.status}. ${wording("See accepted fields in details.")}`;
         section.append(empty);
       }
       if (view.coverage.length) section.append(...evidenceFactNodes(view.coverage.filter((fact) =>
         !facts.some((shown) => shown.field === fact.field)), view.field_labels || {}));
     } else {
       const omitted = document.createElement("p");
-      omitted.textContent = "Summary omitted from this bounded view. Select an accepted field in details to read it.";
+      omitted.textContent = wording("Summary omitted from this bounded view. Select an accepted field in details to read it.");
       section.append(omitted);
     }
-    const methods = document.createElement("details");
-    const title = document.createElement("summary"); title.textContent = group.label;
-    methods.append(title, evidenceValueNode({parameters: group.parameters, derived_from: group.derived_from,
-      source: group.evidence?.source || "Unavailable", limitations: group.evidence?.limitations || []}));
-    if (group.evidence) methods.append(...evidenceFactNodes(group.evidence.facts.filter((fact) =>
-      !group.summary_fields.includes(fact.field)), group.evidence.field_labels || {}));
-    if (section.childElementCount > 1) nodes.push(section);
-    else { const method = document.createElement("p"); method.className = "accepted-operation"; method.textContent = heading.textContent; nodes.push(method); }
-    technicalNodes.push(methods);
+    if (group.factual_report || section.childElementCount > 1) nodes.push(section);
   }
-  element("native-results").replaceChildren(...technicalNodes);
+  element("result-qualifications").replaceChildren(...technicalNodes);
   element("result-facts").replaceChildren(...nodes);
-  if (!nodes.length) element("result-facts").textContent = "Accepted summary unavailable. Detailed historical outputs remain accessible.";
+  if (!nodes.length) element("result-facts").textContent = wording("Accepted summary unavailable. Detailed historical outputs remain accessible.");
   state.evidence = null;
-  element("evidence-content").textContent = "Select an accepted field to inspect its exact value and provenance.";
+  element("evidence-content").textContent = wording("Select an accepted field to inspect its exact value and provenance.");
   element("detail-section").replaceChildren();
   element("detail-form").hidden = true;
   element("detail-content").replaceChildren();
-  renderArtifacts({...state.revision,
-    artifacts: [...(presentation?.presentations || []), ...state.revision.artifacts],
-    scientific_artifacts: [...(presentation?.artifacts || []), ...(state.revision.scientific_artifacts || [])]});
+  renderArtifacts({...state.revision, artifacts,
+    scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]},
+    element("artifact-inventory"), figureNames);
   if (!state.artifactPreview) clearArtifactView();
 }
 
@@ -694,7 +818,7 @@ function supportedScientificFile(artifact) {
 
 const recentDownloads = new Map();
 
-function guardDownload(link) {
+function guardDownload(link, language = null) {
   link.addEventListener("click", (event) => {
     const now = Date.now();
     for (const [url, time] of recentDownloads) if (now - time >= 2000) recentDownloads.delete(url);
@@ -703,31 +827,33 @@ function guardDownload(link) {
       return;
     }
     recentDownloads.set(link.href, now);
-    link.textContent = "Requested — retry if needed";
+    link.textContent = language ? preparationText(language, "Requested — retry if needed") : "Requested — retry if needed";
     // Streaming attachments have no reliable browser completion event. This
     // indicates a request only; never claim that preparation or transfer passed.
   });
 }
 
-function scientificFileNode(sessionId, artifact) {
+function scientificFileNode(sessionId, artifact, language = null) {
+  const wording = (text) => language ? preparationText(language, text) : text;
   const row = document.createElement("div");
   row.className = "scientific-file";
   const title = document.createElement("span");
   const name = document.createElement("strong");
-  name.textContent = artifact.title || artifact.label;
+  name.textContent = wording(artifact.title || artifact.label);
   const description = document.createElement("span");
   description.className = "file-description";
-  description.textContent = `${artifact.filename}${formatBytes(artifact.size_bytes) ? ` · Source size: ${formatBytes(artifact.size_bytes)}` : ""} · ${artifact.description || "Accepted scientific output"}`;
+  const size = formatBytes(artifact.size_bytes);
+  description.textContent = `${artifact.filename}${size ? ` · ${wording("Source size")}: ${size}` : ""} · ${wording(artifact.description || "Accepted output")}`;
   title.append(name, description);
   const download = document.createElement("a");
-  download.textContent = "Download";
+  download.textContent = wording("Download");
   download.href = `/api/v1${scientificArtifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
   download.download = artifact.filename;
   download.target = "_blank";
   download.rel = "noopener";
   download.dataset.actionKey = `scientific-download:${artifact.handle}`;
-  download.setAttribute("aria-label", `Download ${artifact.filename}`);
-  guardDownload(download);
+  download.setAttribute("aria-label", `${download.textContent} ${artifact.filename}`);
+  guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
   row.append(title, download);
   if (artifact.artifact_type === "scientific_model") {
@@ -739,13 +865,15 @@ function scientificFileNode(sessionId, artifact) {
   return row;
 }
 
-function scientificFileGroups(sessionId, artifacts, selectedOutputs = []) {
+function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null) {
   const files = [...new Map(artifacts.filter(supportedScientificFile).map((a) => [a.handle, a])).values()];
   const primaryFiles = primaryScientificFiles(files, selectedOutputs);
   const primary = document.createElement("li"); primary.className = "download-group primary-downloads";
   const additional = document.createElement("details"); additional.className = "additional-downloads";
-  const title = document.createElement("summary"); title.textContent = "Additional files"; additional.append(title);
-  for (const file of files) (primaryFiles.has(file.handle) ? primary : additional).append(scientificFileNode(sessionId, file));
+  const title = document.createElement("summary");
+  title.textContent = language ? preparationText(language, "Additional files") : "Additional files";
+  additional.append(title);
+  for (const file of files) (primaryFiles.has(file.handle) ? primary : additional).append(scientificFileNode(sessionId, file, language));
   const nodes = [primary];
   if (additional.childElementCount > 1) { const item = document.createElement("li"); item.append(additional); nodes.push(item); }
   return nodes;
@@ -800,23 +928,26 @@ function loadRequestedArtifacts(turn) {
   });
 }
 
-function renderArtifacts(revision, target = element("artifact-inventory")) {
+function renderArtifacts(revision, target, figureNames) {
   const sessionId = state.session.session_id;
-  const artifacts = distinctFigureArtifacts(revision.artifacts);
+  const language = revision.language;
+  const wording = (text) => language ? preparationText(language, text) : text;
+  const artifacts = revision.artifacts;
+  const reports = artifacts.filter((entry) => entry.artifact_type === "analysis_report");
   const artifactNode = (artifact) => {
     const item = document.createElement("div"); item.className = "scientific-file";
     const supported = ["analysis_report", "analysis_figure"].includes(artifact.artifact_type);
     const title = document.createElement("span");
     const kind = artifact.artifact_type;
-    const siblings = artifacts.filter((entry) => entry.artifact_type === kind);
-    const number = siblings.length > 1 ? ` ${siblings.indexOf(artifact) + 1}` : "";
-    const name = kind === "analysis_report" ? `Technical report${number} (TXT)`
-      : kind === "analysis_figure" ? `${artifact.figure ? readableLabel(artifact.figure.kind) : "Analysis figure"}${number} (PNG)` : "Accepted artifact";
+    const number = kind === "analysis_report" && reports.length > 1 ? ` ${reports.indexOf(artifact) + 1}` : "";
+    const figureName = figureNames.get(artifact.handle);
+    const name = kind === "analysis_report" ? `${wording("Technical report")}${number} (TXT)`
+      : kind === "analysis_figure" ? figureName + " (PNG)" : wording("Accepted artifact");
     const heading = document.createElement("strong"); heading.textContent = name;
     title.append(heading);
     if (kind === "analysis_report") {
       const description = document.createElement("span"); description.className = "file-description";
-      description.textContent = "Accepted methods, parameters and execution/provenance record; saved with this analysis.";
+      description.textContent = wording("Accepted methods, parameters and execution/provenance record; saved with this analysis.");
       title.append(description);
     }
     item.append(title);
@@ -825,43 +956,41 @@ function renderArtifacts(revision, target = element("artifact-inventory")) {
       actions.className = "artifact-actions";
       if (kind === "analysis_figure") {
         const view = document.createElement("button");
-        view.type = "button"; view.className = "secondary"; view.textContent = "View figure";
+        view.type = "button"; view.className = "secondary"; view.textContent = wording("View figure");
         view.setAttribute("aria-label", `${view.textContent}: ${name}`);
         view.dataset.artifactHandle = artifact.handle;
         view.dataset.actionKey = `artifact-view:${artifact.handle}`;
-        view.addEventListener("click", () => viewArtifact(sessionId, artifact.revision_id, artifact));
+        view.addEventListener("click", () => viewArtifact(sessionId, artifact.revision_id, artifact, figureName));
         actions.append(view);
       }
       const download = document.createElement("a");
-      download.textContent = "Download";
-      download.setAttribute("aria-label", `Download ${name}`);
+      download.textContent = wording("Download");
+      download.setAttribute("aria-label", `${download.textContent} ${name}`);
       download.dataset.actionKey = `artifact-download:${artifact.handle}`;
       download.href = `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true`;
       download.target = "_blank";
       download.rel = "noopener";
-      guardDownload(download);
+      guardDownload(download, language);
       actions.append(download);
       item.append(actions);
     }
     return item;
   };
-  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || []);
+  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language);
   const primary = nodes[0];
   for (const artifact of artifacts) primary.append(artifactNode(artifact));
   if (!primary.childElementCount) nodes.shift();
   if (!nodes.length) {
-    const empty = document.createElement("li"); empty.textContent = "No accepted scientific downloads are available."; nodes.push(empty);
+    const empty = document.createElement("li"); empty.textContent = wording("No downloads are available for this result."); nodes.push(empty);
   }
   target.replaceChildren(...nodes);
 }
 
-async function viewArtifact(sessionId, revisionId, artifact, reveal = true) {
+async function viewArtifact(sessionId, revisionId, artifact, figureName) {
   const epoch = state.epoch;
   if (!state.session || state.session.session_id !== sessionId) return;
-  if (reveal) {
-    showWorkspacePanel("results");
-    element("artifact-panel").open = true;
-  }
+  showWorkspacePanel("results");
+  element("artifact-panel").open = true;
   const coordinateRevision = artifact.figure?.sources?.find((source) => source.role === "coordinates")?.output?.revision_id;
   if (revisionId === null && coordinateRevision && state.viewedRevisionId !== coordinateRevision) await loadRevision(coordinateRevision);
   if (revisionId !== null && (!state.revision || state.revision.revision_id !== revisionId)) await loadRevision(revisionId);
@@ -872,13 +1001,15 @@ async function viewArtifact(sessionId, revisionId, artifact, reveal = true) {
     if (state.session && state.session.session_id === sessionId) element("scientific-details").scrollIntoView({ block: "nearest" });
     return;
   }
-  if (reveal) state.artifactPreview = true;
+  state.artifactPreview = true;
   clearArtifactView();
   const artifactEpoch = state.artifactEpoch;
   const revisionEpoch = state.revisionEpoch;
   element("artifact-viewer").hidden = false;
-  const figures = revisionId === null ? [artifact] : state.revision.artifacts.filter((entry) => entry.artifact_type === "analysis_figure");
-  element("artifact-title").textContent = artifact.figure ? readableLabel(artifact.figure.kind) : `Analysis figure${figures.length > 1 ? ` ${figures.findIndex((entry) => entry.handle === artifact.handle) + 1} of ${figures.length}` : ""}`;
+  const language = state.revision?.language ?? state.session?.language;
+  const wording = (text) => language ? preparationText(language, text) : text;
+  element("artifact-title").textContent = figureName;
+  element("figure-content").alt = figureName;
   try {
     const response = await fetch(`/api/v1${artifactPath(sessionId, revisionId, artifact.handle, artifact.turn_id)}`, {
       credentials: "same-origin", cache: "no-store",
@@ -898,19 +1029,23 @@ async function viewArtifact(sessionId, revisionId, artifact, reveal = true) {
       element("figure-full-size").href = `/api/v1${artifactPath(sessionId, revisionId, artifact.handle, artifact.turn_id)}`;
       element("figure-full-size").hidden = false;
       element("figure-description").hidden = false;
+      const sources = artifact.figure ? [...new Set([artifact.figure.run_id, ...(artifact.figure.sources || []).map((s) => s.run_id)].filter(Boolean))] : [];
       element("figure-description").textContent = artifact.figure
-        ? `Accepted ${readableLabel(artifact.figure.kind)} · Source runs: ${[...new Set([artifact.figure.run_id, ...(artifact.figure.sources || []).map((s) => s.run_id)].filter(Boolean))].join(", ")} · Operations: ${artifact.figure.step_ids.join(", ")}. Exact sources are saved in the technical report.`
-        : "Accepted historical PNG. Figure subject metadata is unavailable; no association with the selected field is asserted.";
+        ? `${figureName} · ${wording("Source runs")}: ${sources.join(", ")} · ${wording("Operations")}: ${artifact.figure.step_ids.join(", ")}. ${wording("Exact sources are saved in the technical report.")}`
+        : wording("Accepted historical PNG. Figure subject metadata is unavailable; no association with the selected field is asserted.");
       if (artifact.figure?.kind === "marker_activity_umap") {
-        element("figure-description").textContent += " Accepted Gene Activity on reused UMAP coordinates; no fitting or additional normalization. Accessibility-derived activity is not RNA expression or independent validation.";
+        element("figure-description").textContent += " " + wording("Accepted Gene Activity on reused UMAP coordinates; no fitting or additional normalization. Accessibility-derived activity is not RNA expression or independent validation.");
       } else if (artifact.figure?.coordinate_reused) {
         const coordinates = artifact.figure.sources.find((source) => source.role === "coordinates");
         const categories = artifact.figure.sources.find((source) => source.role === "categories");
-        const labelSource = categories.output ? resultLabel(categories.output.revision_id) : "the registered input";
-        element("figure-description").textContent = `Accepted UMAP coordinates from ${resultLabel(coordinates.output.revision_id)}. Categories: ${categories.field}, from ${labelSource}. No UMAP fit was performed to render this figure; exact sources are saved in the technical report.`;
+        const labelSource = categories.output ? resultLabel(categories.output.revision_id) : wording("the registered input");
+        const coordinateSource = resultLabel(coordinates.output.revision_id);
+        element("figure-description").textContent = language === "zh"
+          ? `沿用${coordinateSource}中已验收的 UMAP 坐标，分类字段 ${categories.field} 来自${labelSource}。确切来源见技术报告。`
+          : `Accepted UMAP coordinates from ${coordinateSource}. Categories: ${categories.field}, from ${labelSource}. No UMAP fit was performed to render this figure; exact sources are saved in the technical report.`;
       }
     }
-    if (reveal) element("artifact-viewer").scrollIntoView({ block: "nearest" });
+    element("artifact-viewer").scrollIntoView({ block: "nearest" });
   } catch (error) {
     if (epoch !== state.epoch || revisionEpoch !== state.revisionEpoch || artifactEpoch !== state.artifactEpoch) return;
     element("artifact-view-error").textContent = `${error.code || "ARTIFACT_UNAVAILABLE"}: ${error instanceof ApiError ? error.message : "The accepted artifact could not be read."}`;
@@ -922,7 +1057,7 @@ function readableLabel(value) {
   const scientificLabels = {umap_leiden: "UMAP · clusters", umap_coordinates: "UMAP coordinates",
     umap_categorical: "UMAP · categorical field", annotation_umap: "UMAP · cell-type annotation",
     qc_metrics: "QC measurements", annotation_composition: "Cell-type composition",
-    marker_activity_umap: "UMAP · marker activity", marker_activity_dot: "Marker activity",
+    marker_activity_umap: "UMAP · marker activity", marker_activity_dot: "Marker activity dot plot",
     marker_activity_heatmap: "Marker activity heatmap", annotation_hierarchy: "Annotation hierarchy"};
   if (scientificLabels[value]) return scientificLabels[value];
   const label = String(value).replace(/_/g, " ");
@@ -932,11 +1067,11 @@ function readableLabel(value) {
 function statusLabel(status, responseKind = null, revisionId = null, runId = undefined, steps = undefined) {
   if (status === "finalizing") {
     if (responseKind) return "Saved progress requires recovery";
-    return revisionId ? "Scientific analysis completed. Preparing the results and explanation."
-      : "Preparing the scientific response.";
+    return revisionId ? "Analysis completed. Preparing the results and explanation."
+      : "Preparing response…";
   }
   if (status === "failed" && responseKind === "answer") return "Answer unavailable";
-  if (status === "failed" && (runId === null || (Array.isArray(steps) && steps.every((step) => step.attempts === 0)))) return "Request failed before scientific execution";
+  if (status === "failed" && (runId === null || (Array.isArray(steps) && steps.every((step) => step.attempts === 0)))) return "Request failed before analysis started";
   const labels = {
     activated: "Analysis completed", succeeded: "Analysis completed",
     stale: "Analysis completed · Historical result", failed: "Analysis failed",
@@ -1244,7 +1379,9 @@ function renderAttachments() {
     });
     row.append(remove); return row;
   }));
-  if (state.session?.turns.at(-1)?.clarification_choices?.some((row) => row.action === "input_role")) renderHistory();
+  const pending = state.session?.turns.find((turn) => turn.turn_id === state.session.active_preparation_turn_id) || state.session?.turns.at(-1);
+  if (pending?.preparation_question?.kind === "input_role"
+      || pending?.clarification_choices?.some((row) => ["input_role", "upload_source"].includes(row.action))) renderHistory();
   element("chat-attachment-status").textContent = state.attachments.some((a) => a.status !== "uploaded")
     ? "Wait for uploads to finish, or retry/remove failed files before sending."
     : state.attachments.length ? "Files accompany this message. Uploading does not qualify a file or complete its analysis." : "";
@@ -1316,15 +1453,41 @@ async function uploadChatAttachment(a) {
   if (state.attachments.includes(a)) { saveAttachments(); renderAttachments(); inputContext(); updateControls(); }
 }
 
-element("attach-chat-files").addEventListener("click", () => element("attachment-dialog").showModal());
+function openAttachments(referenceQuestion = null) {
+  if (state.upload?.inputType === "fasta" && state.upload.referenceQuestion !== referenceQuestion) clearPendingUpload();
+  if (referenceQuestion && state.upload?.inputType !== "fasta") clearPendingUpload();
+  state.referenceQuestion = referenceQuestion;
+  const language = referenceQuestion?.language || state.session?.language;
+  element("attachment-heading").textContent = preparationText(language, referenceQuestion ? "Add a reference genome" : "Attach data");
+  element("browse-chat-files").textContent = preparationText(language, referenceQuestion ? "Choose FASTA" : "Choose files");
+  for (const id of ["advanced-uploads", "registered-input-controls", "shared-reference-controls"]) {
+    element(id).hidden = Boolean(referenceQuestion);
+  }
+  if (referenceQuestion) element("scientific-input-settings").hidden = true;
+  else inputContext();
+  renderUploadType();
+  element("attachment-dialog").showModal();
+}
+
+function browseAttachment(type) {
+  state.attachmentPicker = type;
+  const picker = element("chat-files");
+  picker.multiple = type === "attachment";
+  picker.accept = {fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
+    bam: ".bam", fastq: ".fastq,.fq,.fastq.gz,.fq.gz", groups: ".tsv", h5ad: ".h5ad"}[type] || "";
+  picker.click();
+}
+
+element("attach-chat-files").addEventListener("click", () => openAttachments());
 element("close-attachments").addEventListener("click", () => element("attachment-dialog").close());
-element("browse-chat-files").addEventListener("click", () => element("chat-files").click());
+element("browse-chat-files").addEventListener("click", () => browseAttachment(state.referenceQuestion ? "fasta" : "attachment"));
+element("browse-declared-file").addEventListener("click", () => browseAttachment(element("upload-type").value));
 element("chat-files").addEventListener("change", () => {
   if (!state.session || element("attach-chat-files").disabled) return;
   const files = Array.from(element("chat-files").files);
   element("chat-files").value = "";
-  if (element("upload-type").value !== "attachment") {
-    prepareDeclaredUpload(files[0]);
+  if (state.attachmentPicker !== "attachment") {
+    prepareDeclaredUpload(files[0], state.attachmentPicker);
     return;
   }
   element("attachment-dialog").close();
@@ -1338,12 +1501,297 @@ element("chat-files").addEventListener("change", () => {
   renderAttachments(); updateControls(); saveAttachments();
 });
 
+function recheckPreparation(turn) {
+  if (state.posting || state.opening || !state.session || (state.activeTurn && !terminal(state.activeTurn))) return;
+  const body = {turn_id: newTurnId(), expected_generation: state.session.generation,
+    utterance: "", profile_id: element("model-choice").value, resume_task_id: turn.preparation_task_id};
+  const uploaded = state.attachments.filter((a) => a.status === "uploaded").map((a) => a.resource.resource_id);
+  if (uploaded.length) body.attachment_ids = uploaded;
+  startSubmission(body);
+}
+
+const PREPARATION_TEXT_ZH = {
+  "Agent — Research workspace": "Agent — 科研工作台",
+  "Research assistant": "科研助手",
+  "Opening workspace…": "正在打开工作台…",
+  "Start with your data or a question.": "可以先上传数据或提出问题。",
+  "Attach files or describe what you want to learn.": "添加文件或描述你想了解的问题。",
+  "Details": "详情",
+  "You": "你",
+  "Recheck preparation": "重新检查准备状态",
+  "Run prepared analysis": "运行已准备的分析",
+  "The analysis is ready. Start it when you’re ready to proceed.": "分析已准备就绪，可以开始运行。",
+  "Saved response": "已保存的回复",
+  "Turn details": "回合详情",
+  "Choose file": "选择文件",
+  "Use this file": "使用此文件",
+  "Choose a tissue scope": "选择组织范围",
+  "Confirm and continue": "确认并继续",
+  "Attach a file": "添加文件",
+  "Add reference FASTA": "添加参考 FASTA",
+  "Add a reference genome": "添加参考基因组",
+  "Choose FASTA": "选择 FASTA",
+  "Apply and continue": "应用并继续",
+  "Choose value": "选择一个值",
+  "Yes": "是",
+  "No": "否",
+  "Supply requested parameter": "提供所需参数",
+  "Supply the requested value to continue your pending request.": "请输入所需的值以继续此请求。",
+  "You can supply this value in your reply.": "也可以在对话中回复这个值。",
+  "Attached to this request": "已随本次请求提交",
+  "Awaiting input selection": "等待确定输入用途",
+  "Selected for analysis": "已选为分析输入",
+  "Used in the accepted analysis": "已用于验收通过的分析",
+  "Not used by this request": "本次分析未使用",
+  "Some attachments were not used by this request": "本次分析有部分附件未使用",
+  "Clarification needed": "需要补充信息",
+  "Preparing response…": "正在准备回复…",
+  "Analysis completed. Preparing the results and explanation.": "分析已完成，正在准备结果和说明。",
+  "Analysis completed": "分析已完成",
+  "Request received": "已收到请求",
+  "Submitting request…": "正在提交请求…",
+  "Ready for execution": "已准备运行",
+  "Analysis in progress": "正在运行分析",
+  "Analysis failed": "分析失败",
+  "Cancelled": "已取消",
+  "Interrupted": "已中断",
+  "Result unavailable": "结果暂不可用",
+  "Step progress": "步骤进度",
+  "Step details": "执行步骤",
+  "Running: ": "正在运行：",
+  "Also running: ": "同时运行：",
+  "Steps completed": "分析步骤已完成",
+  "Interrupted. No automatic retry.": "已中断。不会自动重试。",
+  "Pending": "待运行",
+  "Running": "正在运行",
+  "Succeeded": "已完成",
+  "Failed": "失败",
+  "Skipped": "已跳过",
+  "Native unit active": "原生执行单元运行中",
+  "Turn": "回合",
+  "Planning": "正在规划",
+  "Plan prepared": "规划已完成",
+  "Answered": "已回复",
+  "Answer available": "回复已就绪",
+  "Answer unavailable": "回复暂不可用",
+  "Revision selected": "已选定结果版本",
+  "Analysis completed · Historical result": "分析已完成 · 历史结果",
+  "Request failed before analysis started": "请求失败，分析尚未开始",
+  "Saved progress requires recovery": "需要恢复已保存的进度",
+  "Request rejected": "请求被拒绝",
+  "Ready": "就绪",
+  "Native operation running: ": "正在运行的原生操作：",
+  "Most recent native operation: ": "最近记录的原生操作：",
+  "Branch: ": "分支：",
+  "Operation ID: ": "操作 ID：",
+  "Recorded outcome: ": "记录结果：",
+  "Conversation": "对话",
+  "Results": "分析结果",
+  "Result": "结果",
+  "Recent result": "近期结果",
+  "Earlier result": "历史结果",
+  "Current": "当前",
+  "Same result": "同一结果",
+  "Result outside available history": "此结果超出当前加载的历史范围",
+  "Summary": "结果摘要",
+  "See accepted fields in details.": "已验收字段可在详情中查看。",
+  "Figures": "图表",
+  "Browse a result": "浏览结果",
+  "No accepted summary is available.": "暂无已验收的摘要。",
+  "Accepted summary unavailable. Detailed historical outputs remain accessible.": "暂无已验收的摘要，仍可查看历史结果详情。",
+  "Loading results…": "正在加载结果…",
+  "Your accepted results will appear here. Start with a question or attach data in the conversation.": "已验收的结果会显示在这里。可先在对话中提问或添加数据。",
+  "Accepted evidence is unavailable for these output names.": "这些输出暂无可查看的已验收证据。",
+  "Select an accepted field to inspect its exact value and provenance.": "选择已验收的字段以查看确切值及其来源。",
+  "Structured accepted records": "已验收的结构化记录",
+  "Summary omitted from this bounded view. Select an accepted field in details to read it.": "此摘要未在简要视图中展示，可在详情中选择已验收字段查看。",
+  "Recorded branch summary; omitted branches do not establish absence. Full results remain available in downloads.": "此处为已记录的分支摘要。完整分支结果可在下载区获取。",
+  "This native observation stage has no feature matrix yet. Its feature count describes this step, not the final count matrix.": "此原生观测阶段尚无特征矩阵。这里的特征数仅描述此步骤。",
+  "Hierarchical cell-type annotation": "层级细胞类型注释",
+  "Annotation level": "注释层级",
+  "Final annotation": "最终注释",
+  "UMAP · clusters": "UMAP · 聚类",
+  "UMAP coordinates": "UMAP 坐标",
+  "UMAP · categorical field": "UMAP · 分类字段",
+  "UMAP · cell-type annotation": "UMAP · 细胞类型注释",
+  "QC measurements": "QC 指标",
+  "Cell-type composition": "细胞类型组成",
+  "UMAP · marker activity": "UMAP · 标志基因活性",
+  "Marker activity": "标志基因活性",
+  "Marker activity dot plot": "标志基因活性点图",
+  "Marker activity heatmap": "标志基因活性热图",
+  "Annotation hierarchy": "注释层级结构",
+  "Saved native QC measurements and recorded producer populations. Missing values are explicit; profiles are not recomputed after filtering. Thresholds describe the selected filtering result.": "图中为保存的原生 QC 指标及相应群体。缺失值单独标记，过滤后沿用已有指标。阈值对应本次选定的筛选结果。",
+  "Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth.": "cell_type_final 可继承祖先标签。annotation_status 保留本轮的歧义或未决状态。继承标签缺少独立的亚型判定证据，分支 ID 标识计算所得群体。",
+  "Accepted Gene Activity: color = log1p(mean Gene Activity), size = fraction activity > 0. Representative positive native markers; accessibility-derived activity, not measured RNA expression or independent validation.": "已验收的 Gene Activity。颜色为 log1p（平均 Gene Activity），点大小为活性大于 0 的细胞比例。代表性原生正向标志反映可及性，与实测 RNA 表达和独立验证是不同的证据。",
+  "Color = log1p(mean accepted Gene Activity). Representative positive native markers; accessibility-derived activity, not measured RNA expression. Bounded groups and genes are named on the plot.": "颜色为 log1p（已验收的平均 Gene Activity）。代表性原生正向标志反映基因区域可及性。图中标出纳入显示的群和基因。",
+  "Accepted branch relationships and actual stopping outcomes. Computational subdivisions are not independently validated cell types.": "已验收的分支关系与实际停止结果。细分群体仍需独立的细胞类型验证。",
+  "Color = log1p(Gene Activity), without additional normalization. All cells use the same accepted UMAP. Accessibility-derived activity is not measured RNA expression. Native markers can help inspect candidate annotations and within-cluster heterogeneity; they are dependent evidence, not independent biological validation.": "颜色为 log1p（Gene Activity），沿用原有归一化和同一套已验收的 UMAP 坐标。活性来自可及性。原生标志可用于查看候选注释及簇内异质性，独立生物学验证需要其他证据。",
+  "Accepted UMAP colored by hierarchical annotations using exact original-source ancestry and ordered cells. Final labels may be inherited; annotation_status retains current-round evidence. Gray = unassigned. Coordinates were reused.": "按层级注释着色的 UMAP，沿用来源与细胞顺序均已核对的坐标。最终标签可继承，annotation_status 保留本轮证据。灰色表示未分配。",
+  "UMAP colored by accepted native clustering groups. Separation is descriptive, not independent validation of cell identity.": "按已验收的原生聚类着色的 UMAP。群体分离为描述性结果，细胞身份需要独立验证。",
+  "Accepted UMAP coordinates. No cluster or cell-type assignment is implied by this coordinate plot.": "已验收的 UMAP 坐标图，仅展示坐标。",
+  "Accepted UMAP coordinates colored by the recorded categorical field. Supplied or predicted labels are not independent validation.": "按记录的分类字段对已验收的 UMAP 坐标着色。给定或预测的标签仍需独立验证。",
+  "Published figure. See source details below.": "已发布的图表。确切来源见下方。",
+  "No compatible accepted UMAP was available for this publication.": "此结果没有兼容的已验收 UMAP。",
+  "Figure preview unavailable. Download the saved PNG to inspect it; no analysis was rerun.": "暂无法预览，可下载已保存的 PNG 查看。",
+  "Evidence scope & technical qualifications": "证据范围与技术说明",
+  "Cell-type assignments are computational predictions, not independently validated biological identities or calibrated confidence.": "细胞类型为计算预测，尚缺少独立生物学验证与置信度校准。",
+  "Computational identities and within-data sibling support. Independent biological validation was not performed.": "证据包括计算推断的身份和同一数据内同父分支的支持度，仍需独立生物学验证。",
+  "QC input barcodes": "QC 输入条形码",
+  "QC retained barcodes": "QC 保留条形码",
+  "Branches omitted": "简要视图未收录的分支数",
+  "Inherited label cells": "继承标签的细胞数",
+  "Levels reached": "达到层级",
+  "N branches": "分支数",
+  "Terminal populations": "终末群体数",
+  "Branch summary": "分支摘要",
+  "Population summary": "群体摘要",
+  "Maximum levels": "最大层级",
+  "Limitations": "局限",
+  "Cells": "细胞数",
+  "Features": "特征数",
+  "Peaks": "峰数",
+  "Methods & parameters": "方法与参数",
+  "Execution steps for this revision": "此版本的执行步骤",
+  "Earlier operations remain in their own results": "先前操作见其对应结果",
+  "Step provenance": "步骤来源记录",
+  "Accepted argument": "已验收参数",
+  "Accepted and effective": "已验收且实际生效",
+  "Recorded effective value": "记录的生效值",
+  "Recorded invocation": "记录的调用参数",
+  "Selected by ASW": "ASW 选定",
+  "Retained fitted value": "沿用已拟合值",
+  "Explicit value": "显式指定值",
+  "Recorded native default": "记录的原生默认值",
+  "Selected by Agent": "Agent 选定",
+  "No parameters recorded for this step.": "此步骤无已记录参数。",
+  "Annotation method": "注释方法",
+  "Marker reference": "标志参考",
+  "Gene Activity function": "Gene Activity 函数",
+  "Detailed evidence": "详细证据",
+  "Result reference": "结果引用",
+  "Revision": "版本",
+  "Output": "输出",
+  "Subject": "对象",
+  "None specified": "未指定",
+  "Result reference details were not saved for this turn.": "此回合未保存结果引用详情。",
+  "Explanation": "说明",
+  "Model identity is the captured turn profile.": "模型以该回合记录的配置为准。",
+  "Exact citations": "确切引用",
+  "Accepted field (details)": "已验收字段（详情）",
+  "Show evidence": "查看证据",
+  "Downloads": "下载",
+  "Download": "下载",
+  "Additional files": "其他文件",
+  "Technical report": "技术报告",
+  "Analysis figure": "分析图",
+  "Accepted artifact": "已验收产物",
+  "Accepted output": "已验收的输出",
+  "Annotated original data (H5AD)": "含注释的原始数据（H5AD）",
+  "Original measurements and features with accepted cell annotations; private metadata omitted. Coordinates are included only if present in its exact input, without adding another branch’s UMAP.": "包含原始测量、特征与已验收的细胞注释，省略私有元数据。坐标来自该结果的确切输入。",
+  "Current-round cell identity and marker evidence": "本轮细胞身份与标志证据",
+  "Complete annotation hierarchy": "完整注释层级",
+  "Native local subdivision and supporting comparisons": "原生局部细分与支持证据",
+  "Accepted tool output; provenance and method details are available with the result.": "已验收的工具输出，结果附有来源和方法详情。",
+  "This view is not scientific authority or fresh artifact verification.": "此视图展示保存的证据，科学验收与产物验证以对应记录为准。",
+  "Facts describe the accepted source result, not current artifact validity.": "事实描述已验收的来源结果。产物当前有效性需单独查验。",
+  "A compact summary is not the complete scientific result; missing detail is not scientific absence.": "摘要仅展示部分结果，完整记录可在下载区获取。",
+  "Detailed sidecars and raw artifacts are not read.": "此视图读取已保存的摘要。",
+  "Active status is relative to the captured session generation.": "当前结果状态对应所记录的会话版本。",
+  "Source size": "源文件大小",
+  "Source runs": "来源运行",
+  "Operations": "操作",
+  "Exact sources are saved in the technical report.": "确切来源已保存在技术报告中。",
+  "the registered input": "已登记的输入",
+  "Accepted historical PNG. Figure subject metadata is unavailable; no association with the selected field is asserted.": "已验收的历史 PNG。图表主题的元数据不可用，因此无法确认与所选字段的关联。",
+  "Accepted Gene Activity on reused UMAP coordinates; no fitting or additional normalization. Accessibility-derived activity is not RNA expression or independent validation.": "使用已验收的 Gene Activity 和已有 UMAP 坐标，沿用现有归一化结果。活性来自可及性，独立生物学验证需要其他证据。",
+  "Accepted methods, parameters and execution/provenance record; saved with this analysis.": "与本次分析一同保存的已验收方法、参数、执行记录与来源信息。",
+  "Requested — retry if needed": "已请求下载，可按需重试",
+  "No downloads are available for this result.": "此结果暂无可下载文件。",
+  "View figure": "查看图表",
+  "Open full-size PNG": "打开原尺寸 PNG",
+  "View result details": "查看结果详情",
+  "Continue from this result": "从此结果继续",
+  "Adjust parameters": "调整参数",
+  "Run with changes": "按修改后的参数运行",
+  "Cancel": "取消",
+  "Cancel turn": "取消当前请求",
+  "Recover saved progress": "恢复已保存的进度",
+  "The response was not saved. Existing results are still available. Reopening or retrying does not repeat the analysis.": "回复未保存。已有结果仍可查看。重新打开或重试不会重复运行分析。",
+  "No stored displayed response is available for this historical turn.": "该历史回合没有已保存的显示回复。",
+  "Submission status unavailable. Retry the same submission or reopen the session.": "暂无法确认提交状态。可重试同一提交或重新打开会话。",
+  "No durable turn was found. Reopen the session to continue.": "找不到已保存的回合。请重新打开会话后继续。",
+  "The interpreted request could not be matched to the offered data or results. No new analysis was started.": "无法将请求匹配到可用的数据或结果，分析尚未开始。",
+  "The saved evidence required for this answer is unavailable or invalid.": "回复所需的已保存证据不可用或无效。",
+  "Accepted continuation result. Earlier interruption notices describe prior attempts.": "续接结果已验收。之前的中断提示对应先前的尝试。",
+  "Send": "发送",
+  "Attach files": "添加文件",
+  "Registered input": "已登记输入",
+  "Configured resources": "已配置资源",
+  "Inputs and declarations": "输入与声明",
+  "Describe how each selected input should be used. Configured inputs may provide related settings.": "请说明每个所选输入的用途。已配置的输入可以提供相关设置。",
+  "Attach a file or choose a registered input. Uploading does not start an analysis.": "可添加文件或选择已登记输入。上传后由你发起分析。",
+  "Attachments are unavailable on this server.": "此服务暂不支持附件。",
+  "Specify the value and the operation it applies to.": "请说明参数值及其适用的操作。",
+  "No adjustable parameters for this step.": "此步骤没有可调整的参数。",
+  "Cell type annotation": "细胞类型注释",
+  "Maximum annotation depth": "最大注释深度",
+  "Advanced parameters": "高级参数",
+  "Shared preparation": "共享准备",
+  "Population": "群体",
+  "Cluster": "簇",
+  "Read only": "只读",
+  "Recorded execution details": "已记录的执行详情",
+  "Recorded settings": "已记录的设置",
+  "Tissue context": "解剖背景",
+  "Retry same submission": "重试同一提交",
+  "Load earlier messages": "加载更早的消息",
+  "Enter for a new line · Ctrl / ⌘ + Enter to send": "Enter 换行 · Ctrl / ⌘ + Enter 发送",
+  "File uploads are not configured on this server.": "此服务未配置文件上传。",
+  "Attach data": "添加数据",
+  "Choose files": "选择文件",
+  "Done": "完成",
+  "Use accepted results as inputs": "使用已验收结果作为输入",
+  "Select the accepted results needed for this request. Then describe your task.": "选择本次请求所需的已验收结果，再描述任务。",
+  "Describe an analysis, ask about a result, or answer Agent’s question…": "描述分析任务、询问结果，或回答 Agent 的问题…",
+};
+
+function preparationText(language, text) {
+  return language === "zh" ? PREPARATION_TEXT_ZH[text] || text : text;
+}
+
+function localizeResearchChrome(language) {
+  for (const node of document.querySelectorAll("[data-presentation-text]")) {
+    const text = preparationText(language, node.dataset.presentationText);
+    if (node.textContent !== text) node.textContent = text;
+  }
+  for (const node of document.querySelectorAll("[data-presentation-label]")) {
+    const label = preparationText(language, node.dataset.presentationLabel);
+    if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
+  }
+  const input = element("utterance");
+  if (input.dataset.presentationPlaceholder) input.placeholder = preparationText(language, input.dataset.presentationPlaceholder);
+}
+
+function recheckButton(turn) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  button.textContent = preparationText(turn.language, "Recheck preparation");
+  button.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
+  button.addEventListener("click", () => recheckPreparation(turn));
+  return button;
+}
+
 function renderHistory() {
   const history = element("conversation-history");
   const captured = captureConversationUi(history);
   const followLatest = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
   const scrollTop = history.scrollTop;
-  const turns = state.session ? state.session.turns.filter((turn) => turn.utterance || turn.response || turn.rerun_revision_id || turn.run_id) : [];
+  const turns = state.session ? state.session.turns.filter((turn) => turn.utterance || turn.response || turn.rerun_revision_id
+    || turn.run_id || turn.preparation_answers?.length || turn.preparation_action || turn.preparation_question) : [];
+  const acceptedInputs = new Map(turns.filter((turn) => turn.revision_id && turn.preparation_task_id)
+    .map((turn) => [turn.preparation_task_id, new Map((turn.attachments || []).map((a) => [a.resource_id, a.use]))]));
   const visibleFileKeys = new Set(turns.map((turn) =>
     JSON.stringify([state.session.session_id, turn.turn_id, turn.revision_id])));
   for (const key of state.scientificFiles.keys()) {
@@ -1353,98 +1801,167 @@ function renderHistory() {
     const empty = document.createElement("p");
     empty.className = "empty-history";
     const welcome = document.createElement("strong");
-    welcome.textContent = state.session ? "Start with your data, or a question." : "Opening your scientific workspace…";
+    const wording = (text) => preparationText(state.session?.language, text);
+    welcome.textContent = wording(state.session ? "Start with your data or a question." : "Opening workspace…");
     const help = document.createElement("span");
-    help.textContent = "Attach files or describe what you want to learn.";
+    help.textContent = wording("Attach files or describe what you want to learn.");
     empty.append(welcome, help);
     history.replaceChildren(empty);
     return;
   }
   history.replaceChildren(...turns.map((turn) => {
+    const wording = (text) => preparationText(turn.language, text);
     const article = document.createElement("article");
     article.className = "turn";
     article.dataset.turnId = turn.turn_id;
-    if (turn.utterance) article.append(messageNode("You", turn.utterance, "user"));
-    else if (turn.rerun_revision_id) article.append(messageNode("You", "Run with changes", "user"));
-    if (turn.attachments && turn.attachments.length) {
+    if (["zh", "en"].includes(turn.language)) article.lang = turn.language;
+    if (turn.utterance) article.append(messageNode(wording("You"), turn.utterance, "user"));
+    else if (turn.preparation_answers?.length) article.append(messageNode(wording("You"), turn.preparation_answers.map((answer) =>
+      `${readableLabel(answer.label)} · ${typeof answer.value === "string" ? answer.value
+        : typeof answer.value === "boolean" ? wording(answer.value ? "Yes" : "No") : JSON.stringify(answer.value)}`).join("\n"), "user"));
+    else if (turn.preparation_action) article.append(messageNode(wording("You"),
+      wording(turn.preparation_action === "execute" ? "Run prepared analysis" : "Recheck preparation"), "user"));
+    else if (turn.rerun_revision_id) article.append(messageNode(wording("You"), wording("Run with changes"), "user"));
+    const submittedAttachments = (turn.attachments || []).filter((a) =>
+      turn.submitted_attachment_ids === undefined || turn.submitted_attachment_ids.includes(a.resource_id));
+    const accepted = acceptedInputs.get(turn.preparation_task_id);
+    let unused = false;
+    if (submittedAttachments.length) {
       const attachments = document.createElement("ul"); attachments.className = "message-attachments";
-      for (const a of turn.attachments) {
+      for (const a of submittedAttachments) {
         const item = document.createElement("li");
-        item.textContent = `${a.label} · ${a.use === "staged" ? "Not used by this request" : a.use === "consumed" ? "Used in the accepted analysis" : "Attached for analysis"}`;
+        const finalUse = accepted?.get(a.resource_id) || (turn.revision_id ? a.use : null);
+        unused ||= finalUse === "staged";
+        let display = "Attached to this request";
+        if (finalUse === "consumed") display = "Used in the accepted analysis";
+        else if (finalUse === "staged") display = "Not used by this request";
+        else if (a.use === "offered_for_analysis") display = "Selected for analysis";
+        else if (!terminal(turn) || turn.status === "clarification") display = "Awaiting input selection";
+        item.textContent = `${a.label} · ${wording(display)}`;
         attachments.append(item);
       }
       (article.querySelector(".user") || article).append(attachments);
     }
     let response = null;
-    if (turn.response) {
-      response = messageNode("Agent", turn.response.text, "assistant");
+    const question = turn.preparation_question;
+    const currentQuestion = question && turn.turn_id === state.session.active_preparation_turn_id;
+    const referenceUpload = currentQuestion && question.reference_upload;
+    let options = turn.clarification_choices || [];
+    if (question) options = currentQuestion ? options.filter((option) => option.requirement_id === question.requirement_id) : [];
+    else if (options.length && ["input_role", "parameter"].includes(options[0].action)) options = options.slice(0, 1);
+    const savedText = turn.response?.text?.trim() ? turn.response.text : "";
+    const archivedQuestion = Boolean(question && turn.response?.clarification?.choices?.length > 1);
+    const text = (archivedQuestion ? "" : savedText) || question?.text || (options.some((o) => o.action === "execute_preparation")
+      ? wording("The analysis is ready. Start it when you’re ready to proceed.") : "");
+    const needsSourceUpload = currentQuestion && question.kind === "input_role" && turn.preparation_recheck;
+    const stagedSource = question && (needsSourceUpload || options.some((o) => o.action === "upload_source"))
+      && state.attachments.some((a) => a.status === "uploaded") && state.attachments.every((a) => a.status === "uploaded");
+    if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
+      response = messageNode("Agent", text, "assistant");
+      if (!text) response.querySelector(".message-text").remove();
       article.append(response);
-      if (turn.response.guidance) response.append(guidanceNode(turn.response.guidance));
-      if (turn.clarification_choices?.length) {
+      if (archivedQuestion && savedText) {
+        const original = document.createElement("p");
+        original.className = "message-text";
+        original.textContent = savedText;
+        response.append(parameterDetails(wording("Saved response"), () => [original]));
+      }
+      if (turn.response?.guidance) response.append(guidanceNode(turn.response.guidance, turn.language));
+      if (options.length || referenceUpload || needsSourceUpload) {
         const choices = document.createElement("div"); choices.className = "clarification-choices";
-        for (const option of turn.clarification_choices) {
+        if (question?.single_selection && options.length) {
+          const select = document.createElement("select");
+          select.setAttribute("aria-label", question.label);
+          selectOptions(select, [["", wording("Choose a tissue scope")],
+            ...options.map((option) => [option.handle, option.display_label || option.label])]);
+          const confirm = document.createElement("button");
+          confirm.type = "button";
+          confirm.className = "secondary";
+          confirm.textContent = wording("Confirm and continue");
+          confirm.disabled = true;
+          select.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
+          select.addEventListener("change", () => { confirm.disabled = select.disabled || !select.value; });
+          confirm.addEventListener("click", () => {
+            if (!confirm.disabled) submitRequest("", null, {question_turn_id: turn.turn_id, handle: select.value});
+          });
+          choices.classList.add("clarification-select");
+          choices.append(select, confirm);
+        }
+        for (const option of question?.single_selection ? [] : options) {
           if (option.action === "input_role") {
-            const label = document.createElement("label"); label.textContent = option.label + " ";
-            const select = document.createElement("select"); select.setAttribute("aria-label", option.label + " file");
+            const label = document.createElement("label"); label.textContent = (question?.label || readableLabel(option.port)) + " ";
+            const select = document.createElement("select"); select.setAttribute("aria-label", label.textContent.trim() + " file");
             const files = new Map((option.sources || []).map((row) => [row.resource_id, row.label]));
             state.attachments.filter((row) => row.status === "uploaded").forEach((row) => files.set(row.resource.resource_id, row.resource.label));
-            selectOptions(select, [["", "Choose file"], ...files]);
-            const apply = document.createElement("button"); apply.type = "button"; apply.className = "secondary"; apply.textContent = "Use this file";
+            selectOptions(select, [["", wording("Choose file")], ...files]);
+            const apply = document.createElement("button"); apply.type = "button"; apply.className = "secondary"; apply.textContent = wording("Use this file");
             apply.disabled = state.posting || !files.size;
             apply.addEventListener("click", () => { if (select.value) submitRequest("", null,
               {question_turn_id: turn.turn_id, handle: option.handle + ":" + select.value}); });
             label.append(select, apply); choices.append(label);
             continue;
           }
-          const button = document.createElement("button"); button.type = "button"; button.className = "secondary";
-          button.textContent = option.description || option.label;
+          if (option.action === "parameter") {
+            choices.append(requestedParameterControl(option, turn.turn_id, question?.label, turn.language));
+            continue;
+          }
+          const button = document.createElement("button"); button.type = "button";
+          button.className = option.action === "upload_source" ? "secondary preparation-upload" : "secondary";
+          button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("Attach a file")
+            : option.action === "execute_preparation" ? wording("Run prepared analysis") : option.label);
           button.dataset.actionKey = `clarification-choice:${option.handle}`;
           button.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
           button.addEventListener("click", () => {
             if (option.action === "upload_source") {
-              element("attachment-dialog").showModal();
-            } else if (option.action === "parameter") {
-              openRequestedParameter(option, turn.turn_id);
+              openAttachments();
             } else submitRequest(option.handle.startsWith("annotation-umap:") ? option.label : "", null,
               {question_turn_id: turn.turn_id, handle: option.handle});
           });
           choices.append(button);
         }
+        if (referenceUpload) {
+          const upload = document.createElement("button");
+          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording("Add reference FASTA");
+          upload.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
+          upload.addEventListener("click", () => openAttachments(turn));
+          choices.append(upload);
+        }
+        if (needsSourceUpload && !stagedSource) {
+          const upload = document.createElement("button");
+          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording("Attach a file");
+          upload.disabled = element("attach-chat-files").disabled;
+          upload.addEventListener("click", () => openAttachments());
+          choices.append(upload);
+        }
         response.append(choices);
       }
-
-      if (turn.preparation_recheck) {
-        const recheck = document.createElement('button');
-        recheck.type = 'button'; recheck.textContent = 'Recheck preparation';
-        recheck.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
-        recheck.addEventListener('click', () => {
-          const body = {turn_id:newTurnId(),expected_generation:state.session.generation,
-            utterance:'',profile_id:element('model-choice').value,resume_task_id:turn.preparation_task_id};
-          const uploaded=state.attachments.filter((a)=>a.status==='uploaded').map((a)=>a.resource.resource_id);
-          if(uploaded.length)body.attachment_ids=uploaded;
-          startSubmission(body);
-        });
-        response.append(recheck);
-      }
-      loadRequestedArtifacts(turn);
+      if (turn.preparation_recheck && stagedSource) response.append(recheckButton(turn));
+      if (turn.response) loadRequestedArtifacts(turn);
     }
     const status = document.createElement("p");
     status.className = "turn-status-note";
-    status.textContent = statusLabel(turn.status, turn.response && turn.response.kind, turn.revision_id, turn.run_id, turn.steps) + ((turn.attachments || []).some((a) => a.use === "staged") ? " · Some attachments were not used by this request" : "");
+    const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn);
+    const notes = [];
+    if (!liveHere) notes.push(wording(statusLabel(turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps)));
+    if (unused) notes.push(wording("Some attachments were not used by this request"));
     if (turn.revision_id && turn.steps?.some((step) => step.status === "SUCCEEDED" && step.annotation_progress?.continued_from_run_id)) {
-      status.textContent += " · Accepted continuation result. Earlier interruption notices describe prior attempts.";
+      notes.push(wording("Accepted continuation result. Earlier interruption notices describe prior attempts."));
     }
+    status.textContent = notes.join(" · ");
     const metadata = document.createElement("details");
     metadata.className = "turn-metadata";
     metadata.dataset.detailKey = "turn-details";
     const metadataLabel = document.createElement("summary");
     metadataLabel.dataset.actionKey = "turn-details";
-    metadataLabel.textContent = "Turn details";
+    metadataLabel.textContent = wording("Turn details");
     metadata.append(metadataLabel);
     const checkpoint = document.createElement("div");
     checkpoint.className = "turn-checkpoint";
     checkpoint.textContent = checkpointText(turn);
     metadata.append(checkpoint);
+    if (turn.preparation_recheck && !stagedSource && !options.some((o) => o.action === "execute_preparation")) {
+      metadata.append(recheckButton(turn));
+    }
     if (Object.prototype.hasOwnProperty.call(turn, "base_revision_id")) {
       const captured = document.createElement("div");
       captured.className = "turn-checkpoint";
@@ -1460,19 +1977,20 @@ function renderHistory() {
       const targets = document.createElement("div");
       targets.className = "turn-checkpoint";
       if (scientific.targets) {
-        targets.append(textList(scientific.targets.map((target) => `Scientific target: Revision ${target.revision_id} · Output ${target.output_name} · Subject ${target.subject === null ? "None specified" : target.subject}`)));
+        targets.append(textList(scientific.targets.map((target) =>
+          `${wording("Result reference")}: ${wording("Revision")} ${target.revision_id} · ${wording("Output")} ${target.output_name} · ${wording("Subject")} ${target.subject === null ? wording("None specified") : target.subject}`)));
       } else {
-        targets.textContent = "Scientific target metadata was not stored in this historical display.";
+        targets.textContent = wording("Result reference details were not saved for this turn.");
       }
       metadata.append(targets);
       if (scientific.availability) {
         const explanation = document.createElement("p");
-        explanation.textContent = `Scientific explanation: ${scientific.availability}. Model identity is the captured turn profile.`;
+        explanation.textContent = `${wording("Explanation")}: ${scientific.availability}. ${wording("Model identity is the captured turn profile.")}`;
         metadata.append(explanation);
       }
       if (scientific.citations?.length) {
         const references = document.createElement("details");
-        const label = document.createElement("summary"); label.textContent = "Exact scientific citations";
+        const label = document.createElement("summary"); label.textContent = wording("Exact citations");
         references.append(label, evidenceValueNode(scientific.citations)); metadata.append(references);
       }
     }
@@ -1483,7 +2001,7 @@ function renderHistory() {
       result.className = "secondary view-result";
       result.type = "button";
       result.dataset.actionKey = "view-result";
-      result.textContent = "View result details";
+      result.textContent = wording("View result details");
       result.title = turn.response && turn.response.kind === "execute"
         ? `View created result revision ${resultRevision}` : `View revision ${resultRevision}`;
       result.addEventListener("click", () => {
@@ -1501,23 +2019,24 @@ function renderHistory() {
           ["Adjust parameters", () => openResultParameters(resultRevision), "adjust-parameters"],
         ]) {
           const button = document.createElement("button"); button.type = "button"; button.className = "secondary result-action";
-          button.textContent = label; button.dataset.actionKey = key;
+          button.textContent = wording(label); button.dataset.actionKey = key;
           button.addEventListener("click", () => action().catch(showError));
           (response || article).append(button);
         }
       }
     }
-    article.append(status, metadata);
+    if (notes.length) article.append(status);
+    article.append(metadata);
     const error = turn.error || turn.response && turn.response.error;
     if (error) {
       const note = document.createElement("div");
       note.className = "turn-error";
-      note.textContent = `${error.code}: ${error.message}`;
+      note.textContent = errorText(error, turn.language);
       article.append(note);
       if ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response)) {
         const recover = document.createElement("button");
         recover.type = "button"; recover.className = "secondary";
-        recover.textContent = "Recover saved progress";
+        recover.textContent = wording("Recover saved progress");
         recover.addEventListener("click", async () => {
           recover.disabled = true;
           const sessionId = state.session.session_id, epoch = state.epoch;
@@ -1541,8 +2060,11 @@ function updateControls() {
   const cannotSubmit = !state.session || !state.models.length || busy || state.opening || state.restoringAttachments || state.attachments.some((a) => a.status !== "uploaded") || Boolean(state.upload) || Boolean(state.fastqCompletion && state.fastqCompletion.pending);
   element("submit-turn").disabled = cannotSubmit;
   element("attach-chat-files").disabled = !state.session || !state.resourcesEnabled || busy || state.opening || state.restoringAttachments;
+  document.querySelectorAll(".preparation-upload").forEach((button) => { button.disabled = element("attach-chat-files").disabled; });
   document.querySelectorAll("#chat-attachments button").forEach((button) => { button.disabled = busy; });
   document.querySelectorAll(".guidance-select").forEach((button) => { button.disabled = cannotSubmit; });
+  document.querySelectorAll(".requested-parameter input, .requested-parameter select, .requested-parameter button")
+    .forEach((control) => { control.disabled = cannotSubmit; });
   element("utterance").disabled = !state.session;
   document.querySelectorAll(".result-action").forEach((button) => { button.disabled = cannotSubmit; });
   element("request-result-choices").querySelectorAll("input").forEach((input) => { input.disabled = cannotSubmit; });
@@ -1559,6 +2081,8 @@ function updateControls() {
   element("add-scientific-input").disabled = !canAddScientificInput() || uploading;
   document.querySelectorAll(".remove-scientific-input").forEach((button) => { button.disabled = uploading; });
   element("chat-files").disabled = !state.resourcesEnabled || uploading;
+  element("browse-chat-files").disabled = !state.resourcesEnabled || uploading;
+  element("browse-declared-file").disabled = !state.resourcesEnabled || uploading;
   element("upload-type").disabled = !state.resourcesEnabled || uploading;
   element("upload-index").disabled = !state.resourcesEnabled || uploading || !state.upload;
   element("clear-upload-index").hidden = !(state.upload && state.upload.index);
@@ -1578,65 +2102,115 @@ function updateControls() {
 }
 
 function stepLabel(step) {
+  if (step.tool_name === "annotate_scATAC_cell_types") return step.tool_name;
   return step.function_name || readableLabel(step.tool_name);
 }
 
-function stepProgress(steps, status, expanded = false) {
+function annotationProgressText(progress, status, language) {
+  const wording = (text) => preparationText(language, text);
+  const parts = [];
+  if (progress.level != null) parts.push(language === "zh" ? `第 ${progress.level} 层` : `Level ${progress.level}`);
+  parts.push(language === "zh" ? `已完成 ${progress.completed_children} 个原生子步骤`
+    : `Native child steps completed: ${progress.completed_children}`);
+  if (status !== "succeeded" && progress.pending_branches != null) {
+    parts.push(language === "zh" ? `已知待处理分支 ${progress.pending_branches} 个`
+      : `Known pending branches: ${progress.pending_branches}`);
+  }
+  if (status === "running") {
+    const current = progress.running.find((child) => child.function_name)?.function_name;
+    const latest = progress.function_name || (progress.children || []).findLast(
+      (child) => child.function_name && child.status === "SUCCEEDED")?.function_name;
+    if (current) parts.push(wording("Native operation running: ") + current);
+    else if (latest) parts.push(wording("Most recent native operation: ") + latest);
+  }
+  return parts.join(" · ");
+}
+
+function stepProgress(steps, status, expanded, language) {
+  const wording = (text) => preparationText(language, text);
   const section = document.createElement("div");
-  const completed = steps.filter((s) => s.status === "SUCCEEDED").length;
-  const running = steps.filter((s) => s.status === "RUNNING");
+  if (!steps.length) return section;
   const summary = document.createElement("p"); summary.className = "step-progress-summary";
+  section.append(summary);
+
+  const completed = steps.filter((step) => step.status === "SUCCEEDED").length;
+  const running = status === "running" ? steps.filter((step) => step.executing ?? (step.status === "RUNNING")) : [];
+  const current = running.at(-1);
+  const position = current ? steps.indexOf(current) + 1 : completed;
   const interrupted = status === "interrupted";
   const cancelled = status === "cancelled";
-  summary.textContent = `${completed} of ${steps.length} steps completed`;
-  if (interrupted) summary.textContent += " · Interrupted; no automatic retry";
-  else if (cancelled) summary.textContent += " · Cancelled";
-  else if (status === "failed") summary.textContent += " · Failed";
-  else if (running.length) summary.textContent += ` · Running: ${running.map(stepLabel).join(", ")}`;
-  const segments = document.createElement("ol"); segments.className = "step-segments";
+  const displayStatus = (step) => {
+    if (cancelled && ["PENDING", "RUNNING", "SKIPPED"].includes(step.status)) return "Cancelled";
+    if (interrupted && step.status === "RUNNING") return "Interrupted";
+    if (running.includes(step)) return "Running";
+    if (status === "running" && step.executing === false) return "Native unit active";
+    return readableLabel(step.status.toLowerCase());
+  };
+  if (steps.length === 1) {
+    summary.textContent = stepLabel(steps[0]) + " · " + wording(displayStatus(steps[0]));
+    if (current) summary.className += " operation-running";
+  } else {
+    summary.textContent = position + "/" + steps.length;
+    if (interrupted) summary.textContent += " · " + wording("Interrupted. No automatic retry.");
+    else if (cancelled) summary.textContent += " · " + wording("Cancelled");
+    else if (status === "failed") summary.textContent += " · " + wording("Failed");
+    else if (current) {
+      summary.textContent += " · " + wording("Running: ") + stepLabel(current);
+      if (running.length > 1) {
+        summary.textContent += " · " + wording("Also running: ") + running.slice(0, -1).map(stepLabel).join(", ");
+      }
+    } else if (completed === steps.length) summary.textContent += " · " + wording("Steps completed");
+    const bar = document.createElement("progress"); bar.className = "step-progress-bar";
+    bar.max = steps.length; bar.value = position;
+    bar.setAttribute("aria-label", wording("Step progress"));
+    bar.setAttribute("aria-valuetext", summary.textContent);
+    section.append(bar);
+  }
   const details = document.createElement("details"); details.open = expanded;
   details.dataset.detailKey = "execution-steps";
-  const title = document.createElement("summary"); title.textContent = "Scientific step details";
+  const title = document.createElement("summary"); title.textContent = wording("Step details");
   const list = document.createElement("ol"); list.className = "step-detail-list";
   for (const step of steps) {
-    const display = cancelled && ["PENDING", "RUNNING", "SKIPPED"].includes(step.status) ? "CANCELLED"
-      : interrupted && step.status === "RUNNING" ? "INTERRUPTED" : step.status;
-    const text = `${stepLabel(step)} · ${readableLabel(display.toLowerCase())}`;
-    const segment = document.createElement("li"); segment.className = `step-segment state-${display.toLowerCase()}`;
-    segment.textContent = ({SUCCEEDED:"✓", RUNNING:"●", PENDING:"…", FAILED:"×", SKIPPED:"—", CANCELLED:"■", INTERRUPTED:"!"})[display] || "?";
-    segment.title = text; segment.tabIndex = 0; segment.setAttribute("aria-label", text);
-    segment.dataset.stepId = step.step_id; segment.dataset.recordedStatus = step.status;
-    segments.append(segment);
+    const label = displayStatus(step);
+    const text = stepLabel(step) + " · " + wording(label);
     const item = document.createElement("li"); item.textContent = text;
     if (step.training_notice) item.textContent += ` — ${step.training_notice}`;
     if (step.error_message) { const error = document.createElement("p"); error.className = "turn-error"; error.textContent = step.error_message; item.append(error); }
     if (step.annotation_progress) {
       const progress = step.annotation_progress;
+      const activity = document.createElement("p");
+      activity.className = "step-progress-summary";
+      activity.textContent = (steps.length > 1 ? stepLabel(step) + " · " : "") +
+        annotationProgressText(progress, label.toLowerCase(), language);
+      section.append(activity);
       const note = document.createElement("p");
-      note.textContent = step.status === "SUCCEEDED"
-        ? `Annotation completed: ${progress.completed_children} accepted native child steps; all recorded branches finished.`
-        : `Annotation: ${progress.completed_children} native child steps completed; ${progress.pending_branches ?? "unknown"} known pending branches. Future total is unknown.`;
-      if (progress.level) note.textContent += ` Level ${progress.level}.`;
-      if (progress.branch_id) note.textContent += ` Branch ${progress.branch_id}.`;
-      if (progress.function_name) note.textContent += ` Native function: ${progress.function_name}.`;
-      if (progress.outcome) note.textContent += ` Outcome: ${readableLabel(progress.outcome)}.`;
-      note.textContent += ` ${progress.running.length} native child steps running.`;
-      item.append(note);
+      const branch = progress.branch_id ? wording("Branch: ") + progress.branch_id : null;
+      const operation = progress.operation_id ? wording("Operation ID: ") + progress.operation_id : null;
+      const outcome = progress.outcome ? wording("Recorded outcome: ") + progress.outcome : null;
+      note.textContent = [branch, operation, outcome].filter(Boolean).join(" · ");
+      if (note.textContent) item.append(note);
     }
     list.append(item);
   }
-  details.append(title, list); section.append(summary, segments, details); return section;
+  details.append(title, list); section.append(details); return section;
 }
 
 function renderExecution() {
-  element("turn-status").parentElement.hidden = !state.posting && !state.activeTurn;
-  element("turn-status").textContent = state.posting ? "Submitting request…" : state.activeTurn ? statusLabel(state.activeTurn.status, state.activeTurn.response && state.activeTurn.response.kind, state.activeTurn.revision_id, state.activeTurn.run_id, state.activeTurn.steps) : "Ready";
+  const language = state.activeTurn?.language || state.session?.language;
+  localizeResearchChrome(language);
+  const live = state.activeTurn && !terminal(state.activeTurn);
+  element("turn-status").parentElement.hidden = !state.posting && !live;
+  element("turn-status").textContent = state.posting ? preparationText(language, "Submitting request…") : state.activeTurn
+    ? preparationText(language, statusLabel(state.activeTurn.status, state.activeTurn.response?.kind,
+      state.activeTurn.revision_id, state.activeTurn.run_id, state.activeTurn.steps)) : preparationText(language, "Ready");
   element("turn-status").title = state.activeTurn ? checkpointText(state.activeTurn) : "";
   const steps = state.activeTurn && state.activeTurn.steps || [];
   const list = element("step-status");
-  list.hidden = !steps.length;
+  const showProgress = steps.length > 0;
+  element("turn-status").classList.toggle("operation-running", live && !showProgress && state.activeTurn.status === "running");
+  list.hidden = !showProgress;
   const expanded = list.querySelector("details")?.open || false;
-  list.replaceChildren(...(steps.length ? [stepProgress(steps, state.activeTurn.status, expanded)] : []));
+  list.replaceChildren(...(showProgress ? [stepProgress(steps, state.activeTurn.status, expanded, language)] : []));
   updateControls();
 }
 
@@ -1645,14 +2219,20 @@ function mergeTurn(turn) {
   const turns = [...state.session.turns];
   const index = turns.findIndex((item) => item.turn_id === turn.turn_id);
   if (index === -1) turns.push(turn); else turns[index] = turn;
-  state.session = { ...state.session, turns };
+  const language = turn.language || state.session.language;
+  const languageChanged = language !== state.session.language;
+  state.session = { ...state.session, turns, language };
   // A 202 receipt is transient. Clear only references echoed by a captured turn.
   if (state.submission && state.submission.body.turn_id === turn.turn_id && turn.attachments) {
-    const captured = new Set(turn.attachments.map((a) => a.resource_id));
+    const captured = new Set(turn.submitted_attachment_ids ?? turn.attachments.map((a) => a.resource_id));
     state.attachments = state.attachments.filter((a) => !a.resource || !captured.has(a.resource.resource_id));
     saveAttachments(); renderAttachments(); inputContext();
   }
   renderHistory();
+  if (languageChanged) {
+    renderRevisionHistory();
+    if (state.viewedRevisionId) loadRevision(state.viewedRevisionId);
+  }
 }
 
 function stopPolling() {
@@ -1673,16 +2253,18 @@ function revisionToDisplay(previous, view, viewedRevisionId) {
   return sameSession && offered(viewedRevisionId) ? viewedRevisionId : null;
 }
 
-function displaySession(view, preferredRevisionId = null) {
+function displaySession(view, preferredRevisionId = null, addRecent = false) {
   const previous = state.session;
   const nextRevisionId = preferredRevisionId && view.revisions.some((revision) => revision.revision_id === preferredRevisionId)
     ? preferredRevisionId : revisionToDisplay(previous, view, state.viewedRevisionId);
   const refreshRevision = !state.revision || state.revision.revision_id !== nextRevisionId
     || !previous || previous.session_id !== view.session_id
+    || (state.revision.language || null) !== (view.language || null)
     || (!state.revision.result && view.turns.some((turn) => turn.turn_id === state.revision.turn_id && turn.response));
   state.session = view;
+  localizeResearchChrome(view.language);
   refreshRequestOptions(view.session_id);
-  rememberSession(view);
+  rememberSession(view, addRecent);
   if (state.attachmentSession !== view.session_id) restoreAttachments(view.session_id);
   state.durableTurnIds = new Set(view.turns.map((turn) => turn.turn_id));
   element("session-input").value = view.session_id;
@@ -1702,9 +2284,9 @@ function displaySession(view, preferredRevisionId = null) {
   updateControls();
 }
 
-async function refreshCurrentSession(sessionId, epoch) {
+async function refreshCurrentSession(sessionId, epoch, addRecent = false) {
   const view = await api(sessionPath(sessionId));
-  if (epoch === state.epoch && state.session && sessionId === state.session.session_id) displaySession(view);
+  if (epoch === state.epoch && state.session && sessionId === state.session.session_id) displaySession(view, null, addRecent);
 }
 
 function watchTurn(sessionId, turnId) {
@@ -1733,17 +2315,18 @@ function watchTurn(sessionId, turnId) {
       }
       if (terminal(turn)) {
         stopPolling();
+        const submittedHere = state.submission?.body.turn_id === turn.turn_id;
         state.submission = null;
         element("retry-turn").hidden = true;
         try {
-          await refreshCurrentSession(sessionId, epoch);
+          await refreshCurrentSession(sessionId, epoch, submittedHere);
         } catch (error) {
           if (epoch === state.epoch) showError(error);
         }
         if (epoch !== state.epoch) return;
         state.activeTurn = null;
-        // Keep the completed status visible; the persisted turn also remains
-        // in conversation history, while the next request becomes available.
+        // The persisted conversation displays the outcome. Leave the completed
+        // step details available until the next submission or Session change.
         updateControls();
         saveConveniences();
         return;
@@ -1760,7 +2343,9 @@ function watchTurn(sessionId, turnId) {
             state.session = { ...state.session, turns: state.session.turns.filter((turn) => turn.turn_id !== turnId) };
             renderHistory();
           }
-          element("turn-status").textContent = state.submission ? "Submission status unavailable. Retry the same submission or reopen the session." : "No durable turn was found. Reopen the session to continue.";
+          element("turn-status").textContent = preparationText(state.session?.language, state.submission
+            ? "Submission status unavailable. Retry the same submission or reopen the session."
+            : "No durable turn was found. Reopen the session to continue.");
           updateControls();
           saveConveniences();
         }
@@ -1772,37 +2357,43 @@ function watchTurn(sessionId, turnId) {
   tick();
 }
 
-async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = null) {
-  if (state.session?.session_id !== sessionId) {
-    element("utterance").value = "";
-  }
-  state.attachmentSession = null;
-  state.revision = null;
+async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = null, addRecent = false) {
   const epoch = ++state.epoch;
-  state.scientificFiles.clear();
   stopPolling();
   state.opening = true;
-  state.submission = null;
-  state.activeTurn = null;
-  element("retry-turn").hidden = true;
   renderExecution();
   showError(null);
   try {
     const view = await api(sessionPath(sessionId));
     if (epoch !== state.epoch) return;
-    displaySession(view, preferredRevisionId);
+    if (state.session?.session_id !== sessionId) element("utterance").value = "";
+    state.attachmentSession = null;
+    state.revision = null;
+    state.scientificFiles.clear();
+    state.submission = null;
+    state.activeTurn = null;
+    element("retry-turn").hidden = true;
     const current = [...view.turns].reverse().find((turn) => (turn.utterance || turn.response || turn.rerun_revision_id) && !terminal(turn));
     const requested = resumeTurnId && view.turns.find((turn) => turn.turn_id === resumeTurnId);
     const requestedConversation = requested && (requested.utterance || requested.response);
     const pendingId = requestedConversation && !terminal(requested) ? requested.turn_id : current ? current.turn_id : resumeTurnId && !requested ? resumeTurnId : "";
     if (pendingId) {
       state.activeTurn = requested || current || { session_id: sessionId, turn_id: pendingId, status: "submitted", steps: [] };
+    }
+    displaySession(view, preferredRevisionId, addRecent);
+    if (pendingId) {
       renderExecution();
       watchTurn(sessionId, pendingId);
     }
     saveConveniences();
   } catch (error) {
-    if (epoch === state.epoch) showError(error);
+    if (epoch === state.epoch) {
+      if (error.code === "INTERACTIVE_SESSION_NOT_FOUND") writeRecentSessions(recentSessions().filter((r) => r.id !== sessionId));
+      element("session-input").value = state.session?.session_id || "";
+      renderRecentSessions();
+      showError(error);
+      if (state.activeTurn && !terminal(state.activeTurn)) watchTurn(state.activeTurn.session_id, state.activeTurn.turn_id);
+    }
   } finally {
     if (epoch === state.epoch) {
       state.opening = false;
@@ -1838,7 +2429,7 @@ async function postSubmission(submission) {
     } else {
       state.submission = null;
       state.activeTurn = null;
-      element("turn-status").textContent = "Request rejected";
+      element("turn-status").textContent = preparationText(state.session?.language, "Request rejected");
       try { await refreshCurrentSession(submission.sessionId, epoch); } catch (_) {}
     }
   } finally {
@@ -1884,7 +2475,7 @@ function inputContext() {
     ? "Choose an approved fragments declaration set with a reference, source profile and namespace. Missing prerequisites are reported when you send the request."
     : bam ? "Describe how you want to process this BAM. Missing inputs will be requested before analysis."
       : fastq ? "Describe how you want to process this FASTQ library. Reference and barcode requirements depend on the analysis."
-        : multiple ? "Describe each selected input's scientific role in your message. Configured inputs may supply approved companion values."
+        : multiple ? preparationText(state.session?.language, "Describe how each selected input should be used. Configured inputs may provide related settings.")
           : "Choose configured inputs or declarations for an uploaded source.";
   for (const option of element("input-choice").options) {
     const configured = state.inputSets.find((item) => item.input_set_id === option.value);
@@ -1899,7 +2490,7 @@ function inputContext() {
     .some((option) => option.value && !option.disabled);
   element("epizoo-resource-controls").hidden = selectedResourceType() !== "h5ad" || !state.epizooResources.length;
   const irrelevant = element("configured-input-controls").hidden && element("epizoo-resource-controls").hidden;
-  element("scientific-input-settings").hidden = irrelevant;
+  element("scientific-input-settings").hidden = irrelevant || Boolean(state.referenceQuestion && element("attachment-dialog").open);
 
 }
 
@@ -1961,10 +2552,10 @@ function saveResourceSelection() {
   try { sessionStorage.setItem(MULTI_RESOURCE_STORAGE_KEY, JSON.stringify(selectedResourceIds())); } catch (_) {}
 }
 
-function uploadStatus(text, failed = false) {
+function uploadStatus(text, failed = false, completed = false) {
   element("upload-status").textContent = text;
   element("upload-status").classList.toggle("upload-error", failed);
-  element("upload-status").hidden = !failed && !state.upload;
+  element("upload-status").hidden = !failed && !state.upload && !completed;
 }
 
 function renderResources(selectedId = "", restoreSavedSelection = false) {
@@ -2022,7 +2613,9 @@ async function loadResources() {
     const selected = state.resources.find((choice) => choice.resource_id === selectedId);
     renderResources(element("input-choice").value && !state.selectedResourceIds.length
       && !selectedCompanion(selected && selected.input_type) ? "" : selectedId, true);
-    uploadStatus(state.resourcesEnabled ? "Attach a file or choose a registered input. Uploading does not start an analysis." : "Scientific attachments are unavailable on this server.");
+    uploadStatus(preparationText(state.session?.language, state.resourcesEnabled
+      ? "Attach a file or choose a registered input. Uploading does not start an analysis."
+      : "Attachments are unavailable on this server."));
   } catch (error) {
     state.resourcesEnabled = false;
     state.resources = [];
@@ -2046,21 +2639,12 @@ function clearPendingUpload(keepFile = false) {
 }
 
 function renderUploadType() {
-  const automatic = element("upload-type").value === "attachment";
-  element("chat-files").multiple = automatic;
-  element("upload-file-button").hidden = automatic;
-  const fasta = element("upload-type").value === "fasta";
-  const fragments = element("upload-type").value === "external_fragments";
-  const bam = element("upload-type").value === "bam";
-  const fastq = element("upload-type").value === "fastq";
-  const groups = element("upload-type").value === "groups";
-  element("upload-file-label").textContent = automatic ? "Choose files, then describe their roles in your request." : fasta ? "Attach the plain reference-genome FASTA for your pending task" : fragments ? "Attach a fragments source (TSV, gzip or BGZF)" : bam ? "Attach a scATAC-seq BAM" : fastq ? "Attach one declared FASTQ member" : groups ? "Attach exact ordered cell_id / group TSV" : "Attach an H5AD file";
-  element("chat-files").accept = automatic ? "" : fasta ? ".fa,.fasta,.fna" : fragments ? ".tsv,.gz,.bgz,.bgzf" : bam ? ".bam" : fastq ? ".fastq,.fq,.fastq.gz,.fq.gz" : groups ? ".tsv" : ".h5ad";
+  const type = state.referenceQuestion ? "fasta" : element("upload-type").value;
+  const fasta = type === "fasta", fragments = type === "external_fragments", fastq = type === "fastq";
+  element("declared-transfer").hidden = !(fasta || state.upload || element("advanced-uploads").open);
   element("upload-index-fields").hidden = !(fragments || fasta);
   document.querySelector('label[for="upload-index"]').textContent = fasta ? "FAI index (optional; generated if omitted)" : "Paired TBI index (optional)";
   element("upload-index").accept = fasta ? ".fai" : ".tbi";
-  element("fragments-input-help").hidden = !fragments;
-  element("bam-input-help").hidden = !bam;
   element("fastq-fields").hidden = !fastq;
   element("fastq-collection-fields").hidden = !fastq;
 }
@@ -2176,9 +2760,13 @@ async function uploadSelectedFile() {
     const sessionId = state.session && state.session.session_id;
     let referencePending = null;
     if (upload.inputType === "fasta") {
-      if (!sessionId) throw new Error("Start the scientific request before uploading its reference.");
+      const turn = upload.referenceQuestion;
+      if (sessionId !== turn.session_id) throw new Error("Reopen the pending reference request.");
       referencePending = (await api(`${sessionPath(sessionId)}/reference-prerequisite`)).pending;
-      if (!referencePending) throw new Error("No genome-reference request is pending in this Session.");
+      if (!referencePending || referencePending.origin_turn_id !== turn.preparation_question.reference_upload
+          || referencePending.expected_generation !== turn.base_generation) {
+        throw new Error("The pending reference request changed. Reopen its question.");
+      }
     }
     const resource = await transferUpload(upload);
     if (upload.inputType === "fasta") {
@@ -2191,7 +2779,8 @@ async function uploadSelectedFile() {
       element("chat-files").value = "";
       element("upload-index").value = "";
       element("upload-progress").hidden = true;
-      uploadStatus("Reference qualified for the original task. Send ‘Use the qualified reference and continue’ to resume.");
+      element("attachment-dialog").close();
+      recheckPreparation(upload.referenceQuestion);
       updateControls();
       return;
     }
@@ -2209,12 +2798,12 @@ async function uploadSelectedFile() {
     element("upload-progress").hidden = true;
     if (resource.input_type === "fastq") {
       renderResources();
-      uploadStatus(`${resource.label} · member registered. Upload the remaining declared roles, then complete the FASTQ library.`);
+      uploadStatus(`${resource.label} · member registered. Upload the remaining declared roles, then complete the FASTQ library.`, false, true);
     } else {
       const selected = renderResources(resource.resource_id);
       uploadStatus(selected
         ? `${resource.label} · registered. Describe what you want Agent to do, then send your message.`
-        : `${resource.label} · registered, not selected. Remove the current selected inputs before choosing this file.`);
+        : `${resource.label} · registered, not selected. Remove the current selected inputs before choosing this file.`, false, true);
     }
   } catch (error) {
     if (state.upload !== upload) return;
@@ -2225,12 +2814,12 @@ async function uploadSelectedFile() {
   updateControls();
 }
 
-function prepareDeclaredUpload(file) {
+function prepareDeclaredUpload(file, inputType) {
   clearPendingUpload(true);
   if (!file) return;
   // Selection creates a new transfer identity; Retry keeps this same File and ID.
-  state.upload = { uploadId: newTurnId(), file, inputType: element("upload-type").value, index: null, status: "selected", request: null,
-    fastq: element("upload-type").value === "fastq" ? fastqAttribution() : null };
+  state.upload = { uploadId: newTurnId(), file, inputType, index: null, status: "selected", request: null,
+    fastq: inputType === "fastq" ? fastqAttribution() : null, referenceQuestion: state.referenceQuestion };
   if (state.selectedResourceIds.length && state.upload.inputType !== "h5ad") {
     state.selectedResourceIds = selectedResourceIds();
   }
@@ -2249,6 +2838,7 @@ element("upload-type").addEventListener("change", () => {
   clearPendingUpload();
   renderUploadType();
 });
+element("advanced-uploads").addEventListener("toggle", renderUploadType);
 for (const id of ["fastq-library", "fastq-layout", "fastq-role", "fastq-lane", "fastq-chunk", "fastq-compression"]) {
   element(id).addEventListener("change", () => {
     if (!state.upload || state.upload.inputType !== "fastq" || state.upload.status === "uploading") return;
@@ -2299,7 +2889,14 @@ element("add-scientific-input").addEventListener("click", () => {
 
 element("new-session").addEventListener("click", () => createSession());
 element("recent-sessions").addEventListener("change", (event) => {
-  if (event.target.value) openSession(event.target.value);
+  if (event.target.value) openSession(event.target.value, "", null, true);
+});
+element("clear-recent-sessions").addEventListener("click", () => {
+  writeRecentSessions([]);
+  renderRecentSessions();
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === RECENT_SESSIONS_KEY || event.key === null) renderRecentSessions();
 });
 element("history-notice").addEventListener("click", async () => {
   if (!state.session || !state.session.turns.length) return;
@@ -2351,7 +2948,7 @@ async function createSession() {
 element("reopen-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const id = element("session-input").value.trim();
-  if (id) openSession(id);
+  if (id) openSession(id, "", null, true);
 });
 
 
@@ -2392,38 +2989,97 @@ async function openResultParameters(revisionId) {
   const sessionId = state.session.session_id;
   const view = await api(`${sessionPath(sessionId)}/revisions/${encodeURIComponent(revisionId)}/parameters`);
   if (state.session?.session_id !== sessionId) return;
-  showParameters({sessionId, revisionId, generation: view.generation, steps: view.steps});
+  showParameters({sessionId, revisionId, generation: view.generation, steps: view.steps, language: state.session.language});
 }
 
-async function openRequestedParameter(option, questionTurnId) {
-  try {
-    const sessionId = state.session.session_id;
-    const view = await api(`/parameters?tool=${encodeURIComponent(option.tool)}` +
-      (option.native_function ? `&function=${encodeURIComponent(option.native_function)}` : ""));
-    const recorded = option.previous_revision_id && !option.source
-      ? await api(`${sessionPath(sessionId)}/revisions/${encodeURIComponent(option.previous_revision_id)}/parameters`)
-      : null;
-    if (state.session?.session_id !== sessionId) return;
-    const tool = view.tools[0];
-    const specs = option.argument === "kwargs"
-      ? (tool.kwargs || []).filter((p) => !option.member || p.argument === option.member).map((p) => ({...p, kwarg: true}))
-      : tool.parameters.filter((p) => p.argument === option.argument);
-    if (!specs.length) throw new Error("The requested parameter scope is unavailable. Specify the scientific operation in your reply.");
-    showParameters({sessionId: state.session.session_id, generation: state.session.generation,
-      question: {question_turn_id: questionTurnId, handle: option.handle},
-      steps: [{step_id: option.step_id, tool: option.tool, native_function: option.native_function, functions: tool.functions,
-        // Canonical Requirements identify an operation operand with port; their
-        // exact question owns its source binding. Other offers use source scope.
-        ...(option.requirement_id ? {} : {port: option.port, source: option.source}),
-        parameters: specs.map((spec) => {
-          let previous = spec.kwarg && !option.member ? option.previous_value?.[spec.argument] : option.previous_value;
-          const matches = (recorded?.steps || []).filter((step) => step.tool === option.tool &&
-            step.native_function === option.native_function).flatMap((step) => step.parameters.filter((p) =>
-              p.argument === spec.argument && Boolean(p.kwarg) === Boolean(spec.kwarg) && p.recorded));
-          if (previous === undefined && matches.length === 1) previous = matches[0].value;
-          return {...spec, ...(previous !== undefined ? {previous_value: previous} : {})};
-        })}]});
-  } catch (error) { showError(error); }
+async function requestedParameterStep(option, sessionId) {
+  const view = await api(`/parameters?tool=${encodeURIComponent(option.tool)}` +
+    (option.native_function ? `&function=${encodeURIComponent(option.native_function)}` : ""));
+  const recorded = option.previous_revision_id && !option.source
+    ? await api(`${sessionPath(sessionId)}/revisions/${encodeURIComponent(option.previous_revision_id)}/parameters`)
+    : null;
+  const tool = view.tools[0];
+  const specs = option.argument === "kwargs"
+    ? (tool.kwargs || []).filter((p) => !option.member || p.argument === option.member).map((p) => ({...p, kwarg: true}))
+    : tool.parameters.filter((p) => p.argument === option.argument);
+  if (!specs.length) throw new Error(preparationText(state.session?.language, "Specify the value and the operation it applies to."));
+  return {step_id: option.step_id, tool: option.tool, native_function: option.native_function, functions: tool.functions,
+    ...(option.requirement_id ? {} : {port: option.port, source: option.source}),
+    parameters: specs.map((spec) => {
+      let previous = spec.kwarg && !option.member ? option.previous_value?.[spec.argument] : option.previous_value;
+      const matches = (recorded?.steps || []).filter((step) => step.tool === option.tool &&
+        step.native_function === option.native_function).flatMap((step) => step.parameters.filter((p) =>
+          p.argument === spec.argument && Boolean(p.kwarg) === Boolean(spec.kwarg) && p.recorded));
+      if (previous === undefined && matches.length === 1) previous = matches[0].value;
+      return {...spec, ...(previous !== undefined ? {previous_value: previous} : {})};
+    })};
+}
+
+function requestedParameterControl(option, questionTurnId, caption, language) {
+  const wording = (text) => preparationText(language, text);
+  const form = document.createElement("form");
+  form.className = "requested-parameter";
+  const sessionId = state.session.session_id, generation = state.session.generation;
+  const question = {question_turn_id: questionTurnId, handle: option.handle};
+  const name = caption || readableLabel(option.member || option.argument);
+  requestedParameterStep(option, sessionId).then((step) => {
+    if (!form.isConnected || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
+    const [spec] = step.parameters;
+    const types = (spec.types || []).filter((t) => t !== "NoneType");
+    const type = spec.choices?.length ? "choice" : !types.length ? null
+      : types.every((t) => ["int", "float"].includes(t)) ? types.includes("float") ? "number" : "integer"
+      : types.length === 1 ? {str: "string", bool: "boolean"}[types[0]] : null;
+    const apply = document.createElement("button");
+    apply.className = "secondary";
+    apply.dataset.actionKey = `clarification-choice:${option.handle}`;
+    if (!type || step.parameters.length !== 1 || step.functions?.length && !step.native_function) {
+      apply.type = "button"; apply.textContent = language === "zh" ? `设置${name}` : `Set ${name}`;
+      apply.addEventListener("click", () => showParameters({sessionId, generation, question, language, steps: [step]}));
+      form.append(apply);
+      updateControls();
+      return;
+    }
+    apply.type = "submit"; apply.textContent = wording("Apply and continue");
+    const label = document.createElement("label");
+    label.textContent = readableLabel(name);
+    const input = document.createElement(type === "choice" || type === "boolean" ? "select" : "input");
+    input.required = true;
+    if (type === "choice") selectOptions(input, [["", wording("Choose value")], ...spec.choices.map((v, i) => [String(i), String(v)])]);
+    else if (type === "boolean") selectOptions(input, [["", wording("Choose value")], ["true", wording("Yes")], ["false", wording("No")]]);
+    else {
+      input.type = type === "string" ? "text" : "number";
+      input.step = type === "integer" ? "1" : "any";
+      if (spec.minimum !== undefined) input.min = spec.minimum;
+      if (spec.previous_value !== undefined && spec.previous_value !== null &&
+          (spec.minimum === undefined || Number.isFinite(spec.previous_value) && spec.previous_value >= spec.minimum)) {
+        input.value = spec.previous_value;
+      }
+    }
+    const error = document.createElement("p");
+    error.className = "upload-error small"; error.setAttribute("role", "alert"); error.hidden = true;
+    label.append(input);
+    form.append(label, apply, error);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (element("submit-turn").disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
+      try {
+        const value = parameterValue({input, typeInput: {value: type}, spec});
+        const override = {tool: step.tool, argument: option.argument, value: spec.kwarg ? {[spec.argument]: value} : value};
+        if (step.step_id) override.step_id = step.step_id;
+        if (step.native_function) override.native_function = step.native_function;
+        if (step.port) { override.port = step.port; override.source = step.source; }
+        startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
+          profile_id: element("model-choice").value, clarification_choice: question, parameter_overrides: [override]});
+      } catch (failure) {
+        error.textContent = language === "zh" ? `请输入有效的${name}。` : failure.message;
+        error.hidden = false;
+      }
+    });
+    updateControls();
+  }).catch(() => {
+    form.textContent = wording("You can supply this value in your reply.");
+  });
+  return form;
 }
 
 function parameterDetails(label, build) {
@@ -2439,16 +3095,21 @@ function parameterDetails(label, build) {
 function showParameters(editor) {
   editor.rows = [];
   state.parameterEditor = editor;
-  element("parameter-heading").textContent = editor.revisionId ? "Adjust parameters" : "Supply requested parameter";
+  const wording = (text) => preparationText(editor.language, text);
+  element("parameter-heading").textContent = wording(editor.revisionId ? "Adjust parameters" : "Supply requested parameter");
+  const selected = editor.revisionId?.slice(0, 12);
   element("parameter-context").textContent = editor.revisionId
-    ? `Selected analysis ${editor.revisionId.slice(0, 12)} · Only changes are submitted. Unchanged steps are reused where supported.`
-    : "Supply the requested value to continue your pending request.";
-  element("run-parameters").textContent = editor.revisionId ? "Run with changes" : "Apply and continue";
+    ? (editor.language === "zh" ? `所选分析 ${selected} · 提交修改项，支持复用的步骤将沿用原结果。`
+      : `Selected analysis ${selected} · Only changes are submitted. Unchanged steps are reused where supported.`)
+    : wording("Supply the requested value to continue your pending request.");
+  element("cancel-parameters").textContent = wording("Cancel");
+  element("run-parameters").textContent = wording(editor.revisionId ? "Run with changes" : "Apply and continue");
   element("parameter-error").textContent = "";
-  const renderStep = (step) => {
-    const section = document.createElement("section"), title = document.createElement("h3");
-    title.textContent = `${step.native_function || step.tool}${step.branch_id ? " · Branch " + step.branch_id + " · " + step.operation_id : step.step_id ? " · " + step.step_id : ""}`;
-    section.append(title);
+  const renderStep = (step, heading = null) => {
+    const section = document.createElement("section");
+    if (heading) {
+      const title = document.createElement("h3"); title.textContent = heading; section.append(title);
+    }
     if (!editor.revisionId && step.functions?.length && !step.native_function) {
       const label = document.createElement("label"); label.textContent = "Requested native function";
       const select = document.createElement("select");
@@ -2460,11 +3121,11 @@ function showParameters(editor) {
     }
     if (!step.parameters.length) {
       const note = document.createElement("p"); note.className = "muted small";
-      note.textContent = "This step has no adjustable scientific parameters."; section.append(note);
+      note.textContent = wording("No adjustable parameters for this step."); section.append(note);
     }
     for (const spec of step.parameters) {
       if (spec.editable === false) {
-        const note = document.createElement("p"); note.textContent = `${spec.argument} (read only)`;
+        const note = document.createElement("p"); note.textContent = spec.argument + " · " + wording("Read only");
         section.append(note, evidenceValueNode(spec.value)); continue;
       }
       const value = spec.value;
@@ -2477,7 +3138,9 @@ function showParameters(editor) {
       const row = {tool: step.tool, port: step.port, source: step.source, needsFunction: Boolean(step.functions?.length), nativeFunction: step.native_function, stepId: step.step_id, spec, valueType, raw};
       editor.rows.push(row);
       const field = document.createElement("div"); field.className = "parameter-row";
-      const label = document.createElement("label"); label.textContent = spec.argument;
+      const label = document.createElement("label");
+      label.textContent = step.tool === "annotate_scATAC_cell_types" && spec.argument === "maximum_levels"
+        ? wording("Maximum annotation depth") + " · " + spec.argument : spec.argument;
       const input = document.createElement(spec.choices || valueType === "boolean" ? "select" : "input");
       input.setAttribute("aria-label", `${step.step_id || step.tool} ${spec.argument}`);
       if (spec.choices) selectOptions(input, [["", "Choose value"], ...spec.choices.map((v,i) => [String(i), String(v)])]);
@@ -2495,38 +3158,75 @@ function showParameters(editor) {
       if (Object.hasOwn(spec, "previous_value")) help.textContent += ` · Recorded previous value: ${JSON.stringify(spec.previous_value)}`;
       label.append(input); field.append(label, typeInput, help); section.append(field);
     }
-    if (step.recorded) {
-      const details = document.createElement("details"), summary = document.createElement("summary");
-      summary.textContent = "Recorded execution details (read only)";
-      details.append(summary);
-      details.addEventListener("toggle", () => {
-        if (details.open && details.childElementCount === 1) details.append(evidenceValueNode(step.recorded));
-      });
-      section.append(details);
+    if (step.context && Object.keys(step.context).length) {
+      const names = {method: "Annotation method", marker_reference: "Marker reference", tissue_context: "Tissue context",
+        levels_reached: "Levels reached", activity_function: "Gene Activity function", activity_use_x: "Gene Activity use_x"};
+      const caption = document.createElement("p"); caption.className = "muted small";
+      caption.textContent = wording("Recorded settings") + " · " + wording("Read only");
+      const recorded = document.createElement("dl"); recorded.className = "step-parameters";
+      recorded.setAttribute("aria-label", caption.textContent);
+      for (const [key, value] of Object.entries(step.context)) {
+        const term = document.createElement("dt"); term.textContent = wording(names[key]);
+        const detail = document.createElement("dd"); detail.textContent = String(value);
+        recorded.append(term, detail);
+      }
+      section.append(caption, recorded);
+    }
+    if (step.recorded || step.step_id && editor.revisionId) {
+      section.append(parameterDetails(wording("Recorded execution details"), () => {
+        const identity = Object.fromEntries(["step_id", "parent_step_id", "branch_id", "operation_id", "run_id"]
+          .filter((key) => step[key] != null).map((key) => [key, step[key]]));
+        return [evidenceValueNode({...identity, parameters: step.recorded || {}})];
+      }));
     }
     return section;
   };
-  const operation = (step) => parameterDetails(
-    `${step.native_function || readableLabel(step.tool)} · ${step.operation_id || step.step_id}`,
-    () => [renderStep(step)]);
+  const operationName = (step) => step.native_function || wording(readableLabel(step.tool));
+  const operations = (steps) => steps.map((step) => {
+    const name = operationName(step);
+    const repeated = steps.some((other) => other !== step && operationName(other) === name);
+    const label = repeated ? name + " · " + shortIdentity(step.step_id) : name;
+    return parameterDetails(label, () => [renderStep(step)]);
+  });
   if (editor.revisionId) {
     const global = editor.steps.filter((step) => !step.parent_step_id && step.tool !== "annotate_scATAC_cell_types");
-    const groups = global.length ? [parameterDetails(`Analysis and UMAP · ${global.length} steps`, () => global.map(operation))] : [];
+    const groups = global.length ? [parameterDetails(wording("Operations"), () => operations(global))] : [];
     for (const parent of editor.steps.filter((step) => step.tool === "annotate_scATAC_cell_types" && !step.parent_step_id)) {
       const children = editor.steps.filter((step) => step.parent_step_id === parent.step_id);
-      groups.push(parameterDetails(`Cell annotation · ${parent.step_id} · ${children.length + 1} steps`, () => {
+      groups.push(renderStep(parent, wording("Cell type annotation")));
+      if (!children.length) continue;
+      const advanced = parameterDetails(wording("Advanced parameters"), () => {
         const branches = new Map();
         for (const step of children) {
           if (!branches.has(step.branch_id)) branches.set(step.branch_id, []);
           branches.get(step.branch_id).push(step);
         }
-        return [operation(parent), ...[...branches].map(([branch, steps]) => parameterDetails(
-          `${branch === "initial" ? "Shared preparation" : "Branch " + branch} · ${steps.length} operations`, () => steps.map(operation)))];
-      }));
+        const names = new Map([...branches].map(([branch, steps]) => {
+          if (branch === "initial") return [branch, wording("Shared preparation")];
+          const population = steps[0].population;
+          const title = [population?.level != null ? annotationLevelLabel(population.level, editor.language) : null,
+            population?.label || (population?.cluster != null ? wording("Cluster") + " " + population.cluster : wording("Population"))]
+            .filter(Boolean).join(" · ");
+          return [branch, title];
+        }));
+        const titles = [...names.values()];
+        return [...branches].map(([branch, steps]) => {
+          const title = names.get(branch);
+          const repeated = titles.indexOf(title) !== titles.lastIndexOf(title);
+          const population = steps[0].population;
+          const named = population?.label || population?.cluster != null;
+          const reference = branch !== "initial" && (!named || repeated)
+            ? " · " + shortIdentity(branch.replace(/^branch-/, "")) : "";
+          return parameterDetails(title + reference, () => operations(steps));
+        });
+      });
+      advanced.className = "advanced-parameters";
+      groups.push(advanced);
     }
     element("parameter-steps").replaceChildren(...groups);
   } else {
-    element("parameter-steps").replaceChildren(...editor.steps.map(renderStep));
+    element("parameter-steps").replaceChildren(...editor.steps.map((step) =>
+      renderStep(step, (step.native_function || step.tool) + (step.step_id ? " · " + step.step_id : ""))));
   }
   element("run-parameters").disabled = !editor.steps.some((step) => step.parameters.some((spec) => spec.editable !== false));
   element("parameter-dialog").showModal();
@@ -2554,6 +3254,7 @@ function parameterValue(row) {
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || type === "integer" && !Number.isInteger(value)) throw new Error(`Parameter ${row.spec.argument} requires a ${type === "integer" ? "whole number" : "number"}.`);
+  if (row.spec.minimum !== undefined && value < row.spec.minimum) throw new Error(`Enter a value of at least ${row.spec.minimum}.`);
   return value;
 }
 
@@ -2583,7 +3284,7 @@ function collectedParameters() {
 async function refreshRequestOptions(sessionId = state.session?.session_id) {
   if (!sessionId) return;
   const query = new URLSearchParams();
-  const ids = [...new Set([...selectedResourceIds(), ...state.attachments.map((a) => a.resource.resource_id)])];
+  const ids = [...new Set([...selectedResourceIds(), ...state.attachments.filter((a) => a.resource).map((a) => a.resource.resource_id)])];
   ids.forEach((id) => query.append("resource_ids", id));
   const key = JSON.stringify([sessionId, state.session?.generation, ids]);
   if (state.requestOptionsKey === key) return;

@@ -1,6 +1,7 @@
 """Native single-population MACS3 FRAG calling; no peak or counting algorithm."""
 import math
 import os
+from collections.abc import Mapping
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,26 +42,89 @@ RESULT_FIELDS = dict(status=(str,),contract_version=(str,),manifest_path=(str,),
     total_source_support=(type(None),),population=(str,),species=(str,dict,type(None)),assembly=(str,type(None)),
     contigs=(list,),parameters=(dict,),native_statistics=(dict,),source_identity=(dict,),limitations=(str,))
 
+def _primary_lengths(autosomes, lengths):
+    return dict(zip((f'chr{chrom}' for chrom in (*range(1, autosomes + 1), 'X', 'Y')), lengths, strict=True))
 
-def parameter_prerequisites(inputs):
-    return tuple(k for k in ('effective_genome_size','genome_size_basis') if inputs.get(k) is None)
+
+# MACS3 3.1.0 Utilities.Constants.EFFECTIVEGS associates each value with an
+# assembly. UCSC primary chromosome lengths check the matching reference scope.
+GRCH38_PRIMARY = _primary_lengths(22, (
+     248956422, 242193529, 198295559, 190214555, 181538259, 170805979, 159345973,
+     145138636, 138394717, 133797422, 135086622, 133275309, 114364328, 107043718,
+     101991189, 90338345, 83257441, 80373285, 58617616, 64444167, 46709983,
+     50818468, 156040895, 57227415))
+GRCM38_PRIMARY = _primary_lengths(19, (
+    195471971, 182113224, 160039680, 156508116, 151834684, 149736546, 145441459,
+    129401213, 124595110, 130694993, 122082543, 120129022, 120421639, 124902244,
+    104043685, 98207768, 94987271, 90702639, 61431566, 171031299, 91744698))
+RECOMMENDATIONS = {
+    'hs': dict(species='human', species_id='NCBITaxon:9606', assembly='GRCh38', assembly_alias='hg38', size=2913022398, primary=GRCH38_PRIMARY),
+    'mm': dict(species='mouse', species_id='NCBITaxon:10090', assembly='GRCm38', assembly_alias='mm10', size=2652783500, primary=GRCM38_PRIMARY),
+}
+MINIMUM_SIZE = 1
+SIZE_QUESTION = ('Enter an effective genome size in bases for this assembly and analysis scope '
+                 '(the number of bases considered mappable for peak calling).')
 
 
-def settings(args, contigs):
+def recommendation_for(args, declarations, contigs):
+    from agent.tools.data.scatac_reference import canonical_species
+    if args.get('exclude_contigs') or args.get('genome_size_basis') is not None or not isinstance(contigs, Mapping):
+        return None
+    species = canonical_species(declarations.get('species'))
+    return next((alias for alias, row in RECOMMENDATIONS.items()
+                 if species == row['species_id']
+                 and declarations.get('assembly') in (row['assembly'], row['assembly_alias'])
+                 and all(contigs.get(name) == length for name, length in row['primary'].items())), None)
+
+
+def captured_recommendation(args):
+    # The earlier marker occurs in the immutable, accepted human plan.
+    return args.get('genome_size_recommendation') or ('hs' if args.get('use_grch38_genome_size') is True else None)
+
+
+def revise_size_settings(args, edits):
+    """Keep an old basis only while its value and scope still apply."""
+    if 'effective_genome_size' in edits:
+        args.pop('use_grch38_genome_size', None)
+        args.pop('genome_size_recommendation', None)
+    if edits & {'effective_genome_size', 'exclude_contigs'} and 'genome_size_basis' not in edits:
+        args.pop('genome_size_basis', None)
+    if 'exclude_contigs' in edits and args['exclude_contigs'] and args.get('effective_genome_size') is None:
+        raise ValueError(SIZE_QUESTION)
+
+
+def settings(args, contigs, declarations=None):
+    excluded = args.get('exclude_contigs', [])
+    if (not isinstance(excluded, list) or any(not isinstance(name, str) or name not in contigs for name in excluded)
+            or len(set(excluded)) != len(excluded)):
+        raise ValueError('Excluded contigs must be distinct exact names in the source genome')
     size = args.get('effective_genome_size')
-    if isinstance(size,bool) or not isinstance(size,(int,float)) or not math.isfinite(size) or not 1 <= size <= sum(contigs.values()):
-        raise ValueError('Effective genome size must be positive and no larger than the bound genome; total FASTA length is not an effective-size estimate')
     basis = args.get('genome_size_basis')
-    if not isinstance(basis,str) or not basis.strip():
-        raise ValueError('Declare the scientific basis/applicability of the effective genome size')
+    if basis is not None and (not isinstance(basis, str) or not basis.strip()):
+        raise ValueError('A custom effective genome size basis must be nonempty')
+    if size is None:
+        alias = recommendation_for(args, declarations or {}, contigs)
+        expected = captured_recommendation(args)
+        if alias is None or expected not in (None, alias):
+            raise ValueError(SIZE_QUESTION)
+        row = RECOMMENDATIONS[alias]
+        size = row['size']
+        origin = f"macs3_{row['assembly'].lower()}_recommendation"
+        basis = (f"MACS3 3.1.0 callpeak {row['species']} ({alias}) recommendation for {row['assembly']}, "
+                 "from the deepTools non-N base count. Conventional approximation; no sample-specific mappability estimate.")
+    else:
+        origin = 'explicit'
+        if basis is None:
+            basis = 'Explicitly supplied effective genome size.'
+    excluded_names = set(excluded)
+    analyzed_length = sum(length for name, length in contigs.items() if name not in excluded_names)
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or not math.isfinite(size) or not MINIMUM_SIZE <= size <= analyzed_length:
+        raise ValueError('Effective genome size must be positive and within the analyzed contig scope')
     q = args.get('qvalue',0.05)
     if isinstance(q,bool) or not isinstance(q,(int,float)) or not math.isfinite(q) or not 0 < q < 1:
         raise ValueError('Native peak-calling q-value cutoff must be strictly between zero and one')
-    excluded = args.get('exclude_contigs',[])
-    if not isinstance(excluded,list) or len(set(excluded)) != len(excluded) or any(c not in contigs for c in excluded):
-        raise ValueError('Excluded contigs must be distinct exact names in the source genome')
     return dict(format='FRAG',max_count=1,count_policy='one native exported fragment record',effective_genome_size=size,
-        genome_size_basis=basis,qvalue=q,exclude_contigs=excluded,shift=0,paired_fragment_mode=True,
+        genome_size_basis=basis,genome_size_origin=origin,qvalue=q,exclude_contigs=excluded,shift=0,paired_fragment_mode=True,
         local_background=True,control='none',version='3.1.0',threads=2,process_backend='auto')
 
 
@@ -83,7 +147,7 @@ def prepare_fragments(args,stage):
         shutil.copyfile(stage/'export.log',stage.parent/'native-export-failure.log')
         raise RuntimeError('Native SnapATAC2 fragment export failed; diagnostics retained')
     exported=read(stage/'export-receipt.json');contigs=exported['contigs']
-    parameters=settings(args,contigs)
+    parameters=settings(args,contigs,exported['declarations'])
     summary=dict(n_barcodes=exported['n_cells'],n_observed_barcodes=exported['n_observed_barcodes'],
         n_fragment_records=exported['n_fragment_records'],total_source_support=None,
         population='pooled exact selected native H5AD cells',source_identity=source,
@@ -189,8 +253,8 @@ def execute(values,execution_identity=None):
     return verify_publication(path,expected_sha256=sha)
 
 
-def call_scATAC_peaks(*,input_path,effective_genome_size,genome_size_basis,output_dir,
-    input_sha256=None,qvalue=None,exclude_contigs=None):
+def call_scATAC_peaks(*,input_path,output_dir,effective_genome_size=None,genome_size_basis=None,
+    input_sha256=None,qvalue=None,exclude_contigs=None,genome_size_recommendation=None,use_grch38_genome_size=None):
     return execute({k:v for k,v in locals().items() if v is not None})
 
 
@@ -279,20 +343,81 @@ DELIVERY_FILES = {
 }
 
 
+def source_scope(source, context):
+    from agent.schemas import StepOutputRef
+    from agent.application.source_observations import identity_parent
+    from agent.tools._file_identity import checked_file
+    seen = set()
+    while isinstance(source, StepOutputRef) and source.step_id not in seen:
+        seen.add(source.step_id)
+        name, args = context.selected.get(source.step_id, (None, {}))
+        if name == 'run_snapatac2' and args.get('function_name') == 'pp.import_fragments':
+            contigs = args.get('kwargs', {}).get('chrom_sizes', {})
+            path = args.get('chrom_sizes_path')
+            if path is None and 'chrom_sizes' not in args.get('kwargs', {}):
+                return args, {}, (source.step_id, 'chrom_sizes_path')
+            if isinstance(path, (str, Path)) and Path(path).stat().st_size <= 1024**2:
+                pin = args.get('chrom_sizes_sha256')
+                if not isinstance(pin, str):
+                    return {}, {}, None
+                checked_file(path, pin)
+                with open(path) as stream:
+                    rows = [line.split() for line in stream if line.strip()]
+                contigs = {row[0]: int(row[1]) for row in rows if len(row) in (2, 5)}
+                checked_file(path, pin)
+                if len(contigs) != len(rows):
+                    return {}, {}, None
+            return args, contigs, None
+        source = identity_parent(source, context.selected, context.registry, coordinate_lineage=True)
+    existing = context.existing(source)
+    if existing is None:
+        return {}, {}, None
+    import h5py
+    from .peak_h5ad import inspect, metadata_item
+    checked_file(existing.path, existing.sha256)
+    paths = ('uns/species', 'uns/assembly', 'uns/reference_sequences/reference_seq_name',
+             'uns/reference_sequences/reference_seq_length')
+    with h5py.File(existing.path) as handle:
+        species, assembly = (metadata_item(handle, path) for path in paths[:2])
+        reference = 'uns/reference_sequences/'
+        names = metadata_item(handle, reference + 'reference_seq_name')
+        lengths = metadata_item(handle, reference + 'reference_seq_length')
+        if not (all(isinstance(item, h5py.Dataset) for item in (species, assembly, names, lengths))
+                and species.shape == assembly.shape == () and species.dtype.kind in ('O', 'S', 'i', 'u')
+                and assembly.dtype.kind in ('O', 'S') and names.ndim == 1
+                and names.shape == lengths.shape and len(names) <= 4096
+                and names.dtype.kind in ('O', 'S') and lengths.dtype.kind in ('i', 'u')):
+            return {}, {}, None
+        inspect(handle, require_matrix=False, metadata_paths=paths, max_logical_bytes=1024**2)
+        identity = int(species[()]) if species.dtype.kind in ('i', 'u') else species.asstr()[()]
+        declarations = dict(species=identity, assembly=assembly.asstr()[()])
+        contigs = dict(zip(names.asstr()[:], lengths[:], strict=True))
+        if len(contigs) != len(names):
+            return {}, {}, None
+    checked_file(existing.path, existing.sha256)
+    return declarations, contigs, None
+
+
 def prepare_operation(arguments, context):
-    """Selected scientific owner exposes typed prerequisites on the actual input."""
+    """Ask only for an unresolved scientific value on the selected source."""
+    from dataclasses import replace
     from agent.orchestration.scientific_inputs import parameter_requirements, ScientificInputRequired
-    observed_args = dict(arguments)
-    source = context.existing(arguments.get('input_path'))
-    if source is not None:
-        observed_args['input_path'] = source.path
-    names = parameter_prerequisites(observed_args)
-    needs = parameter_requirements(context.tool, names)
-    if needs:
-        raise ScientificInputRequired(*needs)
+    if arguments.get('effective_genome_size') is None:
+        try:
+            declarations, contigs, prerequisite = source_scope(arguments.get('input_path'), context)
+        except (OSError, ValueError):
+            declarations, contigs, prerequisite = {}, {}, None
+        recommendation = recommendation_for(arguments, declarations, contigs)
+        if recommendation is None:
+            need, = parameter_requirements(context.tool, ('effective_genome_size',))
+            waiting = () if prerequisite is None else (prerequisite,)
+            raise ScientificInputRequired(replace(need, messages=(SIZE_QUESTION,), waiting_on=waiting))
+        return dict(arguments, genome_size_recommendation=recommendation)
     return arguments
 def scientific_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
     return ScientificContract(inputs={'dataset':{'format':'h5ad','paired_fragments':True}},
                               outputs={'peaks':{'format':'bed','table_format':'BED'}},
+                              parameters={'required_ports': () if captured_recommendation(arguments) in RECOMMENDATIONS
+                                          else ('effective_genome_size',)},
                               effects={'peak_population':'selected_fragment_dataset'})

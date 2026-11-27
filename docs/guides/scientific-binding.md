@@ -370,10 +370,15 @@ and review owners, including when the Interpreter returned an empty delivery lis
 or the researcher requested a result file. The explicit `files_only` delivery
 intention suppresses explanatory prose. Response generation receives the current
 utterance, relevant conversation and explicit language instructions, while
-scientific identifiers remain exact. There is no language table, classifier or
-translation branch. Deterministic actions/resume/status use structured facts and
-need no extra prose completion. Clarification and failure explanations use the
-same response owner. Previously saved presentations remain immutable.
+scientific identifiers remain exact. The existing Interpreter can record the
+presentation language with its decision. New requests inherit the last resolved
+conversation language while their own language is being resolved. Explicit
+language switches take effect when resolved, and value-only continuations
+retain the conversation language. Web controls support English and Chinese,
+with English wording as the fallback for other languages. Deterministic
+actions, resume and status need no extra completion. Clarification and failure
+explanations use the same response owner. Previously saved presentations remain
+immutable.
 
 The [SPP-1F report](../../../agent-data/acceptance/scientific-plan-preparation/spp-1f-2026-11-17/REPORT.md)
 records bounded offline checks and independent review. It does not establish

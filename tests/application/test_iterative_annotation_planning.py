@@ -270,7 +270,7 @@ def test_unaccepted_activity_and_reuse_only_use_existing_scoped_question(monkeyp
     lib=SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')])
     monkeypatch.setattr(sequence_prediction,'library',lambda:lib)
     tool=build_default_tool_registry().get('annotate_scATAC_cell_types')
-    prepare=preparer(None,None,dict(source_coordinates={'species':'Human'}))
+    prepare=preparer(None,None,dict(source_coordinates={'species':'Human'}, inputs={'tissue':'ALL'}))
     with pytest.raises(ScientificInputRequired,match='file locator alone'):
         prepare(tool,dict(grouping_path=StepOutputRef('groups','matrix_path'),activity_path='/loose/genes.h5ad',tissue='ALL'),{'groups':('run_snapatac2',dict(function_name='tl.leiden'))})
     prepare=preparer(None,None,dict(annotation=declaration_dict(AnnotationDeclaration(species='human',context='ALL',grouping_strategy='reuse_only'))))

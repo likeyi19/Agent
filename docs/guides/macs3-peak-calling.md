@@ -4,7 +4,22 @@
 
 Supply the accepted **native SnapATAC2 fragment-backed H5AD** defining the desired population. BAM input first uses `pp.make_fragment_file` with its actual barcode tag or regex, then `pp.import_fragments`. QC and requested filtering use their existing native operations. The caller pools the exact selected H5AD cells; it does not use cell-type labels or require clustering. A population retained by earlier study QC remains preselected data, not an unfiltered cell-calling benchmark.
 
-State an effective genome size and its scientific basis/applicability. The owner never substitutes total FASTA length. The native peak-calling q-value defaults to 0.05. Exact contig exclusions are optional; none are inferred. The installed `snapatac2.ex.export_fragments` exports the selected paired fragments inside the existing isolated process owner. Their coordinates, cell IDs and native multiplicities are retained; MACS3 FRAG `--max-count 1` counts each exported record once. No second Tn5 shift occurs. Original BAM read-pair/PCR support is not reconstructed from native H5AD fragment storage and is reported as unavailable.
+Agent can use the documented MACS3 3.1.0 conventional effective size for the supported references below. Each requires the matching species and assembly declaration, matching lengths for the complete primary nuclear chromosome axis, and an analysis with all contigs retained.
+
+Preparation evaluates the bound chromosome sizes and waits for an unresolved
+reference choice before asking for a size. Equivalent recognized species
+declarations use the same taxonomy identity. A supplied size must be finite
+and at least one base. The native owner also checks the upper bound against
+the actual analyzed reference scope.
+
+| MACS3 alias | Assembly | Effective bases |
+| --- | --- | ---: |
+| `hs` | Human GRCh38 / hg38 | 2,913,022,398 |
+| `mm` | Mouse GRCm38 / mm10 | 2,652,783,500 |
+
+The values are the deepTools non-N base counts for those assemblies. Read-length-specific and sample-specific mappability estimates require their own value. Other assemblies, uncertain declarations and restricted contig scopes require an explicit effective genome size. Researchers can supply their own value and optionally document its basis. The native receipt records the actual value passed to MACS3, its origin and its basis. [MACS3 callpeak](https://macs3-project.github.io/MACS/docs/callpeak.html) · [deepTools effective genome size](https://deeptools.readthedocs.io/en/develop/content/feature/effectiveGenomeSize.html)
+
+The native peak-calling q-value defaults to 0.05. Exact contig exclusions are optional. The installed `snapatac2.ex.export_fragments` exports the selected paired fragments inside the existing isolated process owner. Their coordinates, cell IDs and native multiplicities are retained. MACS3 FRAG `--max-count 1` counts each exported record once using the original Tn5-adjusted coordinates. Native H5AD fragment storage leaves original BAM read-pair/PCR support unavailable.
 
 Results retain original narrowPeak, summit BED and XLS, an exact coordinate-ID BED in native order, ordered source cells, distributions, parameters, native software identities and source lineage. BED/narrowPeak coordinates are zero-based half-open; native XLS start/summit positions are one-based. Native probability fields are minus-log10 p/q; fold enrichment, pileup and display scores are distinct quantities. Pooled peak enrichment does not establish replicate-level differential accessibility or cell-type truth. Empty calls retain their native outputs without changing thresholds.
 

@@ -124,7 +124,7 @@ def _owner_requirements(candidate_id, step_id, tool, arguments, exc, *, operatio
         source_dependencies=records.operation_sources(step_id, operations, registry),
         source_steps=records.operation_dependencies(step_id, operations),
         applicability=_serialize(requirement.applicability), offers=_serialize(requirement.offers),
-        messages=list(requirement.messages)) for requirement in exc.requirements]
+        messages=list(requirement.messages), waiting_on=requirement.waiting_on) for requirement in exc.requirements]
 
 
 def scoped_source_admission(admitted, intake_owner, captured_source, paths):
@@ -368,9 +368,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             scoped_resources = records.resource_bindings(state.interactions, record)
             source_scopes = {op.step_id: set(records.operation_sources(op.step_id, analysis.operations,
                              app.registry, lineage=True)) for op in analysis.operations}
+            coordinate_fields = ('species', 'assembly', 'tissue_context')
             declarations = [(source_scopes[op.step_id], {key: op.arguments.get(key)
-                             for key in ('species', 'assembly')}) for op in analysis.operations
-                            if any(op.arguments.get(key) is not None for key in ('species', 'assembly'))]
+                             for key in coordinate_fields}) for op in analysis.operations
+                            if any(op.arguments.get(key) is not None for key in coordinate_fields)]
             coordinate_choices = [(answer, requirement) for answer, requirement in history
                                   if answer['kind'] == 'resource' and answer['value'].get('coordinates')]
             task = (record if 'task' in record else records.origin_record(state.interactions, record))['task']
@@ -412,6 +413,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 scoped['source_coordinates'] = coordinates(matched) | own | selected_coordinates | coordinates(
                     [row for scope, row in declarations if paths and paths == scope]) | {
                     key: raw[key] for key in ('species', 'assembly') if raw.get(key) is not None}
+                anatomy = scoped.get(str(intake_owner), {}).get('tissue_context')
+                if raw and anatomy is not None:
+                    declared_paths = {member['source_path'] for member in
+                                      records.declaration_members(admitted, intake_owner, captured_source)}
+                    if paths == declared_paths:
+                        scoped['source_coordinates']['tissue_context'] = anatomy
                 scoped['coordinate_resources'] = {port: next(iter(ids)) for port, ids in references.items()
                                                   if len(ids) == 1}
                 try:
@@ -515,8 +522,21 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         requirements = [dict(req,
             source_dependencies=records.operation_sources(req['step_id'], analysis.operations, app.registry),
             source_steps=records.operation_dependencies(req['step_id'], analysis.operations)) for req in requirements]
+        scoped_requirements = {(req['step_id'], req['argument']): req['requirement_id'] for req in requirements}
+        blocked = dict(analysis.blocked_checks)
+        visible_requirements = []
+        for req in requirements:
+            upstream = tuple(scoped_requirements[key] for key in req.pop('waiting_on', ())
+                             if key in scoped_requirements)
+            if upstream:
+                check = req['step_id'] + ':complete_arguments'
+                blocked[check] = tuple(dict.fromkeys(
+                    [key for key in blocked.get(check, ()) if key != req['requirement_id']] + list(upstream)))
+            else:
+                visible_requirements.append(req)
+        requirements = visible_requirements
         if requirements:
-            result = records.question(record, interaction, requirements, blocked=analysis.blocked_checks)
+            result = records.question(record, interaction, requirements, blocked=tuple(blocked.items()))
             return dict(admitted, preparation_result=result, native_resource_bindings=bindings_receipt), None, None, None
         from .local_resources import ResourceAdmissionError
         try:
@@ -595,6 +615,15 @@ def typed_answer(sessions, interaction):
             raise SessionConflictError('Parameter form changed its selected scientific operation.')
         req = matching[0]
         value = setting['value'] if req.get('member') is None else setting['value'][req['member']]
+        tool = sessions._application.registry.get(req['tool_name'])
+        spec = tool.required_arguments.get(req['argument'], tool.optional_arguments.get(req['argument']))
+        if req.get('member') is None and spec.minimum is not None:
+            from .turn_decisions import IntentError
+            try:
+                spec.validate(req['argument'], value)
+            except ValueError as exc:
+                raise IntentError('invalid_parameter_value', diagnostic_reason=str(exc),
+                                  operand=req['argument']) from exc
         values[req['requirement_id']] = value
     record = records.answer_question(preceding, interaction, values=values)
     if (previous.prerequisite or {}).get('native_failure'):

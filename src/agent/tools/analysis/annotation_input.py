@@ -22,10 +22,16 @@ def _observe(path, sha256):
     a = ad.read_h5ad(path, backed='r')
     try:
         declarations = {}
-        for name in ('species', 'assembly', 'measurement', 'context', 'count_slot'):
+        for name in ('species', 'assembly', 'measurement', 'context', 'tissue_context', 'count_slot'):
             if name in a.uns:
-                science.identifier(a.uns[name])
-                declarations[name] = a.uns[name]
+                value = a.uns[name]
+                if name == 'species' and isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+                    value = int(value)
+                    if value <= 0:
+                        raise ValueError('Invalid NCBI taxonomy identifier.')
+                else:
+                    science.identifier(value)
+                declarations[name] = value
         if 'measurement' not in declarations and 'matrix_semantics' in a.uns:
             science.identifier(a.uns['matrix_semantics'])
             declarations['measurement'] = a.uns['matrix_semantics']

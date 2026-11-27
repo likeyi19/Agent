@@ -153,7 +153,7 @@ def test_bam_reference_and_regions_continue_with_one_population_answer(tmp_path,
 
 
 @pytest.mark.parametrize("failure", [None, "candidate_source", "candidate_step", "preflight", "catalog", "generation"])
-def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_planning(
+def test_scoped_answer_recompiles_the_captured_graph_without_interpretation_or_planning(
         tmp_path, monkeypatch, failure):
     from agent.tools.analysis import sequence_prediction
 
@@ -176,7 +176,7 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
                         species="Homo sapiens", assembly="hg19")),
                     annotation=declaration_dict(AnnotationDeclaration(species="Homo sapiens")))))
             if "semantic_prompt_version" in value:
-                # Any model call after the offered Human answer is a regression.
+                # Exact continuation retains the previously captured Candidate.
                 if continued:
                     assert failure == "catalog"
                     return json.dumps(dict(schema_version=4, decision=dict(kind="unsupported",
@@ -184,7 +184,7 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
                 proposal = _proposal()
                 if "repair" not in value:
                     # Match the observed first attempt: the bounded repair
-                    # supplies a port, then reaches the species prerequisite.
+                # supplies a port, then reaches scientific preparation.
                     source = proposal["decision"]["steps"][3]["sources"][0]["source"]
                     source.pop("source_port")
                     source["kind"] = "step"
@@ -220,7 +220,7 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
     original = state.interactions[-1]
     assert original.preparation["candidate"]["version"] == 1
     assert "native_semantic_candidate" not in original.admitted
-    choice = next((c for c in first.clarification_choices if c.get("choice_identity") == "annotation-tissue:installed:ALL"), None)
+    choice = next((c for c in first.clarification_choices if c.get("choice_identity") == "native-parameter.barcode_tag"), None)
     assert choice is not None,first.to_dict()
     assert not state.turns and not executor.plans
     count = len(calls)
@@ -251,25 +251,22 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
     if failure == "generation":
         from agent.application import InteractiveBoundaryError
         with pytest.raises(InteractiveBoundaryError) as error:
-            app.submit_turn("session", "human", "", expected_generation=1, input_sets=references,
+            app.submit_turn("session", "mechanism", "", expected_generation=1, input_sets=references,
                 clarification_choice=dict(question_turn_id="ask", handle=choice["handle"]))
         assert error.value.error.code == "INTERACTIVE_GENERATION_CONFLICT"
         assert not executor.plans and len(calls) == count
         return
-    second = app.submit_turn("session", "human", "", expected_generation=0, input_sets=references,
+    mechanism = app.submit_turn("session", "mechanism", "", expected_generation=0, input_sets=references,
         clarification_choice=dict(question_turn_id="ask", handle=choice["handle"]))
-    # The barcode mechanism is an independent native prerequisite. Answer it
-    # exactly before this test's original reservation/preflight assertions.
-    if second.status == "clarification":
-        barcode = next(c for c in second.clarification_choices
-                       if c.get("choice_identity") == "native-parameter.barcode_tag")
-        mechanism = app.submit_turn("session", "mechanism", "", expected_generation=0, input_sets=references,
-            clarification_choice=dict(question_turn_id="human", handle=barcode["handle"]))
-        editor = next(c for c in mechanism.clarification_choices if c.get("action") == "parameter" and c.get("member") == "barcode_tag")
-        second = app.submit_turn("session", "barcode", "", expected_generation=0, input_sets=references,
-            clarification_choice=dict(question_turn_id="mechanism", handle=editor["handle"]),
-            parameter_overrides=[dict(tool="run_snapatac2", native_function="pp.make_fragment_file",
-                step_id="extract", argument="kwargs", value={"barcode_tag":"RG"})])
+    editor = next(c for c in mechanism.clarification_choices if c.get("action") == "parameter" and c.get("member") == "barcode_tag")
+    second = app.submit_turn("session", "barcode", "", expected_generation=0, input_sets=references,
+        clarification_choice=dict(question_turn_id="mechanism", handle=editor["handle"]),
+        parameter_overrides=[dict(tool="run_snapatac2", native_function="pp.make_fragment_file",
+            step_id="extract", argument="kwargs", value={"barcode_tag":"RG"})])
+    assert second.status == "clarification", second.to_dict()
+    tissue = next(c for c in second.clarification_choices if c.get("value") == "ALL")
+    second = app.submit_turn("session", "tissue", "", expected_generation=0, input_sets=references,
+        clarification_choice=dict(question_turn_id="barcode", handle=tissue["handle"]))
     assert sum("turn_schema_version" in row for row in calls) == 1
     assert sum("semantic_prompt_version" in row for row in calls) == planning_calls
     assert second.status == "failed", second.to_dict()  # Science is intentionally withheld.
@@ -285,5 +282,7 @@ def test_human_choice_recompiles_the_captured_graph_without_interpretation_or_pl
         assert plan.steps[1].arguments["input_path"] == StepOutputRef("extract", "fragments_path")
         assert plan.steps[3].arguments["input_path"] == StepOutputRef("matrix", "matrix_path")
         assert plan.steps[-1].arguments["species"] == "NCBITaxon:9606"
+        assert plan.steps[-1].arguments["tissue"] == "ALL"
         assert plan.steps[-1].arguments["grouping_path"] == StepOutputRef("cluster", "matrix_path")
         assert plan.steps[-1].arguments["activity_source_path"] == StepOutputRef("import", "matrix_path")
+        assert plan.steps[-1].arguments["activity_kwargs"]["use_x"] is False

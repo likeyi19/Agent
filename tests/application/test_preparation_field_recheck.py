@@ -11,6 +11,8 @@ import pytest
 from agent.application import ResearchAgentApplication
 from test_preparation_source_contracts import app_fixture, source_file
 
+pytestmark = pytest.mark.usefixtures('marker_options_fixture')
+
 
 def pending_gene_reference(tmp_path, monkeypatch):
     app, model, executor, source, refs = app_fixture(tmp_path, monkeypatch)
@@ -22,10 +24,12 @@ def pending_gene_reference(tmp_path, monkeypatch):
             return json.dumps(dict(turn_schema_version=1, decision=dict(
                 kind='execute_plan', target='annotate_scATAC_cell_types',
                 roles=[dict(tool='annotate_scATAC_cell_types', port='source', source='source.0')],
-                arguments=[dict(tool='annotate_scATAC_cell_types', argument='species', literal='Human', evidence=value['utterance'])])))
+                arguments=[
+                    dict(tool='annotate_scATAC_cell_types', argument='species', literal='Human', evidence=value['utterance']),
+                    dict(tool='annotate_scATAC_cell_types', argument='tissue', literal='no tissue restriction', evidence=value['utterance'])])))
         return complete(**kwargs)
     model.complete = intent
-    first = app.submit_turn('session', 'task', 'Annotate Human existing groups.', expected_generation=0,
+    first = app.submit_turn('session', 'task', 'Annotate Human existing groups with no tissue restriction.', expected_generation=0,
         registered_input=app.resources.compose_group([source.resource_id], attachment_candidates=True))
     field = next(c for c in first.clarification_choices if c.get('value') == 'other_groups')
     answered = app.submit_turn('session', 'field', '', expected_generation=0,

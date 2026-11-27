@@ -73,7 +73,7 @@ def main(request_path):
                 for path in implementation_paths]
         native_implementation = implementation()
         call = dict(kw); a = None; result = None; slots = []; measurement = inputs.get('matrix_semantics')
-        declarations = {k: inputs[k] for k in ('species', 'assembly') if inputs.get(k) is not None}
+        declarations = {k: inputs[k] for k in ('species', 'assembly', 'tissue_context') if inputs.get(k) is not None}
         threshold_selection = None
         activity_source = None
         source_declarations = {}
@@ -105,7 +105,7 @@ def main(request_path):
         else:
             shutil.copyfile(inputs['input_path'], stage / 'result.h5ad')
             a = snap.read(str(stage / 'result.h5ad'))
-            for key in ('species', 'assembly'):
+            for key in ('species', 'assembly', 'tissue_context'):
                 if key in a.uns:
                     existing = a.uns[key]
                     source_declarations[key] = existing

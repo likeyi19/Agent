@@ -17,27 +17,46 @@ def editor_declaration(option, value, *, code=None, revision_steps=None):
     script = '''
     const state={session:{session_id:'session',generation:0}},nodes={};
     class Node {
-      constructor(){this.children=[];this.value='';this.listeners={};} append(...items){this.children.push(...items);}
+      constructor(){this.children=[];this.value='';this.listeners={};this.dataset={};this.isConnected=true;} append(...items){this.children.push(...items);}
       replaceChildren(...items){this.children=items;} setAttribute(){}
       addEventListener(event,fn){this.listeners[event]=fn;} showModal(){}
       get childElementCount(){return this.children.length;}
     }
     const document={createElement:()=>new Node()},element=id=>nodes[id]||(nodes[id]=new Node());
     function selectOptions(){} function showError(error){throw error;}
+    const readableLabel=text=>text, shortIdentity=x=>x, evidenceValueNode=()=>new Node();
+    const updateControls=()=>{}, newTurnId=()=>'turn';
+    const preparationText=(_,text)=>text;
+    const result={};
+    function startSubmission(body){
+      result.overrides=body.parameter_overrides;result.question=body.clarification_choice;
+    }
     const api=async()=>(METADATA);const sessionPath=id=>'/sessions/'+id;
     '''.replace('METADATA', json.dumps(metadata)) + functions + '''
-    const result={};
-    OPEN.then(()=>{
+    function fillDialog(){
       const expand=node=>{if(node.listeners.toggle){node.open=true;node.listeners.toggle();}node.children.forEach(expand);};
       expand(element('parameter-steps'));
       const row=state.parameterEditor.rows.find(r=>STEP===null || r.stepId===STEP);row.input.value=VALUE;
       result.overrides=JSON.parse(JSON.stringify(collectedParameters()));
       result.question=state.parameterEditor.question;
-    });
+    }
+    if (REVISION) openResultParameters('revision').then(fillDialog);
+    else {
+      const form=requestedParameterControl(OPTION, 'question');
+      Promise.resolve().then(async()=>{
+        await Promise.resolve();
+        if (form.listeners.submit) {
+          form.children[0].children[0].value=VALUE;
+          form.listeners.submit({preventDefault(){}});
+        } else {
+          form.children[0].listeners.click();
+          fillDialog();
+        }
+      });
+    }
     result;
-    '''.replace('OPEN', "openResultParameters('revision')" if revision_steps is not None else
-        "openRequestedParameter(" + json.dumps(option) + ",'question')").replace(
-            'STEP', json.dumps(option.get('step_id'))).replace('VALUE', json.dumps(value))
+    '''.replace('REVISION', json.dumps(revision_steps is not None)).replace('OPTION', json.dumps(option)).replace(
+        'STEP', json.dumps(option.get('step_id'))).replace('VALUE', json.dumps(value))
     return _javascript_value(script)
 
 
@@ -45,7 +64,7 @@ def editor_declaration(option, value, *, code=None, revision_steps=None):
     ('run_snapatac2', 'pp.make_fragment_file', 'kwargs', 'barcode_tag', 'RG', {'barcode_tag': 'RG'}),
     ('run_snapatac2', 'pp.make_fragment_file', 'kwargs', 'barcode_regex', '(?P<barcode>[ACGT]+)', {'barcode_regex': '(?P<barcode>[ACGT]+)'}),
     ('run_scanpy', 'pp.scale', 'count_slot', None, 'layers/counts', 'layers/counts'),
-    ('annotate_scATAC_cell_types', None, 'minimum_peak_features', None, '100', 100),
+    ('annotate_scATAC_cell_types', None, 'maximum_levels', None, '3', 3),
     ('run_scanpy', 'pp.scale', 'gene_activity', None, 'false', False),
     ('run_scanpy', 'pp.scale', 'kwargs', 'zero_center', 'false', {'zero_center': False}),
 ])

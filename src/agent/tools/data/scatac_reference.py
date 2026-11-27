@@ -31,7 +31,9 @@ Historical provenance is a separate, optional caller assertion, not a fact
 inferred from paths or authenticated by a content hash.
 """
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -542,10 +544,85 @@ def _publish_reference_manifest(path, *, overwrite, resources, payload, loader):
                     "REFERENCE_PUBLICATION_FAILED", "Reference staging cleanup failed.") from exc
 
 
+@lru_cache(maxsize=1)
+def standardized_scope_mappings():
+    """Lightweight projection of the accepted marker-reference mappings."""
+    return json.loads(Path(__file__).with_name('standardized_scope_mappings.json').read_text(encoding='utf-8'))
+
+
+def identity_text(value):
+    return ' '.join(value.casefold().split())
+
+
+# Localized display terms for the existing human/mouse controls.
+LOCAL_SPECIES_NAMES = {'人类': 'human', '小鼠': 'mouse'}
+
+
+def canonical_species(value):
+    """Resolve a known declaration or the taxonomy ID of a qualified descriptor."""
+    if isinstance(value, Mapping):
+        taxon = value.get('taxonomy_id')
+        if type(taxon) is int and taxon > 0 and isinstance(value.get('scientific_name'), str):
+            return f'NCBITaxon:{taxon}'
+        return None
+    if type(value) is int:
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+    key = identity_text(value)
+    vocabulary = standardized_scope_mappings()
+    if key.isascii() and key.isdecimal():
+        key = f'ncbitaxon:{key}'
+    key = LOCAL_SPECIES_NAMES.get(key, key)
+    matches = {taxon for taxon, name in vocabulary['species'].items()
+               if key in (identity_text(taxon), identity_text(name))}
+    matches.update(vocabulary['species_aliases'].get(key, ()))
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def species_match(left, right):
+    """Compare canonical identities, or an exact scientific name outside the projection."""
+    a, b = canonical_species(left), canonical_species(right)
+    if a is not None and b is not None:
+        return a == b
+    if isinstance(left, Mapping):
+        left = left.get('scientific_name')
+    if isinstance(right, Mapping):
+        right = right.get('scientific_name')
+    return isinstance(left, str) and isinstance(right, str) and identity_text(left) == identity_text(right)
+
+
+def without_species_prefix(value, species):
+    """Separate a leading known species only when all viable splits agree."""
+    key = identity_text(value)
+    vocabulary = standardized_scope_mappings()
+    prefixes = {identity_text(name) for name in (*vocabulary['species'], *vocabulary['species'].values(),
+                                                 *vocabulary['species_aliases'])}
+    splits = set()
+    for prefix in prefixes | LOCAL_SPECIES_NAMES.keys():
+        if not key.startswith(prefix):
+            continue
+        tail = key[len(prefix):]
+        # Existing localized species names may meet the anatomical name
+        # without whitespace. Latin names and taxonomy IDs require a boundary.
+        if tail and (tail.startswith(' ') or prefix in LOCAL_SPECIES_NAMES and not tail[0].isascii()):
+            splits.add((canonical_species(prefix), tail.strip()))
+    # Prefer the complete species name over its shorter aliases when both fit.
+    if not splits:
+        return None
+    shortest = min(len(tail) for _, tail in splits)
+    matches = {(identity, tail) for identity, tail in splits if len(tail) == shortest}
+    if len(matches) == 1:
+        identity, anatomy = matches.pop()
+        if identity is not None and identity == canonical_species(species):
+            return anatomy
+    return None
+
+
 def species_identity(species):
-    """Exact taxonomy identity of the two supported canonical species contracts."""
-    identities = {'human': dict(scientific_name='Homo sapiens', taxonomy_id=9606),
-                  'mouse': dict(scientific_name='Mus musculus', taxonomy_id=10090)}
-    if species not in identities:
+    """Return the reference-library descriptor for a recognized taxonomy identity."""
+    taxon = canonical_species(species)
+    name = standardized_scope_mappings()['species'].get(taxon)
+    if name is None:
         _fail('Unsupported canonical species identity.')
-    return identities[species]
+    return dict(scientific_name=name, taxonomy_id=int(taxon.partition(':')[2]))

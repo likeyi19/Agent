@@ -208,6 +208,7 @@ def test_schema_ignoring_no_choice_provider_cannot_bypass_candidate_owner(tmp_pa
     assert not executor.plans and not app._application.sessions.load('session').turns
 
 
+@pytest.mark.usefixtures('marker_options_fixture')
 def test_existing_field_choice_follows_candidate_and_exact_answer(tmp_path,monkeypatch):
     from test_preparation_source_contracts import app_fixture
     app,model,executor,source,refs=app_fixture(tmp_path,monkeypatch)
@@ -217,10 +218,12 @@ def test_existing_field_choice_follows_candidate_and_exact_answer(tmp_path,monke
             model.calls.append(json.loads(kwargs['prompt']))
             return raw(dict(kind='execute_plan',target='annotate_scATAC_cell_types',
                 roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],
-                arguments=[dict(tool='annotate_scATAC_cell_types',argument='species',literal='Human',evidence='这是 Human 的 GRCh38 单细胞 ATAC H5AD。')]))
+                arguments=[
+                    dict(tool='annotate_scATAC_cell_types',argument='species',literal='Human',evidence='这是 Human 的 GRCh38 单细胞 ATAC H5AD。'),
+                    dict(tool='annotate_scATAC_cell_types',argument='tissue',literal='不限组织',evidence='本次注释不限组织。')]))
         return complete(**kwargs)
     model.complete=intent
-    first=app.submit_turn('session','task',SAVED['A']['utterance'],expected_generation=0,
+    first=app.submit_turn('session','task',SAVED['A']['utterance']+' 本次注释不限组织。',expected_generation=0,
         registered_input=app.resources.compose_group([source.resource_id],attachment_candidates=True),input_sets=refs)
     fields=[c for c in first.clarification_choices if c.get('source_field')]
     assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'},first.to_dict()

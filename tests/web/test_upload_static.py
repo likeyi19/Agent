@@ -71,7 +71,7 @@ def test_upload_retry_preserves_file_identity_and_selection_creates_a_new_identi
     assert 'upload.status = "failed"' in retry
     assert 'newTurnId()' not in retry
     picker = upload[upload.index('function prepareDeclaredUpload'):]
-    assert 'function prepareDeclaredUpload(file)' in picker
+    assert 'function prepareDeclaredUpload(file, inputType)' in picker
     assert 'uploadId: newTurnId(), file' in picker
     assert 'state.upload !== upload' in retry
     assert 'Retry upload' in source()
@@ -139,7 +139,8 @@ def test_pending_upload_has_separate_status_and_can_be_removed_for_text_only_cha
 
 def test_fragment_role_and_pair_are_explicit_and_never_infer_a_scientific_workflow():
     picker = section('function prepareDeclaredUpload', 'element("upload-file-button").addEventListener')
-    assert 'inputType: element("upload-type").value' in picker
+    assert 'file, inputType, index: null' in picker
+    assert 'browseAttachment(element("upload-type").value)' in source()
     assert 'index: null' in picker
     assert 'clearPendingUpload(true)' in picker
     assert 'changePairedIndex(element("upload-index").files[0] || null)' in picker
@@ -160,17 +161,16 @@ def test_reopened_companion_choice_is_rechecked_against_safe_catalog_and_bound_p
     assert 'choice.input_set_id === conveniences.inputSetId' in initialize
     assert initialize.index('state.inputSets = inputs.choices') < initialize.index('resources = loadResources()')
     assert 'inputSetId: element("input-choice").value' in source()
-    assert 'scientific format and compatibility are checked during import' in (STATIC / 'index.html').read_text()
+    assert 'Missing prerequisites are reported when you send the request.' in source()
 
 
 def test_bam_has_one_source_and_context_selection_keeps_native_processing_inputs():
     html = (STATIC / 'index.html').read_text()
     assert '<option value="bam">scATAC-seq BAM</option>' in html
-    assert 'Upload one BAM; no index is required.' in html
     page = HierarchyPage(html)
-    assert 'turn-form' in page.ancestors['bam-input-help']
+    assert 'advanced-uploads' in page.ancestors['upload-type']
     upload = section('function renderUploadType()', 'function transferUpload(')
-    assert 'bam ? ".bam" : fastq ? ".fastq,.fq,.fastq.gz,.fq.gz" : groups ? ".tsv" : ".h5ad"' in upload
+    assert 'bam: ".bam"' in section('function browseAttachment(', 'function recheckPreparation(')
     assert 'element("upload-index-fields").hidden = !(fragments || fasta)' in upload
     context = section('function inputContext()', 'function selectedResourceType()')
     assert 'Choose configured BAM inputs' in context

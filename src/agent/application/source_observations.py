@@ -99,6 +99,7 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
     from agent.orchestration.prior_outputs import required_store, source_port, validate_binding
     from agent.orchestration.verification_authority import _accepted, _accepted_step
     from agent.schemas.verification_authority import AuthorityError
+    from agent.tools.data.scatac_reference import canonical_species, species_match
     from .result_reading import dependency
 
     if not isinstance(reference, PriorOutputRef):
@@ -113,7 +114,8 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
         raise AuthorityError('Scientific context member is outside the accepted source port.')
 
     run_id, step_id = binding.run_id, binding.step_id
-    coordinates, references, seen = {}, {}, set()
+    coordinates, references, seen, conflicts = {}, {}, set(), set()
+    origin = None
     while (run_id, step_id) not in seen:
         seen.add((run_id, step_id))
         stored, planned, state = _accepted_step(store, run_id, step_id)
@@ -124,21 +126,26 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
             break
         source = authority.record['resources']['result_metadata'].get('source_identity') or {}
         declared = {**source.get('supplied_declarations', {}), **source.get('declarations', {})}
-        facts = {key: declared[key] for key in ('species', 'assembly')
-                 if isinstance(declared.get(key), str) and declared[key]}
-        if any(key in coordinates and coordinates[key] != value for key, value in facts.items()):
-            break
-        coordinates = facts | coordinates
+        for key in ('species', 'assembly', 'tissue_context'):
+            value = declared.get(key)
+            if key in conflicts or not value or not (isinstance(value, str) or key == 'species' and type(value) is int):
+                continue
+            previous = coordinates.get(key)
+            if previous is not None and not (species_match(previous, value) if key == 'species' else previous == value):
+                conflicts.add(key)
+                coordinates.pop(key)
+            else:
+                coordinates.setdefault(key, value)
         for pin in source.get('references', ()) or ():
             if pin['role'] in reference_roles:
                 origins = references.setdefault(pin['role'], {})
                 origins.setdefault(pin['sha256'], dict(run_id=run_id, step_id=step_id, sha256=pin['sha256']))
-        if not reference_roles and len(coordinates) == 2:
-            break
-
         name = _lineage_input(registry.get(stored.tool_name).semantic_planning, port, True)
         parent = planned.arguments.get(name)
         if not isinstance(parent, (StepOutputRef, PriorOutputRef)) or not source.get('sha256'):
+            if (stored.tool_name == 'run_snapatac2' and planned.arguments.get('function_name') == 'pp.import_fragments'
+                    and isinstance(parent, (str, Path)) and source.get('sha256')):
+                origin = dict(run_id=run_id, source_sha256=source['sha256'])
             break
         parent_run, parent_step = dependency(store, run_id, step_id, name)
         parent_result, _, _ = _accepted_step(store, parent_run, parent_step)
@@ -157,8 +164,13 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
         if parent_sha != source['sha256']:
             raise AuthorityError('Accepted scientific context source digest changed.')
         run_id, step_id, port = parent_run, parent_step, parent_port
+    resolved = canonical_species(coordinates.get('species'))
+    if resolved is not None:
+        coordinates['species_id'] = resolved
     return dict(binding=binding.to_dict(), coordinates=coordinates,
-                references={role: list(origins.values()) for role, origins in references.items()})
+                references={role: list(origins.values()) for role, origins in references.items()},
+                **({'fragment_origin': origin} if origin else {}),
+                **({'conflicts': sorted(conflicts)} if conflicts else {}))
 
 
 def identity_source(value, selected, registry):

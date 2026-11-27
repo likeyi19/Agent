@@ -44,7 +44,10 @@ class EpiZooDeclaration:
         for key, value in asdict(self).items():
             if value is None: continue
             if key == 'taxonomy_id':
-                if type(value) is not int or value < 1: raise ValueError('Invalid taxonomy identity.')
+                from .turn_decisions import protocol_integer
+                taxon = protocol_integer(value)
+                if taxon < 1: raise ValueError('Invalid taxonomy identity.')
+                object.__setattr__(self, key, taxon)
             elif type(value) is not str or not value.strip() or len(value) > 256 or not value.isprintable():
                 raise ValueError('Invalid EpiZoo declaration.')
             elif (key.endswith('_source') or key == 'source') and re.fullmatch(r'source\.(?:[0-9]|1[0-5])', value) is None:

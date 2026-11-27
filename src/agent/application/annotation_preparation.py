@@ -301,11 +301,27 @@ def _umap_source(arguments, context):
 
 
 def _fragment_activity_source(source, context):
-    """Bind the accepted, population-aligned fragment input of peak construction."""
+    """Bind the population-aligned fragment input of peak construction."""
     from agent.orchestration.prior_outputs import bind_output
     from agent.orchestration.verification_authority import accepted_authorities
     from agent.tools.analysis.native_gene_activity import corresponding_positions, population_ancestry
     from .result_reading import analysis_lineage, dependency
+    from .source_observations import count_preserving_sources
+
+    for ancestor in count_preserving_sources(source, context.selected, context.registry):
+        if isinstance(ancestor, PriorOutputRef):
+            source = ancestor
+            break
+        if not isinstance(ancestor, StepOutputRef) or ancestor.step_id not in context.selected:
+            return None
+        tool, args = context.selected[ancestor.step_id]
+        if tool == 'run_snapatac2' and args.get('function_name') == 'pp.make_peak_matrix':
+            parent = args.get('input_path')
+            if (isinstance(parent, (PriorOutputRef, StepOutputRef)) and args.get('cell_subset') is None
+                    and args.get('input_orientation', 'cells_by_features') == 'cells_by_features'
+                    and context.properties(parent, ('fragment_storage',)).get('fragment_storage')):
+                return parent
+            return None
 
     if not isinstance(source, PriorOutputRef) or context.sessions is None:
         return None
@@ -337,7 +353,173 @@ def _fragment_activity_source(source, context):
     return None
 
 
-def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bindings=None):
+def _explicit_parameter(context, argument):
+    """Read admitted values and exact consumer-scoped answers, before proposals."""
+    from agent.orchestration.active_context import current_context
+    from agent.orchestration.native_parameters import parameter_matches
+    from agent.orchestration.semantic_compiler import AnalyzedOperation
+
+    value = context.admitted.get('inputs', {}).get(argument)
+    active = current_context()
+    if active is None:
+        return value
+    rows = [row for row in (*active.task.get('parameter_overrides', ()), *active.task.get('prepared_parameter_values', ()))
+            if row['tool'] == context.tool.name and row['argument'] == argument]
+    if not rows:
+        return value
+    steps = tuple(AnalyzedOperation(step, tool, args, ()) for step, (tool, args) in context.selected.items())
+    value = None
+    for row in rows:
+        matches = parameter_matches(steps, row, context.registry, context.admitted)
+        if len(matches) == 1 and matches[0].step_id == context.step_id:
+            value = {**(value or {}), **row['value']} if argument == 'activity_kwargs' else row['value']
+    return value
+
+
+def _explicit_activity_results(context):
+    """Project the exact accepted datasets the researcher selected in this request."""
+    from agent.orchestration.active_context import current_context
+    from .turn_context import result_groups
+
+    active = current_context()
+    if active is None or not active.task.get('input_results') or context.sessions is None:
+        return ()
+    state = context.sessions.load(context.sessions._interaction_session_id)
+    groups = {g['handle']: g for g in result_groups(context.interaction.snapshot, state)}
+    revision = next(r for r in state.revisions if r.revision_id == context.interaction.base_revision_id)
+    output_names = {member['output_name'] for handle in active.task['input_results']
+                    for member in groups[handle]['members']}
+    selected = {(out.run_id, out.step_id) for out in revision.outputs if out.name in output_names}
+    return tuple(PriorOutputRef(item.binding, 'matrix_path') for item in active.items
+                 if item.binding.semantic_type == 'native_matrix_h5ad.v1' and item.binding.source_port == 'dataset'
+                 and (item.binding.run_id, item.binding.step_id) in selected)
+
+
+def _check_activity_population(source, activity, context):
+    from agent.orchestration.prior_outputs import merge_context
+    from agent.orchestration.verification_authority import accepted_authorities
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools.analysis.local_subdivision import _metadata
+    from agent.tools.analysis.native_gene_activity import corresponding_positions
+
+    original = context.existing(source)
+    selected = context.existing(activity)
+    if original is None or selected is None:  # A planned input remains symbolic.
+        return
+    store = context.sessions._application.run_store
+    try:
+        with accepted_authorities(store, selected.accepted_binding.run_id) as authority:
+            if original.accepted_binding is not None and original.accepted_binding.run_id != selected.accepted_binding.run_id:
+                with accepted_authorities(store, original.accepted_binding.run_id) as parent:
+                    merge_context(authority, parent)
+            positions = corresponding_positions(original.path, original.sha256, selected.path, selected.sha256, authority)
+        obs, = _metadata(dict(matrix_path=original.path), 'obs')
+        if positions != list(range(len(obs))):
+            raise AuthorityError('Activity must retain every source cell in its original order.')
+    except AuthorityError as exc:
+        raise ScientificDiagnostic('ANNOTATION_ACTIVITY_POPULATION_CONFLICT',
+            'The selected Gene Activity input does not share the exact ordered annotation population.') from exc
+
+
+def _prepare_activity(arguments, context, declared):
+    """Materialize researcher choices and the annotation-owned default GA input."""
+    source = arguments.get('input_path')
+    if source is None:
+        return arguments
+    values = dict(arguments)
+    inputs = context.admitted.get('inputs', {})
+    explicit = _explicit_parameter(context, 'activity_kwargs') or {}
+    kwargs = dict(values.get('activity_kwargs', {}))
+    kwargs.pop('use_x', None)
+    requested = explicit.get('use_x')
+    method = declared.get('activity_method')
+
+    def conflict():
+        return ScientificDiagnostic('ANNOTATION_ACTIVITY_CONFLICT',
+            'The requested Gene Activity method, settings or selected source conflict. Choose a compatible method and source.')
+
+    if 'use_x' in explicit and type(requested) is not bool:
+        raise conflict()
+    if method is not None:
+        use_x = method == 'GA-X'
+        if requested is not None and requested != use_x:
+            raise conflict()
+        requested = use_x
+
+    artifact = values.pop('activity_path', None)
+    proposed = values.pop('activity_source_path', None)
+    selected = _explicit_activity_results(context)
+    reusable = []
+    for ref in selected:
+        if ref in (source, values.get('grouping_path')):
+            continue
+        obj = context.existing(ref)
+        recorded = obj.publication_parameters.get('gene_activity', {}).get('construction', {})
+        if recorded:
+            reusable.append((ref, recorded))
+    if 'activity_path' in inputs:
+        if artifact not in selected:
+            raise conflict()
+        reusable = [row for row in reusable if row[0] == artifact]
+        if not reusable:
+            raise conflict()
+    chosen = (proposed if proposed in selected and proposed not in (source, values.get('grouping_path'))
+              and proposed not in {ref for ref, _ in reusable} else None)
+    if 'activity_source_path' in inputs:
+        if proposed == source:
+            chosen = source
+        elif chosen is None:
+            raise conflict()
+    if reusable:
+        if len(reusable) != 1 or chosen is not None:
+            raise conflict()
+        artifact, construction = reusable[0]
+        effective = construction.get('effective_parameters', {})
+        if (construction.get('method') != 'snapatac2.pp.make_gene_matrix'
+                or requested is not None and effective.get('use_x') != requested
+                or any(effective.get(key) != value for key, value in explicit.items())):
+            raise conflict()
+        _check_activity_population(source, artifact, context)
+        values['activity_path'] = artifact
+        if explicit:
+            values['activity_kwargs'] = explicit
+        else:
+            values.pop('activity_kwargs', None)
+        context.receipts.append(dict(tool=context.tool.name, step_id=context.step_id, port='activity',
+            reason='selected_accepted_activity', source=_serialize(artifact), construction=_serialize(construction)))
+        return values
+
+    reason = 'researcher_source' if chosen is not None else 'researcher_method' if requested is not None else 'annotation_default'
+    if chosen is None and requested is not True:
+        chosen = _fragment_activity_source(source, context)
+        if chosen is not None and requested is None:
+            reason = 'qualified_fragment_ancestor'
+    if chosen is not None and chosen != source:
+        if reason == 'researcher_source':
+            _check_activity_population(source, chosen, context)
+        values['activity_source_path'] = chosen
+    effective_source = source if chosen is None else chosen
+    properties = context.properties(effective_source, ('fragment_storage', 'x', 'count_values.X'))
+    fragments, has_x = properties.get('fragment_storage'), properties.get('x')
+    use_x = requested
+    if use_x is None and fragments is not None:
+        use_x = not fragments
+    if (use_x is True and (has_x is False or properties.get('count_values.X') is False)
+            or use_x is False and fragments is False
+            or reason == 'researcher_source' and fragments is None and has_x is None):
+        raise conflict()
+    if use_x is not None:
+        kwargs['use_x'] = use_x
+        context.receipts.append(dict(tool=context.tool.name, step_id=context.step_id, port='activity_source',
+            reason=reason, source=_serialize(effective_source), use_x=use_x, method='GA-X' if use_x else 'GA-F'))
+    if kwargs:
+        values['activity_kwargs'] = kwargs
+    else:
+        values.pop('activity_kwargs', None)
+    return values
+
+
+def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bindings=None, step_id=None):
     """Bind installed evidence and exact selected sources; planning owns methods."""
     def prepare(tool, arguments, selected):
         if tool.name != 'annotate_scATAC_cell_types':
@@ -345,7 +527,7 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
         from agent.tools.analysis.sequence_prediction import library
         from .raw_handoff import AnnotationDeclaration, declaration
         from agent.tools.analysis import unified_annotation as marker
-        from agent.tools.data.scatac_reference import species_identity
+        from agent.tools.data.scatac_reference import canonical_species, species_match
         values = dict(arguments)
         def missing(port, argument, messages, options=(), *, kind='resource'):
             return ScientificInputRequired(ScientificInputRequirement(port, argument, kind,
@@ -372,47 +554,89 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                 declared = replace(declared, resource=handle)
         source_coordinates = admitted.get('source_coordinates', {})
         accepted_source = source_coordinates.get('accepted_source', {})
+        answers = requirement_bindings or {}
+        reference_id = values.get('marker_reference_id')
+        answered_references = {answers[field]['handle'].split(':', 2)[1] for field in ('species', 'tissue')
+                               if field in answers and answers[field]['handle'].startswith(f'annotation-{field}:')}
+        if reference_id is not None:
+            answered_references.add(reference_id)
+        if len(answered_references) > 1:
+            raise ScientificDiagnostic('ANNOTATION_SCOPE_CHANGED',
+                'The selected species and tissue choices must use the same bound marker resource.')
         from agent.tools._native_process import NativeExecutionError
         from .reference_supplementation import ReferenceSupplementError
         try:
             lib = library()
-            entry = marker.installed(lib, values.get('marker_reference_id'))
+            entry = marker.installed(lib, next(iter(answered_references), None))
             species_options, tissue_options = marker.options(lib.check(entry))
         except (OSError, ValueError, sqlite3.Error, NativeExecutionError) as exc:
             reason = exc.message if isinstance(exc, ReferenceSupplementError) else str(exc)
             raise ScientificDiagnostic('ANNOTATION_MARKER_RESOURCE_UNAVAILABLE',
                 'The managed unified marker reference could not be bound: ' + reason) from exc
         values['marker_reference_id'] = entry['id']
-        native_names = {key: species_identity(key)['scientific_name'] for key in ('human', 'mouse')}
-        choices_by_field = dict(species=species_options, tissue={**tissue_options, marker.ALL: "I'm not sure"})
-        declarations = dict(species=values.get('species') or declared.species or source_coordinates.get('species'),
-                            tissue=values.get('tissue') or declared.context)
-        if str(declarations['tissue']).strip().casefold() in {'unknown', 'unsure', 'not sure', "i’m not sure"}:
-            declarations['tissue'] = marker.ALL
-        raw_species = declarations['species']
-        if isinstance(raw_species, str):
-            declarations['species'] = native_names.get(raw_species.strip().casefold(), raw_species)
-        required = []
-        for field, choices in choices_by_field.items():
-            prefix = f'annotation-{field}:{entry["id"]}:'
-            answer = (requirement_bindings or {}).get(field)
-            if answer is not None:
-                chosen = answer['value']
-                if answer['handle'] != prefix + str(chosen) or chosen not in choices:
-                    raise ScientificDiagnostic('ANNOTATION_SCOPE_CHANGED', f'The selected {field} is not available in the bound marker resource.')
-            else:
-                chosen = marker.canonical(declarations[field], choices)
-            if chosen is None:
-                values.pop(field, None)
-                required.append(ScientificInputRequirement(field, field, 'resource',
-                    dependencies=('source:bytes', 'declaration:' + ('context' if field == 'tissue' else field)),
-                    applicability=dict(marker_reference_id=entry['id']),
-                    offers=tuple(dict(handle=prefix+key, label=name, value=key) for key, name in choices.items()),
-                    messages=(f'Select the specimen {field}.',)))
-            else:
-                values[field] = chosen
-        if required:
-            raise ScientificInputRequired(*required, bindings=values)
+        observed = admitted.get('annotation_source_evidence', {}).get('declarations', {})
+        source_species = source_coordinates.get('species') or observed.get('species')
+        raw_species = values.get('species') or declared.species or source_species
+        def offered_scope(field, options):
+            answer = answers.get(field)
+            if answer is None:
+                return None
+            chosen = answer['value']
+            if answer['handle'] != f'annotation-{field}:{entry["id"]}:{chosen}' or chosen not in options:
+                raise ScientificDiagnostic('ANNOTATION_SCOPE_CHANGED', f'The selected {field} is not available in the bound marker resource.')
+            return chosen
+
+        species = offered_scope('species', species_options) or marker.species_scope(raw_species, species_options)
+        known_source = canonical_species(source_species)
+        claimed = species or canonical_species(raw_species)
+        if known_source is not None and claimed is not None and not species_match(claimed, known_source):
+            raise ScientificDiagnostic('ANNOTATION_SPECIES_CONFLICT',
+                'The requested species conflicts with the selected source identity. Select the intended scientific source or correct its species declaration.')
+        if species not in species_options:
+            values.pop('species', None)
+            prefix = f'annotation-species:{entry["id"]}:'
+            raise ScientificInputRequired(ScientificInputRequirement('species', 'species', 'resource',
+                dependencies=('source:bytes', 'declaration:species'),
+                applicability=dict(marker_reference_id=entry['id']),
+                offers=tuple(dict(handle=prefix+key, label=name, value=key)
+                             for key, name in species_options.items() if known_source in (None, key)),
+                messages=('Select the specimen species.',)), bindings=values)
+        values['species'] = species
+        declared_anatomy = declared.context if declared.context_result is None else admitted.get('verified_specimen_quote')
+        inherited_anatomy = source_coordinates.get('tissue_context')
+        original_anatomy = next((value for value in (declared_anatomy, inherited_anatomy,
+            observed.get('tissue_context'), observed.get('context')) if value and not marker.unrestricted_tissue(value)), None)
+        if original_anatomy is not None:
+            values['tissue_context'] = original_anatomy
+        else:
+            values.pop('tissue_context', None)
+        options = dict(tissue_options)
+        options.pop(marker.ALL, None)
+        options[marker.ALL] = "Unknown tissue / No tissue restriction"
+        override = offered_scope('tissue', options)
+        explicit = declared.tissue_scope or admitted.get('inputs', {}).get('tissue')
+        if override is not None:
+            scope, origin = override, 'scoped_answer'
+        elif explicit is not None:
+            scope = marker.tissue_scope(explicit, tissue_options, species=species)
+            origin = 'researcher_unrestricted' if scope == marker.ALL else 'researcher_scope'
+        elif marker.unrestricted_tissue(declared_anatomy or inherited_anatomy):
+            scope, origin = marker.ALL, 'researcher_unrestricted'
+        else:
+            scope, origin = marker.tissue_scope(original_anatomy, tissue_options, species=species), 'anatomical_context'
+        if scope is None:
+            values.pop('tissue', None)
+            prefix = f'annotation-tissue:{entry["id"]}:'
+            raise ScientificInputRequired(ScientificInputRequirement('tissue', 'tissue', 'resource',
+                dependencies=('source:bytes', 'declaration:species', 'declaration:context', 'declaration:tissue_scope'),
+                applicability=dict(source=_serialize(values.get('input_path')), species=species,
+                    marker_reference_id=entry['id'], tissue_context=original_anatomy),
+                offers=tuple(dict(handle=prefix + key, label=name, value=key) for key, name in options.items()),
+                messages=('Select the tissue scope for cell-type annotation.',)), bindings=values)
+        values['tissue'] = scope
+        if bindings is not None:
+            bindings.append(dict(tool=tool.name, step_id=step_id, port='tissue', resource=entry['id'],
+                                 tissue=scope, tissue_context=original_anatomy, reason=origin))
         if declared.groups_result is not None:
             rows = [row for row in annotation_groups.choices(sessions, interaction)
                     if row['handle'] == declared.groups_result]
@@ -461,10 +685,8 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
             installed = tuple(choice for choice in lib.choices()
                               if choice.input_set_id not in captured_ids)
             catalog = resource_evidence(configured + installed)
-            scientific_name = species_options[values['species']]
-            reference_species = next((key for key, name in native_names.items() if scientific_name == name), scientific_name)
-            receipt = dict(catalog=catalog, custom={}, species=reference_species,
-                assembly=declared.assembly or source_coordinates.get('assembly'),
+            receipt = dict(catalog=catalog, custom={}, species=values['species'],
+                assembly=declared.assembly or source_coordinates.get('assembly') or observed.get('assembly'),
                 selected=None if declared.resource is None else declared.resource.removeprefix('resource.'))
             raw = next((admitted.get(field + '_context', {}) for field in ('fastq', 'fragments', 'bam')
                 if admitted.get(field + '_context', {}).get('adapter') == 'native-inputs.v1'), {})
@@ -512,22 +734,47 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
     return prepare
 
 
+def verified_specimen_quote(state, interaction, declared, accepted):
+    """Check an Interpreter quotation against the selected accepted source bytes."""
+    from .turn_context import fragment_declaration_quote, result_groups
+    origin = (accepted or {}).get('fragment_origin')
+    if not origin or not declared.get('context') or not declared.get('context_result'):
+        return None
+    groups = result_groups(interaction.snapshot, state)
+    group = next((row for row in groups if row['handle'] == declared['context_result']), None)
+    if group is None:
+        return None
+    selected = group['canonical']
+    revision = next(r for r in state.revisions if r.revision_id == selected['revision_id'])
+    output = next(o for o in revision.outputs if o.name == selected['output_name'])
+    if output.run_id != origin['run_id']:
+        return None
+    quote = fragment_declaration_quote(state, **origin)
+    anatomy = declared['context']
+    return anatomy if quote and quote.count(anatomy) == 1 else None
+
+
 def prepare_operation(arguments, context):
     source = arguments.get('input_path')
+    declared = context.admitted.get('annotation', context.admitted.get('downstream_annotation', {}))
+    arguments = _prepare_activity(arguments, context, declared)
     coordinates = context.coordinate_context(source,
         reference_roles=() if arguments.get('activity_path') is not None else ('gene_anno',))
-    admitted = dict(context.admitted, source_coordinates=coordinates)
+    admitted = dict(context.admitted, source_coordinates=coordinates,
+        inputs=dict(context.admitted.get('inputs', {}), tissue=_explicit_parameter(context, 'tissue')))
     accepted = coordinates.get('accepted_source')
+    declared = admitted.get('annotation', {})
+    if declared.get('context_result') and context.sessions is not None:
+        from .preparation_state import argument_origin
+        state = context.sessions.load(context.sessions._interaction_session_id)
+        interaction = argument_origin(state.interactions, context.interaction)
+        admitted['verified_specimen_quote'] = verified_specimen_quote(state, interaction, declared, accepted)
     if accepted is not None and (accepted['coordinates'] or accepted['references']):
         context.receipts.append(dict(tool=context.tool.name, step_id=context.step_id, port='source',
                                      accepted_source=accepted))
-    if (not {'activity_path', 'activity_source_path'}.intersection(arguments)
-            and arguments.get('activity_kwargs', {}).get('use_x') is not True):
-        fragment = _fragment_activity_source(source, context)
-        if fragment is not None:
-            arguments = dict(arguments, activity_source_path=fragment)
     values = preparer(context.sessions, context.interaction, admitted,
-        requirement_bindings=context.answers, bindings=context.receipts)(context.tool, arguments, context.selected)
+        requirement_bindings=context.answers, bindings=context.receipts, step_id=context.step_id)(
+            context.tool, arguments, context.selected)
     if (values.get('input_path') is not None
             and (admitted.get('annotation') or {}).get('generate_umap') is not False):
         values['input_path'] = _umap_source(values, context)

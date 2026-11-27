@@ -67,10 +67,8 @@ def test_resolve_and_prepare_scope(library, monkeypatch):
     with pytest.raises(ScientificInputRequired) as pending:
         prepare(tool, {}, {})
     offered = pending.value.requirements
-    assert {r.argument for r in offered} == {'species', 'tissue'}
-    tissue, = [r for r in offered if r.argument == 'tissue']
-    assert any(o['label'] == "I'm not sure" and o['value'] == marker.ALL for o in tissue.offers)
-    species, = [r for r in offered if r.argument == 'species']
+    species, = offered
+    assert species.argument == 'species'
     assert [o['value'] for o in species.offers] == ['NCBITaxon:9606']
 
     second = install(library, 'catalog-b', extra=True)
@@ -84,10 +82,25 @@ def test_resolve_and_prepare_scope(library, monkeypatch):
     reference = marker.load_reference(resource['database']['path'], 'NCBITaxon:9606', marker.ALL,
                                       approved_hgnc=resource['approved_hgnc']['path'])
     assert reference.support == {'fixture-cell': {'fixture-gene': (2, 1)}}
+    from agent.schemas import StepOutputRef
+    arguments = dict(species='human', group_column='groups', activity_path=StepOutputRef('activity', 'matrix_path'))
     with pytest.raises(ScientificInputRequired) as pending:
-        prepare(tool, {'species': 'human'}, {})
+        prepare(tool, dict(arguments, tissue='ALL'), {})
     tissue, = pending.value.requirements
-    assert [o['label'] for o in tissue.offers] == ['blood', 'pancreas', "I'm not sure"]
+    assert tissue.argument == 'tissue'
+    assert {o['value'] for o in tissue.offers} == {'UBERON:0000178', 'UBERON:0001264', 'ALL'}
+    assert tissue.applicability['marker_reference_id'] == second['id']
+    selected = next(offer for offer in tissue.offers if offer['value'] == 'UBERON:0001264')
+    monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', first['id'])
+    continued = preparer(None, None, {}, requirement_bindings={'tissue': selected})(tool, arguments, {})
+    assert continued['marker_reference_id'] == second['id']
+    assert continued['tissue'] == 'UBERON:0001264'
+    monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', second['id'])
+    explicit = preparer(None, None, {'inputs': {'tissue': 'pancreas'}})
+    assert explicit(tool, arguments, {})['tissue'] == 'UBERON:0001264'
+    with pytest.raises(ScientificInputRequired) as pending:
+        explicit(tool, dict(arguments, marker_reference_id=first['id']), {})
+    assert {o['value'] for o in pending.value.options} == {'UBERON:0000178', 'ALL'}
     with pytest.raises(ScientificInputRequired) as pending:
         prepare(tool, {'marker_reference_id': first['id'], 'tissue': "I'm not sure"}, {})
     assert [r.argument for r in pending.value.requirements] == ['species']

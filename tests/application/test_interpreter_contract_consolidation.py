@@ -14,7 +14,7 @@ from agent.application.turn_decisions import (
 )
 from test_interpretation_protocol import accepts, context, execute, registry
 from test_interpreter_contract import strict_structure
-from test_specialized_declaration_targets import proposal, G1Model
+from test_specialized_declaration_targets import CASES, proposal, G1Model
 from test_preparation_owner_contracts import setup
 
 SAVED = json.loads((Path(__file__).parent/'fixtures/icta_g1_qc_null_interpretation.json').read_text())
@@ -195,6 +195,45 @@ def test_integral_protocol_numbers_normalize_and_keep_ranges(registry):
     assert type(result.comparison['detail']['limit']) is int
     for offset,limit in [(-1.0,8),(0,0.0),(0,33.0)]:
         joint(offered(registry,groups=1),question(detail=detail('categorical_fields',offset=offset,limit=limit)),valid=False,parsed=False)
+
+
+@pytest.mark.parametrize('field,operation,target', CASES)
+def test_integral_taxonomy_id_schema_and_parser(registry, field, operation, target):
+    decision = proposal(field, operation, target)['decision']
+    key = 'taxonomy_id' if field == 'epizoo' else 'species'
+    parsed = []
+    for taxon in (9606, 9606.0):
+        decision[field][key] = taxon
+        result = joint(offered(registry), decision)
+        assert type(getattr(getattr(result, field), key)) is int
+        parsed.append(result)
+    assert parsed[0] == parsed[1]
+
+
+@pytest.mark.parametrize('token', [
+    '9606.5', '9606.000000000000001', '9605.999999999999999', '1e-400',
+    'true', 'false', 'NaN', 'Infinity', '-Infinity', '0', '-1.0', '2147483648', '2147483648.0',
+])
+def test_invalid_taxonomy_id_wire_cannot_normalize(token):
+    wire = proposal('fragments', None, 'run_snapatac2')
+    raw = json.dumps(wire).replace('"species": null', '"species": ' + token)
+    with pytest.raises(IntentError, match='invalid_decision'):
+        parse_decision(raw, utterance='Analyze these data.')
+
+
+def test_taxonomy_id_exact_wire_forms_in_pending_and_downstream_declarations():
+    decision = proposal('fragments', None, 'run_snapatac2')['decision']
+    annotation = proposal('annotation', None, 'annotate_scATAC_cell_types')['decision']['annotation']
+    value = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], unknown_fields=[],
+                 fragments=decision['fragments'], annotation=annotation)
+    wire = dict(turn_schema_version=1, decision=value)
+    raw = json.dumps(wire)
+    normalized = parse_decision(raw.replace('"species": null', '"species": 1.009e4'),
+                                utterance='Use taxon 1.009e4.')
+    for declaration in (normalized.fragments, normalized.annotation):
+        assert type(declaration.species) is int and declaration.species == 10090
+    wire['decision']['annotation']['species'] = 2**31 - 1
+    assert parse_decision(json.dumps(wire)).annotation.species == 2**31 - 1
 
 
 @pytest.mark.parametrize('value', [True,False,None])

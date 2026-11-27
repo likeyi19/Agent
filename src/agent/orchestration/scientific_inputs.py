@@ -36,6 +36,7 @@ class ScientificInputRequirement:
     offers: tuple = ()
     messages: tuple[str, ...] = ()
     choices: tuple = ()
+    waiting_on: tuple[tuple[str, str], ...] = ()
 
 
 class ScientificInputRequired(ValueError):
@@ -107,7 +108,10 @@ class OperationPreparationContext:
         """Use the task's exact source scope and the selected producer's declarations."""
         from agent.schemas import PriorOutputRef, StepOutputRef
         from agent.application.source_observations import accepted_scientific_context, identity_parent
+        from agent.tools.data.scatac_reference import canonical_species, species_match
         planned = {}
+        species_claims = []
+        anatomy_claims = set()
         seen = set()
         while isinstance(source, StepOutputRef) and source.step_id not in seen:
             parent = identity_parent(source, self.selected, self.registry, coordinate_lineage=True)
@@ -115,16 +119,37 @@ class OperationPreparationContext:
                 break
             seen.add(source.step_id)
             _, arguments = self.selected[source.step_id]
-            for key in ('species', 'assembly'):
+            for key in ('species', 'assembly', 'tissue_context'):
                 if arguments.get(key) is not None:
                     planned.setdefault(key, arguments[key])
+                    if key == 'species':
+                        species_claims.append(arguments[key])
+                    if key == 'tissue_context':
+                        anatomy_claims.add(arguments[key])
             source = parent
         accepted = {}
         if observe and self.observe_existing and isinstance(source, PriorOutputRef):
             store = None if self.sessions is None else self.sessions._application.run_store
             accepted = accepted_scientific_context(source, self.registry, store=store,
                                                    reference_roles=reference_roles)
-        values = accepted.get('coordinates', {}) | self.admitted.get('source_coordinates', {}) | planned
+        inherited = accepted.get('coordinates', {})
+        scoped = self.admitted.get('source_coordinates', {})
+        values = inherited | scoped | planned
+        species_claims.extend(row['species'] for row in (scoped, inherited) if row.get('species') is not None)
+        identities = {identity for value in species_claims if (identity := canonical_species(value)) is not None}
+        if 'species' in accepted.get('conflicts', ()) or len(identities) > 1:
+            raise ScientificDiagnostic('SCIENTIFIC_SOURCE_SPECIES_CONFLICT',
+                'Conflicting species declarations refer to the selected scientific source.')
+        if len(species_claims) > 1 and any(not species_match(species_claims[0], claim) for claim in species_claims[1:]):
+            values.pop('species', None)
+        resolved = canonical_species(values.get('species'))
+        if resolved is not None:
+            values['species_id'] = resolved
+        else:
+            values.pop('species_id', None)
+        anatomy_claims.update(row['tissue_context'] for row in (scoped, inherited) if row.get('tissue_context') is not None)
+        if len(anatomy_claims) > 1 or 'tissue_context' in accepted.get('conflicts', ()):
+            values.pop('tissue_context', None)
         if accepted:
             values['accepted_source'] = accepted
         if not observe or values.get('assembly') is not None:

@@ -79,6 +79,7 @@ def result_descriptions(sessions, state, captured):
     """
     from .dialogue_execution import scientific_parameters
     from .dialogue_evidence import _unsafe_fact_value
+    from .structured_parameters import operation_arguments, recorded_native_kwargs
     from agent.schemas import StepOutputRef
     from agent.schemas.prior_output import PriorOutputRef
     parameters = scientific_parameters(sessions._application.registry)
@@ -95,6 +96,7 @@ def result_descriptions(sessions, state, captured):
         item, locator = group['canonical'], locators[group['handle']]
         step = steps[group['handle']]
         spec = sessions._application.registry.get(step.tool_name)
+        arguments = operation_arguments(step)
         values = []
         nested = step.result.get('parameters', {})
         if not isinstance(nested, Mapping):
@@ -104,8 +106,8 @@ def result_descriptions(sessions, state, captured):
             if parameter['tool'] != step.tool_name:
                 continue
             origin = 'accepted_argument'
-            if name in step.resolved_arguments:
-                value = _serialize(step.resolved_arguments[name])
+            if name in arguments:
+                value = _serialize(arguments[name])
             elif name in step.result:
                 value, origin = _serialize(step.result[name]), 'owner_effective_value'
             elif name in nested:
@@ -113,7 +115,6 @@ def result_descriptions(sessions, state, captured):
             else:
                 continue
             if name == 'kwargs' and spec.native_functions is not None:
-                from .structured_parameters import recorded_native_kwargs
                 value = recorded_native_kwargs(step)
                 origin = 'owner_effective_value'
             argument = spec.required_arguments.get(name, spec.optional_arguments.get(name))
@@ -122,8 +123,8 @@ def result_descriptions(sessions, state, captured):
             except (ValueError, TypeError):
                 continue
             if not _unsafe_fact_value(value):
-                scope = ({'native_function': step.resolved_arguments['function_name']}
-                         if spec.native_functions is not None and step.resolved_arguments.get('function_name') else {})
+                scope = ({'native_function': arguments['function_name']}
+                         if spec.native_functions is not None and arguments.get('function_name') else {})
                 values.append(dict(argument=name, value=value, origin=origin, **scope))
         run = sessions._application.run_store.load(locator.run_id)
         planned = next(s for s in run.plan.steps if s.step_id == locator.step_id)
@@ -195,6 +196,27 @@ def public_context(captured):
     relations = captured['relations']
     return dict(relations=tuple(relations) + ('previous',) if relations else ('current',),
                 previous_is_ambiguous=len({v for k, v in relations.items() if k != 'current'}) > 1)
+
+
+def fragment_declaration_quote(state, run_id, *, source_sha256=None):
+    """Project original words from one accepted task's exact declared source."""
+    turns = [turn for turn in state.turns if turn.run_id == run_id and turn.status == 'activated']
+    if len(turns) != 1:
+        return None
+    interactions = {item.turn_id: item for item in state.interactions}
+    accepted = interactions.get(turns[0].turn_id)
+    if accepted is None or accepted.preparation is None:
+        return None
+    origin = interactions.get(accepted.preparation['task_origin'])
+    if origin is None or origin.preparation is None or not (origin.admitted or {}).get('fragments'):
+        return None
+    pins = origin.preparation.get('source_pins', ())
+    if len(pins) != 1 or source_sha256 is not None and pins[0]['source_sha256'] != source_sha256:
+        return None
+    if (origin.admitted['fragments'].get('tissue_context') is not None or not origin.utterance
+            or len(origin.utterance) > 4096):
+        return None
+    return origin.utterance
 
 
 def ordinary_clarification(captured, state):

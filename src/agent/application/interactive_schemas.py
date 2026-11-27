@@ -215,10 +215,13 @@ class PresentedResponse(_JsonModel):
     error: ClientError | None = None
     version: int = 2
     artifacts: object = dataclass_field(default=None, metadata={'omit_none': True})
+    language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         if type(self.version) is not int or self.version not in (1, 2, 3):
             raise ValueError('Unsupported interactive presentation version.')
+        if self.language not in (None, 'en', 'zh', 'other'):
+            raise ValueError('Invalid presentation language.')
         if self.kind not in ('answer', 'clarify', 'navigate', 'execute'):
             raise ValueError('Invalid interactive response kind.')
         _text(self.status, 'response status', 64)
@@ -268,6 +271,8 @@ class PresentedResponse(_JsonModel):
         keys = ('version', 'kind', 'status', 'text', 'clarification', 'scientific', 'guidance', 'error')
         if isinstance(value, Mapping) and value.get('version') == 3:
             keys += ('artifacts',)
+        if isinstance(value, Mapping) and 'language' in value:
+            keys += ('language',)
         _shape(value, keys, 'presentation')
         data = dict(value)
         if data['error'] is not None:
@@ -277,7 +282,7 @@ class PresentedResponse(_JsonModel):
 
 @dataclass(frozen=True)
 class StepView(_JsonModel):
-    """A persisted execution checkpoint with optional resolved native training notice."""
+    """A persisted step checkpoint with optional live native-operation attribution."""
 
     step_id: str
     tool_name: str
@@ -287,6 +292,7 @@ class StepView(_JsonModel):
     function_name: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
+    executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.step_id, 'step_id')
@@ -294,6 +300,8 @@ class StepView(_JsonModel):
         if self.status not in ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'SKIPPED'):
             raise ValueError('Invalid interactive step status.')
         _natural(self.attempts, 'step attempts')
+        if self.executing is not None:
+            _boolean(self.executing, 'currently executing operation')
         if self.function_name is not None:
             _text(self.function_name, 'native function', 256)
         if self.error_message is not None:
@@ -322,15 +330,32 @@ class TurnView(_JsonModel):
     state_revision: int | None = None
     base_revision_id: str | None = None
     attachments: tuple = ()
+    submitted_attachment_ids: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
     rerun_revision_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     export_requested: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
     clarification_choices: object = dataclass_field(default=None, metadata={'omit_none': True})
     preparation_task_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     preparation_recheck: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
+    preparation_question: object = dataclass_field(default=None, metadata={'omit_none': True})
+    preparation_answers: object = dataclass_field(default=None, metadata={'omit_none': True})
+    preparation_action: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _optional_identifier(self.preparation_task_id, 'preparation_task_id')
         if self.preparation_recheck is not None:_boolean(self.preparation_recheck,'preparation_recheck')
+        if self.preparation_question is not None:
+            object.__setattr__(self, 'preparation_question', freeze_json_mapping(
+                self.preparation_question, 'preparation question'))
+        if self.preparation_answers is not None:
+            object.__setattr__(self, 'preparation_answers', freeze_json_mapping(
+                {'answers': self.preparation_answers}, 'preparation answers')['answers'])
+        _optional_identifier(self.preparation_action, 'preparation_action')
+        if self.submitted_attachment_ids is not None:
+            if not isinstance(self.submitted_attachment_ids, tuple) or len(self.submitted_attachment_ids) > 16:
+                raise ValueError('Invalid submitted attachment identities.')
+            for resource_id in self.submitted_attachment_ids:
+                _identifier(resource_id, 'submitted attachment')
         if self.clarification_choices is not None:
             object.__setattr__(self, 'clarification_choices', freeze_json_mapping(
                 {'choices': self.clarification_choices}, 'clarification choices')['choices'])
@@ -380,6 +405,8 @@ class RevisionView(_JsonModel):
     evidence_outputs: tuple[str, ...] = ()
     scientific_artifacts: tuple[ScientificArtifactHandle, ...] = ()
     result_groups: tuple = ()
+    language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    methods: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.revision_id, 'revision_id')
@@ -422,6 +449,12 @@ class RevisionView(_JsonModel):
             if group['canonical_output'] not in self.outputs or any(o['name'] not in self.outputs for o in group['outputs']):
                 raise ValueError('Result group references an unselected output.')
         object.__setattr__(self, 'result_groups', tuple(freeze_json_mapping(g, 'result group') for g in self.result_groups))
+        if self.methods is not None:
+            methods = tuple(freeze_json_mapping(m, 'step method') for m in self.methods)
+            identities = [m['step_id'] for m in methods]
+            if len(identities) != len(set(identities)) or set(identities) != {s.step_id for s in self.steps}:
+                raise ValueError('Revision methods differ from its Run steps.')
+            object.__setattr__(self, 'methods', methods)
 
 
 @dataclass(frozen=True)
@@ -432,11 +465,17 @@ class SessionView(_JsonModel):
     revisions: tuple[RevisionView, ...] = ()
     turns: tuple[TurnView, ...] = ()
     history_truncated: bool = False
+    active_preparation_turn_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    conversation_title: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.session_id, 'session_id')
         _natural(self.generation, 'generation')
         _optional_identifier(self.active_revision_id, 'active_revision_id')
+        _optional_identifier(self.active_preparation_turn_id, 'active_preparation_turn_id')
+        if self.conversation_title is not None:
+            _text(self.conversation_title, 'conversation title', 80)
         _collection(self.revisions, RevisionView, 'revision_id', 'revisions')
         _collection(self.turns, TurnView, 'turn_id', 'turns')
         _boolean(self.history_truncated, 'history_truncated')

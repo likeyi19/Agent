@@ -502,7 +502,7 @@ def execute(owner, args, execution_identity):
                 references=[dict(role=port, sha256=next(p['sha256'] for p in sources if p['path'] == args[path]))
                     for port, (path, _, _) in PORTS.items() if args.get(path)],
                 declarations=receipt.get('source_declarations', {}),
-                supplied_declarations={key: args[key] for key in ('species', 'assembly', 'matrix_semantics') if key in args}),
+                supplied_declarations={key: args[key] for key in ('species', 'assembly', 'tissue_context', 'matrix_semantics') if key in args}),
             software_versions=receipt['versions'], native_output_type=receipt['native_output_type'],
             result_slots=receipt['result_slots'], limitations=LIMITATIONS)
         context=current()

@@ -345,6 +345,128 @@ def test_status_projects_durable_lifecycle_without_terminal_conversion(tmp_path,
     assert view.state_revision==0
 
 
+FUSED_PROGRESS_OPERATIONS = (
+    ('import_fragments', 'pp.import_fragments'), ('compute_tsse', 'metrics.tsse'),
+    ('filter_cells', 'pp.filter_cells'), ('call_peaks', None),
+    ('make_peak_matrix', 'pp.make_peak_matrix'), ('select_features', 'pp.select_features'),
+    ('spectral_embedding', 'tl.spectral'), ('build_knn_graph', 'pp.knn'),
+    ('cluster_cells', 'tl.leiden'), ('compute_umap', 'tl.umap'),
+)
+
+
+def seed_fused_run(service, tmp_path):
+    """Save a running checkpoint and expose the existing worker's diagnostic path."""
+    from agent.tools.analysis.native_matrix import operation_progress_path
+
+    service.create_session('unit-progress')
+    application = service._application
+    interaction = Interaction('progress', 'Analyze the fixture.', None, 0, {'relations': {}, 'bases': {}},
+        status='admitted', admitted={'kind': 'execute', 'request_id': 'progress'})
+    application.sessions._store._update('unit-progress', lambda state: replace(state, interactions=(interaction,)))
+    request = AgentRequest('progress', interaction.utterance, {})
+    now = '2026-09-23T00:00:00+00:00'
+    output = tmp_path / 'unit-output'
+    plan_steps = tuple(PlanStep(identifier, 'run_snapatac2' if name else 'call_scATAC_peaks',
+        {'function_name': name} if name else {}, (FUSED_PROGRESS_OPERATIONS[i - 1][0],) if i else ())
+        for i, (identifier, name) in enumerate(FUSED_PROGRESS_OPERATIONS))
+    plan = AgentPlan('progress-plan', request.request_id, 'Fixture native unit', plan_steps)
+    prefix = tuple(StepExecutionResult(step.step_id, step.tool_name, StepStatus.SUCCEEDED, attempt_count=1,
+        result={}, verification=passed('step', step.step_id), started_at=now, finished_at=now, duration_seconds=0)
+        for step in plan_steps[:5])
+    unit = plan_steps[5:]
+    pending = tuple(StepExecutionResult(step.step_id, step.tool_name, StepStatus.PENDING) for step in unit[:-1])
+    checkpoint = StepExecutionResult(unit[-1].step_id, unit[-1].tool_name, StepStatus.RUNNING,
+        attempt_count=1, started_at=now, resolved_arguments=dict(output_dir=str(output),
+            function_name=unit[0].arguments['function_name'],
+            continuous_operations=[dict(step_id=step.step_id, **step.arguments) for step in unit[1:]]))
+    policies = tuple(ToolRecoveryPolicySnapshot(name, application.registry.get(name).recovery_policy_version)
+                     for name in sorted({step.tool_name for step in plan_steps}))
+    policy = RecoveryPolicySnapshot('fixture', 1, policies, fingerprint_recovery_policy('fixture', 1, policies))
+    state = PersistedRunState(3, 0, 'progress:run', request, RunLifecycleStatus.RUNNING, now, now,
+        plan=plan, plan_fingerprint=fingerprint_plan(plan), recovery_policy_snapshot=policy,
+        preflight_verification=passed('plan', plan.plan_id), steps=(*prefix, *pending, checkpoint))
+    application.run_store.create(state)
+    return operation_progress_path(output)
+
+
+def test_fused_run_progress_projects_observed_operation_without_changing_run(tmp_path):
+    from agent.tools.analysis.native_matrix_worker import write_json
+
+    service, models = boundary(tmp_path)
+    path = seed_fused_run(service, tmp_path)
+    stored = service._application.run_store.state_path('progress:run')
+    before = stored.read_bytes()
+
+    def observe(expected):
+        turn = service.status('unit-progress', 'progress')
+        assert turn.status == 'running' and turn.state_revision == 0
+        assert sum(step.status == 'SUCCEEDED' for step in turn.steps) == 5
+        assert [(step.step_id, step.function_name) for step in turn.steps] == list(FUSED_PROGRESS_OPERATIONS)
+        assert turn.steps[-1].status == 'RUNNING'
+        assert turn.steps[-1].executing is (expected == 'compute_umap')
+        assert [step.step_id for step in turn.steps if step.executing] == ([expected] if expected else [])
+
+    observe(None)
+    write_json(path, dict(status='running', index=0, function_name='pp.select_features', completed=[]))
+    observe('select_features')
+    write_json(path, dict(status='running', index=1, function_name='wrong-name', completed=[]))
+    observe(None)
+    write_json(path, dict(status='running', index=1, function_name='tl.spectral',
+                         completed=[dict(function_name='pp.select_features')]))
+    observe('spectral_embedding')
+    os.utime(path, (0, 0))
+    observe(None)
+    completed = [dict(function_name=name) for _, name in FUSED_PROGRESS_OPERATIONS[5:9]]
+    write_json(path, dict(status='running', index=4, function_name='tl.umap', completed=completed))
+    observe('compute_umap')
+    write_json(path, dict(status='completed', index=4, function_name='tl.umap',
+                         completed=[*completed, dict(function_name='tl.umap')]))
+    observe(None)
+    assert stored.read_bytes() == before and not models
+
+
+def test_revision_methods_bind_terminal_arguments_and_exclude_ancestor_outputs():
+    from types import SimpleNamespace
+    from agent.application.interactive import _revision_methods
+    from agent.application.session_state import OutputLocator
+    from agent.application.structured_parameters import operation_arguments, recorded_native_kwargs
+    from agent.orchestration.prior_outputs import accepted_step_digest
+
+    now = '2026-09-23T00:00:00+00:00'
+    plan = tuple(PlanStep(step, 'run_snapatac2', {'function_name': name}, ())
+                 for step, name in (('entry', 'pp.select_features'), ('one', 'tl.umap'), ('two', 'tl.umap')))
+
+    def record(planned, resolved, effective):
+        return StepExecutionResult(planned.step_id, planned.tool_name, StepStatus.SUCCEEDED,
+            attempt_count=1, resolved_arguments=resolved, started_at=now, finished_at=now,
+            duration_seconds=0, verification=passed('step', planned.step_id),
+            result=dict(function_name='snapatac2.' + planned.arguments['function_name'],
+                        parameters=dict(effective_native_parameters=effective)))
+
+    entry = record(plan[0], dict(function_name='pp.select_features'), {'n_features': 120})
+    first = record(plan[1], dict(function_name='tl.umap', kwargs={'random_state': 11}), {'random_state': 11})
+    second = record(plan[2], dict(function_name='pp.select_features', kwargs={'verbose': False},
+        continuous_operations=[dict(step_id='one', function_name='tl.umap', kwargs={'random_state': 11}),
+                               dict(step_id='two', function_name='tl.umap', kwargs={'n_comps': 2})]),
+        {'random_state': 0, 'n_comps': 3})
+    run = SimpleNamespace(run_id='current', plan=SimpleNamespace(steps=plan), steps=(first, second, entry))
+    revision = SimpleNamespace(outputs=(
+        OutputLocator('ancestor', 'previous', 'two', 'matrix_path', 'f' * 64),
+        OutputLocator('new', 'current', 'two', 'matrix_path', accepted_step_digest(second))))
+
+    assert dict(operation_arguments(second))['function_name'] == 'tl.umap'
+    assert recorded_native_kwargs(second) == {'n_comps': 3, 'random_state': 0}
+    methods = _revision_methods(run, revision, {})
+    assert [m['step_id'] for m in methods] == ['entry', 'one', 'two']
+    assert methods[0]['parameters'] == [dict(name='n_features', value=120, origin='recorded_effective')]
+    assert methods[1]['parameters'] == [dict(name='random_state', value=11, origin='accepted_effective')]
+    assert methods[1]['provenance']['outputs'] == []
+    assert methods[2]['parameters'] == [
+        dict(name='n_comps', value=3, origin='recorded_effective', accepted_argument=2),
+        dict(name='random_state', value=0, origin='recorded_effective')]
+    assert [o['name'] for o in methods[2]['provenance']['outputs']] == ['new']
+
+
 def test_display_ack_failure_and_explicit_recovery_never_repeat_science(tmp_path,monkeypatch):
     source=_tiny_h5ad(tmp_path/'tiny.h5ad')
     calls=[]

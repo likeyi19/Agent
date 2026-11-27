@@ -94,6 +94,141 @@ def choices(interaction):
     return tuple(options)
 
 
+_POPULATION_LABELS = {
+    'uncalled_single_sample': ('One sample with no previous cell calling', '单个样本，尚未筛选细胞条形码'),
+    'study_selected': ('Cells already selected by the study', '细胞已由原研究选定'),
+    'depth_prefiltered': ('Barcodes already filtered by fragment count', '条形码已按片段数预筛选'),
+    'multiple_samples': ('Barcodes from multiple samples', '条形码来自多个样本'),
+}
+_OPERAND_LABELS = {
+    'chrom_sizes_path': ('chromosome sizes reference', '染色体长度参考'),
+    'gene_anno_path': ('gene annotation reference', '基因注释参考'),
+    'reference_path': ('reference genome', '参考基因组'),
+    'qc_population': ('cell selection history', '细胞筛选历史'),
+    'effective_genome_size': ('effective genome size', '有效基因组大小'),
+    'genome_size_basis': ('basis for the effective genome size', '有效基因组大小的依据'),
+    'group_column': ('cell grouping field', '细胞分组字段'),
+    'tissue': ('tissue scope', '组织范围'),
+    'num_clusters': ('number of clusters', '聚类数'),
+    'barcode_tag': ('barcode tag', 'BAM 条形码标签'),
+    'barcode_regex': ('barcode regex', '条形码正则表达式'),
+}
+_BARCODE_LABELS_ZH = {
+    'native-parameter.barcode_tag': '从 BAM 标签提取条形码',
+    'native-parameter.barcode_regex': '用正则表达式提取条形码',
+}
+
+
+def operand_label(requirement, language=None):
+    name = requirement.get('member') or requirement['argument']
+    if name == 'kwargs' and any(o['handle'] in _BARCODE_LABELS_ZH for o in requirement.get('offers', ())):
+        return '条形码提取方式' if language == 'zh' else 'barcode extraction'
+    label = _OPERAND_LABELS.get(name)
+    return label[language == 'zh'] if label else name if language == 'zh' else name.replace('_', ' ')
+
+
+def choice_label(requirement, value, language=None):
+    if is_annotation_tissue(requirement) and language == 'zh' and value == 'Unknown tissue / No tissue restriction':
+        return '不知道组织 / 不限制组织范围'
+    if requirement['argument'] == 'qc_population':
+        label = _POPULATION_LABELS.get(value)
+        return label[language == 'zh'] if label else value
+    if requirement['kind'] == 'scope':
+        return str(value).replace('_', ' ')
+    return value
+
+
+def displayed_choice(choice, requirement, language):
+    if choice['requirement_id'] != requirement['requirement_id']:
+        return choice
+    identity = choice.get('choice_identity')
+    if is_annotation_tissue(requirement):
+        return dict(choice, display_label=choice_label(requirement, choice['label'], language))
+    if language == 'zh' and identity in _BARCODE_LABELS_ZH:
+        return dict(choice, display_label=_BARCODE_LABELS_ZH[identity])
+    if requirement['argument'] == 'qc_population' or requirement['kind'] == 'scope':
+        return dict(choice, display_label=choice_label(requirement, choice.get('value', choice['label']), language))
+    return choice
+
+
+def is_annotation_tissue(requirement):
+    return (requirement.get('tool_name') == 'annotate_scATAC_cell_types'
+            and requirement.get('argument') == 'tissue' and requirement.get('kind') == 'resource')
+
+
+def current_requirement(result):
+    if result and result['status'] == 'NEEDS_INPUT':
+        return next(iter(result['requirements']), None)
+    return None
+
+
+def question_text(requirement, language=None):
+    from .dialogue_evidence import _unsafe_fact_value
+    name = requirement['argument']
+    label = operand_label(requirement, language)
+    if is_annotation_tissue(requirement):
+        anatomy = requirement.get('applicability', {}).get('tissue_context')
+        if language == 'zh':
+            lines = ['请选择细胞类型注释的组织范围。']
+            if anatomy and not _unsafe_fact_value(anatomy):
+                lines.append(f'当前数据的组织描述：{anatomy}。')
+            lines.append('组织范围可以缩小 marker 候选身份的搜索范围。如果不知道组织，可以使用全部组织的 marker 证据。')
+        else:
+            lines = ['Choose the tissue scope for cell-type annotation.']
+            if anatomy and not _unsafe_fact_value(anatomy):
+                lines.append(f'Current anatomical description: {anatomy}.')
+            lines.append('A tissue scope narrows the search for candidate identities. If the tissue is unknown, you can use marker evidence from all tissues.')
+        return '\n\n'.join(lines)
+    if language == 'zh':
+        if name == 'qc_population':
+            return '这份数据中的细胞条形码是如何筛选的？'
+        if name == 'effective_genome_size':
+            return '在此组装和分析范围内，MACS3 应使用多少碱基作为有效基因组大小？'
+        if requirement['kind'] == 'input_resource':
+            return '此输入应使用哪一个已配置的科学资源？'
+        if requirement['kind'] in ('resource', 'external_input', 'input_role'):
+            return f'本次分析应使用哪个{label}？'
+        if requirement['kind'] == 'scope':
+            return f'应在哪个分析步骤使用「{label}」这一设置？'
+        return f'请提供本次分析所用的「{label}」。'
+    if name == 'qc_population':
+        return 'How were the cell barcodes in this source selected?'
+    if name == 'effective_genome_size':
+        return 'What effective genome size in bases should MACS3 use for this assembly and analysis scope?'
+    if requirement['kind'] == 'input_resource':
+        return 'Which configured scientific resource should be used for this source?'
+    if requirement['kind'] in ('resource', 'external_input', 'input_role'):
+        return f'Which {label} should be used for this analysis?'
+    if requirement['kind'] == 'scope':
+        return f'Which analysis step should use this {label} setting?'
+    if requirement['kind'] == 'scalar':
+        return f'What value should be used for {label}?'
+    return next((m for m in requirement.get('messages', ()) if not _unsafe_fact_value(m)),
+                f'Please provide the {label} for this analysis.')
+
+
+def displayed_answers(interaction, preceding, language=None):
+    """Read exact human answers without displaying internal source identities."""
+    from .dialogue_evidence import _unsafe_fact_value
+    if interaction.utterance or interaction.preparation is None:
+        return ()
+    by_id = {item.turn_id: item for item in preceding}
+    rows = []
+    for answer in interaction.preparation['answers']:
+        if answer['provenance'] != 'exact_submission':
+            continue
+        asked = observation(by_id[answer['question_turn_id']])
+        requirement = next(r for r in asked['requirements'] if r['requirement_id'] == answer['requirement_id'])
+        value = answer['value']
+        if isinstance(value, Mapping) and answer['kind'] != 'scalar':
+            value = (_BARCODE_LABELS_ZH.get(value.get('handle'), value.get('label'))
+                     if language == 'zh' else value.get('label'))
+        if value is not None and not _unsafe_fact_value(value):
+            rows.append(dict(label=operand_label(requirement, language),
+                value=_serialize(choice_label(requirement, value, language))))
+    return tuple(rows)
+
+
 def validate_exact_submission(interactions, interaction, previous):
     """Replay received input identity as well as the exact offered answer."""
     received = interaction.submission or {}

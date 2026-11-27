@@ -359,7 +359,9 @@ def verify_marker_reference(manifest, reference):
         matches = (entry['kind'] == identity.KIND
             and entry['id'] == resource_id == reference['id']
             and entry['version'] == reference['version']
-            and all(reference[field] == args[field] for field in ('species', 'tissue'))
+            and reference['species'] == args['species']
+            and reference['tissue'] == (args.get('tissue') or identity.ALL)
+            and reference.get('tissue_context') == args.get('tissue_context')
             and all(reference[key] == value for key, value in resource.items())
             and all(sources.get(pin['path']) == pin for pin in pins))
     except (OSError, ValueError, KeyError, TypeError, NativeExecutionError) as exc:

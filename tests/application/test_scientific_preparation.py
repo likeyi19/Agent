@@ -10,8 +10,8 @@ from agent.providers import PlanningModelFactoryRegistry
 from test_human_epizoo_mapping import WithholdScience
 
 
-@pytest.mark.parametrize('generation_race', [False, True])
-def test_downstream_required_parameters_resume_same_candidate(tmp_path, generation_race):
+@pytest.mark.parametrize('generation_race, known_scope', [(False, False), (True, False), (False, True)])
+def test_downstream_required_parameters_resume_same_candidate(tmp_path, generation_race, known_scope):
     calls=[]
     class Model:
         model_id='spp-test'
@@ -63,24 +63,32 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
     # treated as a qualified peak-calling population by native science.
     from scipy.sparse import csr_matrix
     data.obsm['fragment_paired']=csr_matrix(np.asarray([[2],[3],[4]],dtype=np.uint32))
+    if known_scope:
+        import pandas as pd
+        from agent.tools.analysis.macs3 import GRCH38_PRIMARY
+        data.uns.update(species='human', assembly='hg38', reference_sequences=pd.DataFrame({
+            'reference_seq_name': list(GRCH38_PRIMARY), 'reference_seq_length': list(GRCH38_PRIMARY.values())}))
     data.write_h5ad(path)
     first=app.submit_turn('session','ask','请进行峰调用',expected_generation=0,
                           execution_inputs={'input_path':str(path)})
+    if known_scope:
+        assert first.error.code == 'TEST_SCIENCE_WITHHELD', first.to_dict()
+        args = executor.plans[0].steps[1].arguments
+        assert args['genome_size_recommendation'] == 'hs'
+        assert 'effective_genome_size' not in args and 'genome_size_basis' not in args
+        assert sum('semantic_prompt_version' in c for c in calls) == 1
+        return
     assert first.status=='clarification',first.to_dict()
-    assert len(first.clarification_choices)==2
+    choice, = first.clarification_choices
+    assert choice['argument'] == 'effective_genome_size'
     assert '科学执行尚未开始' in first.response.text
     state=app._application.sessions.load('session')
     candidate_id=state.interactions[-1].preparation['candidate_id']
     assert not state.turns and not executor.plans
-    for index,(argument,value) in enumerate([('effective_genome_size',100),('genome_size_basis','explicit fixture basis')]):
-        choice=next(c for c in first.clarification_choices if c['argument']==argument)
-        first=app.submit_turn('session','answer'+str(index),'',expected_generation=0,
-            clarification_choice=dict(question_turn_id=first.turn_id,handle=choice['handle']),
-            parameter_overrides=[dict(tool='call_scATAC_peaks',step_id='call_peaks',argument=argument,value=value)])
-        if index==0:
-            assert first.status=='clarification', first.to_dict()
-            assert len(first.clarification_choices)==1
-            assert not executor.plans
+    first=app.submit_turn('session','answer','',expected_generation=0,
+        clarification_choice=dict(question_turn_id=first.turn_id,handle=choice['handle']),
+        parameter_overrides=[dict(tool='call_scATAC_peaks',step_id='call_peaks',argument='effective_genome_size',value=100)])
+    assert first.preparation_answers == ({'label': 'effective genome size', 'value': 100},)
     if generation_race:
         assert first.status == 'failed', first.to_dict()
         state = app._application.sessions.load('session')
@@ -90,7 +98,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
     assert len(executor.plans)==1,first.to_dict()
     plan=executor.plans[0]
     assert plan.steps[1].arguments['effective_genome_size']==100
-    assert plan.steps[1].arguments['genome_size_basis']=='explicit fixture basis'
+    assert 'genome_size_basis' not in plan.steps[1].arguments
     state=app._application.sessions.load('session')
     assert {i.preparation['candidate_id'] for i in state.interactions}=={candidate_id}
     assert sum('candidate' in i.preparation for i in state.interactions)==1

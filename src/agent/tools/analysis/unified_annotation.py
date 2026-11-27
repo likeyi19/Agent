@@ -130,6 +130,47 @@ def canonical(value, choices):
     return matches[0] if len(matches) == 1 else None
 
 
+def species_scope(value, choices):
+    from agent.tools.data.scatac_reference import canonical_species
+    selected = canonical_species(value) or canonical(value, choices)
+    return selected if selected in choices else None
+
+
+def unrestricted_tissue(value):
+    from agent.tools.data.scatac_reference import identity_text
+    return isinstance(value, str) and identity_text(value) in {
+        'all', 'all tissues', 'unknown', 'unknown tissue', 'unsure', 'not sure', "i'm not sure", 'i’m not sure',
+        'no tissue restriction', 'unrestricted', '未知', '组织未知', '不确定', '不知道组织',
+        '全部组织', '所有组织', '不限组织', '不限制组织范围',
+    }
+
+
+def tissue_scope(value, choices, *, species=None):
+    """Resolve an exact scope or reviewed anatomy against the selected reference."""
+    from agent.tools.data.scatac_reference import identity_text, standardized_scope_mappings, without_species_prefix
+    if unrestricted_tissue(value):
+        return ALL
+    if not isinstance(value, str):
+        return None
+
+    def exact(anatomy):
+        selected = canonical(anatomy, choices)
+        if selected is not None:
+            return selected
+        key = identity_text(anatomy)
+        if key.startswith('uberon_'):
+            key = 'uberon:' + key.removeprefix('uberon_')
+        key = {'心脏': 'heart', '房室结': 'atrioventricular node'}.get(key, key)
+        groups = standardized_scope_mappings()['tissue_groups'].get(key, ())
+        return groups[0] if len(groups) == 1 and groups[0] in choices else None
+
+    selected = exact(value)
+    if selected is not None:
+        return selected
+    anatomy = without_species_prefix(value, species)
+    return exact(anatomy) if anatomy is not None else None
+
+
 @contextmanager
 def read_only(path):
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1",

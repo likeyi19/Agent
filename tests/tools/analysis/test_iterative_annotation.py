@@ -179,6 +179,23 @@ def test_native_failure_never_publishes_biological_stop(controlled):
     assert all(r['operation_id']!='tl.leiden' for r in controlled.calls)
 
 
+def test_failed_fragment_activity_is_attempted_once(controlled):
+    args = {key: value for key, value in controlled.args.items() if key != 'activity_path'}
+    args.update(activity_kwargs={'use_x': False}, activity_source_path=args['input_path'])
+
+    def fail(**call):
+        controlled.calls.append(call)
+        raise RuntimeError('Native fragments failed')
+
+    controlled.inv.invoke = fail
+    with pytest.raises(RuntimeError, match='Native fragments failed'):
+        c.coordinate(args, 'execution')
+    attempted, = controlled.calls
+    assert attempted['operation_id'] == 'activity'
+    assert attempted['arguments']['kwargs']['use_x'] is False
+    assert attempted['arguments']['input_path'].binding == controlled.inv.input_binding('activity_source_path')
+
+
 @pytest.mark.parametrize('status',['assigned','ambiguous','unresolved','insufficient_evidence'])
 def test_current_leaf_status_never_fabricates_label(controlled,status):
     h=c.coordinate(dict(controlled.args,maximum_levels=1),'execution')

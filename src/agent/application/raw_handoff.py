@@ -25,6 +25,17 @@ def _context_text(*values):
             if len(value) > MAX_CONTEXT_TEXT: raise ValueError('Source declaration exceeds its bound')
 
 
+def _normalize_species(value):
+    if value is None or isinstance(value, str):
+        _context_text(value)
+        return value
+    from .turn_decisions import protocol_integer
+    taxon = protocol_integer(value)
+    if not 0 < taxon <= 2**31 - 1:
+        raise ValueError('Invalid NCBI taxonomy identifier.')
+    return taxon
+
+
 @dataclass(frozen=True)
 class FastqMember:
     source: str
@@ -45,11 +56,12 @@ class FastqDeclaration:
     assay: str | None = None
     layout: str | None = None
     namespace: str | None = None
-    species: str | None = None
+    species: str | int | None = None
     barcode_policy: str | None = None
     resource: str | None = None
     resource_preference: dict | None = None
     members: tuple[FastqMember, ...] = ()
+    tissue_context: str | None = None
 
     def __post_init__(self):
         from .resource_continuation import validate_preference
@@ -62,7 +74,8 @@ class FastqDeclaration:
             _namespace(self.namespace)
             if len(self.namespace) > MAX_FASTQ_NAMESPACE:
                 raise ValueError('Library namespace exceeds the member admission bound.')
-        _context_text(self.species)
+        object.__setattr__(self, 'species', _normalize_species(self.species))
+        _context_text(self.tissue_context)
         if self.barcode_policy not in (None, 'raw_sequence_whitelist'):
             raise ValueError('FASTQ requires declared raw barcode sequences and whitelist correction.')
         if self.resource is not None and (type(self.resource) is not str or re.fullmatch(r'resource\.[a-z][a-z0-9_-]{0,63}', self.resource) is None):
@@ -79,13 +92,14 @@ class BamDeclaration:
     source: str | None = None
     assay: str | None = None
     namespace: str | None = None
-    species: str | None = None
+    species: str | int | None = None
     assembly: str | None = None
     barcode_policy: str | None = None
     source_profile: str | None = None
     resource: str | None = None
     resource_preference: dict | None = None
     feature_source: str | None = None
+    tissue_context: str | None = None
 
     def __post_init__(self):
         from .resource_continuation import validate_preference
@@ -102,7 +116,8 @@ class BamDeclaration:
                 (self.source_profile, ('agent-cb-paired-atac.v1', 'agent-cb-paired-atac.v2'))):
             if value is not None and value not in choices:
                 raise ValueError('Unsupported BAM scientific declaration.')
-        _context_text(self.species, self.assembly)
+        object.__setattr__(self, 'species', _normalize_species(self.species))
+        _context_text(self.assembly, self.tissue_context)
         if (self.species,self.assembly) in (('human','mm10'),('mouse','hg38')):
             raise ValueError('BAM species/assembly declarations conflict.')
         if self.resource is not None and (type(self.resource) is not str or re.fullmatch(r'resource\.[a-z][a-z0-9_-]{0,63}', self.resource) is None):
@@ -115,7 +130,7 @@ class FragmentsDeclaration:
     source: str | None = None
     index_source: str | None = None
     namespace: str | None = None
-    species: str | None = None
+    species: str | int | None = None
     assembly: str | None = None
     source_profile: str | None = None
     resource: str | None = None
@@ -124,6 +139,7 @@ class FragmentsDeclaration:
     feature_category: str | None = None
     genome_source: str | None = None
     genome_index_source: str | None = None
+    tissue_context: str | None = None
 
     def __post_init__(self):
         from .resource_continuation import validate_preference
@@ -141,7 +157,8 @@ class FragmentsDeclaration:
         if (self.source_profile not in (None, PROFILE_ID)
                 or self.feature_category not in (None, 'peak_set', 'regulatory_regions')):
             raise ValueError('Unsupported external source declaration.')
-        _context_text(self.species, self.assembly)
+        object.__setattr__(self, 'species', _normalize_species(self.species))
+        _context_text(self.assembly, self.tissue_context)
         if (self.species,self.assembly) in (('human','mm10'),('mouse','hg38')):
             raise ValueError('Fragment species/assembly declarations conflict.')
         if self.resource is not None and (type(self.resource) is not str or re.fullmatch(r'resource\.[a-z][a-z0-9_-]{0,63}', self.resource) is None):
@@ -153,7 +170,7 @@ class AnnotationDeclaration:
     """Source history and biological context for the existing annotation owner."""
     source: str | None = None
     groups_source: str | None = None
-    species: str | None = None
+    species: str | int | None = None
     assembly: str | None = None
     measurement: str | None = None
     context: str | None = None
@@ -162,13 +179,21 @@ class AnnotationDeclaration:
     groups_result: str | None = None
     grouping_strategy: str | None = None
     generate_umap: bool | None = None
+    tissue_scope: str | None = None
+    context_result: str | None = None
+    activity_method: str | None = None
 
     def __post_init__(self):
         from agent.tools._file_identity import identifier
         if self.generate_umap is not None and type(self.generate_umap) is not bool:
             raise ValueError('UMAP visualization choice must be boolean.')
+        if self.context_result is not None and (
+                type(self.context_result) is not str or re.fullmatch(r'g[0-9]{1,3}', self.context_result) is None):
+            raise ValueError('Invalid accepted result handle for specimen anatomy.')
         if self.grouping_strategy not in (None, 'reuse_only', 'compute_if_needed'):
             raise ValueError('Invalid grouping strategy.')
+        if self.activity_method not in (None, 'GA-F', 'GA-X'):
+            raise ValueError('Invalid annotation Gene Activity method.')
         for name in ('source', 'groups_source'):
             value = getattr(self, name)
             if value is not None and (type(value) is not str or re.fullmatch(r'source\.(?:[0-9]|1[0-5])', value) is None):
@@ -182,7 +207,8 @@ class AnnotationDeclaration:
         handles = source_handles(self)
         if len(handles) != len(set(handles)):
             raise ValueError('Annotation scientific file roles require distinct sources.')
-        for name in ('species', 'assembly', 'measurement', 'context', 'grouping_provenance'):
+        object.__setattr__(self, 'species', _normalize_species(self.species))
+        for name in ('assembly', 'measurement', 'context', 'grouping_provenance', 'tissue_scope'):
             value = getattr(self, name)
             if value is not None:
                 identifier(value)
@@ -247,20 +273,23 @@ def declaration(value, field='fastq'):
             raise ValueError('Invalid EpiZoo declaration shape.')
         return EpiZooDeclaration(**value)
     if field == 'annotation':
-        if type(value) is not dict or set(value) - {'groups_result', 'grouping_strategy', 'generate_umap'} != set(AnnotationDeclaration.__dataclass_fields__) - {'groups_result', 'grouping_strategy', 'generate_umap'}:
+        optional = {'groups_result', 'grouping_strategy', 'generate_umap', 'tissue_scope', 'context_result', 'activity_method'}
+        if type(value) is not dict or set(value) - optional != set(AnnotationDeclaration.__dataclass_fields__) - optional:
             raise ValueError('Invalid annotation declaration shape.')
         value = dict(value)
         return AnnotationDeclaration(**value)
     if field == 'fragments':
-        if type(value) is not dict or set(value) - {'resource_preference'} != set(FragmentsDeclaration.__dataclass_fields__) - {'resource_preference'}:
+        optional = {'resource_preference', 'tissue_context'}
+        if type(value) is not dict or set(value) - optional != set(FragmentsDeclaration.__dataclass_fields__) - optional:
             raise ValueError('Invalid fragment declaration shape.')
         return FragmentsDeclaration(**value)
     if field == 'bam':
-        optional = {'resource_preference', 'feature_source'}
+        optional = {'resource_preference', 'feature_source', 'tissue_context'}
         if type(value) is not dict or set(value) - optional != set(BamDeclaration.__dataclass_fields__) - optional:
             raise ValueError('Invalid BAM declaration shape.')
         return BamDeclaration(**value)
-    if type(value) is not dict or set(value) - {'resource_preference'} != set(FastqDeclaration.__dataclass_fields__) - {'resource_preference'}:
+    optional = {'resource_preference', 'tissue_context'}
+    if type(value) is not dict or set(value) - optional != set(FastqDeclaration.__dataclass_fields__) - optional:
         raise ValueError('Invalid FASTQ declaration shape.')
     return FastqDeclaration(**dict(value, members=tuple(FastqMember(**m) for m in value['members'])))
 
@@ -271,7 +300,7 @@ def scientific_metadata_fields(declared):
                              AnnotationDeclaration, EpiZooDeclaration):
         raise ValueError('A typed scientific declaration is required.')
     fixed = {'source', 'members', 'namespace', 'operation', 'resource', 'generate_umap',
-             'genome_resource', 'resource_preference', 'uploaded', 'groups_result'}
+             'genome_resource', 'resource_preference', 'uploaded', 'groups_result', 'context_result'}
     return tuple(name for name in declared.__dataclass_fields__
                  if name not in fixed and not name.endswith('_source'))
 
@@ -294,6 +323,8 @@ def merge(previous, additions, *, pending=False, unknown_fields=()):
     values = asdict(previous)
     for name in unknown_fields:
         values[name] = None
+    if isinstance(previous, AnnotationDeclaration) and ('context' in unknown_fields or additions.context is not None):
+        values['context_result'] = additions.context_result
     if isinstance(previous, EpiZooDeclaration) and additions.genome_source is not None:
         # An explicit uploaded genome supersedes the resource role only. It
         # never changes the original H5AD or another captured scientific input.
@@ -330,6 +361,9 @@ def merge(previous, additions, *, pending=False, unknown_fields=()):
 def declaration_dict(value):
     """Preserve the exact pre-extension declaration identity when absent."""
     result = asdict(value)
+    for key in ('tissue_context', 'tissue_scope', 'context_result', 'activity_method'):
+        if result.get(key) is None:
+            result.pop(key, None)
     if result.get('resource_preference') is None:
         result.pop('resource_preference', None)
     if isinstance(value, BamDeclaration) and value.feature_source is None:
@@ -359,13 +393,18 @@ def schema(field='fastq'):
                 if choices else {'type': 'null'})
     identity = {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': 256}, {'type': 'null'}]}
     context_text = {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': MAX_CONTEXT_TEXT}, {'type': 'null'}]}
+    species = {'anyOf': [*context_text['anyOf'], {'type': 'integer', 'minimum': 1, 'maximum': 2**31 - 1}]}
+    tissue_context = dict(context_text, description='Optional exact specimen anatomy stated for this source. Record species separately. Preserve the most specific stated anatomical wording, without guessing from filenames or choosing a marker scope.')
     if field == 'annotation':
         text = {'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]}
         grouping_file = dict(identity, description='A distinct uploaded cell_id/group TSV attachment only. '
             'Use null for a grouping column inside the original H5AD; bind that column through group_column instead.')
         return _object(dict(source=identity, groups_source=grouping_file, groups_result=identity,
-            **{k:text for k in ('species','assembly','measurement','grouping_provenance')},
-            context=dict(text, description="Specimen tissue. Use ALL only for explicitly unknown or unrestricted tissue; null means omitted."),
+            species=species, **{k:text for k in ('assembly','measurement','grouping_provenance')},
+            context=tissue_context,
+            context_result=dict(identity, description='Exact offered result group owning the original researcher quote, only when reusing its verbatim specimen anatomy. Null for an anatomical declaration in the current request.'),
+            tissue_scope=dict(context_text, description='Explicit marker-reference tissue scope override only. Use ALL if the researcher explicitly says the tissue is unknown or requests unrestricted markers. Leave omitted for unstated tissue or a specimen description alone.'),
+            activity_method=dict(optional(('GA-F', 'GA-X')), description='Capture explicit annotation Gene Activity requests only. GA-F uses native fragments and GA-X uses peak counts. Leave unspecified for the scientific default.'),
             grouping_strategy=optional(('reuse_only','compute_if_needed')), resource=identity,
             generate_umap={'anyOf': [{'type': 'boolean'}, {'type': 'null'}]}))
     if field == 'fragments':
@@ -376,7 +415,7 @@ def schema(field='fastq'):
             genome_source=identity,
             genome_index_source=identity,
             namespace={'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]},
-            species=context_text, assembly=context_text,
+            species=species, assembly=context_text, tissue_context=tissue_context,
             source_profile=dict(optional(('10x-atac-fragments.v1',)), description=(
                 'Map explicitly supplied 10x ATAC/ARC provenance, already Tn5-adjusted zero-based half-open '
                 'intervals, corrected barcodes and read-pair support to this choice. The researcher need '
@@ -390,14 +429,14 @@ def schema(field='fastq'):
             resource=identity,
             assay=optional(('SCATAC', 'TENX_ATAC')),
             namespace={'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]},
-            species=context_text, assembly=context_text,
+            species=species, assembly=context_text, tissue_context=tissue_context,
             barcode_policy=optional(('corrected_cb_already_corrected',)),
             source_profile=optional(('agent-cb-paired-atac.v2',)),
             feature_source=dict(identity, description='Exact attached BED when the researcher requests counts over those supplied regions.'),
             resource_preference=preference_schema()))
     return _object(dict(resource=identity, assay=optional(('TENX_ATAC',)), layout=optional((FastqLayout.A.value, FastqLayout.B.value)),
         namespace={'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': MAX_FASTQ_NAMESPACE}, {'type': 'null'}]},
-        species=context_text, barcode_policy=optional(('raw_sequence_whitelist',)),
+        species=species, tissue_context=tissue_context, barcode_policy=optional(('raw_sequence_whitelist',)),
         resource_preference=preference_schema(),
         members={'type': 'array', 'maxItems': 16, 'items': _object(dict(
             source={'type': 'string', 'minLength': 1, 'maxLength': 128},

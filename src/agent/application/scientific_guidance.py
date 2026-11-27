@@ -252,9 +252,11 @@ def answer(sessions, session_id, interaction, model):
                 'maxItems':0 if fixed is not None and not fixed else MAX_CANDIDATES,
                 'items':_object(dict(capability={'type':'string','enum':tools or sorted(public['catalog']['tools'])},
                     explanation=explanation_schema))}))
-        from .responses import CONVERSATION_LANGUAGE, conversation_utterances
+        from .responses import CONVERSATION_LANGUAGE, conversation_language, conversation_utterances
+        state = sessions.load(session_id)
         prompt = json.dumps(dict(guidance_schema_version=2, question=interaction.utterance,
-            conversation=conversation_utterances(sessions.load(session_id), interaction.turn_id),
+            conversation=conversation_utterances(state, interaction.turn_id),
+            conversation_language=conversation_language(state.interactions, through_turn=interaction.turn_id),
             objective=interaction.admitted['focus'], offered_capabilities=tools,
             instructions=[
                 CONVERSATION_LANGUAGE,

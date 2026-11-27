@@ -203,7 +203,14 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
     """Shared effective request rows; literal declarations retain their owners."""
     rows=bound_records(admitted,interactions,registry,interaction=interaction,
         current_utterance=None if interaction is None else interaction.utterance)
-    return tuple(dict(row,input_name=input_key(registry,row),value=effective_value(row,rows,admitted['inputs'],registry)) for row in rows)
+    from agent.tools.data.scatac_reference import canonical_species
+    projected = []
+    for row in rows:
+        value = effective_value(row, rows, admitted['inputs'], registry)
+        if row['tool'] == 'annotate_scATAC_cell_types' and row['argument'] == 'species':
+            value = canonical_species(value) or value
+        projected.append(dict(row, input_name=input_key(registry, row), value=value))
+    return tuple(projected)
 
 
 def preparation_parameter_values(interaction, interactions, registry):
@@ -338,6 +345,13 @@ def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_valu
     for row in (*rows,*prepared_values):
         step,expected=resolved_parameter(plan.steps,row,registry,admitted,row['value'],prepared_values=prepared_values)
         actual=_serialize(step.arguments.get(row['argument']))
+        if step.tool_name == 'annotate_scATAC_cell_types' and row['argument'] == 'tissue' and actual != expected:
+            from agent.tools.analysis.unified_annotation import tissue_scope
+            from agent.tools.data.scatac_reference import standardized_scope_mappings
+            label = standardized_scope_mappings()['tissues'].get(actual, actual)
+            if isinstance(actual, str) and tissue_scope(expected, {actual: label},
+                    species=step.arguments.get('species')) == actual:
+                expected = actual
         if (row['argument']=='kwargs' and (not isinstance(actual,dict) or any(actual.get(k)!=v for k,v in expected.items()))
                 or row['argument']!='kwargs' and actual!=expected):
             raise IntentError('planning_failed')
@@ -355,8 +369,16 @@ def catalog(registry, tool_name=None, function=None):
     parameters = scientific_parameters(registry)
     for name in names:
         tool = registry.get(name)
-        rows = [dict(p, types=[t.__name__ for t in {**tool.required_arguments, **tool.optional_arguments}[p['argument']].accepted_types])
-                for p in parameters if p['tool'] == name and p['argument'] not in ('kwargs', 'function_name')]
+        specs = {**tool.required_arguments, **tool.optional_arguments}
+        rows = []
+        for parameter in parameters:
+            if parameter['tool'] != name or parameter['argument'] in ('kwargs', 'function_name'):
+                continue
+            spec = specs[parameter['argument']]
+            row = dict(parameter, types=[kind.__name__ for kind in spec.accepted_types])
+            if spec.minimum is not None:
+                row['minimum'] = spec.minimum
+            rows.append(row)
         functions = [] if tool.native_functions is None else list(dict(tool.native_functions.functions))
         item = dict(tool=name, functions=functions, parameters=rows)
         if function is not None:
@@ -456,12 +478,23 @@ def accepted_analysis(sessions, session_id, revision_id):
     return state, revision, run
 
 
+def operation_arguments(step):
+    """Return the accepted arguments for this step, including a fused terminal."""
+    arguments = step.resolved_arguments or {}
+    if 'continuous_operations' not in arguments:
+        return arguments
+    # The outer arguments belong to the unit entry. Only the member with this
+    # checkpoint's identity supplies the terminal operation's own arguments.
+    return next((row for row in arguments['continuous_operations']
+                 if row.get('step_id') == step.step_id), {})
+
+
 def recorded_native_kwargs(step, *, recorded=None):
     """Actual accepted kwargs, including defaults recorded by the native worker."""
     if recorded is None:
         recorded = _serialize(step.result.get('parameters', {}))
     effective = recorded.get('effective_native_parameters', {}) if isinstance(recorded, dict) else {}
-    return {**_serialize(step.resolved_arguments.get('kwargs', {})), **effective}
+    return {**_serialize(operation_arguments(step).get('kwargs', {})), **effective}
 
 
 
@@ -507,13 +540,15 @@ def result_parameters(sessions, session_id, revision_id):
     steps = []
     hierarchies = {}
     children = annotation_operations(run, sessions._application.run_store, registry, hierarchies=hierarchies)
+    populations = {(parent_id, branch['branch_id']): {
+        'level': branch['level'], 'cluster': branch['cluster'],
+        'label': (branch.get('reportable') or {}).get('label'),
+    } for parent_id, hierarchy in hierarchies.items() for branch in hierarchy.get('branches', ())}
     executed = list(run.steps) + [replace(row['step'],step_id=handle) for handle,row in children.items()]
     for step in executed:
         if step.result is None or step.verification is None or not step.verification.passed:
             continue
-        arguments = _serialize(step.resolved_arguments)
-        if 'continuous_operations' in arguments:
-            arguments = arguments['continuous_operations'][-1]
+        arguments = _serialize(operation_arguments(step))
         function = arguments.get('function_name')
         spec = catalog(registry, step.tool_name, function)
         spec = spec[0] if spec else dict(parameters=[])
@@ -544,14 +579,37 @@ def result_parameters(sessions, session_id, revision_id):
                     all(type(v) in (int, float) for v in value)))
                 if step.tool_name == 'annotate_scATAC_cell_types':
                     editable = editable and 'marker_reference_id' in arguments
+                if step.tool_name == 'call_scATAC_peaks' and name == 'genome_size_basis':
+                    editable = editable and 'effective_genome_size' in arguments
                 if step.step_id in children:
                     operation = children[step.step_id]['operation_id']
                     editable = editable and (kwarg or operation != 'activity' and name in {'count_slot','parameter_selection'})
                 fields.append(dict(field, kwarg=kwarg, recorded=name in values,
                     value=value, editable=editable))
-        steps.append(dict(step_id=step.step_id, tool=step.tool_name, native_function=function,
-            parameters=fields, recorded=recorded,
-            **({k:v for k,v in children[step.step_id].items() if k!='step'} if step.step_id in children else {})))
+        item = dict(step_id=step.step_id, tool=step.tool_name, native_function=function,
+                    parameters=fields, recorded=recorded)
+        if step.step_id in children:
+            child = children[step.step_id]
+            item.update({k: v for k, v in child.items() if k != 'step'})
+            population = populations.get((child['parent_step_id'], child['branch_id']))
+            if population is not None:
+                item['population'] = population
+        if step.step_id in hierarchies:
+            hierarchy = hierarchies[step.step_id]
+            interpretation = hierarchy.get('interpretation', {})
+            marker = hierarchy.get('marker_reference', {})
+            activity = interpretation.get('measurement', {})
+            item['context'] = {
+                key: value for key, value in dict(
+                    method=interpretation.get('method'),
+                    marker_reference=marker.get('version'),
+                    tissue_context=marker.get('tissue_context'),
+                    levels_reached=step.result.get('levels_reached'),
+                    activity_function=interpretation.get('activity_function'),
+                    activity_use_x=activity.get('effective_parameters', {}).get('use_x'),
+                ).items() if value is not None
+            }
+        steps.append(item)
     return dict(revision_id=revision_id, generation=state.generation, steps=steps)
 
 
@@ -628,6 +686,13 @@ def prepare_result_edit(sessions, interaction):
     for step in plan.steps:
         selected=stored[step.step_id].result.get('parameters',{}).get('parameter_selection')
         args=dict(step.arguments)
+        if step.tool_name == 'call_scATAC_peaks':
+            from agent.tools.analysis import macs3
+            edits = {row['argument'] for row in ordinary if row['step_id'] == step.step_id}
+            try:
+                macs3.revise_size_settings(args, edits)
+            except ValueError as exc:
+                raise ParameterEditUnavailable(str(exc)) from exc
         if selected is not None:
             parameter=selected['parameter']
             edits=[row for row in ordinary if row['step_id']==step.step_id]
@@ -710,7 +775,7 @@ def prepare_result_edit(sessions, interaction):
                 lib = library()
                 entry = marker.installed(lib, args['marker_reference_id'], use_default=False)
                 species, tissues = marker.options(lib.check(entry))
-                scoped = dict(species=marker.canonical(args.get('species'), species),
+                scoped = dict(species=marker.species_scope(args.get('species'), species),
                               tissue=marker.canonical(args.get('tissue'), {**tissues, marker.ALL: "I'm not sure"}))
                 if not all(scoped.values()):
                     raise ParameterEditUnavailable('Select canonical species and tissue values from the managed marker reference.')

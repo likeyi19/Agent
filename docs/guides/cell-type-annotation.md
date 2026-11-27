@@ -24,24 +24,38 @@ tables and HGNC columns it reads. Ordinary annotation reads support scopes from
 SQLite in read-only mode. The publication records the resource ID, version,
 provenance, file pins and selected scope.
 
-The species and tissue controls show canonical labels from this database and
-submit their corresponding identifiers. Species is required and can be a higher
-taxonomic rank present in the database. The positive and unspecified support
-records are scoped by exact species equality. Select **I'm not sure** when the
-tissue is unknown. This selects the precomputed **ALL** tissue scope. A selected
-tissue uses its own precomputed support, including eligible evidence without a
-tissue assignment. Distinct publications are counted within each scope. Explicit
-declarations use the same canonical option identities.
+The selected database owns the available NCBI Taxonomy identities and UBERON
+query scopes. Species is required and can be a higher taxonomic rank present
+in the database. Equivalent recognized species declarations use the same
+canonical identity. An accepted result can supply species and anatomical
+context from its exact source lineage.
+
+Specimen anatomy is optional. Agent preserves the declared anatomy and applies
+the reviewed marker-reference mapping when it identifies a single available
+query scope. For example, an atrioventricular node specimen can use the broader
+`UBERON:0004535` cardiovascular scope while retaining its original description.
+An exact species prefix can be separated when it agrees with the established
+species, so `人类心脏` and `human heart` resolve to the cardiovascular scope
+for a human sample. The original description is preserved. When anatomy is
+missing, ambiguous, or unresolved, choose from the scopes in the selected
+marker reference. An explicit unknown or unrestricted answer uses `ALL`.
+You can also explicitly select a different available scope. A selected tissue
+scope includes eligible evidence without a tissue assignment. Each scope uses
+its existing precomputed support and counts distinct publications.
 
 ## Scientific method
 
 - Agent constructs SnapATAC2 Gene Activity once. It defaults to fragment-backed
   construction when native fragments are available on the selected input or an
-  accepted, population-aligned ancestor. It uses compatible peak X otherwise.
+  accepted, population-aligned ancestor (`GA-F`, `use_x=False`). It uses
+  compatible peak X otherwise (`GA-X`, `use_x=True`).
   Whole, nonnegative floating-point CSR counts within the unsigned
   32-bit range are re-encoded losslessly for the native peak-X call. Suitable
   accepted Gene Activity can be reused with exact ordered-cell provenance.
-  Explicit native arguments determine the effective construction where supplied.
+  Explicit researcher choices for the method or source take precedence. An
+  ordinary plan proposal to reuse the input peak matrix does not override the
+  qualified fragment source. Failure of a native operation is reported as
+  execution failure without retrying it with a different construction.
 - The selected scope and the relevant complete gene vocabulary are loaded once.
   The measured axis uses exact authoritative accessions, canonical symbols,
   aliases and previous symbols with the frozen precedence. Each measured feature

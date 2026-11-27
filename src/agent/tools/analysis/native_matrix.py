@@ -110,7 +110,7 @@ def declarations(handle, args):
     # A declaration is not reference qualification or permission to relabel X.
     uns = handle.get('uns', {})
     recorded = {}
-    for key in ('species', 'assembly', 'coordinate_system', 'matrix_semantics'):
+    for key in ('species', 'assembly', 'coordinate_system', 'matrix_semantics', 'tissue_context'):
         if key in uns and isinstance(value := read_elem(uns[key]), str):
             recorded[key] = value
     effective['_source_declarations'] = recorded
@@ -805,7 +805,7 @@ class MatrixPackage:
                 request['graph_inputs'] = []
         if raw_call:
             from .snapatac_raw import active_qc
-            request['raw_inputs'] = {key: args[key] for key in ('input_path', 'matrix_semantics', 'species', 'assembly',
+            request['raw_inputs'] = {key: args[key] for key in ('input_path', 'matrix_semantics', 'species', 'assembly', 'tissue_context',
                 *(record[0] for record in raw.PORTS.values())) if key in args}
             if raw_input is not None:
                 request['raw_inputs']['input_path'] = str(raw_input)
@@ -1232,7 +1232,8 @@ class MatrixPackage:
                         gene_anno_sha256=None, peaks_path=None, peaks_sha256=None, whitelist_path=None,
                         whitelist_sha256=None, species=None, assembly=None, fragment_order=None, counting_strategy=None,
                         qc_thresholds=None, parameter_selection=None, gene_activity=None, cell_subset=None, input_orientation=None, require_asw=None,
-                        qc_population=None,qc_selection=None,parameter_origin=None,continuous_operations=None,local_peaks=None):
+                        qc_population=None,qc_selection=None,parameter_origin=None,continuous_operations=None,local_peaks=None,
+                        tissue_context=None):
         return self.execute({k: v for k, v in locals().items() if k != 'self' and v is not None})
 
 

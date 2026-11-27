@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -35,6 +36,7 @@ from .local_resources import (LocalResourceAdmission, RegisteredInput, Registere
 _MESSAGES = {
     'INTERACTIVE_INPUT_INVALID': 'The interactive request is invalid.',
     'INTERACTIVE_SESSION_INVALID': 'The session is unavailable or invalid.',
+    'INTERACTIVE_SESSION_NOT_FOUND': 'This conversation no longer exists on this server.',
     'INTERACTIVE_GENERATION_CONFLICT': 'The session changed. Reopen it before submitting a new turn.',
     'INTERACTIVE_TURN_CONFLICT': 'This turn identifier already belongs to a different submission.',
     'INTERACTIVE_REFERENCE_INVALID': 'The requested turn, revision, or reference is unavailable.',
@@ -173,15 +175,192 @@ def _present(outcome, state=None, *, turn_id=None):
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
                              clarification=clarification, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
-                             version=3 if artifacts else 2, artifacts=artifacts or None)
+                             version=3 if artifacts else 2, artifacts=artifacts or None, language=outcome.language)
 
 
 def _step_function(step, run):
     """Project an actual function identity, including not-yet-resolved plan steps."""
     selected = next((s.arguments for s in run.plan.steps if s.step_id == step.step_id), {}) if run.plan else {}
-    value = ((step.result or {}).get('function_name') or (step.resolved_arguments or {}).get('function_name')
-             or selected.get('function_name'))
+    resolved = step.resolved_arguments or {}
+    # A fused unit's resolved arguments describe its entry operation, while
+    # this row describes the terminal step in the scientific plan.
+    if resolved.get('continuous_operations'):
+        resolved = selected
+    value = (step.result or {}).get('function_name') or resolved.get('function_name') or selected.get('function_name')
     return value if isinstance(value, str) else None
+
+
+def _revision_methods(run, revision, annotation_facts):
+    """Read methods for this Revision's own plan, including intermediate steps."""
+    from agent.orchestration.prior_outputs import accepted_step_digest
+    from agent.schemas.prior_output import PriorOutputRef
+    from .dialogue_evidence import MAX_FACT_BYTES
+    from .structured_parameters import operation_arguments
+
+    def safe_fields(values):
+        if not isinstance(values, Mapping):
+            return {}
+        return {key: _serialize(value) for key, value in values.items()
+                if not _unsafe_fact_field(key) and not _unsafe_fact_value(value)
+                and len(canonical(_serialize(value))) <= MAX_FACT_BYTES}
+
+    def compact(key, value):
+        return (key not in {'function_name', 'omitted_optional_arguments', 'output_storage',
+                            'marker_reference_id', 'parameter_origin', 'require_asw',
+                            'effective_native_parameters', 'agent_selected_parameters', 'graph_inputs',
+                            'result_shapes', 'population', 'qc_population', 'qc_selection',
+                            'grouping_summary', 'operation_overrides'}
+                and not key.endswith(('_sha256', '_id'))
+                and len(canonical(value)) <= 256)
+
+    checkpoints = {step.step_id: step for step in run.steps}
+    methods = []
+    for planned in run.plan.steps:
+        step = checkpoints[planned.step_id]
+        result = step.result or {}
+        operation = operation_arguments(step)
+        arguments = safe_fields(operation)
+        recorded = result.get('parameters', {})
+        if not isinstance(recorded, Mapping):
+            recorded = {}
+        accepted = {**arguments, **safe_fields(operation.get('kwargs'))}
+        accepted.pop('kwargs', None)
+        native = recorded.get('effective_native_parameters', {})
+        invocation = safe_fields(recorded.get('kwargs') or {})
+        # Native receipts supply effective kwargs. For owners that publish
+        # named settings directly, retain those settings beside native kwargs.
+        effective = safe_fields(recorded)
+        for key in ('kwargs', 'effective_native_parameters', 'parameter_selection'):
+            effective.pop(key, None)
+        effective.update(safe_fields(native))
+        facts = annotation_facts.get(step.step_id, {})
+        context = {key: result[key] for key in ('n_cells', 'n_features', 'n_peaks', 'n_branches',
+                   'levels_reached', 'terminal_populations') if result.get(key) not in (None, 0)}
+        population = recorded.get('population', {})
+        context.update({key: population[key] for key in ('input_barcodes', 'output_barcodes') if key in population})
+        if step.tool_name == 'annotate_scATAC_cell_types':
+            reference = facts.get('identity_reference', {})
+            interpretation = facts.get('interpretation_parameters', {})
+            effective.update({key: reference[key] for key in ('species', 'tissue', 'tissue_context') if key in reference})
+            if 'maximum_levels' in result:
+                effective['maximum_levels'] = result['maximum_levels']
+            context.update({key: interpretation[key] for key in ('method', 'activity_function') if key in interpretation})
+            if 'version' in reference:
+                context['marker_reference'] = reference['version']
+            measurement = interpretation.get('measurement', {})
+            if 'use_x' in measurement.get('effective_parameters', {}):
+                context['activity_use_x'] = measurement['effective_parameters']['use_x']
+
+        selection = recorded.get('parameter_selection') or {}
+        origins = {selection.get('parameter'): selection.get('origin')}
+        origins.update({key: 'agent_selected' for key in (recorded.get('agent_selected_parameters') or {})})
+        if 'genome_size_origin' in recorded:
+            origins['effective_genome_size'] = recorded['genome_size_origin']
+            effective.pop('genome_size_origin', None)
+        parameters = []
+        for key in sorted(accepted.keys() | invocation.keys() | effective.keys()):
+            value = effective[key] if key in effective else invocation[key] if key in invocation else accepted[key]
+            if compact(key, value):
+                row = dict(name=key, value=value, origin=origins.get(key) or (
+                    'recorded_effective' if key in effective else 'recorded_invocation' if key in invocation
+                    else 'accepted_argument'))
+                if key in accepted and (key in effective or key in invocation):
+                    if canonical(value) != canonical(accepted[key]):
+                        if compact(key, accepted[key]):
+                            row['accepted_argument'] = accepted[key]
+                    elif key not in origins and key in effective:
+                        row['origin'] = 'accepted_effective'
+                parameters.append(row)
+
+        provenance = dict(run_id=run.run_id, step_id=step.step_id,
+            accepted_step_sha256=accepted_step_digest(step) if step.verification and step.verification.passed else None,
+            dependencies=planned.depends_on,
+            prior_outputs=[dict(argument=key, run_id=value.binding.run_id, step_id=value.binding.step_id,
+                output_key=value.output_key, accepted_step_sha256=value.binding.accepted_step_sha256)
+                for key, value in planned.arguments.items() if isinstance(value, PriorOutputRef)],
+            outputs=[asdict(o) for o in revision.outputs if (o.run_id, o.step_id) == (run.run_id, step.step_id)],
+            arguments=arguments, parameters=safe_fields(recorded),
+            **safe_fields({key: result[key] for key in ('manifest_sha256', 'execution_unit', 'source_identity',
+                'software_versions', 'result_slots') if key in result}))
+        methods.append(dict(step_id=step.step_id, parameters=parameters, context=safe_fields(context),
+                            provenance=provenance))
+    return tuple(methods)
+
+
+def _executing_unit_steps(run):
+    """Read the native worker's current operation without changing Run checkpoints."""
+    from agent.orchestration.executor import PlanExecutor
+    from agent.schemas.orchestration import StepStatus, TraceEventType
+    from agent.tools._file_identity import read_json, snapshot
+    from agent.tools.analysis.native_matrix import operation_progress_path
+
+    planned = {step.step_id: step for step in run.plan.steps} if run.plan else {}
+    executing = {}
+    for step in run.steps:
+        args = step.resolved_arguments or {}
+        if step.status is not StepStatus.RUNNING or not args.get('continuous_operations'):
+            continue
+        try:
+            unit = PlanExecutor.recorded_unit(planned, step)
+            if len(unit) < 2 or unit[-1].step_id != step.step_id:
+                continue
+            executing[step.step_id] = False  # The checkpoint belongs to the whole unit.
+            path = operation_progress_path(args['output_dir'])
+            started = step.started_at
+            if step.attempt_count > 1:
+                started = next((event.timestamp for event in reversed(run.trace)
+                    if event.event_type is TraceEventType.STEP_EXECUTION and event.step_id == step.step_id
+                    and event.attempt == step.attempt_count and 'argument_fingerprint' in event.details), None)
+            if started is None or snapshot(path)[3] < datetime.fromisoformat(started).timestamp() * 10**9:
+                continue
+            progress = read_json(path)
+            names = [member.arguments.get('function_name') for member in unit]
+            index = progress['index']
+            if (progress['status'] == 'running' and type(index) is int and 0 <= index < len(names)
+                    and isinstance(names[index], str)
+                    and progress['function_name'] == names[index]
+                    and [row['function_name'] for row in progress['completed']] == names[:index]):
+                executing[unit[index].step_id] = True
+        except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+            # The worker may be loading input, finishing, or between attempts.
+            continue
+    return executing
+
+
+def _conversation_title(state, turns):
+    """Summarize recorded task and source labels for the browser index."""
+    first = next((i for i in state.interactions if i.utterance.strip()), None)
+    task = next((t for t in turns if t.steps and t.revision_id), None)
+    operations = []
+    if task is not None:
+        tools = {step.tool_name for step in task.steps}
+        methods = {(step.function_name or '').rsplit('.', 1)[-1] for step in task.steps}
+        if 'annotate_scATAC_cell_types' in tools:
+            operations.append('Cell type annotation')
+        if any('differential_accessibility' in tool for tool in tools):
+            operations.append('Differential accessibility')
+        clustered = bool(methods & {'leiden', 'louvain', 'kmeans', 'hierarchical', 'dbscan'})
+        if 'umap' in methods:
+            operations.append('Clustering and UMAP' if clustered else 'UMAP')
+        elif clustered:
+            operations.append('Clustering')
+        if not operations:
+            from agent.report.analysis_report import _TOOL_TITLES
+            operations.extend(dict.fromkeys(_TOOL_TITLES[step.tool_name] for step in task.steps
+                                            if step.tool_name in _TOOL_TITLES))
+    submission = {} if first is None else first.submission or {}
+    used = () if task is None else tuple(a for a in task.attachments if a['use'] == 'consumed')
+    sources = used or submission.get('attachments') or (submission.get('registered_input') or {}).get('members', ())
+    if operations and len(sources) == 1:
+        source = ' '.join(sources[0]['label'].split())
+        if source:
+            operations.insert(0, source if len(source) <= 32 else source[:31].rstrip() + '…')
+    description = ' · '.join(operations[:2])
+    if not description and first is not None:
+        description = ' '.join(first.utterance.split())
+    if not description and state.revisions and state.revisions[0].outputs:
+        description = ' '.join(state.revisions[0].outputs[0].name.split())
+    return (description if len(description) <= 80 else description[:79].rstrip() + '…') or None
 
 
 class InteractiveAgentApplication:
@@ -245,10 +424,13 @@ class InteractiveAgentApplication:
                      for p in self._profiles.values() if p.enabled and p.supports_structured_output
                      and p.provider_id in self._factory.provider_ids)
 
-    def _load(self, session_id):
+    def _load(self, session_id, *, distinguish_missing=False):
         _identifier(session_id)
+        from .session_store import SessionNotFoundError
         try:
             return self._application.sessions.load(session_id)
+        except SessionNotFoundError as exc:
+            raise _fail('INTERACTIVE_SESSION_NOT_FOUND' if distinguish_missing else 'INTERACTIVE_SESSION_INVALID') from exc
         except (SessionError, ValueError, RuntimeError, OSError) as exc:
             raise _fail('INTERACTIVE_SESSION_INVALID') from exc
 
@@ -296,7 +478,10 @@ class InteractiveAgentApplication:
     def reopen_session(self, session_id, *, limit=100, before_turn_id=None):
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise _fail('INTERACTIVE_INPUT_INVALID')
-        state = self._load(session_id)
+        _identifier(session_id)
+        if session_id in {'.', '..'} or '/' in session_id or '\\' in session_id:
+            raise _fail('INTERACTIVE_SESSION_INVALID')
+        state = self._load(session_id, distinguish_missing=True)
         try:
             selected = state.revisions[-limit:]
             if state.active_revision_id is not None and not any(
@@ -323,8 +508,18 @@ class InteractiveAgentApplication:
                 # publisher. Keep the enclosing revision list and generation
                 # from that same accepted Session snapshot.
                 return self.reopen_session(session_id, limit=limit, before_turn_id=before_turn_id)
+            from .preparation_state import capture_intake
+            pending = capture_intake(state.interactions, state.generation, state.active_revision_id, {})
+            earliest = state.revisions[0].turn_id if state.revisions else None
+            title_turns = turns
+            if earliest is not None and not any(t.turn_id == earliest for t in turns):
+                title_turns = (self._view(state, earliest), *turns)
+            from .responses import conversation_language
             return SessionView(state.session_id, state.generation, state.active_revision_id,
-                revisions, turns, len(ids) > limit)
+                revisions, turns, len(ids) > limit,
+                active_preparation_turn_id=None if pending is None else pending['binding_turn_id'],
+                conversation_title=_conversation_title(state, title_turns),
+                language=conversation_language(state.interactions))
         except InteractiveBoundaryError:
             raise
         except (ValueError, TypeError, KeyError) as exc:
@@ -352,7 +547,9 @@ class InteractiveAgentApplication:
             from .turn_context import revision_results
             from agent.report.analysis_report import _TOOL_TITLES, _REPORT_FIELDS, _METHOD_FIELDS
             from .dialogue_evidence import RESULT_SUMMARY_FIELDS, RESULT_LIMITATIONS
-            groups, remaining = [], MAX_RESULT_VIEW_BYTES
+            from .responses import conversation_language
+            language = conversation_language(state.interactions)
+            groups, annotation_facts, remaining = [], {}, MAX_RESULT_VIEW_BYTES
             for group in revision_results(self._application.sessions, state, revision):
                 source = group['canonical']
                 evidence = self.evidence(session_id, revision_id, source['output_name']).to_dict()
@@ -376,10 +573,15 @@ class InteractiveAgentApplication:
                     summary_limitations=[RESULT_LIMITATIONS[group['tool']]]
                         if included and group['tool'] in RESULT_LIMITATIONS else [],
                     evidence=evidence if included else None))
-                if included and group['tool'] == 'annotate_scATAC_cell_types':
+                if group['tool'] == 'annotate_scATAC_cell_types':
+                    facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
+                    locator = next(o for o in revision.outputs if o.name == source['output_name'])
+                    if locator.run_id == revision.run_id:
+                        annotation_facts[locator.step_id] = facts
                     from agent.report.analysis_report import render_annotation_facts
-                    groups[-1]['factual_report'] = render_annotation_facts({f['field']:f['value']
-                        for f in evidence['facts'] if f['status'] == 'available'})
+                    if included:
+                        groups[-1]['factual_report'] = render_annotation_facts(facts, language=language or 'en')
+            run = self._application.run_store.load(revision.run_id)
             # The accepted scientific Revision remains successful independently
             # of its originating conversation's response publication status.
             return RevisionView(revision.revision_id, revision.parent_revision_id, revision.turn_id,
@@ -388,7 +590,8 @@ class InteractiveAgentApplication:
                 status='succeeded', retained_outputs=tuple(o.name for o in turn.retained_outputs),
                 result=view.response, steps=view.steps, artifacts=self.artifact_handles(session_id, revision_id),
                 evidence_outputs=tuple(o.name for o in revision.outputs),
-                scientific_artifacts=scientific_artifacts, result_groups=tuple(groups))
+                scientific_artifacts=scientific_artifacts, result_groups=tuple(groups), language=language,
+                methods=_revision_methods(run, revision, annotation_facts))
         except InteractiveBoundaryError:
             raise
         except (SessionError, ValueError, RuntimeError, OSError) as exc:
@@ -813,13 +1016,15 @@ class InteractiveAgentApplication:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
                 from agent.tools.models.native_posttraining import training_notice
                 from agent.orchestration.annotation_runs import progress_view
+                executing = _executing_unit_steps(run) if status == 'running' and processing is not False else {}
                 steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
                     training_notice(s.resolved_arguments) if s.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model')
                         and s.status.value == 'RUNNING' and s.resolved_arguments else None,
                     function_name=_step_function(s, run),
                     error_message=public_error_message(s.error) if s.error else None,
                     annotation_progress=progress_view(self._application.run_store,run,s.step_id)
-                        if s.tool_name=='annotate_scATAC_cell_types' else None) for s in run.steps)
+                        if s.tool_name=='annotate_scATAC_cell_types' else None,
+                    executing=executing.get(s.step_id)) for s in run.steps)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
                 elif status == 'succeeded' and turn.status == 'failed':
@@ -865,6 +1070,7 @@ class InteractiveAgentApplication:
         attachments = []
         captured_attachments = (() if interaction is None or interaction.submission is None
                                 else interaction.submission.get('attachments', ()))
+        submitted_attachment_ids = tuple(a['resource_id'] for a in captured_attachments)
         metadata = {} if interaction is None else ((interaction.admitted or {}).get('registered_input') or {})
         raw = {} if interaction is None else (interaction.admitted or {})
         if any(f + '_sources' in raw for f in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo')):
@@ -893,20 +1099,40 @@ class InteractiveAgentApplication:
         if interaction is not None and state.interactions[-1].turn_id == turn_id and status == 'clarification':
             from .structured_parameters import scope_choices
             choices = scope_choices(interaction) or choices
-        if interaction is not None and interaction.preparation is not None and status == 'clarification':
-            from .preparation_state import choices as preparation_choices, head
-            if head(state.interactions, interaction.preparation['task_id']) == interaction:
-                choices = preparation_choices(interaction)
         recheck=None
+        question, answer_display, action = None, None, None
+        from .responses import conversation_language
+        preceding = () if interaction is None else state.interactions[:state.interactions.index(interaction) + 1]
+        language = conversation_language(preceding)
         if interaction is not None and interaction.preparation is not None:
-            from .preparation_state import head,choices as preparation_choices,observation
-            task_id=interaction.preparation['task_id']
+            from . import preparation_state as preparation
+            record = interaction.preparation
+            task_id=record['task_id']
+            result = preparation.observation(interaction)
             task_turns={i.turn_id for i in state.interactions if i.preparation is not None and i.preparation['task_id']==task_id}
-            recheck=(head(state.interactions,task_id)==interaction and status in ('answered','failed','clarification')
+            is_head = preparation.head(state.interactions, task_id) == interaction
+            recheck=(is_head and status in ('answered','failed','clarification')
                 and not any(t.turn_id in task_turns for t in state.turns))
+            current = preparation.current_requirement(result)
+            if current is not None and status == 'clarification':
+                question = dict(requirement_id=current['requirement_id'], text=preparation.question_text(current, language),
+                    label=preparation.operand_label(current, language), kind=current['kind'])
+                if preparation.is_annotation_tissue(current):
+                    question['single_selection'] = True
+                if is_head:
+                    choices = tuple(preparation.displayed_choice(c, current, language)
+                                    for c in preparation.choices(interaction))
+                    origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
+                    if current['kind'] == 'input_resource' and (origin.admitted or {}).get('reference_requirement'):
+                        question['reference_upload'] = origin.turn_id
             if (recheck and status=='answered' and interaction.base_generation==state.generation
-                    and (observation(interaction) or {}).get('status')=='READY'):
-                choices=preparation_choices(interaction)
+                    and (result or {}).get('status')=='READY'):
+                choices=preparation.choices(interaction)
+            answer_display = preparation.displayed_answers(interaction, preceding, language) or None
+            if record.get('resume') is not None:
+                action = 'recheck'
+            elif record.get('authorization') is not None:
+                action = 'execute'
         return TurnView(session_id=state.session_id, turn_id=turn_id,
             utterance='' if interaction is None else interaction.utterance,
             base_generation=turn.base_generation if interaction is None else interaction.base_generation,
@@ -914,11 +1140,13 @@ class InteractiveAgentApplication:
             profile_id=None if interaction is None or interaction.submission is None else interaction.submission.get('profile_id'),
             run_id=run_id, revision_id=None if turn is None else turn.revision_id,
             status=status, response=response, error=error, steps=steps, state_revision=state_revision,
-            attachments=tuple(attachments), export_requested=True if admitted.get('export') else None,
+            attachments=tuple(attachments), submitted_attachment_ids=submitted_attachment_ids,
+            export_requested=True if admitted.get('export') else None,
             rerun_revision_id=None if interaction is None else (interaction.submission or {}).get('rerun_revision_id'),
             preparation_recheck=recheck,
             preparation_task_id=None if interaction is None or interaction.preparation is None else interaction.preparation['task_id'],
-            clarification_choices=choices or None)
+            preparation_question=question, preparation_answers=answer_display, preparation_action=action,
+            clarification_choices=choices or None, language=language)
 
     def turn(self, session_id, turn_id):
         _identifier(turn_id)

@@ -35,7 +35,7 @@ def fixture_script():
       replaceChildren(...nodes){this.nodes=nodes;},textContent:'',hidden:false});
     const document = {createElement:tag=>({tag,nodes:[],events:{},dataset:{},
       get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);},addEventListener(event,fn){this.events[event]=fn;}})};
-    const readableLabel=x=>x;
+    const readableLabel=x=>x, shortIdentity=x=>x;
     const resultLabel=x=>x;
     const artifactPath=(session,revision,handle,turn)=>`/${session}/${revision || turn}/${handle}`;
     let views=[], inventories=[], clears=0;
@@ -93,6 +93,40 @@ def test_multiple_requested_figures_are_displayed_without_arbitrary_generic_fall
     assert result['figures'] == ['/api/v1/session/latest/one', '/api/v1/session/latest/two', '/api/v1/session/r/native']
 
 
+def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
+    code = (
+        functions('function shortIdentity', 'function messageNode')
+        + functions('function readableLabel', 'function statusLabel')
+        + functions('const PREPARATION_TEXT_ZH', 'function recheckButton')
+        + functions('function annotationLevelLabel', 'function resultFigureGallery')
+    )
+    result = _javascript_value('(() => {' + code + '''
+      const figure = (handle, kind, fields={}) => ({handle,artifact_type:'analysis_figure',
+        figure:kind ? {kind,...fields} : null});
+      const figures = [
+        figure('composition','annotation_composition'),
+        figure('final','annotation_umap',{annotation_level:'final'}),
+        figure('six','annotation_umap',{annotation_level:6}),
+        figure('condition','umap_categorical',{sources:[{role:'categories',field:'condition'}]}),
+        figure('batch','umap_categorical',{sources:[{role:'categories',field:'batch'}]}),
+        figure('11111111'+'1'.repeat(56),'qc_metrics'),
+        figure('22222222'+'2'.repeat(56),'qc_metrics'),
+        figure('legacy-handle-old-one'), figure('legacy-handle-old-two'),
+      ];
+      const names = (rows, language) => Object.fromEntries(figureTitles(rows, language));
+      return [names(figures,'en'), names([...figures].reverse(),'other'), names(figures,'zh')];
+    })()''')
+    english, fallback, chinese = result
+    assert english == fallback
+    assert english['composition'] == 'Cell-type composition'
+    assert english['final'].endswith('Final annotation')
+    assert english['six'].endswith('Level 6') and chinese['six'].endswith('第 6 层')
+    assert english['condition'].endswith(' · condition') and english['batch'].endswith(' · batch')
+    assert len(set(english.values())) == len(english)
+    assert english['legacy-handle-old-one'].startswith('Analysis figure · ')
+    assert english['1' * 64].endswith('11111111…1111')
+
+
 def test_presentation_association_requires_exact_coordinates_or_export_references():
     result = run_render('''
       cache('older',[figure('older','other')]);
@@ -148,7 +182,7 @@ def test_accepted_result_refreshes_missing_explanation_once_when_saved_response_
       const nodes={};const element=id=>nodes[id]||(nodes[id]={});
       const shortIdentity=x=>x,resultLabel=x=>x;
       const refreshRequestOptions=()=>{},rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},
-        renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{};
+        renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},localizeResearchChrome=()=>{};
       const loads=[];const clearRevisionView=()=>{};
       const loadRevision=id=>{loads.push(id);state.revision.result={text:'Saved response'};};
       const view={session_id:'s',active_revision_id:'r',generation:1,revisions:[{revision_id:'r'}],
@@ -192,7 +226,7 @@ def test_gallery_preserves_all_distinct_figures_and_exact_group_association():
     assert result['views'] == []
 
 
-def test_group_table_and_exact_metrics_are_visible_and_other_facts_remain_in_methods():
+def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_evidence():
     values = functions('function evidenceValueNode', 'function renderEvidence')
     result = run_render(values + '''
       document.createTextNode=text=>({textContent:text});
@@ -211,19 +245,19 @@ def test_group_table_and_exact_metrics_are_visible_and_other_facts_remain_in_met
       renderResultSelection();
       const nodes=dom['result-facts'].nodes;
       const section=nodes.find(n=>n.className==='scientific-result');
-      return {nodes,methods:dom['native-results'].nodes};
+      return {nodes,qualifications:dom['result-qualifications'].nodes};
     ''')
     text = json.dumps(result)
     assert '569' in text and '203' in text and 'B cells' in text
     assert '0.1234567890123456' in text and '0.99' not in text
     assert 'No independent reference' in text
-    assert 'exact-sha' in json.dumps(result['methods'])
+    assert 'exact-sha' not in json.dumps(result['nodes'])
     # Group records and quantitative metrics are not inside a closed disclosure.
     section = next(n for n in result['nodes'] if n.get('className') == 'scientific-result')
     values = next(n for n in section['nodes'] if n['tag'] == 'dl')
     assert not any(n.get('tag') == 'details' for n in values['nodes'])
     assert 'Saved scientific response' not in json.dumps(result['nodes'])
-    assert 'not validated' in json.dumps(result['methods'])
+    assert 'not validated' in json.dumps(result['qualifications'])
 
 
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
@@ -242,6 +276,42 @@ def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
     assert '900' not in text
     assert text.count('128') == 1
     assert 'undefined' not in text
+
+
+def test_methods_use_exact_steps_even_when_functions_repeat_and_outputs_are_missing():
+    values = functions('function evidenceValueNode', 'function renderEvidence')
+    methods = functions('function renderResultMethods', 'function renderRevision(')
+    result = run_render(values + methods + '''
+      const group = (handle) => ({handle, label:handle, outputs:[{name:handle}],
+        summary_fields:['n_cells', 'n_features'], parameters:{random_state:0}, derived_from:[],
+        evidence:{facts:[
+          {field:'n_cells', status:'available', value:42},
+          {field:'n_features', status:'available', value:128},
+          {field:'function_name', status:'available', value:'snapatac2.tl.umap'},
+        ], field_labels:{}, coverage:[], source:{output_locator:{step_id:handle}}}});
+      state.revision.result_groups = [group('primary')];
+      const step = step_id => ({step_id, tool_name:'run_snapatac2', status:'SUCCEEDED',
+        function_name:'snapatac2.tl.umap'});
+      const method = (step_id, value) => ({step_id, context:{}, parameters:[
+        {name:'random_state', value, origin:'recorded_effective'}], provenance:{step_id, run_id:'run-id'}});
+      state.revision.steps = [step('terminal'), step('intermediate')];
+      state.revision.methods = [method('intermediate', 13), method('terminal', 24)];
+      renderResultSelection();
+      renderResultMethods(state.revision, x=>x);
+      const details = dom['step-provenance-rows'].nodes[0];
+      details.open = true;
+      details.events.toggle();
+      return {summary:dom['result-facts'].nodes, methods:dom['result-operations'].nodes,
+        provenance:details.nodes};
+    ''')
+    summary, methods = map(json.dumps, (result['summary'], result['methods']))
+    assert len(result['summary']) == 1
+    assert summary.count('42') == summary.count('128') == 1
+    assert 'snapatac2.tl.umap' not in summary and methods.count('snapatac2.tl.umap') == 2
+    assert [row['dataset']['stepId'] for row in result['methods']] == ['intermediate', 'terminal']
+    assert 'random_state' in methods and 'run-id' not in methods
+    assert '"13"' in json.dumps(result['methods'][0]) and '"24"' in json.dumps(result['methods'][1])
+    assert 'run-id' in json.dumps(result['provenance'])
 
 
 def test_download_partition_keeps_each_exact_handle_once():

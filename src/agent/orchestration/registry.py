@@ -466,6 +466,7 @@ class ArgumentSpec:
     choices: tuple[object, ...] = ()
     allow_step_output_ref: bool = True
     planning: ArgumentPlanningSemantics | None = None
+    minimum: int | float | None = None
 
     def __post_init__(self) -> None:
         if not self.accepted_types or not all(
@@ -484,6 +485,8 @@ class ArgumentSpec:
             )
         if self.planning is not None and self.planning.conversational_json_object and self.accepted_types != (dict,):
             raise ValueError('Conversational JSON object arguments must declare dict values.')
+        if self.minimum is not None and not set(self.accepted_types) <= {int, float}:
+            raise ValueError('Numeric lower bounds require a numeric argument.')
 
     def validate(self, name: str, value: object) -> None:
         from agent.schemas.prior_output import PriorOutputRef
@@ -509,6 +512,10 @@ class ArgumentSpec:
                 f"Argument {name!r} must have type {expected}; "
                 f"received {type(value).__name__}."
             )
+        if self.minimum is not None:
+            from math import isfinite
+            if value < self.minimum or isinstance(value, float) and not isfinite(value):
+                raise ToolArgumentError(f'Argument {name!r} must be finite and at least {self.minimum}.')
         if self.choices and value not in self.choices:
             raise ToolArgumentError(
                 f"Argument {name!r} must be one of {self.choices!r}; "
@@ -1738,10 +1745,12 @@ def _planning_argument(
     observation_axis: str = 'obs',
     provenance: PlanningProvenanceRole | None = None,
     conditional_note: str | None = None,
+    minimum: int | float | None = None,
 ) -> ArgumentSpec:
     return ArgumentSpec(
         accepted_types,
         choices=choices,
+        minimum=minimum,
         planning=ArgumentPlanningSemantics(
             description=description,
             source_eligibility=source,

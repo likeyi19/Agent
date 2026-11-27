@@ -101,7 +101,8 @@ def test_annotation_conflict_has_explicit_diagnostic_and_programming_errors_esca
     monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     tool = build_default_tool_registry().get('annotate_scATAC_cell_types')
     with pytest.raises(ScientificDiagnostic) as error:
-        preparer(None,None,{})(tool,dict(input_path='/one.h5ad',group_column='groups',grouping_path='/other.h5ad',species='Human',tissue='ALL'),{})
+        preparer(None,None,{'inputs':{'tissue':'ALL'}})(
+            tool,dict(input_path='/one.h5ad',group_column='groups',grouping_path='/other.h5ad',species='Human',tissue='ALL'),{})
     assert error.value.code == 'ANNOTATION_GROUP_SOURCE_CONFLICT'
     monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')], check=lambda _: (_ for _ in ()).throw(TypeError('programming defect'))))
     with pytest.raises(TypeError,match='programming defect'):

@@ -1379,10 +1379,10 @@ def _fact_ids_line(facts: Sequence[_Fact]) -> str:
     return "Evidence facts: " + ", ".join(_inline_code(fact.fact_id) for fact in facts) + "."
 
 
-def _annotation_table(headers, rows):
+def _annotation_table(headers, rows, *, unavailable='Undefined / unavailable'):
     def cell(value):
         if value is None:
-            return 'Undefined / unavailable'
+            return unavailable
         if isinstance(value, float):
             return f'{value:.6g}'
         return str(value).replace('|', '\\|').replace('\n', ' ')
@@ -1390,51 +1390,133 @@ def _annotation_table(headers, rows):
         *[' | '.join(cell(v) for v in row) for row in rows], '']
 
 
-def render_annotation_facts(facts, *, technical=False):
+def annotation_display_label(value, language):
+    """Readable labels for the Web projection of recorded annotation categories."""
+    labels = {
+        'Fine': ('Fine identity', '细粒度身份'),
+        'Broad': ('Broad identity', '上位身份'),
+        'Unknown': ('Unresolved identity', '身份未决'),
+        'assigned': ('Assigned', '已注释'),
+        'ambiguous': ('Ambiguous', '存在歧义'),
+        'unresolved': ('Unresolved', '未决'),
+        'insufficient_evidence': ('Insufficient evidence', '证据不足'),
+        'unassigned': ('Unassigned', '未分配'),
+        'no_scoreable_candidate': ('No scoreable candidate', '无可评分候选'),
+        'non_positive_maximum': ('Maximum score was non-positive', '最高分未超过零'),
+        'unresolved_leading_tie': ('Unresolved tie at the highest score', '最高分并列，身份未决'),
+        'no_qualifying_competitor': ('No qualifying competitor', '无符合条件的竞争候选'),
+        'incomparable_tied_proposals': ('Incomparable tied parent candidates', '并列的上位身份候选不可比较'),
+        'broadened': ('Broader identity assigned', '采用上位身份'),
+        'native_unassigned': ('No native group assigned', '原生聚类未分配'),
+        'maximum_levels': ('Maximum depth reached', '已达最大层级'),
+        'peak_space_unavailable': ('Peak matrix unavailable', '峰矩阵不可用'),
+        'no_candidate_subdivision': ('No candidate subdivision', '无候选细分'),
+        'no_supported_subdivision': ('No supported subdivision', '细分证据不足'),
+        'partial_supported_subdivision': ('Partially supported subdivision', '部分细分获得支持'),
+        'supported_subdivision': ('Supported subdivision', '细分获得支持'),
+        'observed': ('Observed in this group', '本群观测'),
+        'same_identity': ('Same identity as parent', '与父级一致'),
+        'inherited': ('Inherited from parent', '继承父级'),
+        'supported_refinement': ('Supported refinement', '已支持的细化'),
+        'parent_child_conflict': ('Parent–child conflict; parent retained for review', '父子身份冲突，保留父级供复核'),
+    }
+    label = labels.get(value)
+    return label[language == 'zh'] if language and label else value
+
+
+def render_annotation_facts(facts, *, technical=False, language=None):
     """Recorded hierarchy facts; no scientific work or biological certainty."""
     from agent.schemas.orchestration import _serialize
     facts = _serialize(facts)
-    lines = ['### Hierarchical cell-type annotation', '',
-        '当前群的身份及其证据记录在 annotations.json。 '
-        '`cell_type_final` may be inherited from an ancestor; `annotation_status` records current-round evidence. '
+    def words(en, zh, *, legacy=None):
+        return zh if language == 'zh' else legacy if language is None and legacy is not None else en
+
+    def table(headers, rows):
+        return _annotation_table(headers, rows, unavailable=words('Undefined / unavailable', '未定义或不可用'))
+
+    def label(value):
+        return annotation_display_label(value, language)
+
+    lines = ['### ' + words('Hierarchical cell-type annotation', '层级细胞类型注释'), '',
+        words('Group identities and their evidence are recorded in annotations.json. ',
+              '各群身份及其证据记录在 annotations.json 中。',
+              legacy='当前群的身份及其证据记录在 annotations.json。 ') +
+        words('`cell_type_final` may be inherited from an ancestor; `annotation_status` records current-round evidence. '
         'Inherited labels are not independent confident subtype assignments. Branch and cluster IDs identify '
-        'computational populations, not biological truth.', '']
-    lines += _annotation_table(['Population', 'Count'], [
-        ('Analyzed cells', facts.get('n_cells')), ('Levels reached', facts.get('levels_reached')),
-        ('Branches', facts.get('n_branches')), ('Terminal populations', facts.get('terminal_populations'))])
+        'computational populations, not biological truth.',
+        '`cell_type_final` 可继承自祖先分支，`annotation_status` 记录本轮证据。'
+        '继承的标签缺少独立的亚型判定证据。分支与聚类编号标识计算所得群体。'), '']
+    lines += table(words(['Population', 'Count'], ['统计项', '数量']), [
+        (words('Analyzed cells', '分析细胞'), facts.get('n_cells')),
+        (words('Levels reached', '达到层级'), facts.get('levels_reached')),
+        (words('Branches', '分支'), facts.get('n_branches')),
+        (words('Terminal populations', '终末群体'), facts.get('terminal_populations'))])
     rows = facts.get('population_summary', [])
     if any(row['status'] in ('Fine','Broad','Unknown') for row in rows):
-        lines += ['本次采用 ScType 三库 V2。Fine 表示在已测对手中获得鉴别证据，Broad 表示证据支持的上位身份，Unknown 表示本群身份未决。子群独立观测、继承及冲突分别保留。', '']
-    lines += _annotation_table(['Status', 'Terminal populations', 'Cells'],
-        [(r['status'], r['populations'], r['cells']) for r in rows])
-    lines += ['', 'Gene Activity describes accessibility at gene regions.',
-        ('S0-M4 and D3 produce computational identities. Q3 is within-data sibling support.'
+        historical = '本次采用 ScType 三库 V2。Fine 表示在已测对手中获得鉴别证据，Broad 表示证据支持的上位身份，Unknown 表示本群身份未决。子群独立观测、继承及冲突分别保留。'
+        lines += [words('This analysis used ScType three-database V2. Fine identities have discriminating evidence against tested alternatives. '
+                        'Broad identities have evidence for a higher-level identity. Unknown means the identity remains unresolved. '
+                        'Independent child observations, inheritance and conflicts are recorded.',
+                        '本次采用 ScType 三库 V2。细粒度身份在已测对手中获得鉴别证据，上位身份获得相应层级的证据，身份未决表示本群尚不能判定。子群独立观测、继承及冲突均有记录。',
+                        legacy=historical), '']
+    lines += table(words(['Status', 'Terminal populations', 'Cells'], ['状态', '终末群体数', '细胞数']),
+        [(label(r['status']), r['populations'], r['cells']) for r in rows])
+    lines += ['', words('Gene Activity describes accessibility at gene regions.', 'Gene Activity 表征基因区域的可及性。'),
+        (words('S0-M4 and D3 produce computational identities. Q3 is within-data sibling support.',
+               'S0-M4 与 D3 给出计算推断的身份。Q3 衡量同一数据内同父分支的支持度。')
          if facts.get('marker_reference_sha256') else
-         'The accepted historical method used marker and differential peak evidence.'),
-        'The complete hierarchical H5AD and evidence are available in Downloads & reports. '
-        'Figures reuse qualified accepted UMAP coordinates when available; no global UMAP is refitted.']
+         words('The accepted historical method used marker and differential peak evidence.',
+               '已验收的历史方法使用标志基因与差异峰证据。')),
+        words('The complete hierarchical H5AD and evidence are available in Downloads & reports. '
+              'Figures reuse qualified accepted UMAP coordinates when available; no global UMAP is refitted.',
+              '下载区提供完整的层级注释 H5AD 和证据。如有符合条件且已验收的 UMAP 坐标，图中沿用这些坐标。')]
+    reference = facts.get('identity_reference', {})
+    if reference.get('tissue'):
+        tissue = _inline_code(reference['tissue'])
+        lines.append(words(f'Marker tissue scope {tissue}.', f'Marker 组织范围 {tissue}。'))
+    construction = facts.get('interpretation_parameters', {}).get('measurement', {})
+    if isinstance(construction, Mapping) and construction.get('method') == 'snapatac2.pp.make_gene_matrix':
+        use_x = construction.get('effective_parameters', {}).get('use_x')
+        if type(use_x) is bool:
+            lines.append(words('Gene Activity used peak counts (GA-X, `use_x=True`).',
+                               'Gene Activity 使用峰计数（GA-X，`use_x=True`）。') if use_x else
+                         words('Gene Activity used native fragments (GA-F, `use_x=False`).',
+                               'Gene Activity 使用原生片段（GA-F，`use_x=False`）。'))
+            if technical and construction.get('source_sha256'):
+                lines.append('Gene Activity source SHA-256 ' + _inline_code(construction['source_sha256']) + '.')
     residual = facts.get('residual_inheritance')
     if residual is not None:
-        lines += ['', f"After partial subdivision, {residual['cells']} cells kept their parent identity. "
+        lines += ['', words(f"After partial subdivision, {residual['cells']} cells kept their parent identity. "
                   f"The residual population count was {residual['populations']}. "
-                  'Retained children have independently scored identities.', '']
+                  'Retained children have independently scored identities.',
+                  f"部分细分后，{residual['cells']} 个细胞保留父级身份，涉及 {residual['populations']} 个剩余群体。保留子群的身份分别评分。"), '']
     else:
-        lines += ['', 'Final annotation view. Inherited ancestor labels: ' + str(facts.get('inherited_label_cells', 0)) + ' cells.', '']
+        inherited = facts.get('inherited_label_cells', 0)
+        lines += ['', words(f'Final annotation view. Inherited ancestor labels: {inherited} cells.',
+                            f'最终注释中，{inherited} 个细胞继承了祖先标签。'), '']
     if facts.get('branch_summary'):
         branches = facts['branch_summary'][:10]
         if all('reportable' in r for r in branches):
             relations = dict(observed='本群观测', same_identity='与父级一致', inherited='继承父级',
                 supported_refinement='已支持的细化', parent_child_conflict='父子冲突，保留父级供复核', unresolved='身份未决')
-            lines += _annotation_table(['分支', '层级', '细胞数', '本群观测', '观测状态', '可报告身份', '父子关系', '停止原因'],
-                [(r['branch_id'][:16], r['level'], r['n_cells'], r.get('label') or '未定',
-                  r['observed_resolution'], r['reportable']['label'] or '未定',
-                  relations[r['reportable']['relation']], r['stopping_reason']) for r in branches])
+            headers = ['分支', '层级', '细胞数', '本群观测', '观测状态', '可报告身份', '父子关系', '停止原因']
+            unassigned = words('(unassigned)', '未定', legacy='未定')
+            lines += table(words(['Branch prefix', 'Level', 'Cells', 'Current observation', 'Evidence status',
+                                  'Reportable identity', 'Parent–child relation', 'Stopping reason'],
+                                 headers, legacy=headers),
+                [(r['branch_id'][:16], r['level'], r['n_cells'], r.get('label') or unassigned,
+                  label(r['observed_resolution']), r['reportable']['label'] or unassigned,
+                  (label(r['reportable']['relation']) if language else relations[r['reportable']['relation']]),
+                  label(r['stopping_reason'])) for r in branches])
         else:
-            lines += _annotation_table(['Branch prefix', 'Level', 'Cells', 'Current-round label', 'Evidence status', 'Stopping outcome'],
-                [(r['branch_id'][:16],r['level'],r['n_cells'],r.get('label') or '(unassigned)',r['status'],r['stopping_reason'])
+            lines += table(words(['Branch prefix', 'Level', 'Cells', 'Current-round label', 'Evidence status', 'Stopping outcome'],
+                                 ['分支前缀', '层级', '细胞数', '本轮标签', '证据状态', '停止原因']),
+                [(r['branch_id'][:16],r['level'],r['n_cells'],r.get('label') or words('(unassigned)', '未分配'),
+                  label(r['status']), label(r['stopping_reason']))
                  for r in branches])
-        lines += [str(max(0, facts.get('n_branches',0)-min(10,len(facts['branch_summary'])))) +
-            ' additional branch records omitted from this summary; see the complete hierarchy.', '']
+        omitted = max(0, facts.get('n_branches',0)-len(branches))
+        lines += [words(f'{omitted} additional branch records omitted from this summary; see the complete hierarchy.',
+                        f'摘要省略 {omitted} 条分支记录，详见完整层级文件。'), '']
     if not technical:
         return '\n'.join(lines)
     lines += ['', '#### Recorded methods and provenance', '',

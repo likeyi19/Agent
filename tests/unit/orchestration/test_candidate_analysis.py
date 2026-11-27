@@ -53,9 +53,8 @@ def test_independent_requirements_exact_repeated_steps_and_reanalysis(registry):
     outcome = analyze_candidate(request(), candidate, registry)
     assert outcome.disposition is D.NEEDS_INPUT
     assert [(r.step_id, r.argument) for r in outcome.requirements] == [
-        ('peaks', 'effective_genome_size'), ('peaks', 'genome_size_basis'),
-        ('peaks_other', 'effective_genome_size'), ('peaks_other', 'genome_size_basis')]
-    assert len({r.requirement_id for r in outcome.requirements}) == 4
+        ('peaks', 'effective_genome_size'), ('peaks_other', 'effective_genome_size')]
+    assert len({r.requirement_id for r in outcome.requirements}) == 2
     assert not hasattr(outcome, 'plan')
     assert candidate_from_record(candidate_record(candidate)) == candidate
     bindings = {s: dict(effective_genome_size=100, genome_size_basis='explicit test applicability')

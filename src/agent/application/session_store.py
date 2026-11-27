@@ -14,6 +14,10 @@ from .session_state import AnalysisSession, SessionError, SessionConflictError, 
 MAX_SESSION_BYTES = 16 * 1024 * 1024
 
 
+class SessionNotFoundError(SessionError):
+    """The addressed Session snapshot does not exist."""
+
+
 class FileSessionStore:
     """Trusted-local storage; no database, artifact discovery, or scientific verification."""
 
@@ -105,7 +109,12 @@ class FileSessionStore:
                 value[key] = item
             return value
         try:
-            with self._path(session_id, '.json').open('rb') as stream:
+            snapshot = self._path(session_id, '.json')
+            try:
+                stream = snapshot.open('rb')
+            except FileNotFoundError as exc:
+                raise SessionNotFoundError('Session snapshot does not exist.') from exc
+            with stream:
                 raw = stream.read(MAX_SESSION_BYTES + 1)
             if len(raw) > MAX_SESSION_BYTES:
                 raise SessionError('Session storage limit exceeded.')
@@ -146,6 +155,8 @@ class FileSessionStore:
                     raise SessionConflictError('Captured interaction cannot change.')
                 if old.admitted is not None and old.admitted != new.admitted:
                     raise SessionConflictError('Admitted intent cannot change.')
+                if old.language is not None and old.language != new.language:
+                    raise SessionConflictError('Resolved interaction language cannot change.')
                 if old.preparation is not None and old.preparation != new.preparation:
                     raise SessionConflictError('Canonical preparation history cannot change.')
                 if old.prerequisite is not None and old.prerequisite != new.prerequisite:

@@ -190,7 +190,7 @@ def test_unaddressable_turn_ids_rejected_before_admission(web, identifier):
 
 def test_unknown_session_turn_and_malformed_body_are_safe(web):
     client, backend = web
-    assert_error(client.get('/api/v1/sessions/absent'), 'INTERACTIVE_SESSION_INVALID', 404)
+    assert_error(client.get('/api/v1/sessions/absent'), 'INTERACTIVE_SESSION_NOT_FOUND', 404)
     create_session(client)
     assert_error(client.get('/api/v1/sessions/session/turns/absent'), 'INTERACTIVE_REFERENCE_INVALID', 404)
     bad = client.post('/api/v1/sessions/session/turns', content='{', headers={'Content-Type': 'application/json'})

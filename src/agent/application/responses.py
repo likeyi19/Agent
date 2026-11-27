@@ -6,7 +6,13 @@ CONVERSATION_LANGUAGE = ('Respond in the conversational language of the research
     'resource labels, function names, parameter names and citation identifiers exact; '
     'Scientific identifiers are not a conversational language preference. A numeric or value-only '
     'clarification reply inherits the pending objective and conversation language. This applies '
-    'to every language supported by the selected model; do not default to English because a reply is short.')
+    'to every language supported by the selected model; do not default to English because a reply is short. '
+    'When the response schema includes language, report the language you selected for the reply as zh for Chinese, '
+    'en for English, or other. The application uses it for deterministic presentation. '
+    'Use the supplied conversation_language for unresolved or value-only replies.')
+
+LANGUAGES = ('en', 'zh', 'other')
+LANGUAGE_SCHEMA = {'type': 'string', 'enum': list(LANGUAGES)}
 
 
 def conversation_utterances(state, turn_id):
@@ -17,6 +23,20 @@ def conversation_utterances(state, turn_id):
         if interaction.turn_id == turn_id:
             break
     return rows[-4:]
+
+
+def conversation_language(interactions, *, through_turn=None):
+    """Return the last resolved language in the supplied conversation prefix."""
+    if through_turn is not None:
+        end = next((i for i, item in enumerate(interactions) if item.turn_id == through_turn), None)
+        if end is None:
+            return None
+        interactions = interactions[:end + 1]
+    for item in reversed(interactions):
+        language = item.language or (item.presentation or {}).get('language')
+        if language is not None:
+            return language
+    return None
 
 
 def summarize(sessions, session_id, turn_id, outcome, *, model=None):
@@ -52,11 +72,19 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
             'clarification_choice', 'parameter_overrides', 'candidate_selection', 'rerun_revision_id', 'resume_task_id')):
         # Exact buttons/forms are deterministic transport. Their structured
         # outcome remains visible without a new conversational completion.
-        from .preparation_state import choices
-        if outcome.kind != 'clarify' or interaction.preparation is not None and choices(interaction):
+        from .preparation_state import current_requirement, observation
+        if (outcome.kind != 'clarify'
+                or interaction.preparation is not None and current_requirement(observation(interaction)) is not None):
             return replace(outcome, text='')
     if outcome.error is not None and dialogue.language_failure(outcome.error.code) and outcome.error.code != 'INTERACTIVE_REFERENCE_INVALID':
         return dialogue.status_outcome(outcome, outcome.error.code)
     if interaction is not None and (outcome.kind == 'clarify' or outcome.status == 'failed'):
+        if outcome.clarification is not None and interaction.preparation is not None:
+            from .preparation_state import current_requirement, is_annotation_tissue, observation, question_text
+            current = current_requirement(observation(interaction))
+            if current is not None:
+                outcome = replace(outcome, clarification=replace(outcome.clarification, choices=(current['argument'],)))
+                if is_annotation_tissue(current):
+                    return replace(outcome, text=question_text(current, conversation_language(state.interactions, through_turn=turn_id)))
         return dialogue.explain_outcome(sessions, session_id, interaction, outcome, model)
     return replace(outcome, text='')

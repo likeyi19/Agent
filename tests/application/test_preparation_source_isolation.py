@@ -33,7 +33,7 @@ def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_sco
         SemanticPlanStep(side,'inspect_scATAC',(Input('dataset',inp),)),
         SemanticPlanStep(side+'_annotation','annotate_scATAC_cell_types',(
             Output('source',side,'dataset'),Input('group_column','group_column'),Input('tissue','tissue'))))))
-    request=AgentRequest('task','Annotate both sources with their declared context',dict(
+    request=AgentRequest('task','Annotate both sources with their declared context and no tissue restriction',dict(
         reference_input_path=left_path,query_input_path=right_path,group_column='groups',tissue='ALL',output_dir='/out'))
     resources=[ScientificInputSet(name,name,dict(species=species,assembly=assembly,
         gene_anno_path=str(tmp_path/name),gene_anno_sha256=__import__('hashlib').sha256(name.encode()).hexdigest())).definition()
@@ -41,7 +41,7 @@ def test_two_source_annotation_owner_keeps_declarations_and_resource_answers_sco
     from pathlib import Path
     for name in ('human1','human2','oldhuman','mouse','mouse2'): (tmp_path/name).write_text(name)
     admitted=dict(annotation=declaration_dict(AnnotationDeclaration(source='source.0',species='Human',assembly='hg38')),
-        annotation_sources=dict(members=[dict(source_path=left_path)]),resource_catalog=resources)
+        annotation_sources=dict(members=[dict(source_path=left_path)]),resource_catalog=resources,inputs={'tissue':'ALL'})
     initial=analyze_candidate(request,candidate,registry)
     assert initial.disposition is not AnalysisDisposition.INVALID,initial.error
     def resolve(admission,answers):

@@ -60,7 +60,7 @@ def accepted_annotation_context(tmp_path, monkeypatch):
     from agent.orchestration.scientific_inputs import OperationPreparationContext
     from agent.schemas import PriorOutputRef, StepOutputRef
     from agent.schemas.prior_output import PriorOutputBinding
-    from agent.tools.analysis import sequence_prediction
+    from agent.tools.analysis import sequence_prediction, unified_annotation
 
 
     library = ScientificResourceLibrary(tmp_path/'library')
@@ -73,6 +73,8 @@ def accepted_annotation_context(tmp_path, monkeypatch):
             label=f'Qualified genes {index}', version='1', provenance='Fixture', usage='Testing'))
     monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(check=lambda entry: entry,
         entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')], choices=library.choices))
+    monkeypatch.setattr(unified_annotation, 'options', lambda _: (
+        {'NCBITaxon:9606': 'Homo sapiens'}, {'UBERON:0004535': 'cardiovascular system'}))
 
     counts = source_file(tmp_path, uns={'assembly':'GRCh38'})
     original = tmp_path/'original.h5ad'
@@ -81,7 +83,7 @@ def accepted_annotation_context(tmp_path, monkeypatch):
         path.write_bytes(counts.read_bytes())
     facts = dict(species='human', assembly='GRCh38', matrix_semantics='paired_insertion_counts')
     original_metadata = dict(matrix_path=str(original), matrix_sha256=pin(original),
-        source_identity=dict(declarations=facts, references=[dict(role='gene_anno',
+        source_identity=dict(declarations=dict(facts, tissue_context='atrioventricular node'), references=[dict(role='gene_anno',
             sha256=genes[0]['resource']['file']['sha256'])]))
     counts_metadata = dict(matrix_path=str(counts), matrix_sha256=pin(counts),
         source_identity=dict(sha256=pin(original), declarations=facts))
@@ -137,9 +139,15 @@ def test_accepted_species_and_assembly_inherit_the_qualified_gene_reference(acce
     assert arguments['species'] == 'NCBITaxon:9606'
     assert arguments['gene_anno_sha256'] == genes[0]['resource']['file']['sha256']
     assert arguments['gene_anno_path'] == genes[0]['resource']['file']['path']
-    accepted_source, reference = records
+    receipts = {row['port']: row for row in records}
+    accepted_source, reference = receipts['source'], receipts['gene_anno']
+    assert receipts['tissue']['reason'] == 'anatomical_context'
+    assert receipts['tissue']['tissue'] == 'UBERON:0004535'
     assert accepted_source['accepted_source']['binding'] == source.binding.to_dict()
-    assert accepted_source['accepted_source']['coordinates'] == {'species':'human', 'assembly':'GRCh38'}
+    assert accepted_source['accepted_source']['coordinates'] == {
+        'species': 'human', 'species_id': 'NCBITaxon:9606', 'assembly': 'GRCh38',
+        'tissue_context': 'atrioventricular node'}
+    assert arguments['tissue_context'] == 'atrioventricular node'
     assert reference['resource'] == 'library-' + genes[0]['id']
     assert reference['reason'] == 'accepted_lineage'
     assert reference['inherited_reference'] == dict(run_id='run', step_id='quality',
@@ -149,7 +157,7 @@ def test_accepted_species_and_assembly_inherit_the_qualified_gene_reference(acce
 def test_different_accepted_source_does_not_inherit_a_reference_by_equal_content(accepted_annotation_context):
     prepare, genes = accepted_annotation_context
     with pytest.raises(ScientificInputRequired) as caught:
-        prepare('unrelated', AnnotationDeclaration())
+        prepare('unrelated', AnnotationDeclaration(tissue_scope='ALL'))
     requirement, = caught.value.requirements
     assert requirement.argument == 'gene_anno_path'
     assert {offer['handle'] for offer in requirement.offers} == {'resource.library-' + gene['id'] for gene in genes}
@@ -271,6 +279,9 @@ class Model:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='answer_roles',pending='@roles',roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',literal='cellranger_graphclust',evidence='请沿用文件中的 cellranger_graphclust 作为初始分组。',source='source.0',mode='offered',value='cellranger_graphclust')])))
             decision=(dict(kind='execute_plan',target='run_scanpy',roles=[dict(tool='run_scanpy',port='dataset',source='source.0')]) if self.finite else
                 dict(kind='execute_plan',target='annotate_scATAC_cell_types',roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],arguments=[dict(tool='annotate_scATAC_cell_types',argument='species',literal='人类',evidence=value['utterance'])]))
+            if not self.finite and '不限组织' in value['utterance']:
+                decision['arguments'].append(dict(tool='annotate_scATAC_cell_types',
+                    argument='tissue', literal='不限组织', evidence=value['utterance']))
             return json.dumps(dict(turn_schema_version=1,decision=decision))
         if 'semantic_prompt_version' in value:
             if self.finite:
@@ -310,15 +321,6 @@ def wait(client,turn):
     pytest.fail('HTTP interaction did not finish')
 
 
-def _scope_click(client, question, value, turn):
-    choice=next(c for c in question['clarification_choices'] if c.get('value')==value)
-    response=client.post('/api/v1/sessions/session/turns',json=dict(
-        turn_id=turn,expected_generation=0,utterance='',
-        clarification_choice=dict(question_turn_id=question['turn_id'],handle=choice['handle'])))
-    assert response.status_code==202,response.text
-    return wait(client,turn)
-
-
 @pytest.mark.parametrize('textual',[False,True])
 @pytest.mark.parametrize('inspect',[False,True])
 def test_http_human_then_source_field_converge_without_candidate_regeneration(tmp_path,monkeypatch,textual,inspect):
@@ -327,25 +329,26 @@ def test_http_human_then_source_field_converge_without_candidate_regeneration(tm
     uploads=H5ADUploadAdmission(app.resources,app._application.workspace_root/'uploads')
     web=create_app(app,uploads=uploads,input_sets=refs)
     with TestClient(web) as client:
-        body=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据。',attachment_ids=[source.resource_id])
+        body=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据，不限组织。',attachment_ids=[source.resource_id])
         assert client.post('/api/v1/sessions/session/turns',json=body).status_code==202
-        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='NCBITaxon:9606')
+        first=wait(client,'task')
         captured=app._application.sessions.load('session').interactions[0]
-        assert client.post('/api/v1/sessions/session/turns',json=dict(turn_id='human',expected_generation=0,utterance='',clarification_choice=dict(question_turn_id='task',handle=human['handle']))).status_code==202
-        second=_scope_click(client,wait(client,'human'),'ALL','tissue')
-        fields=[c for c in second['clarification_choices'] if c.get('source_field')]
+        assert all(c.get('argument') not in ('species', 'tissue') for c in first['clarification_choices'])
+        fields=[c for c in first['clarification_choices'] if c.get('source_field')]
         assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'}
         assert all(c['source_field']['axis']=='obs' and c['source_field']['port']=='source' for c in fields)
-        assert str(tmp_path) not in json.dumps(second['clarification_choices'])
+        assert str(tmp_path) not in json.dumps(first['clarification_choices'])
         selected=next(c for c in fields if c['value']=='cellranger_graphclust')
         reply=dict(turn_id='field',expected_generation=0,utterance='请沿用文件中的 cellranger_graphclust 作为初始分组。' if textual else '')
-        if not textual:reply['clarification_choice']=dict(question_turn_id='tissue',handle=selected['handle'])
+        if not textual:reply['clarification_choice']=dict(question_turn_id='task',handle=selected['handle'])
         assert client.post('/api/v1/sessions/session/turns',json=reply).status_code==202
         final=wait(client,'field')
         assert final['error']['code']=='TEST_SCIENCE_WITHHELD',final
         assert len(executor.plans)==1
         annotation=next(s for s in executor.plans[0].steps if s.tool_name=='annotate_scATAC_cell_types')
         assert annotation.arguments['group_column']=='cellranger_graphclust'
+        assert annotation.arguments['species']=='NCBITaxon:9606'
+        assert annotation.arguments['tissue']=='ALL'
         state=app._application.sessions.load('session')
         assert state.interactions[0]==captured
         answers=state.interactions[-1].preparation['answers']
@@ -400,13 +403,11 @@ def test_http_field_answers_reject_forgery_changes_and_staleness(tmp_path,monkey
     from agent.web.app import create_app
     app,model,executor,source,refs=app_fixture(tmp_path,monkeypatch)
     with TestClient(create_app(app,uploads=H5ADUploadAdmission(app.resources,app._application.workspace_root/'uploads'),input_sets=refs)) as client:
-        client.post('/api/v1/sessions/session/turns',json=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据。',attachment_ids=[source.resource_id]))
-        first=wait(client,'task');human=next(c for c in first['clarification_choices'] if c.get('value')=='NCBITaxon:9606')
-        client.post('/api/v1/sessions/session/turns',json=dict(turn_id='human',expected_generation=0,utterance='',clarification_choice=dict(question_turn_id='task',handle=human['handle'])))
-        second=_scope_click(client,wait(client,'human'),'ALL','tissue')
-        selected=next(c for c in second['clarification_choices'] if c.get('value')=='cellranger_graphclust')
+        client.post('/api/v1/sessions/session/turns',json=dict(turn_id='task',expected_generation=0,utterance='请注释人类数据，不限组织。',attachment_ids=[source.resource_id]))
+        first=wait(client,'task')
+        selected=next(c for c in first['clarification_choices'] if c.get('value')=='cellranger_graphclust')
         before=app._application.sessions.load('session')
-        choice=dict(question_turn_id='tissue',handle=selected['handle'])
+        choice=dict(question_turn_id='task',handle=selected['handle'])
         if invalid=='changed_bytes':Path(source.source_path).write_bytes(Path(source.source_path).read_bytes()+b'changed')
         elif invalid=='forged':choice['handle']+='forged'
         else:
@@ -501,15 +502,9 @@ def test_a_single_observed_group_is_still_a_researcher_choice(tmp_path,monkeypat
     path=tmp_path/'single.h5ad';data=ad.read_h5ad(source.source_path)
     del data.obs['other_groups'];data.write_h5ad(path)
     registered=app.resources.register('single',path,input_type='h5ad',session_id='session',label='Single field',attribution='Controlled fixture')
-    first=app.submit_turn('session','task','请注释人类数据。',expected_generation=0,attachment_ids=[registered.resource_id],input_sets=refs)
-    human=next(c for c in first.clarification_choices if c.get('value')=='NCBITaxon:9606')
-    second=app.submit_turn('session','human','',expected_generation=0,input_sets=refs,
-        clarification_choice=dict(question_turn_id='task',handle=human['handle']))
-    tissue=next(c for c in second.clarification_choices if c.get('value')=='ALL')
-    third=app.submit_turn('session','tissue','',expected_generation=0,input_sets=refs,
-        clarification_choice=dict(question_turn_id='human',handle=tissue['handle']))
-    fields=[c for c in third.clarification_choices if c.get('source_field')]
-    assert third.status=='clarification' and len(fields)==1
+    first=app.submit_turn('session','task','请注释人类数据，不限组织。',expected_generation=0,attachment_ids=[registered.resource_id],input_sets=refs)
+    fields=[c for c in first.clarification_choices if c.get('source_field')]
+    assert first.status=='clarification' and len(fields)==1
     assert fields[0]['value']=='cellranger_graphclust'
     assert not executor.plans and not app._application.sessions.load('session').turns
 

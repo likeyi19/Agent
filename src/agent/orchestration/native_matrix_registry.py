@@ -112,6 +112,7 @@ def tool_spec(owner):
         for key in ('species', 'assembly'):
             optional[key] = arg((str,), 'Supplied source ' + key + '; no inferred reference correspondence.',
                 scientific_parameter=True, conversational_exact_string=True)
+        optional['tissue_context'] = arg((str,), 'Optional anatomical declaration from the exact source.')
     if owner.package == 'episcanpy':
         from agent.tools.analysis.snapatac_raw import PORTS
         path, sha, description = PORTS['gene_anno']
@@ -217,7 +218,7 @@ def tool_spec(owner):
     return ToolSpec(source_encodings={p.name:((('h5ad','bam','fragments') if owner.package=='snapatac2' else ('h5ad',)) if p.name in ('dataset','second') else {'chrom_sizes':('fai','chromosome_sizes_tsv'),'gene_anno':('gtf','gff'),'peaks':('bed',),'whitelist':('barcode_whitelist',)}[p.name]) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, source_input_types={p.name: (('h5ad','bam','external_fragments') if owner.package=='snapatac2' and p.name=='dataset' else ('h5ad',) if p.name in ('dataset','second') else ('attachment','scientific_reference')) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, preparation_owner=prepare_operation, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items()), parameter_metadata=owner.parameter_metadata, output_available=owner.output_available),scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
         application_inputs=frozenset({*raw_fields,'kwargs',
             *({'species','assembly'} if owner.package in ('snapatac2','episcanpy') else set()),
-            *({'qc_selection'} if owner.package=='snapatac2' else set())}),
+            *({'qc_selection','tissue_context'} if owner.package=='snapatac2' else set())}),
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('result.h5ad',)),
         result_contract=ResultContract('NativeMatrixResult', owner.RESULT_FIELDS, planning_fields={
             k: _planning_result('Exact native publication/file; null outputs are unavailable for this function.', bindable=True, artifact=A.RAW_SCATAC)

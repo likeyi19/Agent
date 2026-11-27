@@ -465,13 +465,22 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 continue
             expected = row['value'] if name == 'function_name' else effective_value(row, rows, admitted['inputs'], registry)
             declared = row['value']
-            for value in (expected, planned.arguments.get(name), step.resolved_arguments.get(name)):
-                if name == 'kwargs':
-                    if not isinstance(value, Mapping) or any(k not in value or _bytes(value[k]) != _bytes(v)
-                                                           for k, v in declared.items()):
-                        raise ValueError('Declaration differs from exact accepted execution.')
-                elif _bytes(value) != _bytes(declared):
+            planned_value = planned.arguments.get(name)
+            resolved_value = step.resolved_arguments.get(name)
+            if step.tool_name == 'annotate_scATAC_cell_types' and name in ('species', 'tissue'):
+                # The shared plan check above qualifies the canonical projection.
+                # Keep the quoted value exact and require the plan and execution
+                # to agree on the selected annotation scope.
+                if _bytes(expected) != _bytes(declared) or _bytes(resolved_value) != _bytes(planned_value):
                     raise ValueError('Declaration differs from exact accepted execution.')
+            else:
+                for value in (expected, planned_value, resolved_value):
+                    if name == 'kwargs':
+                        if not isinstance(value, Mapping) or any(k not in value or _bytes(value[k]) != _bytes(v)
+                                                               for k, v in declared.items()):
+                            raise ValueError('Declaration differs from exact accepted execution.')
+                    elif _bytes(value) != _bytes(declared):
+                        raise ValueError('Declaration differs from exact accepted execution.')
             names[name] = 'explicit_user_instruction'
         if interaction.preparation is not None:
             from .preparation_state import active_answers

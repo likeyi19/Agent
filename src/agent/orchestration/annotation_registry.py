@@ -38,7 +38,7 @@ def annotation_tool_spec():
         maximum_levels=((int,), f'Maximum hierarchy depth, including initial level 1; default {coordinator.DEFAULT_MAXIMUM_LEVELS}.'),
         local_kwargs=((dict,), 'Exact local SnapATAC2 parameters by native function.'),
         parameter_selection=((str,), 'Bounded ASW for unspecified local resolution, or explicitly requested native_defaults.'),
-        tissue=((str,), 'Declared specimen tissue name or ID. Capture explicitly unknown tissue as ALL.'),
+        tissue=((str,), 'Explicit marker-reference tissue scope name or ID. ALL leaves the query unrestricted.'),
         species=((str,), 'Declared specimen species name or canonical ID.'),
         operation_overrides=((dict,), 'Result-scoped branch/operation edits captured by the existing parameter editor.'))
     for name, (types, description) in parameters.items():
@@ -46,6 +46,7 @@ def annotation_tool_spec():
         if types == (dict,): options['conversational_json_object'] = True
         elif types == (str,): options['conversational_exact_string'] = True
         optional[name] = arg(types, description, **options)
+    optional['tissue_context'] = arg((str,), 'Original optional specimen anatomy, separate from the marker scope.')
     optional['previous_annotation_path'] = arg((str, Path), 'Exact selected accepted annotation for dependency-checked result editing.', source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
     ports = [Consumer('source', (member('dataset','input_path'),), True,
         request_sources=(request('input_path', rm('dataset','input_path')),),
@@ -74,16 +75,16 @@ def annotation_tool_spec():
         planning=_tool_planning(PlanningToolRole.OPERATION, 'Automatically annotate scATAC cell types hierarchically.',
             'Select the original scATAC dataset and exact accepted initial grouping. An explicit source group_column uses its obs field directly at level 1. '
             'If grouping is missing, plan only the necessary registered native prerequisites.',
-            'Reuse exact suitable accepted Gene Activity. Otherwise the coordinator constructs SnapATAC2 Gene Activity once, '
-            'preferring native fragments when available and using suitable peak counts otherwise. Preserve explicit native kwargs. '
-            'Capture declared species and tissue. The managed database and canonical choices are bound deterministically during preparation.',
+            'Use activity or activity_source only for a distinct Gene Activity result or source explicitly selected by the researcher. '
+            'Preparation binds any default Gene Activity source and method. Preserve explicit native kwargs. '
+            'Capture declared species and optional specimen anatomy. The managed database and marker query scope are bound deterministically during preparation.',
             'The frozen method uses whole-dataset S0-M4, D3 Top-5 with a 5% gap and B-Q3-70 sibling support. '
             'Local feature selection, Spectral, KNN and Leiden run in peak space with bounded ASW. '
             'A valid level-1 result can be produced when local peak space is unavailable.',
             'UMAP is optional: reuse accepted coordinates without refitting. '
             'Labels are computational candidates, not biological validation.', capability_ids=('marker_annotation',)),
-        application_inputs=frozenset({'input_path','activity_source_path','marker_reference_id','operation_overrides','previous_annotation_path',
-            'species','tissue','grouping_path','gene_anno_path','gene_anno_sha256'}),
+        application_inputs=frozenset({'input_path','activity_path','activity_source_path','activity_kwargs','marker_reference_id','operation_overrides','previous_annotation_path',
+            'species','tissue','tissue_context','grouping_path','gene_anno_path','gene_anno_sha256'}),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(
             Producer('annotation','hierarchical_annotation.v1',(member('manifest_path'),member('manifest_sha256')), lineage_from_port='source'),
             Producer('dataset','hierarchical_annotation_h5ad.v1',(member('dataset','annotated_h5ad_path'),member('sha256','annotated_h5ad_sha256')), lineage_from_port='source'))),

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Agent — Scientific workspace</title>
+  <title data-presentation-text="Agent — Research workspace">Agent — Research workspace</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
 </head>
@@ -12,35 +12,39 @@
     <header class="page-header">
       <div>
         <h1>Agent</h1>
-        <p class="muted small">Scientific research assistant</p>
+        <p class="muted small" data-presentation-text="Research assistant">Research assistant</p>
       </div>
       <div class="header-actions">
-        <div class="model-controls">
+        <div class="header-primary">
           <label for="recent-sessions">Recent conversations · this browser</label>
-          <select id="recent-sessions"><option value="">Open a conversation…</option></select>
-
-        </div>
-        <div class="model-controls">
+          <select id="recent-sessions" aria-describedby="recent-history-help"><option value="">Open a conversation…</option></select>
           <label for="model-choice">Conversation model</label>
           <select id="model-choice" disabled><option value="">Loading model choices…</option></select>
+          <button id="new-session" type="button" class="secondary">New conversation</button>
         </div>
-        <button id="new-session" type="button" class="secondary">New conversation</button>
-          <details class="conversation-navigation"><summary>Open by ID</summary>        <form id="reopen-form" class="reopen-form">
-          <label for="session-input">Reopen session ID</label>
-          <div class="inline-fields">
-            <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" required>
-            <button id="reopen-session" type="submit">Reopen</button>
-          </div>
-        </form>
-</details>
+        <div class="header-secondary">
+          <button id="clear-recent-sessions" type="button" class="secondary small" aria-describedby="recent-history-help">Clear recent conversations</button>
+          <span id="recent-history-help" class="visually-hidden">Clears this browser’s list. The open conversation and saved analyses remain available by ID.</span>
+          <details class="conversation-navigation">
+            <summary>Open by ID</summary>
+            <form id="reopen-form" class="reopen-form">
+              <label for="session-input">Reopen session ID</label>
+              <div class="inline-fields">
+                <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" required>
+                <button id="reopen-session" type="submit">Reopen</button>
+              </div>
+            </form>
+          </details>
+        </div>
       </div>
     </header>
 
     <nav class="mode-switch" aria-label="Agent mode">
-      <button id="mode-research" type="button" aria-pressed="true">AI Research</button>
-      <button id="mode-native" type="button" class="secondary" aria-pressed="false">Native Functions</button>
+      <button id="mode-research" type="button" aria-pressed="true" aria-controls="research-layout">AI Research</button>
+      <button id="mode-native" type="button" class="secondary" aria-pressed="false" aria-controls="native-workspace">Native Functions</button>
     </nav>
 
+    <div class="mode-workspace">
     <section id="native-workspace" hidden aria-label="Native Functions">
       <div class="native-layout">
         <form id="native-form" class="panel">
@@ -67,16 +71,16 @@
     <p id="client-error" class="error-banner" role="alert" hidden></p>
 
     <nav class="workspace-switch" aria-label="Workspace view">
-      <button id="show-conversation" type="button" class="secondary" aria-controls="conversation-panel" aria-pressed="true">Conversation</button>
-      <button id="show-results" type="button" class="secondary" aria-controls="scientific-panel" aria-pressed="false" disabled>Results</button>
+      <button id="show-conversation" type="button" class="secondary" aria-controls="conversation-panel" aria-pressed="true" data-presentation-text="Conversation">Conversation</button>
+      <button id="show-results" type="button" class="secondary" aria-controls="scientific-panel" aria-pressed="false" disabled data-presentation-text="Results">Results</button>
     </nav>
     <div id="research-layout" class="research-layout" data-panel="conversation">
-    <section id="scientific-panel" class="results-workspace panel" aria-label="Scientific results">
+    <section id="scientific-panel" class="results-workspace panel" aria-labelledby="scientific-heading">
     <aside id="scientific-details" class="scientific-state" aria-labelledby="scientific-heading" tabindex="-1">
       <div class="results-heading">
-        <h2 id="scientific-heading"><span id="result-method">Scientific results</span></h2>
+        <h2 id="scientific-heading"><span id="result-method">Results</span></h2>
         <div id="result-navigation" hidden>
-          <label for="result-choice" class="visually-hidden">Browse a result</label>
+          <label for="result-choice" class="visually-hidden" data-presentation-text="Browse a result">Browse a result</label>
           <select id="result-choice" disabled><option>No results yet</option></select>
         </div>
       </div>
@@ -84,29 +88,35 @@
       <div id="revision-view" hidden>
         <p id="result-heading" class="result-heading"></p>
         <section id="result-panel" aria-labelledby="result-panel-heading">
-          <h3 id="result-panel-heading">Scientific summary</h3>
+          <h3 id="result-panel-heading" data-presentation-text="Summary">Summary</h3>
         </section>
         <div id="result-facts" aria-live="polite"></div>
         <div id="result-figures"></div>
         <div id="artifact-viewer" hidden>
           <h3 id="artifact-title"></h3>
           <p id="figure-description" class="muted small" hidden></p>
-          <p><a id="figure-full-size" target="_blank" rel="noopener" hidden>Open full-size PNG</a></p>
+          <p><a id="figure-full-size" target="_blank" rel="noopener" hidden data-presentation-text="Open full-size PNG">Open full-size PNG</a></p>
           <img id="figure-content" class="analysis-figure" alt="Accepted analysis figure" hidden>
           <p id="artifact-view-error" class="turn-error" role="alert" hidden></p>
         </div>
         <details id="artifact-panel" open>
-          <summary>Downloads</summary>
+          <summary data-presentation-text="Downloads">Downloads</summary>
           <ul id="artifact-inventory" class="compact-list"></ul>
         </details>
         <details id="result-methods">
-          <summary>Methods &amp; parameters</summary>
-          <ul id="result-operations" class="compact-list"></ul>
-          <div id="native-results"></div>
+          <summary data-presentation-text="Methods &amp; parameters">Methods &amp; parameters</summary>
+          <p id="methods-scope" class="muted small"></p>
+          <ol id="result-operations" class="compact-list"></ol>
+        </details>
         <details id="evidence-panel">
-          <summary>Detailed scientific evidence</summary>
-          <button id="load-evidence" class="secondary" type="button">Show evidence</button>
-          <label for="evidence-output">Accepted field (details)</label>
+          <summary data-presentation-text="Detailed evidence">Detailed evidence</summary>
+          <div id="result-qualifications"></div>
+          <details id="step-provenance">
+            <summary data-presentation-text="Step provenance">Step provenance</summary>
+            <div id="step-provenance-rows"></div>
+          </details>
+          <button id="load-evidence" class="secondary" type="button" data-presentation-text="Show evidence">Show evidence</button>
+          <label for="evidence-output" data-presentation-text="Accepted field (details)">Accepted field (details)</label>
           <select id="evidence-output"></select>
           <div id="evidence-content"></div>
           <form id="detail-form" hidden>
@@ -129,15 +139,14 @@
           </form>
           <div id="detail-content"></div>
         </details>
-        </details>
       </div>
     </aside>
     </section>
     <section id="conversation-panel" class="conversation-workspace" aria-label="Conversation and message composer">
     <section class="conversation panel" aria-labelledby="conversation-heading">
       <div class="section-heading">
-        <h2 id="conversation-heading">Conversation</h2>
-        <button id="history-notice" class="secondary small" type="button" hidden>Load earlier messages</button>
+        <h2 id="conversation-heading" data-presentation-text="Conversation">Conversation</h2>
+        <button id="history-notice" class="secondary small" type="button" hidden data-presentation-text="Load earlier messages">Load earlier messages</button>
       </div>
       <div id="conversation-history" role="log" aria-label="Conversation messages" tabindex="0" aria-live="polite" aria-relevant="additions text">
         <p class="empty-history">Create a session or reopen one to begin.</p>
@@ -147,48 +156,47 @@
     <section class="composer panel" aria-label="Write a request">
       <div class="execution-state" aria-live="polite">
         <span id="turn-status">Ready</span>
-        <button id="cancel-turn" class="secondary" type="button" hidden disabled>Cancel turn</button>
+        <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="Cancel turn">Cancel turn</button>
       </div>
-      <section id="step-status" class="execution-progress" aria-label="Scientific step progress" hidden></section>
+      <section id="step-status" class="execution-progress" data-presentation-label="Step progress" aria-label="Step progress" hidden></section>
       <form id="turn-form">
-        <p id="selected-input-context" class="muted small">Scientific inputs for next turn: none selected</p>
+        <p id="selected-input-context" class="muted small" hidden></p>
         <ol id="selected-scientific-inputs" class="selected-scientific-inputs" aria-label="Selected input order" hidden></ol>
         <label for="utterance" class="visually-hidden">Ask Agent</label>
-        <textarea id="utterance" name="utterance" rows="3" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" aria-describedby="composer-help" required disabled></textarea>
+        <textarea id="utterance" name="utterance" rows="3" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" aria-describedby="composer-help" required disabled></textarea>
         <div class="composer-actions">
           <div class="input-actions">
-            <button id="attach-chat-files" class="secondary" type="button" disabled>Attach files</button>
+            <button id="attach-chat-files" class="secondary" type="button" disabled data-presentation-text="Attach files">Attach files</button>
             <span id="upload-limit" class="muted small"></span>
           </div>
           <div>
-            <button id="retry-turn" class="secondary" type="button" hidden>Retry same submission</button>
-            <button id="submit-turn" type="submit" disabled>Send</button>
+            <button id="retry-turn" class="secondary" type="button" hidden data-presentation-text="Retry same submission">Retry same submission</button>
+            <button id="submit-turn" type="submit" disabled data-presentation-text="Send">Send</button>
           </div>
         </div>
-        <input id="chat-files" type="file" multiple hidden aria-label="Attach scientific files">
+        <input id="chat-files" type="file" multiple hidden data-presentation-label="Attach files" aria-label="Attach files">
         <ul id="chat-attachments" class="chat-attachments" aria-label="Message attachments" aria-live="polite"></ul>
         <p id="chat-attachment-status" class="muted small" role="status"></p>
 
         <details id="request-results-panel" class="composer-disclosure" hidden>
-          <summary>Use accepted results as inputs</summary>
-          <p class="muted small">Select the accepted results needed for this request. Then describe your task.</p>
+          <summary data-presentation-text="Use accepted results as inputs">Use accepted results as inputs</summary>
+          <p class="muted small" data-presentation-text="Select the accepted results needed for this request. Then describe your task.">Select the accepted results needed for this request. Then describe your task.</p>
           <div id="request-result-choices"></div>
         </details>
         <dialog id="attachment-dialog" aria-labelledby="attachment-heading">
-          <div class="section-heading"><h2 id="attachment-heading">Attach data</h2><button id="close-attachments" type="button" class="secondary">Done</button></div>
+          <div class="section-heading"><h2 id="attachment-heading">Attach data</h2><button id="close-attachments" type="button" class="secondary" data-presentation-text="Done">Done</button></div>
           <button id="browse-chat-files" type="button">Choose files</button>
-
-        <div class="attachment-controls" aria-label="Scientific attachment">
-          <label for="upload-type">Input declaration</label>
+        <details id="advanced-uploads" class="attachment-controls">
+          <summary>Advanced file registration</summary>
+          <label for="upload-type">File type to register</label>
           <select id="upload-type" disabled>
-            <option value="fasta">Reference genome FASTA (pending task)</option>
-            <option value="attachment" selected>Files for this request</option>
             <option value="h5ad">H5AD matrix</option>
             <option value="groups">Cell grouping TSV (cell_id, group)</option>
             <option value="external_fragments">External fragments</option>
             <option value="bam">scATAC-seq BAM</option>
             <option value="fastq">scATAC-seq FASTQ library</option>
           </select>
+          <button id="browse-declared-file" type="button" class="secondary">Choose file to register</button>
           <div id="fastq-fields" hidden>
             <div class="fastq-attribution">
               <div><label for="fastq-library">Library name</label><input id="fastq-library" maxlength="64" placeholder="One explicitly declared library" disabled></div>
@@ -200,22 +208,6 @@
             </div>
             <p class="muted small">Declare each file's role and encoding before uploading. Filenames do not assign roles. Upload every required role for each lane/chunk; optional I1 is supported. To replace a registered file, declare a new library name.</p>
           </div>
-          <div class="attachment-upload">
-            <p id="upload-file-label" class="muted small"></p>
-            <button id="upload-file-button" class="secondary" type="button" disabled>Upload</button>
-            <button id="clear-upload" class="secondary" type="button" hidden>Remove file</button>
-          </div>
-        <progress id="upload-progress" max="100" value="0" aria-label="File transfer progress" hidden></progress>
-        <p id="upload-status" class="muted small" role="status" aria-live="polite">Loading uploaded inputs…</p>
-          <div id="upload-index-fields" class="attachment-upload" hidden>
-            <div class="attachment-file">
-              <label for="upload-index">Paired TBI index (optional)</label>
-              <input id="upload-index" type="file" accept=".tbi" disabled aria-describedby="upload-status">
-            </div>
-            <button id="clear-upload-index" class="secondary" type="button" hidden>Remove index</button>
-          </div>
-          <p id="fragments-input-help" class="muted small" hidden>Choose approved fragment declarations and a reference in Scientific inputs, or use an explicitly configured default. Upload registers bytes; scientific format and compatibility are checked during import.</p>
-          <p id="bam-input-help" class="muted small" hidden>Upload one BAM; no index is required. Inspection can establish file contents. Fragment preparation requires an approved paired-ATAC source context and compatible reference.</p>
           <div id="fastq-collection-fields" hidden>
             <label for="fastq-collection-label">Completed library label</label>
             <input id="fastq-collection-label" maxlength="160" placeholder="A useful label for this library" disabled>
@@ -224,23 +216,38 @@
             <button id="complete-fastq-collection" class="secondary" type="button" disabled>Complete FASTQ library</button>
             <p id="fastq-collection-status" class="muted small" role="status" aria-live="polite"></p>
           </div>
-          <div class="registered-input-controls">
-            <h3>Choose registered inputs</h3>
-            <label for="resource-choice">Registered scientific input</label>
+        </details>
+        <div id="declared-transfer" hidden>
+          <div id="upload-index-fields" class="attachment-upload" hidden>
+            <div class="attachment-file">
+              <label for="upload-index">Paired TBI index (optional)</label>
+              <input id="upload-index" type="file" accept=".tbi" disabled aria-describedby="upload-status">
+            </div>
+            <button id="clear-upload-index" class="secondary" type="button" hidden>Remove index</button>
+          </div>
+          <div class="attachment-upload">
+            <button id="upload-file-button" class="secondary" type="button" disabled>Upload</button>
+            <button id="clear-upload" class="secondary" type="button" hidden>Remove file</button>
+          </div>
+          <progress id="upload-progress" max="100" value="0" aria-label="File transfer progress" hidden></progress>
+          <p id="upload-status" class="muted small" role="status" aria-live="polite"></p>
+        </div>
+          <details id="registered-input-controls" class="attachment-controls">
+            <summary>Use registered inputs</summary>
+            <label for="resource-choice" data-presentation-text="Registered input">Registered input</label>
             <select id="resource-choice" disabled><option value="">No uploaded input selected</option></select>
             <button id="add-scientific-input" class="secondary" type="button" disabled>Add another input</button>
             <p class="muted small">Select inputs in order, then describe their roles in your message. Select up to 8 H5AD or exact grouping TSV files. Selecting inputs does not start an analysis.</p>
-          </div>
-        </div>
+          </details>
       <details id="shared-reference-controls">
         <summary>Reusable references</summary>
         <p class="muted small">Uploaded references stay private. Share only references you intend others in this laboratory to use for future analyses. Experimental datasets are never added to the shared library.</p>
         <div id="private-reference-choices"></div>
       </details>
         <details id="scientific-input-settings" class="composer-disclosure" hidden>
-          <summary>Configured scientific resources</summary>
+          <summary data-presentation-text="Configured resources">Configured resources</summary>
           <div id="configured-input-controls">
-            <label for="input-choice">Scientific inputs and declarations</label>
+            <label for="input-choice" data-presentation-text="Inputs and declarations">Inputs and declarations</label>
             <select id="input-choice" disabled><option value="">No structured inputs</option></select>
             <p id="input-choice-help" class="muted small">Choose configured inputs or declarations for an uploaded source.</p>
           </div>
@@ -250,12 +257,13 @@
           </div>
         </details>
         </dialog>
-        <p class="muted small saved-note"><span id="composer-help">Enter for a new line · Ctrl / ⌘ + Enter to send</span></p>
+        <p class="muted small saved-note"><span id="composer-help" data-presentation-text="Enter for a new line · Ctrl / ⌘ + Enter to send">Enter for a new line · Ctrl / ⌘ + Enter to send</span></p>
       </form>
     </section>
 
     </section>
 
+    </div>
     </div>
   </main>
 <dialog id="parameter-dialog" aria-labelledby="parameter-heading">

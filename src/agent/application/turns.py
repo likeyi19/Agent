@@ -11,7 +11,7 @@ from .session_state import Interaction, SessionConflictError, digest
 from .turn_context import snapshot, public_context
 from .preparation_state import captured_owner as captured_source_owner
 from agent.orchestration.planning_diagnostics import log_operation_event
-from .turn_decisions import (Execute, ExecuteCandidate, Navigate, Clarify, Answer, SpeciesAnswer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, interpret, clauses,
+from .turn_decisions import (Execute, ExecuteCandidate, Navigate, Clarify, Answer, SpeciesAnswer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret, clauses,
                              resolve_relation)
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ class TurnOutcome:
     error: object = None
     presentation: object = None
     artifacts: tuple = ()
+    language: str | None = None
 
 
 def _update(sessions, turn_id, **changes):
@@ -450,8 +451,18 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .structured_parameters import resolve_sources
             from .dialogue_execution import captured_input_group
             authoritative = resolve_sources(settings, captured_input_group(interaction))
-            decision = interpret(interpreter, utterance, visible, diagnostic_context=diagnostic_context,
-                                 authoritative=authoritative)
+            from .responses import conversation_language
+            try:
+                decision, language = interpret(interpreter, utterance, visible, diagnostic_context=diagnostic_context,
+                    authoritative=authoritative, include_language=True,
+                    inherited_language=conversation_language(state.interactions))
+            except DeclarationGroundingError as exc:
+                if exc.language is not None:
+                    _update(sessions, turn_id, language=exc.language)
+                raise
+            if language is not None:
+                _update(sessions, turn_id, language=language)
+                interaction = replace(interaction, language=language)
         from .structured_parameters import merge_decision
         if scoped_admitted is None:
             decision = merge_decision(decision, interaction, sessions._application.registry)
@@ -620,7 +631,6 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             _failed_admission(sessions, interaction, decision)
             raise
         reason = exc.reason
-        from .turn_decisions import DeclarationGroundingError
         raw_rejection = exc.raw if isinstance(exc, DeclarationGroundingError) else None
         candidate = decision
         if (reason in {'invalid_parameter_value', 'ungrounded_operand', 'ambiguous_parameter'}

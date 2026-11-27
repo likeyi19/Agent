@@ -3,7 +3,7 @@
 Accepted facts are projected with exact attribution. Natural statements undergo
 reference checks and semantic review; model-authored explanation is not authority.
 """
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from collections.abc import Mapping
 import json
 import logging
@@ -329,8 +329,15 @@ def public(captured, state, registry, *, sessions, utterance, execution_inputs=N
         canonical = public_outputs[group['canonical']['handle']]
         if all(views[m['handle']].status == 'available' for m in group['members']):
             _group_evidence(sessions, state.session_id, group, views=views)
-        result['result_groups'].append(dict(description, **{k:canonical[k] for k in
-            ('is_active', 'evidence_status')}))
+        entry = dict(description, **{k:canonical[k] for k in ('is_active', 'evidence_status')})
+        if canonical['is_active'] and canonical['evidence_status'] == 'available':
+            from .turn_context import fragment_declaration_quote
+            locator = group['canonical']
+            revision = next(r for r in state.revisions if r.revision_id == locator['revision_id'])
+            output = next(o for o in revision.outputs if o.name == locator['output_name'])
+            if (quote := fragment_declaration_quote(state, output.run_id)) is not None:
+                entry['original_specimen_request'] = quote
+        result['result_groups'].append(entry)
         from .dialogue_evidence import DetailRequest, detail_sections
         if 'categorical_fields' in detail_sections(canonical['tool']):
             item = group['canonical']
@@ -538,6 +545,7 @@ class ScientificResponse(_JsonModel):
     limitations: tuple[str, ...]
     evidence_scope: str = 'accepted_persisted_summary'
     availability: str = 'generated'
+    language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
 
 def _comparison_fields(views, targets):
@@ -1062,12 +1070,16 @@ def response_schema(public, claims):
         return {'type': 'array', 'maxItems': 64,
                 'items': {'type': 'string', 'enum': list(ids)} if ids else {'type': 'string'},
                 **({} if ids else {'maxItems': 0})}
-    return _object(dict(support={'type': 'string', 'enum': ['supported', 'insufficient_evidence']},
+    fields = dict(support={'type': 'string', 'enum': ['supported', 'insufficient_evidence']},
         paragraphs={'type': 'array', 'minItems': 1, 'maxItems': 6, 'items': _object(dict(
             text={'type': 'string', 'minLength': 1, 'maxLength': 2000},
             kind={'type': 'string', 'enum': ['finding', 'limitation', 'conditional']},
             citations=references(c.claim_id for c in claims),
-            comparisons=references(p['id'] for p in public.get('comparison', {}).get('pairs', ()))))}))
+            comparisons=references(p['id'] for p in public.get('comparison', {}).get('pairs', ()))))})
+    if public.get('outcome', {}).get('preparation', {}).get('requirements'):
+        from .responses import LANGUAGE_SCHEMA
+        fields['language'] = LANGUAGE_SCHEMA
+    return _object(fields)
 
 
 PARTIAL_NOTICE = 'Some parts could not be independently supported by the accepted evidence and have been withheld.'
@@ -1145,7 +1157,11 @@ def render_response(result, public, claims):
     The caller MUST also run review_response before publishing model prose.
     Accepted presentation reads do neither operation and preserve original text.
     """
-    _shape(result, ('support', 'paragraphs'))
+    keys = ('support', 'paragraphs')
+    language = result.get('language') if isinstance(result, Mapping) else None
+    if language in ('en', 'zh', 'other') and public.get('outcome', {}).get('preparation', {}).get('requirements'):
+        keys += ('language',)
+    _shape(result, keys)
     if result['support'] not in ('supported', 'insufficient_evidence'):
         raise ValueError('Invalid support.')
     rows = result['paragraphs']
@@ -1178,7 +1194,7 @@ def render_response(result, public, claims):
     if result['support'] == 'supported' and not used and public.get('scope') != 'recorded_interaction_outcome':
         raise _AnswerFailure('evidence_binding', 'missing_evidence')
     return ScientificResponse(tuple(used), result['support'], '\n\n'.join(rendered),
-                              tuple(public['limitations']), public['scope'])
+                              tuple(public['limitations']), public['scope'], language=language)
 
 
 def review_response(model, responses, public, *, guidance=None, diagnostic=None):
@@ -1288,12 +1304,13 @@ def review_response(model, responses, public, *, guidance=None, diagnostic=None)
     return retained
 
 
-def generate(model, question, focus, public, claims, *, diagnostic=None, conversation=()):
+def generate(model, question, focus, public, claims, *, diagnostic=None, conversation=(), language=None):
     from .responses import CONVERSATION_LANGUAGE
     if diagnostic is not None:
         diagnostic['evidence'] = public
     prompt = json.dumps(dict(dialogue_schema_version=4, question=question, focus=focus, conversation=conversation,
-                             evidence=public, instructions=(*ANSWER_INSTRUCTIONS, CONVERSATION_LANGUAGE)), ensure_ascii=False)
+                             conversation_language=language, evidence=public,
+                             instructions=(*ANSWER_INSTRUCTIONS, CONVERSATION_LANGUAGE)), ensure_ascii=False)
     raw = _language_complete(model, prompt, response_schema(public, claims), 'provider')
     try:
         result = _json(raw)
@@ -1409,10 +1426,12 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
     try:
         public, claims = context(sessions, session_id, interaction.admitted, evidence_targets=evidence_targets,
                                  historical_counts=historical_counts)
-        from .responses import conversation_utterances
+        from .responses import conversation_language, conversation_utterances
+        state = sessions.load(session_id)
         response = generate(model, interaction.utterance if question is None else question,
             interaction.admitted['focus'] if evidence_targets is None else 'completion', public, claims,
-            diagnostic=diagnostic, conversation=conversation_utterances(sessions.load(session_id), interaction.turn_id))
+            diagnostic=diagnostic, conversation=conversation_utterances(state, interaction.turn_id),
+            language=conversation_language(state.interactions, through_turn=interaction.turn_id))
         # Generation may take time. Recheck consumed evidence and active status;
         # never move the captured targets to a newly active revision.
         stage = 'evidence_freshness'
@@ -1679,7 +1698,7 @@ def status_outcome(outcome, code):
 
 def _preparation_outcome(interactions, interaction, preparation):
     """Project canonical controls/active answers for prose, without binding data."""
-    from .preparation_state import active_answers, choices
+    from .preparation_state import active_answers, choice_label, choices, current_requirement, question_text
     from .dialogue_evidence import _unsafe_fact_value
     def public_choice(choice):
         # These are the same labels/actions already offered by the canonical UI.
@@ -1688,11 +1707,14 @@ def _preparation_outcome(interactions, interaction, preparation):
                 if key in choice and not _unsafe_fact_value(choice[key])}
     controls = choices(interaction)
     requirements = []
-    for row in preparation['requirements']:
+    current = current_requirement(preparation)
+    for row in (() if current is None else (current,)):
         public = {key: _serialize(row[key]) for key in (
             'step_id', 'tool_name', 'port', 'argument', 'native_function', 'member', 'kind', 'messages') if key in row}
-        offered = [public_choice(c) for c in controls if c.get('requirement_id') == row['requirement_id']]
-        public.update(offered_choices=offered[:32], choices_omitted=max(0, len(offered)-32))
+        offered = [public_choice(dict(c, label=choice_label(row, c.get('value', c['label']))))
+                   if row['argument'] == 'qc_population' and c.get('action') is None else public_choice(c)
+                   for c in controls if c.get('requirement_id') == row['requirement_id']]
+        public.update(question=question_text(row), offered_choices=offered[:32], choices_omitted=max(0, len(offered)-32))
         requirements.append(public)
     resolved = []
     answers = () if interaction.preparation is None else active_answers(interactions, interaction.preparation)
@@ -1732,6 +1754,8 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
             error_code=None if s.error is None else s.error.code) for s in run.steps])
     if preparation is not None:
         facts['preparation'] = _preparation_outcome(state.interactions, interaction, preparation)
+        if facts['clarification'] is not None and facts['preparation']['requirements']:
+            facts['clarification']['choices'] = ()
         facts['pending_task_preserved'] = interaction.preparation is not None
         if interaction.preparation is not None:
             from .preparation_state import origin_record
@@ -1746,12 +1770,13 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
                   limitations=[], outcome=facts)
     diagnostic = {}
     try:
-        from .responses import conversation_utterances
+        from .responses import conversation_language, conversation_utterances
         response = generate(model, interaction.utterance, 'outcome', public, (),
-            conversation=conversation_utterances(state, interaction.turn_id), diagnostic=diagnostic)
+            conversation=conversation_utterances(state, interaction.turn_id), diagnostic=diagnostic,
+            language=conversation_language(state.interactions, through_turn=interaction.turn_id))
         _diagnose('semantic_review', 'reviewed_response', context=(session_id, interaction.turn_id), **diagnostic)
         # Outcome kinds and errors retain their exact authority; explanation is presentation only.
-        return replace(outcome, text=response.explanation)
+        return replace(outcome, text=response.explanation, language=response.language)
     except _AnswerFailure as exc:
         _diagnose(exc.stage, exc.reason, context=(session_id, interaction.turn_id), **diagnostic)
         return status_outcome(outcome, exc.code or exc.reason.upper())

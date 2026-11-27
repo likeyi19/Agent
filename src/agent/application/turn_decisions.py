@@ -25,13 +25,13 @@ PARAMETER_CLARIFICATION_REASONS = (
 
 
 def protocol_integer(value, *, exact=None):
-    """JSON integer semantics for protocol metadata, never scientific operands."""
+    """Return the exact finite integer represented by a JSON number."""
     if type(value) is int:
         return value
     if type(value) is float:
         if exact is not None:
             # The wire token can contain precision already lost by float (or
-            # underflow to zero). Only protocol fields use this Decimal view.
+            # underflow to zero). Inspect the original token when available.
             if type(exact) is Decimal and exact.is_finite() and exact == exact.to_integral_value():
                 # Match the existing JSON integer decoder's digit limit before
                 # expanding exponent notation into a potentially huge integer.
@@ -62,9 +62,10 @@ class IntentError(ValueError):
 class DeclarationGroundingError(IntentError):
     """A structurally valid decision whose exact textual evidence is unresolved."""
 
-    def __init__(self, reason, raw, parameters=()):
+    def __init__(self, reason, raw, parameters=(), *, language=None):
         super().__init__(reason, parameters=parameters)
         self.raw = raw
+        self.language = language
 
 
 @dataclass(frozen=True)
@@ -1052,7 +1053,7 @@ def _ground_declaration(value, utterance, *, _string_literal=False,
     return result
 
 
-def parse_decision(raw, *, utterance=None, authoritative=()):
+def parse_decision(raw, *, utterance=None, authoritative=(), include_language=False):
     def pairs(items):
         result = {}
         for k, v in items:
@@ -1062,12 +1063,19 @@ def parse_decision(raw, *, utterance=None, authoritative=()):
     try:
         if type(raw) is not str or len(raw.encode()) > 32768: raise IntentError('invalid_decision')
         envelope = json.loads(raw, object_pairs_hook=pairs)
+        language = None
+        if isinstance(envelope, dict) and 'language' in envelope:
+            from .responses import LANGUAGES
+            language = envelope.pop('language')
+            if language not in LANGUAGES:
+                raise IntentError('invalid_decision')
         _shape(envelope, ('turn_schema_version', 'decision'))
         precise = json.loads(raw, parse_float=Decimal)
         if protocol_integer(envelope['turn_schema_version'], exact=precise['turn_schema_version']) != 1:
             raise IntentError('invalid_decision')
         value = envelope['decision']
-        # Normalize protocol pagination only, before the ordinary typed owners.
+        exact_decision = precise['decision']
+        # Preserve the exact wire value of pagination and numeric taxonomy IDs.
         # Scientific kwargs, counts, thresholds and span coordinates retain the
         # existing decoder and validation semantics.
         def pagination(detail, exact_detail):
@@ -1075,9 +1083,14 @@ def parse_decision(raw, *, utterance=None, authoritative=()):
                 for key in ('offset', 'limit'):
                     if key in detail:
                         detail[key] = protocol_integer(detail[key], exact=exact_detail[key])
-        pagination(value.get('detail'), precise['decision'].get('detail'))
+        pagination(value.get('detail'), exact_decision.get('detail'))
         if isinstance(value.get('comparison'), dict):
-            pagination(value['comparison'].get('detail'), precise['decision']['comparison'].get('detail'))
+            pagination(value['comparison'].get('detail'), exact_decision['comparison'].get('detail'))
+        for field in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo'):
+            declared = value.get(field)
+            key = 'taxonomy_id' if field == 'epizoo' else 'species'
+            if isinstance(declared, dict) and type(declared.get(key)) is float:
+                declared[key] = protocol_integer(declared[key], exact=exact_decision[field][key])
         if utterance is not None:
             if type(utterance) is not str or not 0 < len(utterance) <= 4096:
                 raise IntentError('invalid_decision')
@@ -1138,8 +1151,9 @@ def parse_decision(raw, *, utterance=None, authoritative=()):
                 declared.setdefault('resource', None)
             parsed = parse_decision(json.dumps(envelope))
             if failure:
-                raise DeclarationGroundingError(failure, raw, tuple(dict.fromkeys(failed_parameters)))
-            return parsed
+                raise DeclarationGroundingError(failure, raw, tuple(dict.fromkeys(failed_parameters)),
+                                                language=language)
+            return (parsed, language) if include_language else parsed
         if any(item.get('origin') == 'structured' for item in value.get('arguments', ())):
             raise IntentError('invalid_decision')
         kind = value.get('kind')
@@ -1262,7 +1276,7 @@ def _object(properties):
     return dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
 
 
-def decision_schema(public=None, *, utterance=None):
+def decision_schema(public=None, *, utterance=None, include_language=False):
     """Shared proposal grammar, specialized to current captured offers.
 
     With no context this remains the historical structural grammar. Live calls
@@ -1366,7 +1380,11 @@ def decision_schema(public=None, *, utterance=None):
         variants.append(_object(dict(kind=enum(('answer_roles',)), pending=text(), roles=roles,
             arguments=declarations, **{field: ref(field)}, **downstream,
             unknown_fields=array(enum(scientific_metadata_fields(empty(field))), 16))))
-    result = _object(dict(turn_schema_version=dict(type='integer', enum=[1]), decision={'anyOf': variants})) | {'$defs': definitions}
+    fields = dict(turn_schema_version=dict(type='integer', enum=[1]), decision={'anyOf': variants})
+    if include_language:
+        from .responses import LANGUAGE_SCHEMA
+        fields['language'] = LANGUAGE_SCHEMA
+    result = _object(fields) | {'$defs': definitions}
     return (_specialized_declaration_targets(result) if public is None
             else _offered_schema(result, public, utterance=utterance))
 
@@ -1713,6 +1731,8 @@ def _intent_instructions():
         'Use execute_plan for a clear supported scientific objective even when a required file, resource, parameter or existing field is absent or awaits researcher selection. Bind only known source roles and explicit declarations; Planner selects operations and Preparation derives their actual missing requirements and exact controls. Missing input is not an unclear objective. Ordinary objectives use execute_plan, including missing external inputs. request_roles is only the offered specialized raw/annotation/model declaration intake, never an ordinary missing-file alternative. Do not use request_resources for an ordinary objective; Preparation obtains applicable reference requirements after planning. Never require optional resource uploads merely because a port is offered.',
         'Bind source.N only from selected_sources to its actual requested tool/port. current_turn_sources marks newly selected files; other sources are available Session candidates, not automatically selected inputs. Labels, order, filenames, counts and input_type hints establish no scientific eligibility or biological role. Explicit positional references may identify the captured selection positions. Unused sources remain unused; new tasks inherit no prior roles.',
         'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred.',
+        'For annotation, a result group may include original_specimen_request. Only when using that same accepted source, you may reuse an explicit specimen anatomy quoted verbatim from that request as annotation.context, with annotation.context_result set to the exact group handle. Give current explicit specimen corrections priority and leave context_result null in that case. Keep marker query overrides in tissue_scope. Uncertain or unstated anatomy can be omitted.',
+        'For annotation, capture an explicitly requested GA-F or GA-X in annotation.activity_method. Put any exact accepted result explicitly selected for Gene Activity in input_results. For a pending annotation tissue scope, use answer_resources with the exact offered choice, including ALL when the researcher says they do not know the tissue or want unrestricted markers.',
         'A package alone is not a single-function request. Capture only explicitly requested methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
         'arguments contains only explicit tool/argument declarations. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
         'Use matrix_semantics only for a researcher declaration about an existing input measurement. Keep requested output measurements in the task objective.',
@@ -1841,19 +1861,27 @@ def _interpretation_public(public, utterance):
     return public | {'dialogue': projected | {'outputs': list(outputs.values()), 'capabilities': capabilities}}
 
 
-def interpret(model, utterance, public, *, diagnostic_context=None, authoritative=()):
+def interpret(model, utterance, public, *, diagnostic_context=None, authoritative=(),
+              include_language=False, inherited_language=None):
+    from .responses import CONVERSATION_LANGUAGE
     projected = _interpretation_public(public, utterance)
-    prompt = json.dumps({'turn_schema_version': 1, 'utterance': utterance, **projected,
-        'instructions': _intent_instructions()}, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-    response_schema = decision_schema(public, utterance=utterance)
+    payload = {'turn_schema_version': 1, 'utterance': utterance, **projected,
+        'instructions': _intent_instructions()}
+    response_schema = decision_schema(public, utterance=utterance, include_language=include_language)
+    if include_language:
+        payload['instructions'] = (*payload['instructions'], CONVERSATION_LANGUAGE)
+        payload['conversation_language'] = inherited_language
+    prompt = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     log_operation_event(logger, 'interpreter.preparation_completed', context=diagnostic_context,
                         prompt=prompt, schema=response_schema)
     response = model.complete(prompt=prompt, response_schema=response_schema)
-    decision = parse_decision(response, utterance=utterance, authoritative=authoritative)
+    parsed = parse_decision(response, utterance=utterance, authoritative=authoritative,
+                            include_language=include_language)
+    decision = parsed[0] if include_language else parsed
     log_operation_event(logger, 'interpreter.parse_completed', context=diagnostic_context,
                         kind=type(decision).__name__,
                         reason=decision.reason if isinstance(decision, Clarify) and decision.reason in REASONS else None)
-    return decision
+    return parsed
 
 def is_exact_string_argument(argument_spec):
     """Reviewed column declarations identified by existing Registry semantics.

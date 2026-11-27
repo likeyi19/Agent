@@ -54,7 +54,8 @@ def _mapping_index(values):
 
 
 def identity(candidates, declared, selected, *, adapter='native-files.v1', component_selections=None):
-    value = dict(sources=candidates.attribution(), declaration={k:v for k,v in asdict(declared).items() if k != 'resource_preference' or v is not None},
+    value = dict(sources=candidates.attribution(), declaration={k:v for k,v in asdict(declared).items()
+                 if k not in ('resource_preference', 'tissue_context') or v is not None},
         resource=None if selected is None else selected.resource_choice(), adapter=adapter)
     if component_selections:
         value['component_selections'] = component_selections
@@ -297,6 +298,9 @@ def _source_inputs(declared, arguments, custom):
     from agent.orchestration.native_parameters import input_name
     values = {input_name('run_snapatac2','pp.import_fragments',key):getattr(declared,key)
         for key in ('species','assembly') if getattr(declared,key,None) is not None}
+    species_input = input_name('run_snapatac2','pp.import_fragments','species')
+    if type(values.get(species_input)) is int:
+        values[species_input] = str(values[species_input])
     if not isinstance(declared,BamDeclaration):
         values[input_name('run_snapatac2','pp.import_fragments','fragment_order')] = 'unknown'
     if 'peaks' in custom:
@@ -433,16 +437,18 @@ def public_inputs(receipt):
 
 
 def _context_matches(row, receipt):
+    from agent.tools.data.scatac_reference import species_match
     # Unknown declarations are not biological mismatches; known declarations
     # remain authoritative. Exact component identity owns alias equivalence.
     for key in ('species','assembly'):
         declared = receipt.get(key)
         if declared is None: continue
-        expected = _species(declared) if key == 'species' else declared
-        actual = row.get(key)
-        if key == 'species' and isinstance(actual,dict) and isinstance(expected,str):
-            actual = actual.get('scientific_name')
-        if actual != expected:
+        if key == 'species':
+            if not species_match(row.get(key), declared):
+                return False
+            continue
+        expected = declared
+        if row.get(key) != expected:
             if key != 'assembly' or row.get('component_identity_version', 1) < 2:
                 return False
             def genome_identity(candidate):
@@ -451,7 +457,7 @@ def _context_matches(row, receipt):
                 return (fasta.get('sha256'), sizes.get('sha256'), sizes.get('ordered_sizes'))
             identity = genome_identity(row)
             if (not all(identity) or not any(other is not None and other.get('component_identity_version', 1) >= 2 and other.get('assembly') == expected
-                    and other.get('species') == row.get('species') and genome_identity(other) == identity
+                    and species_match(other.get('species'), row.get('species')) and genome_identity(other) == identity
                     for other in receipt.get('catalog', {}).values())):
                 return False
     return True
@@ -461,11 +467,14 @@ def coordinates(rows):
     """Common declared coordinates of exact qualified resource choices."""
     rows = [row for row in rows if row is not None]
     result = {}
-    for key in ('species', 'assembly'):
-        if rows and rows[0].get(key) is not None and all(row.get(key) == rows[0][key] for row in rows):
+    from agent.tools.data.scatac_reference import species_match
+    for key in ('species', 'assembly', 'tissue_context'):
+        if rows and rows[0].get(key) is not None and all(
+                species_match(row.get(key), rows[0][key]) if key == 'species' else row.get(key) == rows[0][key]
+                for row in rows):
             value = rows[0][key]
             if key == 'species' and isinstance(value, dict):
-                value = next((name for name in ('human', 'mouse') if _species(name) == value),
+                value = next((name for name in ('human', 'mouse') if species_match(name, value)),
                              value['scientific_name'])
             result[key] = value
     return result
@@ -755,6 +764,12 @@ def prepare_operation(arguments, context):
     if uses_reference:
         arguments = {**arguments, **{key: receipt[key] for key in ('species', 'assembly')
                                    if key not in arguments and receipt.get(key) is not None}}
+        if type(arguments.get('species')) is int:
+            arguments['species'] = str(arguments['species'])
+    if context.tool.name == 'run_snapatac2' and function in ('pp.import_fragments', 'pp.make_fragment_file'):
+        anatomy = context.admitted.get('source_coordinates', {}).get('tissue_context')
+        if anatomy is not None:
+            arguments.setdefault('tissue_context', anatomy)
     if (context.tool.name == 'run_snapatac2' and 'peaks' not in receipt['custom']
             and 'peaks' not in receipt['component_selections']
             and not any('peaks' in (receipt['catalog'].get(key) or {}).get('components', {})

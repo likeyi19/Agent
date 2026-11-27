@@ -1,4 +1,5 @@
 """Real Firefox controls and HTTP with scripted planning and no scientific execution."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,9 @@ class Firefox:
 
     def type(self, css, text):
         self.request('POST', self.element(css) + '/value', dict(text=text))
+
+    def screenshot(self, path):
+        path.write_bytes(base64.b64decode(self.request('GET', self.path + '/screenshot')))
 
 
 @pytest.fixture
@@ -166,21 +170,31 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
         firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
         eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
         firefox.click('.conversation-navigation summary')
-        firefox.request('POST', firefox.element('#session-input') + '/clear', {})
-        firefox.type('#session-input', 'session')
-        firefox.click('#reopen-form button[type=submit]')
+        firefox.request('POST', firefox.path + '/execute/sync', dict(script="""
+            document.getElementById('session-input').value = 'session';
+            document.getElementById('reopen-form').requestSubmit();
+        """, args=[]))
         selector = lambda turn, handle: f'article[data-turn-id="{turn}"] button[data-action-key="clarification-choice:{handle}"]'
         eventually(lambda: firefox.element(selector('task', mechanism['handle'])))
+        other = next(option for option in initial.clarification_choices if option['step_id'] == 'other')
+        matches = firefox.request('POST', firefox.path + '/elements',
+            dict(using='css selector', value=selector('task', other['handle'])))
+        assert not matches
+        screenshots = os.environ.get('AGENT_UAT_SCREENSHOTS')
+        if screenshots and valid_bam and member == 'barcode_tag':
+            firefox.screenshot(Path(screenshots) / 'after-question.png')
         firefox.click(selector('task', mechanism['handle']))
         selected, selection = settled_turn(2)
         assert selection.status == 'clarification' and selection.clarification_choices, selection.to_dict()
         editor = next(c for c in selection.clarification_choices
             if c.get('member') == member and c['step_id'] == 'method')
-        eventually(lambda: firefox.element(selector(selected.turn_id, editor['handle'])))
+        inline = f'article[data-turn-id="{selected.turn_id}"] .requested-parameter input[type=text]'
+        eventually(lambda: firefox.element(inline))
+        assert not firefox.request('GET', firefox.element('#parameter-dialog') + '/displayed')
+        if screenshots and valid_bam and member == 'barcode_tag':
+            firefox.screenshot(Path(screenshots) / 'after-inline-text.png')
+        firefox.type(inline, value)
         firefox.click(selector(selected.turn_id, editor['handle']))
-        eventually(lambda: firefox.element(f'#parameter-steps input[aria-label="method {member}"]'))
-        firefox.type(f'#parameter-steps input[aria-label="method {member}"]', value)
-        firefox.click('#run-parameters')
         actual = eventually(lambda: next((r for r in requests if r['body'].get('parameter_overrides')), None))
         assert actual['status'] == 202, actual
         answered, remaining = settled_turn(3)
@@ -190,6 +204,7 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
         persisted, = answered.preparation['answers']
         assert persisted['requirement_id'] == editor['requirement_id']
         assert persisted['value'] == value
+        assert remaining.preparation_answers == ({'label': member.replace('_', ' '), 'value': value},)
         assert answered.preparation['task_id'] == origin.preparation['task_id']
         assert answered.preparation['candidate_id'] == origin.preparation['candidate_id']
         assert sessions.load('session').interactions[0] == origin
@@ -203,8 +218,10 @@ def test_offered_member_editor_posts_and_persists_exact_answer(tmp_path, firefox
         assert preparation_state.observation(answered)['status'] == 'NEEDS_INPUT'
         assert {c['step_id'] for c in remaining.clarification_choices} == {'other'}
         # Recheck is another actual UI submission; no execution or reinterpretation.
-        eventually(lambda: firefox.element(f'article[data-turn-id="{answered.turn_id}"] .assistant'))
-        firefox.click(f'article[data-turn-id="{answered.turn_id}"] .assistant > button')
+        answered_article = f'article[data-turn-id="{answered.turn_id}"]'
+        assert eventually(lambda: value in firefox.request('GET', firefox.element(answered_article + ' .user') + '/text'))
+        firefox.click(answered_article + ' .turn-metadata summary')
+        firefox.click(answered_article + ' .turn-metadata button')
         rechecked, recheck = settled_turn(4)
         assert recheck.status == 'clarification' and recheck.clarification_choices, recheck.to_dict()
         assert {c['step_id'] for c in recheck.clarification_choices} == {'other'}

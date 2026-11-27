@@ -88,7 +88,8 @@ def test_exact_presentation_is_rendered_as_text():
     assert 'innerHTML' not in code
     assert 'insertAdjacentHTML' not in code
     assert 'eval(' not in code
-    assert 'messageNode("Agent", turn.response.text' in code
+    assert 'messageNode("Agent", text' in code
+    assert 'original.textContent = savedText' in code
 
 
 def test_refresh_reopens_instead_of_replaying_and_retry_keeps_identity():
@@ -218,9 +219,32 @@ def test_status_labels_distinguish_saved_work_without_claiming_an_absent_result(
         statusLabel("failed", "answer"), statusLabel("failed", "answer", "accepted-revision")];
     })()''')
     assert result == [
-        'Scientific analysis completed. Preparing the results and explanation.',
-        'Preparing the scientific response.', 'Saved progress requires recovery',
+        'Analysis completed. Preparing the results and explanation.',
+        'Preparing response…', 'Saved progress requires recovery',
         'Answer unavailable', 'Answer unavailable',
+    ]
+
+
+def test_result_chrome_tracks_language_and_keeps_other_language_fallback():
+    code = (STATIC / 'app.js').read_text()
+    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
+    assert _javascript_value('(() => {' + locale + '''
+      const heading = {dataset:{presentationText:"Summary"}, textContent:"Summary"};
+      const access = {dataset:{presentationLabel:"Step progress"}, label:"Step progress",
+        getAttribute() {return this.label;}, setAttribute(_, text) {this.label = text;}};
+      const document = {querySelectorAll(selector) {
+        return selector === "[data-presentation-text]" ? [heading] : [access];
+      }};
+      const element = id => ({dataset:{}});
+      return ["zh", "en", "other", "zh"].map(language => {
+        localizeResearchChrome(language);
+        return [heading.textContent, access.label, preparationText(language, "snapatac2.tl.umap")];
+      });
+    })()''') == [
+        ['结果摘要', '步骤进度', 'snapatac2.tl.umap'],
+        ['Summary', 'Step progress', 'snapatac2.tl.umap'],
+        ['Summary', 'Step progress', 'snapatac2.tl.umap'],
+        ['结果摘要', '步骤进度', 'snapatac2.tl.umap'],
     ]
 
 
@@ -235,6 +259,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     constants = code[code.index('const POLL_INTERVAL_MS'):code.index('const element =')]
     predicates = code[code.index('function terminal'):code.index('function shortIdentity')]
     labels = code[code.index('function readableLabel'):code.index('function evidenceValueNode')]
+    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
     controls = code[code.index('function updateControls'):code.index('function mergeTurn')]
     polling = code[code.index('function stopPolling'):code.index('// Display choice only:')]
     polling += code[code.index('async function refreshCurrentSession'):code.index('async function openSession')]
@@ -246,9 +271,10 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
       const result = {calls: [], errors: [], delays: [], displayed: [], merged: []};
       const dom = {};
       const element = id => dom[id] || (dom[id] = {
-        options: [], parentElement: {}, replaceChildren() {}, querySelector() {return null;}, querySelectorAll() {return [];},
+        options: [], dataset: {}, parentElement: {}, classList: {toggle() {}},
+        replaceChildren() {}, querySelector() {return null;}, querySelectorAll() {return [];},
       });
-      const document = {querySelectorAll() {return [];}, createElement() {return {};}};
+      const document = {querySelectorAll() {return [];}, createElement() {return {append() {}, setAttribute() {}};}};
       const canAddScientificInput = () => true;
       const selectedResourceType = () => null;
       const clearTimeout = () => {};
@@ -265,8 +291,8 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     setup += '\nconst refreshed = ' + json.dumps(session) + ';'
     setup += '\nconst refreshError = ' + json.dumps(refresh_error) + ';'
     setup += '\nconst state = ' + json.dumps(dict(
-        session=dict(session_id='session', revisions=[dict(revision_id=value) for value in offered]),
-        models=[{}], activeTurn=None, submission={}, epoch=1, pollEpoch=0, posting=False,
+        session=dict(session_id='session', turns=[], revisions=[dict(revision_id=value) for value in offered]),
+        models=[{}], activeTurn=None, submission=dict(body=dict(turn_id='turn')), epoch=1, pollEpoch=0, posting=False,
         attachments=[], resources=[], fastqMembers=[], epizooResources=[])) + ';'
     setup += '''
       state.durableTurnIds = new Set(["turn"]);
@@ -281,7 +307,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
       result.state = state;
     '''
     invocation = 'openSession("session", "turn")' if reopen else 'watchTurn("session", "turn")'
-    return _javascript_value('(() => {\n' + constants + predicates + labels + controls + polling
+    return _javascript_value('(() => {\n' + constants + predicates + labels + locale + controls + polling
                              + setup + '\n' + invocation + '; return result;})()')
 
 
@@ -291,12 +317,12 @@ def test_pending_poll_exposes_accepted_revision_and_keeps_submission_disabled():
     pending = _javascript_poll(turn)
     assert pending['calls'] == ['/turn/status', '/session']
     assert pending['displayed'][0]['active_revision_id'] == 'new-result'
-    assert pending['state']['activeTurn'] == turn and pending['state']['submission'] == {}
+    assert pending['state']['activeTurn'] == turn and pending['state']['submission'] == {'body': {'turn_id': 'turn'}}
     assert pending['delays'] == [2000] and pending['errors'] == [None]
     assert pending['dom']['submit-turn']['disabled'] is True
     assert pending['dom']['cancel-turn']['hidden'] is True
     assert pending['dom']['retry-turn'].get('hidden') is not False
-    assert pending['dom']['turn-status']['textContent'].startswith('Scientific analysis completed.')
+    assert pending['dom']['turn-status']['textContent'].startswith('Analysis completed.')
     already_visible = _javascript_poll(turn, offered=('new-result',))
     assert already_visible['calls'] == ['/turn/status']
     assert already_visible['dom']['submit-turn']['disabled'] is True
@@ -308,7 +334,7 @@ def test_read_only_answer_poll_remains_pending_without_a_scientific_run():
     result = _javascript_poll(turn)
     assert result['calls'] == ['/turn/status'] and result['delays'] == [2000]
     assert result['errors'] == [None] and result['dom']['submit-turn']['disabled'] is True
-    assert result['dom']['turn-status']['textContent'] == 'Preparing the scientific response.'
+    assert result['dom']['turn-status']['textContent'] == 'Preparing response…'
 
 
 def test_reopen_during_finalization_resumes_read_only_polling_without_submission():
@@ -420,7 +446,9 @@ def test_technical_details_are_closed_and_primary_downloads_are_visible():
     for identifier in ('result-methods', 'evidence-panel'):
         assert identifier in details and 'open' not in details[identifier]
     assert 'open' in details['artifact-panel']
-    assert 'native-results' in page.ancestors and 'result-methods' in page.ancestors['native-results']
+    assert 'result-methods' in page.ancestors['result-operations']
+    assert 'evidence-panel' in page.ancestors['step-provenance']
+    assert 'result-methods' not in page.ancestors['evidence-panel']
 
 
 def test_primary_downloads_keep_independent_branches_and_explicit_native_outputs():
@@ -452,7 +480,7 @@ def test_selected_input_label_and_result_details_use_existing_safe_read_paths():
     assert 'element("selected-input-context").textContent' in context
     assert 'inputContext();' in code
     button = code[code.index('result.className = "secondary view-result"'):code.index('(response || article).append(result)')]
-    assert 'result.textContent = "View result details"' in button
+    assert 'result.textContent = wording("View result details")' in button
     assert 'loadRevision(resultRevision)' in button
     assert 'showWorkspacePanel("results")' in button and 'details.focus' in button
     assert 'submitRequest(' not in button and 'postSubmission(' not in button
@@ -491,7 +519,8 @@ def test_history_restores_details_and_focus_by_exact_turn_and_action_identity():
     assert 'target.focus({ preventScroll: true })' in capture
     assert 'restoreConversationUi(history, captured)' in code
     history = code[code.index('function renderHistory'):code.index('function updateControls')]
-    assert 'status.textContent = statusLabel(turn.status, turn.response && turn.response.kind, turn.revision_id, turn.run_id, turn.steps)' in history
+    assert 'const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn)' in history
+    assert 'if (!liveHere) notes.push(wording(statusLabel(turn.status' in history
     assert 'checkpointText(turn)' in history
 
 
@@ -534,7 +563,7 @@ def test_answer_and_failed_turn_refresh_do_not_replace_same_revision_content():
         attachmentSession:'s',viewedRevisionId:'one',revision:{revision_id:'one'}};
       const loads=[];
       const loadRevision=id=>loads.push(id), clearRevisionView=()=>loads.push(null);
-      const rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},refreshRequestOptions=()=>{};
+      const rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},refreshRequestOptions=()=>{},localizeResearchChrome=()=>{};
       const shortIdentity=x=>x,resultLabel=x=>x;
     """ + functions + """
       for(const status of ['answered','clarification','running','failed','cancelled']) {
@@ -556,42 +585,71 @@ def test_failure_without_run_does_not_claim_science_failed():
               statusLabel('failed',null,null,'preflight-run',[{attempts:0}]),
               statusLabel('failed',null,null,'native-run',[{attempts:1}]),
               statusLabel('failed','answer','accepted','native-run',[{attempts:1}])];})()
-""")==['Request failed before scientific execution','Answer unavailable','Analysis failed',
-        'Request failed before scientific execution','Request failed before scientific execution',
+""")==['Request failed before analysis started','Answer unavailable','Analysis failed',
+        'Request failed before analysis started','Request failed before analysis started',
         'Analysis failed','Answer unavailable']
 
 
-@pytest.mark.parametrize('status,expected', [
-    ('running', ['state-succeeded','state-running','state-pending','state-failed']),
-    ('cancelled', ['state-succeeded','state-cancelled','state-cancelled','state-failed']),
-    ('interrupted', ['state-succeeded','state-interrupted','state-pending','state-failed']),
-    ('succeeded', ['state-succeeded']*4),
+@pytest.mark.parametrize('status,language,states,position,summary', [
+    ('validated', 'en', ['PENDING'] * 10, 0, '0/10'),
+    ('running', 'zh', ['RUNNING'] + ['PENDING'] * 9, 1, '1/10 · 正在运行：pp.import_fragments'),
+    ('running', 'en', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 6, '6/10 · Running: pp.select_features'),
+    ('running', 'zh', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 6, '6/10 · 正在运行：pp.select_features'),
+    ('running', 'en', ['RUNNING', 'SUCCEEDED', 'PENDING', 'SUCCEEDED', 'PENDING',
+                       'PENDING', 'RUNNING', 'PENDING', 'PENDING', 'PENDING'], 7,
+     '7/10 · Running: tl.spectral · Also running: pp.import_fragments'),
+    ('running', 'en', ['SUCCEEDED'] * 5 + ['PENDING'] * 5, 5, '5/10'),
+    ('running', 'en', ['SUCCEEDED'] * 9 + ['RUNNING'], 10, '10/10 · Running: tl.umap'),
+    ('succeeded', 'en', ['SUCCEEDED'] * 10, 10, '10/10 · Steps completed'),
+    ('failed', 'en', ['SUCCEEDED'] * 5 + ['FAILED'] + ['SKIPPED'] * 4, 5, '5/10 · Failed'),
+    ('cancelled', 'en', ['SUCCEEDED'] * 5 + ['SKIPPED'] * 5, 5, '5/10 · Cancelled'),
+    ('interrupted', 'en', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 5, '5/10 · Interrupted. No automatic retry.'),
+    ('running', 'en', [], None, ''),
+    ('running', 'en', ['RUNNING'], None, 'pp.import_fragments · Running'),
+    ('succeeded', 'en', ['SUCCEEDED'], None, 'pp.import_fragments · Succeeded'),
+    ('failed', 'en', ['FAILED'], None, 'pp.import_fragments · Failed'),
+    ('cancelled', 'zh', ['SKIPPED'], None, 'pp.import_fragments · 已取消'),
 ])
-def test_compact_progress_retains_real_step_identity_status_and_error(status, expected):
-    code=(STATIC/'app.js').read_text()
-    functions=code[code.index('function stepLabel'):code.index('function renderExecution')]
-    steps=[dict(step_id=f's{i}',tool_name='run_snapatac2',function_name=fn,status=state,
-                error_message='Native input rejected' if state=='FAILED' else None)
-           for i,(fn,state) in enumerate(zip(['pp.import_fragments','metrics.tsse','pp.filter_cells','pp.make_peak_matrix'],
-                                             ['SUCCEEDED']*4 if status=='succeeded' else ['SUCCEEDED','RUNNING','PENDING','FAILED']))]
-    script='''(() => {
+def test_scientific_step_progress_caption_matches_bar_and_keeps_order(status, language, states, position, summary):
+    code = (STATIC / 'app.js').read_text()
+    functions = code[code.index('function stepLabel'):code.index('function renderExecution')]
+    labels = code[code.index('function readableLabel'):code.index('function statusLabel')]
+    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
+    operations = ['pp.import_fragments', 'metrics.tsse', 'pp.filter_cells', 'Call scATAC peaks',
+                  'pp.make_peak_matrix', 'pp.select_features', 'tl.spectral', 'pp.knn', 'tl.leiden', 'tl.umap']
+    steps = [dict(tool_name='call_scATAC_peaks' if i == 3 else 'run_snapatac2',
+                  function_name=None if i == 3 else operations[i], status=state,
+                  error_message='Native input rejected' if state == 'FAILED' else None)
+             for i, state in enumerate(states)]
+    script = '''(() => {
       const document={createElement(tag){return {tag,children:[],dataset:{},attrs:{},textContent:'',
         append(...items){this.children.push(...items)},setAttribute(k,v){this.attrs[k]=v}}}};
-      const readableLabel=x=>x;
-    '''+functions+'const section=stepProgress('+json.dumps(steps)+','+json.dumps(status)+''');
-      return {summary:section.children[0].textContent,
-        segments:section.children[1].children.map(x=>({state:x.className, recorded:x.dataset.recordedStatus,
-          label:x.attrs['aria-label'],id:x.dataset.stepId,focus:x.tabIndex,symbol:x.textContent})),
-        open:section.children[2].open, errors:section.children[2].children[1].children.flatMap(x=>x.children.map(p=>p.textContent))};
+    ''' + labels + locale + functions + 'const [summary, ...rest] = stepProgress(...' + json.dumps([
+        steps, status, True, language]) + ''').children;
+      const bar = rest.find(item => item.tag === "progress");
+      const details = rest.find(item => item.tag === "details");
+      const rows = details?.children[1].children || [];
+      return {summary:summary?.textContent || '', activity:summary?.className?.includes('operation-running') ?? false,
+        bar:bar ? {tag:bar.tag, value:bar.value, max:bar.max, accessibleText:bar.attrs["aria-valuetext"]} : null,
+        open:details?.open ?? false, labels:rows.map(row=>row.textContent),
+        errors:rows.flatMap(row=>row.children.map(p=>p.textContent))};
     })()'''
-    value=_javascript_value(script)
-    assert value['summary'].startswith(('4' if status=='succeeded' else '1')+' of 4 steps completed')
-    assert not value['open']
-    assert [s['state'].split()[-1] for s in value['segments']]==expected
-    assert [s['id'] for s in value['segments']]==['s0','s1','s2','s3']
-    assert all(s['focus']==0 and s['symbol'] and s['label'] for s in value['segments'])
-    if status!='succeeded':assert value['errors']==['Native input rejected']
-    if status=='running':assert 'Running: metrics.tsse' in value['summary']
+    value = _javascript_value(script)
+    assert value['summary'] == summary
+    if not states:
+        assert value['bar'] is None and not value['labels']
+        return
+    if len(states) == 1:
+        assert value['bar'] is None and value['labels'] == [summary]
+        assert value['activity'] == (status == 'running')
+        return
+    assert value['bar'] == dict(tag='progress', value=position, max=len(states), accessibleText=summary)
+    assert value['open'] and [label.split(' · ')[0] for label in value['labels']] == operations
+    if status == 'failed':
+        assert value['labels'][5] == 'pp.select_features · Failed'
+        assert value['errors'] == ['Native input rejected']
+    if status in ('cancelled', 'interrupted'):
+        assert value['labels'][5] == f'pp.select_features · {status.capitalize()}'
 
 
 def test_workflow_overview_combines_repeated_counts_and_supports_nonclustering_results():
@@ -630,13 +688,13 @@ def test_report_uses_a_primary_file_row_without_nested_list_or_preview_action():
     assert 'for (const artifact of artifacts) primary.append(artifactNode(artifact))' in renderer
     assert 'item.className = "scientific-file"' in renderer
     assert 'kind === "analysis_figure"' in renderer
-    assert 'File provenance' not in renderer and 'guardDownload(download)' in renderer
+    assert 'File provenance' not in renderer and 'guardDownload(download, language)' in renderer
 
 
 def test_finite_choice_buttons_submit_question_and_option_identity_directly():
     source=(STATIC/'app.js').read_text()
     history=source[source.index('function renderHistory'):source.index('function updateControls')]
-    assert 'turn.clarification_choices?.length' in history
+    assert 'option.requirement_id === question.requirement_id' in history
     assert 'button.type = "button"' in history
     assert 'submitRequest("", null,' in history
     assert 'submitRequest(option.label, null,' not in history
@@ -714,14 +772,17 @@ def test_marker_activity_viewer_does_not_require_categorical_sources():
     '''+view+'''
     const result={};viewArtifact('session','revision',{handle:'accepted',artifact_type:'analysis_figure',
       figure:{kind:'marker_activity_umap',coordinate_reused:true,run_id:'run',
-        step_ids:['annotation','umap'],sources:[{run_id:'run',step_id:'annotation'},{run_id:'run',step_id:'umap'}]}})
+        step_ids:['annotation','umap'],sources:[{run_id:'run',step_id:'annotation'},{run_id:'run',step_id:'umap'}]}},
+      'UMAP · marker activity')
       .then(()=>Object.assign(result,{errorHidden:element('artifact-view-error').hidden,
+        title:element('artifact-title').textContent,
         imageVisible:!element('figure-content').hidden,description:element('figure-description').textContent,
         fullSize:element('figure-full-size').href,fullSizeVisible:!element('figure-full-size').hidden}));
     return result;
     '''
     result=_javascript_value('(()=>{'+script+'})()')
     assert result['errorHidden'] and result['imageVisible']
+    assert result['title'] == 'UMAP · marker activity'
     assert 'Accepted Gene Activity' in result['description'] and 'no fitting' in result['description']
     assert result['fullSize'] == '/api/v1/accepted.png' and result['fullSizeVisible']
 
@@ -738,7 +799,7 @@ def test_parameter_provenance_is_rendered_only_when_its_details_open():
       get childElementCount(){return this.children.length;} showModal(){}
     }
     const document={createElement:tag=>new Node(tag)},element=id=>nodes[id]||(nodes[id]=new Node(id));
-    const readableLabel=x=>x,selectOptions=()=>{},evidenceValueNode=value=>{reads++;return new Node('evidence');};
+    const readableLabel=x=>x,preparationText=(_,x)=>x,selectOptions=()=>{},evidenceValueNode=value=>{reads++;return new Node('evidence');};
     '''+show+'''
     const recorded={features:Array.from({length:10000},(_,i)=>'peak-'+i)};
     showParameters({revisionId:'revision',steps:[{step_id:'umap',tool:'run_episcanpy',recorded,
@@ -757,14 +818,13 @@ def test_parameter_provenance_is_rendered_only_when_its_details_open():
     assert result == {'closedReads':0,'openReads':1,'value':'0.5','features':10000,'detailsChildren':2}
 
 
-def test_recent_conversation_description_uses_recorded_task_without_claiming_success():
-    code = (STATIC / 'app.js').read_text()
-    description = code[code.index('function conversationDescription('):code.index('function rememberSession(')]
-    script = "const stepLabel=s=>s.function_name || s.tool_name;" + description + """
-    const task={steps:[{tool_name:'annotate_scATAC_cell_types',status:'FAILED'},
-      {tool_name:'run_snapatac2',function_name:'snapatac2.tl.umap'}],attachments:[{input_type:'h5ad'}]};
-    return [conversationDescription({turns:[{utterance:'long initial question'},task]}),
-      conversationDescription({turns:[{utterance:'no structured task'}]}),
-      conversationDescription({history_truncated:true,turns:[task]})];
-    """
-    assert _javascript_value('(()=>{'+script+'})()') == ['scATAC H5AD · Cell annotation · UMAP', None, None]
+def test_recent_conversation_title_uses_recorded_task_and_source():
+    from types import SimpleNamespace as View
+    from agent.application.interactive import _conversation_title
+    first = View(utterance='Analyze the uploaded fragments.', submission={
+        'attachments': [{'label': 'Sample fragments.tsv.gz'}]})
+    state = View(interactions=[first], revisions=[])
+    steps = [View(tool_name='run_snapatac2', function_name=name) for name in ('tl.leiden', 'tl.umap')]
+    assert _conversation_title(View(interactions=[], revisions=[]), ()) is None
+    assert _conversation_title(state, (View(steps=steps, revision_id=None),)) == first.utterance
+    assert _conversation_title(state, (View(steps=steps, revision_id='accepted', attachments=()),)) == 'Sample fragments.tsv.gz · Clustering and UMAP'

@@ -86,7 +86,8 @@ def coordinate(arguments, execution_identity):
     database = resource['database']
     from agent.tools._file_identity import snapshots, unchanged
     before = snapshots(r['path'] for r in entry['files'])
-    reference = identity.load_reference(database['path'], args['species'], args['tissue'],
+    tissue = args.get('tissue') or identity.ALL
+    reference = identity.load_reference(database['path'], args['species'], tissue,
         approved_hgnc=resource['approved_hgnc']['path'])
     unchanged(before)
     operations, annotations, subdivisions = [], {}, {}
@@ -149,7 +150,7 @@ def coordinate(arguments, execution_identity):
         kwargs = dict(counting_strategy='paired-insertion', include_gene_body=True,
                       upstream=2000, downstream=0, id_type='gene')
         kwargs.update(args.get('activity_kwargs', {}))
-        if kwargs.get('use_x') is not True:
+        if 'use_x' not in kwargs:
             from .peak_h5ad import scientific_properties
             path = source['path'] if activity_source is None else _read(activity_source, **readers)[1]['matrix_path']
             fragments = scientific_properties(path, ('fragment_storage',))['fragment_storage']
@@ -310,8 +311,8 @@ def coordinate(arguments, execution_identity):
         input_results=([initial] if grouping is not None else []) + [activity_result],
         marker_reference=dict(id=entry['id'], version=entry['version'], database=database,
             approved_hgnc=resource['approved_hgnc'],
-            schema_version=resource['schema_version'], species=args['species'], tissue=args['tissue'],
-            descriptor=entry),
+            schema_version=resource['schema_version'], species=args['species'], tissue=tissue,
+            descriptor=entry, **({'tissue_context': args['tissue_context']} if 'tissue_context' in args else {})),
         branches=branches, operations=operations,
         interpretation=dict(method=identity.METHOD, measurement=construction,
             activity_function=activity_result['function_name'], q3_threshold=.70),
@@ -328,6 +329,6 @@ def annotate_scATAC_cell_types(input_path, marker_reference_id, output_dir, *,
         gene_anno_path=None, gene_anno_sha256=None,
         activity_kwargs=None, maximum_levels=DEFAULT_MAXIMUM_LEVELS,
         local_kwargs=None, parameter_selection='asw', species=None,
-        tissue=None, operation_overrides=None, previous_annotation_path=None):
+        tissue=None, operation_overrides=None, previous_annotation_path=None, tissue_context=None):
     """Production execution requires the owning durable Runtime."""
     raise RuntimeError('Annotation requires its owning durable Runtime and accepted scientific inputs')

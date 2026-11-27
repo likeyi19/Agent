@@ -144,6 +144,7 @@ def _error(code, message, status):
 def _status_code(code):
     return {
         'INTERACTIVE_SESSION_INVALID': 404,
+        'INTERACTIVE_SESSION_NOT_FOUND': 404,
         'INTERACTIVE_REFERENCE_INVALID': 404,
         'INTERACTIVE_ARTIFACT_UNAVAILABLE': 404,
         'INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE': 404,

@@ -90,7 +90,8 @@ def create_statistical_export(source_stream, destination_stream, manifest, *, so
             omitted_private_metadata_fields=len(omitted),
             authority_scope='export-does-not-issue-scientific-authority')
         with io.export_destination(destination_stream, max_bytes) as target:
-            matrix._copy(source, target, omitted)
+            sentences = ('/obs/cell_sentences', '/obs/cell_sentences/categories') if manifest['tool_name'] == 'integrate_reference_data' else ()
+            matrix._copy(source, target, omitted, long_string_columns=sentences)
             uns = target.require_group('uns')
             # A researcher may upload an earlier privacy export. Its delivery
             # marker is not scientific authority for this new accepted result.

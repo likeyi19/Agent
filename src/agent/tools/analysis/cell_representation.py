@@ -21,9 +21,10 @@ CLASSIFIER = 'train_cell_type_classifier'
 PREDICT = 'predict_cell_types'
 DI = 'train_imputation_model'
 IMPUTE = 'impute_accessibility'
-TRAINERS = {TRAIN, CLASSIFIER, DI}
+RDI = 'integrate_reference_data'
+TRAINERS = {TRAIN, CLASSIFIER, DI, RDI}
 MODEL_SOURCE = {EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
+KINDS = {RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
 DATA_FILES = {PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
@@ -44,6 +45,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     method, species = arguments.get('method'), arguments.get('species')
+    if tool == RDI and (method not in (None, 'epiagent') or species not in (None, 'human') or
+                        arguments.get('assembly') not in (None, 'hg38')):
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'RDI requires human hg38 EpiAgent.')
     if not method or not species:
         return arguments
     from agent.tools._native_process import NativeExecutionError
@@ -149,13 +153,21 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
             if 'matrix_semantics' in validated:
                 result['validation_matrix_semantics'] = validated['matrix_semantics']
-    return _prepare_measurement(arguments, context, result)
+    return _prepare_measurement(arguments, context, result, rdi=tool == RDI)
 
 
-def _prepare_measurement(arguments, context, result):
+def _prepare_measurement(arguments, context, result, *, rdi=False):
+    measurements = (*MEASUREMENTS, "native_tfidf") if rdi else MEASUREMENTS
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     from agent.schemas import PriorOutputRef
-    props = context.properties(arguments.get('input_path'), ('measurement.X','fragment_storage'))
+    fields = ('measurement.X','fragment_storage')
+    if rdi:
+        batch_field = 'obs.' + arguments.get('batch_label', 'dataset')
+        fields += (batch_field,)
+    props = context.properties(arguments.get('input_path'), fields)
+    if rdi and props.get(batch_field) is False:
+        raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
+            messages=('Select the observation column identifying the reference batches.',)), bindings=result)
     fragments = props.get('fragment_storage')
     source = arguments.get('input_path')
     if not fragments and isinstance(source, PriorOutputRef):
@@ -171,11 +183,11 @@ def _prepare_measurement(arguments, context, result):
         if observed == 'unspecified_retained_measurement':
             observed = None
         declared = arguments.get('matrix_semantics')
-        if observed and (observed not in MEASUREMENTS or declared and observed != declared):
+        if observed and (observed not in measurements or declared and observed != declared):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model preprocessing requires measured accessibility. The selected matrix has measurement ' + observed)
         if not observed and not declared:
             raise ScientificInputRequired(ScientificInputRequirement('matrix_semantics','matrix_semantics','scalar',
-                choices=MEASUREMENTS, messages=('Select the measurement represented by the input matrix.',)), bindings=result)
+                choices=measurements, messages=('Select the measurement represented by the input matrix.',)), bindings=result)
         result['matrix_semantics'] = observed or declared
     return result
 
@@ -197,6 +209,13 @@ def _owner(tool):
     files = ({'model.pth': ('Trained parameters', 'application/octet-stream'),
               'training.json': ('Model and preprocessing configuration', 'application/json')}
              if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
+    if tool == RDI:
+        outputs['analysis'] = 'reference.h5ad'
+        files.update({'reference.h5ad': ('Integrated reference cells', 'application/x-hdf5'),
+                      'classifier.pth': ('Batch classifier training weights', 'application/octet-stream'),
+                      'matching.tsv': ('RDI training cell lineage', 'text/tab-separated-values'),
+                      'metrics.json': ('Integration metrics', 'application/json'),
+                      'umap.png': ('Reference UMAP comparisons', 'image/png')})
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
         profile=digest([kind, 'upstream representation learning v1']),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=lambda v: v['output_files'],
@@ -250,6 +269,15 @@ def train_imputation_model(input_path, output_dir, method, species, assembly, st
                            max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
                            log_steps=None):
     return execute(DI, locals())
+
+
+def integrate_reference_data(input_path, output_dir, method, species, assembly, *, steps=200000,
+                             batch_label='dataset', label_column=None, model_resource_id=None,
+                             matrix_semantics=None, batch_size=5, inference_batch_size=8,
+                             max_length=8192, device='cuda', seed=0, learning_rate=5e-4,
+                             classifier_learning_rate=1e-5, weight_decay=0.01, warmup_steps=30000,
+                             log_steps=1000, save_steps=50000):
+    return execute(RDI, locals())
 
 
 def impute_accessibility(input_path, output_dir, method, species, assembly, trained_model_path,
@@ -320,8 +348,15 @@ def _execute(tool, args, execution_identity):
     before = snapshots(sources)
     source_pins = file_closure(sources)
     input_sha = next(p['sha256'] for p in source_pins if p['path'] == args['input_path'])
-    data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
-        assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'))
+    if tool == RDI and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
+        raise ValueError('RDI requires human hg38 EpiAgent')
+    if tool == RDI and options['matrix_semantics'] == 'native_tfidf':
+        from agent.tools.models.epiagent_rdi import preprocessed_input
+        data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), args['assembly'])
+        route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
+    else:
+        data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
+            assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'))
     if measured_source not in sources:
         extra = file_closure([measured_source])[0]
         if extra['sha256'] != measured_sha:
@@ -356,7 +391,10 @@ def _execute(tool, args, execution_identity):
                 raise ValueError('Classifier vocabulary contains duplicate labels')
             if official:
                 classes = encoded_classes
-    if method == 'epiagent':
+    if tool == RDI:
+        from agent.tools.models.epiagent_rdi import integrate
+        record = integrate(data, checkpoint, frequency, root, options, provenance, bindings)
+    elif method == 'epiagent':
         if classifier:
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training)
         else:
@@ -384,7 +422,7 @@ def _execute(tool, args, execution_identity):
     if method == 'epizoo' and (classifier or tool == IMPUTE):
         sentences, counts = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
                                                      bindings, continuous=continuous)
-    if training:
+    if training and tool != RDI:
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
         kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps') if options[k] is not None}
@@ -459,7 +497,7 @@ def _execute(tool, args, execution_identity):
         prediction.reconstruct(root/DATA_FILES[tool], data, model, counts, sentences, provenance,
             mode=options['feature_mode'], top_n=options['top_n'], features=options['features'],
             embeddings=options['embeddings'])
-    else:
+    elif tool == EMBED:
         if method == 'epiagent':
             values = epiagent.embed(model, sentences, **common)
         else:

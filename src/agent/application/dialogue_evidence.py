@@ -20,7 +20,7 @@ from typing import Literal, Mapping
 
 from agent.report.evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE, ANALYSIS_EVIDENCE_FILENAME,
-    ANALYSIS_EVIDENCE_SCHEMA_VERSION, _TOOL_PROJECTIONS,
+    ANALYSIS_EVIDENCE_SCHEMA_VERSION, RDI_REPRESENTATION_MEANINGS, _TOOL_PROJECTIONS,
     _reject_duplicate_keys, _reject_constant,
 )
 from agent.schemas import PriorOutputRef, StepOutputRef
@@ -1137,6 +1137,11 @@ def field_semantics(registry, tool, field, *, function=None):
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if tool == 'integrate_reference_data' and field.startswith('integration_metrics.'):
+        representation = field.split('.')[1]
+        if representation in RDI_REPRESENTATION_MEANINGS:
+            semantics.update(kind='integration_evaluation', description_source='reviewed_rdi_representation',
+                             description=f'{representation}: {RDI_REPRESENTATION_MEANINGS[representation]}')
     if field in METHOD_FIELDS:
         semantics.update(kind='recorded_method_configuration',
             description_source='accepted_method_record',
@@ -1259,6 +1264,7 @@ RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
     'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
+    'integrate_reference_data': ('method','species','n_cells','requested_iterations','executed_iterations','optimizer_updates','classifier_optimizer_updates','integration_metrics'),
     'train_imputation_model': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates','strategy'),
     'train_cell_type_classifier': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates'),
     'extract_cell_embeddings': ('method', 'species', 'model_state', 'n_cells', 'embedding_dim'),

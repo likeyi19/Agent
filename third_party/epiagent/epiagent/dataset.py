@@ -966,7 +966,7 @@ class CellDatasetForRDI(Dataset):
         max_length (int): Maximum length of the cell sentences, including special tokens [CLS] and [SEP] (default is 8192).
         alpha_for_CCA (int): Multiplier to determine the number of inaccessible cCREs sampled for the CCA task (default is 1).
         num_cCRE (int): Total number of candidate cis-regulatory elements (cCREs) (default is 1,355,445).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is True).
         batch_ids (list of int): List of batch identifiers for each cell (must be integers).
     
     Raises:
@@ -986,7 +986,7 @@ class CellDatasetForRDI(Dataset):
         self.is_random = is_random
         self.alpha_for_CCA = alpha_for_CCA
         self.num_cCRE = num_cCRE
-        self.adata = adata
+        self.adata = adata.copy()
         self.batch_ids = batch_ids
         
         # Ensure batch_ids is provided
@@ -1030,6 +1030,13 @@ class CellDatasetForRDI(Dataset):
         
         # --- Step 1: Modify the input adata.X ---
         # Set all positive values in adata.X to 1 (binary encoding for presence)
+        if len(self.predicted_cell_sentences) != len(self.cell_sentences) or self.adata.shape != (len(batch_ids), num_cCRE):
+            raise ValueError("RDI sentences, signal matrix and batch IDs must align")
+        for collection in (self.cell_sentences, self.predicted_cell_sentences):
+            if any(i < 4 or i >= num_cCRE + 4 for sentence in collection for i in sentence):
+                raise ValueError("RDI cCRE token outside model vocabulary")
+        if any(not isinstance(i, (int, np.integer)) or i < 0 for i in batch_ids):
+            raise ValueError("RDI batch IDs must be nonnegative integers")
         self.adata.X[self.adata.X > 0] = 1
 
     def __len__(self):
@@ -1061,7 +1068,8 @@ class CellDatasetForRDI(Dataset):
         predicted_cell = np.array(self.predicted_cell_sentences[idx], dtype=int)
 
         # Retrieve the signal data for the cell from `adata`
-        signals = self.adata[idx].X.toarray().reshape(-1)
+        row = self.adata.X[idx:idx + 1]
+        signals = (row.toarray() if hasattr(row, "toarray") else np.asarray(row)).reshape(-1)
 
         # ---------------------------------------------
         # Prepare data for the Cell-cCRE Alignment (CCA) task
@@ -1209,7 +1217,7 @@ class TestCellDatasetForRDI(Dataset):
         max_length (int): Maximum length of the cell sentences, including special tokens [CLS] and [SEP] (default is 8192).
         alpha_for_CCA (int): Multiplier to determine the number of inaccessible cCREs sampled for the CCA task (default is 1).
         num_cCRE (int): Total number of candidate cis-regulatory elements (cCREs) (default is 1,355,445).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is True).
         batch_ids (list of int): List of batch identifiers for each cell (must be integers).
     
     Raises:
@@ -1233,6 +1241,9 @@ class TestCellDatasetForRDI(Dataset):
         if len(batch_ids) != len(cell_sentences):
             raise ValueError("The length of `batch_ids` must match the number of cells.")
         
+        if any(not isinstance(i, (int, np.integer)) or i < 0 for i in batch_ids):
+            raise ValueError("RDI batch IDs must be nonnegative integers")
+
         # Process the cell sentences and predicted sentences
         self.cell_sentences = cell_sentences
 

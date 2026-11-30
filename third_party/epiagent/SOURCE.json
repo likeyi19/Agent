@@ -84,10 +84,10 @@
       "git_blob": "8510e545c98006e0c54e3ce158eea7c39e042790",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "2d32b187f0621342acdbf0e73f7bf3b7dc4259f12be6c89db628fa05e68c934b",
-      "vendored_bytes": 66381,
+      "vendored_sha256": "41a8adfa7bb5f6b712c36ce085552d99d3c579bb5877b9006d157f4639231230",
+      "vendored_bytes": 67237,
       "byte_exact": false,
-      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI."
+      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy."
     },
     {
       "path": "epiagent/inference.py",
@@ -140,10 +140,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "48b0abc63f42b9da726bc15ef8e4398db265e53728191af1c24a56c9fdd29e70",
-      "vendored_bytes": 43203,
+      "vendored_sha256": "20dcebeb995d8241ca437d2b350e621b17646246e867eb0e3fe04bb5691827b8",
+      "vendored_bytes": 44379,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries."
     },
     {
       "path": "epiagent/utils.py",
@@ -152,9 +152,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "6d8699becad3fb8e85d3732d1b87ef7f1119f6b1ecbce327bfb0a12208cbb80b",
-      "vendored_bytes": 25028,
-      "byte_exact": true
+      "vendored_sha256": "6ed92462d020d996be906e68b283792e5a34066b05f15717bddf96e6a818505a",
+      "vendored_bytes": 26310,
+      "byte_exact": false,
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved."
     }
   ],
   "excluded_content": [

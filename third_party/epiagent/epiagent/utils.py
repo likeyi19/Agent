@@ -225,6 +225,11 @@ def generate_adata_for_OSP(adata,
 
 
 
+def _rdi_batch_encoder(batches):
+    from sklearn.preprocessing import LabelEncoder
+    return LabelEncoder().fit(batches.to_numpy())
+
+
 def generate_adata_for_RDI(adata, 
                             cell_embedding_key="cell_embeddings_zero_shot",
                             batch_label="dataset"):
@@ -271,16 +276,37 @@ def generate_adata_for_RDI(adata,
     if batch_label not in adata.obs.columns:
         raise ValueError(f"The specified batch label '{batch_label}' was not found in adata.obs.")
     
-    # --- Step 2: Add new columns for source and predicted_cell_sentences ---
-    # Add a new column 'source' to adata.obs
-    adata.obs['source'] = 'raw data'
+    from anndata import concat
 
-    # Create a new column 'predicted_cell_sentences' by copying 'cell_sentences'
-    adata.obs['predicted_cell_sentences'] = adata.obs['cell_sentences']
+    batches = adata.obs[batch_label]
+    sizes = batches.value_counts()
+    sizes = sizes[sizes > 0]
+    if batches.isna().any() or len(sizes) < 2 or sizes.min() < 2:
+        raise ValueError("RDI requires at least two batches with two or more observations per batch and no missing labels")
+    if not adata.obs_names.is_unique:
+        raise ValueError("RDI requires unique original cell IDs")
+    embeddings = np.asarray(adata.obsm[cell_embedding_key])
+    if embeddings.ndim != 2 or not np.isfinite(embeddings).all() or (np.linalg.norm(embeddings, axis=1) == 0).any():
+        raise ValueError("RDI cosine matching requires finite nonzero cell embeddings")
+    fields = {"source", "predicted_cell_sentences", "original_cell_id", "original_batch",
+              "matched_cell_id", "matching_distance", "batch_pair"}
+    if fields.intersection(adata.obs):
+        raise ValueError("RDI training metadata conflicts with existing observation columns")
+    adata = adata.copy()
+    adata.obs["source"] = "raw data"
+    adata.obs["original_cell_id"] = adata.obs_names
+    adata.obs["original_batch"] = batches.copy()
+    adata.obs["matched_cell_id"] = ""
+    adata.obs["batch_pair"] = ""
+    adata.obs["matching_distance"] = np.nan
+    adata.obs["predicted_cell_sentences"] = adata.obs["cell_sentences"]
+    used_ids = set(adata.obs_names)
 
     # --- Step 3: Split data into different batches ---
     # Get unique batches from the batch_label column
-    unique_batches = adata.obs[batch_label].unique()
+    unique_batches = batches.unique()
+    # Preserve native OT traversal and tie direction while recording model batch IDs.
+    batch_ids = _rdi_batch_encoder(batches).transform(unique_batches)
 
     # Split the data into separate batches
     batch_adata_list = [adata[adata.obs[batch_label] == batch].copy() for batch in unique_batches]
@@ -331,31 +357,25 @@ def generate_adata_for_RDI(adata,
                 selected_adata_A.obs['cell_sentences'] = selected_adata_B.obs['cell_sentences'].tolist()
                 selected_adata_B.obs['cell_sentences'] = temp_sentences_A.tolist()
 
-                # Swap 'dataset' labels between the two batches
-                temp_dataset_A = selected_adata_A.obs['dataset'].copy()
-                selected_adata_A.obs['dataset'] = selected_adata_B.obs['dataset'].tolist()
-                selected_adata_B.obs['dataset'] = temp_dataset_A.tolist()
+                pair = f"{batch_ids[i]}/{batch_ids[j]}"
+                for side, rows, counterparts in (("A", selected_adata_A, selected_adata_B),
+                                                 ("B", selected_adata_B, selected_adata_A)):
+                    rows.obs[batch_label] = counterparts.obs["original_batch"].tolist()
+                    rows.obs["matched_cell_id"] = counterparts.obs["original_cell_id"].tolist()
+                    rows.obs["batch_pair"] = pair
+                    rows.obs["matching_distance"] = matched_distances[selected_indices]
+                    rows.obs["source"] = "simulated data"
+                    ids = []
+                    for index in selected_indices:
+                        uid = f"rdi/{pair}/{index}/{side}"
+                        while uid in used_ids:
+                            uid += "_"
+                        ids.append(uid)
+                        used_ids.add(uid)
+                    rows.obs_names = ids
+                    total_combined_adata.append(rows)
 
-                # Combine the selected cells from both batches
-                combined_adata = selected_adata_A.concatenate(selected_adata_B)
-
-                # Mark the combined data as 'simulated' data
-                combined_adata.obs['source'] = 'simulated data'
-
-                # Append the combined data to the final list
-                total_combined_adata.append(combined_adata)
-
-    # --- Step 5: Concatenate All Combined Data ---
-    # Concatenate all combined batches into one AnnData object
-    final_adata = adata
-    for combined_adata in total_combined_adata:
-        final_adata = final_adata.concatenate(combined_adata)
-
-    # --- Step 6: Return the Integrated AnnData ---
-    # Update the observation index to ensure it is sequential
-    final_adata.obs.index = [str(i) for i in range(final_adata.shape[0])]
-
-    return final_adata
+    return concat([adata, *total_combined_adata], merge="same", uns_merge="same")
 
 
 def label_transfer_for_QDM(integrated_adata, 

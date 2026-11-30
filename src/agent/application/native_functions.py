@@ -125,7 +125,7 @@ def bind(app, session_id, payload):
                         val_loader=model_object(validation,key) if validation else None, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         if adapter == 'model':
-            if set(entry) - {'adapter','model_resource_id','device','architecture','classes'}:
+            if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num'}:
                 raise ValueError('Select an installed model resource')
             record = app.resources.library.get(entry['model_resource_id'])
             if record['kind'] != 'representation_model' or record['resource']['method'] != package:
@@ -133,6 +133,10 @@ def bind(app, session_id, payload):
             resource = app.resources.library.check(record)
             checkpoint = resource['files']['checkpoint']
             config = {k:entry[k] for k in ('architecture','classes') if k in entry}
+            if 'batch_num' in entry:
+                if config.get('architecture') != 'EpiAgent_BC' or type(entry['batch_num']) is not int or entry['batch_num'] < 1:
+                    raise ValueError('Select a positive EpiAgent_BC batch count')
+                config['config'] = dict(batch_num=entry['batch_num'])
             if 'classes' in resource['files']:
                 import json
                 # Official demos fit sklearn LabelEncoder on the JSON strings.

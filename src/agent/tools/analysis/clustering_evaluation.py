@@ -209,6 +209,42 @@ def _close_adata(adata: ad.AnnData) -> None:
 
 
 
+def _cluster_scores(true_tokens, predicted_tokens):
+    nmi = _validate_score(
+        "NMI",
+        normalized_mutual_info_score(
+            true_tokens,
+            predicted_tokens,
+            average_method=AVERAGE_METHOD,
+        ),
+        lower=0.0,
+        upper=1.0,
+    )
+    ari = _validate_score(
+        "ARI",
+        adjusted_rand_score(true_tokens, predicted_tokens),
+        lower=-1.0,
+        upper=1.0,
+    )
+    ami = _validate_score(
+        "AMI",
+        adjusted_mutual_info_score(
+            true_tokens,
+            predicted_tokens,
+            average_method=AVERAGE_METHOD,
+        ),
+        lower=-1.0,
+        upper=1.0,
+    )
+    homogeneity = _validate_score(
+        "Homogeneity",
+        homogeneity_score(true_tokens, predicted_tokens),
+        lower=0.0,
+        upper=1.0,
+    )
+    return dict(nmi=nmi, ari=ari, ami=ami, homogeneity=homogeneity)
+
+
 def _evaluate_sources(
     analysis_path: str | Path,
     reference_h5ad_path: str | Path,
@@ -270,38 +306,7 @@ def _evaluate_sources(
     if n_predicted_clusters < 1:
         raise ValueError("Predicted labels must contain at least one cluster.")
 
-    nmi = _validate_score(
-        "NMI",
-        normalized_mutual_info_score(
-            true_tokens,
-            predicted_tokens,
-            average_method=AVERAGE_METHOD,
-        ),
-        lower=0.0,
-        upper=1.0,
-    )
-    ari = _validate_score(
-        "ARI",
-        adjusted_rand_score(true_tokens, predicted_tokens),
-        lower=-1.0,
-        upper=1.0,
-    )
-    ami = _validate_score(
-        "AMI",
-        adjusted_mutual_info_score(
-            true_tokens,
-            predicted_tokens,
-            average_method=AVERAGE_METHOD,
-        ),
-        lower=-1.0,
-        upper=1.0,
-    )
-    homogeneity = _validate_score(
-        "Homogeneity",
-        homogeneity_score(true_tokens, predicted_tokens),
-        lower=0.0,
-        upper=1.0,
-    )
+    scores = _cluster_scores(true_tokens, predicted_tokens)
     return _EvaluationSnapshot(
         analysis_path=resolved_analysis,
         reference_h5ad_path=resolved_reference,
@@ -311,10 +316,7 @@ def _evaluate_sources(
         n_cells=len(analysis_ids),
         n_reference_classes=n_reference_classes,
         n_predicted_clusters=n_predicted_clusters,
-        nmi=nmi,
-        ari=ari,
-        ami=ami,
-        homogeneity=homogeneity,
+        **scores,
         cell_order_sha256=_cell_order_digest(analysis_ids),
         reference_labels_sha256=_ordered_values_digest(true_tokens),
         predicted_labels_sha256=_ordered_values_digest(predicted_tokens),
@@ -611,3 +613,107 @@ def scientific_contract(arguments):
                                'ground_truth_dataset':'obs[label_key]'},'axes':'matched_ordered_observations'},
         outputs={'clustering_evaluation':{'measurement':'external_partition_agreement'}},
         effects={'source_mutation':False})
+
+
+def _batch_scores(view, batch, label, key):
+    calls = dict(kBET=dict(batch_key=batch, label_key=label, type_='embed', embed=key,
+                           scaled=True, return_df=False, verbose=False),
+                 ilisi_graph=dict(batch_key=batch, type_='embed', use_rep=key, k0=90,
+                                  subsample=None, scale=True, n_cores=1, verbose=False))
+    results = {}
+    try:
+        version = metadata.version('scib')
+    except metadata.PackageNotFoundError:
+        version = None
+    for name, kwargs in calls.items():
+        entry = results[name] = dict(implementation='scib.metrics.' + name, version=version, parameters=kwargs)
+        if name == 'kBET' and label is None:
+            entry['unavailable'] = 'Requires reference cell type labels.'
+        elif version is None:
+            entry['unavailable'] = 'Install scib with its LISI executable and the R kBET/rpy2 dependencies.'
+        elif name == 'ilisi_graph' and view.n_obs <= kwargs['k0']:
+            entry['unavailable'] = 'Too few cells for scIB k0=90.'
+        else:
+            try:
+                import scib
+                value = float(getattr(scib.metrics, name)(view, **kwargs))
+            except (ImportError, OSError) as exc:
+                entry['unavailable'] = ('Install rpy2, anndata2ri and R kBET for scIB kBET. ' if name == 'kBET' else
+                                            'Install the scIB graph-LISI executable compiled for this host. ') + str(exc).strip()
+            else:
+                if np.isfinite(value):
+                    entry['value'] = value
+                else:
+                    entry['unavailable'] = 'Native scIB returned a nonfinite score.'
+    return results
+
+
+def _reference_leiden(view, label, seed):
+    import scanpy as sc
+
+    target = view.obs[label].nunique() if label else None
+    def count(resolution):
+        sc.tl.leiden(view, resolution=resolution, random_state=seed, key_added='_rdi_clusters',
+                     flavor='leidenalg')
+        return view.obs['_rdi_clusters'].nunique()
+
+    previous = None
+    for resolution in ([1.] if target is None else np.arange(1, 161) / 20):
+        observed = count(float(resolution))
+        if previous and (previous[1] - target) * (observed - target) < 0:
+            for candidate in np.linspace(previous[0], resolution, 51)[1:-1]:
+                if count(float(candidate)) == target:
+                    resolution, observed = candidate, target
+                    break
+        if target is None or observed == target:
+            result = dict(resolution=float(resolution), n_clusters=int(observed))
+            if target is not None:
+                result.update(_cluster_scores(view.obs[label], view.obs['_rdi_clusters']))
+            return result
+        previous = resolution, observed
+    return dict(unavailable=f'No matching Leiden resolution for {target} cell types within the recorded search.')
+
+
+def reference_integration_evaluation(reference, tfidf, keys, batch, label, root, seed):
+    import matplotlib.pyplot as plt
+    import scanpy as sc
+
+    ranks = np.asarray(tfidf.X.sum(axis=0)).ravel()
+    selected = np.argsort(ranks)[-50000:]
+    baseline = ad.AnnData(tfidf.X[:, selected].copy())
+    dimensions = min(50, min(baseline.shape) - 1)
+    sc.pp.pca(baseline, n_comps=dimensions, random_state=seed)
+    reference.obsm[keys[2]] = baseline.obsm['X_pca']
+    colors = [batch] if label is None else list(dict.fromkeys([batch, label]))
+    figure = plt.figure(figsize=(6 * len(colors), 15), layout='constrained')
+    grid = figure.add_gridspec(4, len(colors), height_ratios=(1, 1, 1, 0.3))
+    summary = dict(versions=dict(_software_versions(), scanpy=metadata.version('scanpy'),
+                                 leidenalg=metadata.version('leidenalg')), seed=seed,
+                   pca_features=len(selected), pca_dimensions=dimensions, leiden_scan=dict(min=0.05,max=8.,
+                       step=0.05,crossing_step=0.001,flavor='leidenalg'), representations={})
+    for i, (key, title) in enumerate(zip(keys, ('Zero-shot EpiAgent', 'Integrated EpiAgent', 'PCA'))):
+        view = ad.AnnData(obs=reference.obs[colors].copy(), obsm={key: reference.obsm[key].astype(np.float32)})
+        for color in colors:
+            view.obs[color] = view.obs[color].astype('category')
+        neighbors = min(10 if i == 2 else 15, view.n_obs - 1)
+        sc.pp.neighbors(view, n_neighbors=neighbors, use_rep=key, random_state=seed)
+        sc.tl.umap(view, random_state=seed)
+        reference.obsm[key + '_umap'] = view.obsm['X_umap']
+        for j, color in enumerate(colors):
+            sc.pl.umap(view, color=color, title=f'{title} · {color}', ax=figure.add_subplot(grid[i,j]), show=False)
+        usable_label = label if label and view.obs[label].notna().all() else None
+        result = summary['representations'][key] = dict(neighbors=neighbors)
+        result.update(_reference_leiden(view, usable_label, seed))
+        result['batch_metrics'] = _batch_scores(view, batch, usable_label, key)
+    rows = []
+    for result in summary['representations'].values():
+        scores = [result.get('nmi'), result.get('ari'),
+                  result['batch_metrics']['kBET'].get('value'), result['batch_metrics']['ilisi_graph'].get('value')]
+        rows.append([f'{score:.3f}' if score is not None else 'Unavailable' for score in scores])
+    table = figure.add_subplot(grid[3,:])
+    table.set_axis_off()
+    table.table(cellText=rows, rowLabels=['Zero-shot', 'Integrated', 'PCA'],
+                colLabels=['NMI','ARI','kBET','iLISI'], cellLoc='center', bbox=(0.15,0,0.85,1))
+    figure.savefig(root/'umap.png', dpi=150, bbox_inches='tight')
+    plt.close(figure)
+    return summary

@@ -8,8 +8,8 @@ from sklearn.metrics import roc_auc_score, average_precision_score
 from torch.optim.lr_scheduler import _LRScheduler
 from sklearn.metrics import accuracy_score, cohen_kappa_score, f1_score
 
-def _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state):
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01, fused=optimizer_fused)
+def _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state, *, weight_decay=0.01):
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay, fused=optimizer_fused)
 
     if offload_optimizer_state:
         # Keep AdamW moments in host RAM during the next forward/backward.
@@ -703,7 +703,8 @@ def fine_tune_epiagent_for_RDI(
     save_steps=20000,
     log_steps=500,
     warmup_steps=30000,
-    is_logging=True
+    is_logging=True,
+    *, classifier_learning_rate=1e-5, weight_decay=0.01, optimizer_fused=None, offload_optimizer_state=False,
 ):
     """
     Fine-tunes a pre-trained EpiAgent_BC model for the task of Reference Data Integration (RDI). 
@@ -753,8 +754,8 @@ def fine_tune_epiagent_for_RDI(
         logging.getLogger('').addHandler(console)
 
     # Initialize the optimizers
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
-    optimizer_classifier = torch.optim.AdamW(classifier_model.parameters(), lr=0.00001, weight_decay=0.01)
+    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state, weight_decay=weight_decay)
+    optimizer_classifier = _training_optimizer(classifier_model, classifier_learning_rate, optimizer_fused, False, weight_decay=weight_decay)
 
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
@@ -785,7 +786,10 @@ def fine_tune_epiagent_for_RDI(
         cell_ccre_accessibility_list = []
         predicted_ccre_accessibility_list = []
 
-    num_epochs = int(num_steps / len(train_dataloader.dataset) * train_dataloader.batch_size)
+    if type(num_steps) is not int or num_steps < 1 or steps_in_epoch < 1:
+        raise ValueError("A positive RDI iteration budget and nonempty DataLoader are required")
+    num_epochs = (num_steps + steps_in_epoch - 1) // steps_in_epoch
+    model_skips = classifier_skips = 0
 
     # Training loop
     for epoch in range(num_epochs):
@@ -819,8 +823,10 @@ def fine_tune_epiagent_for_RDI(
                 )
                 # Backpropagate classification loss (only classifier is updated)
                 scaler.scale(loss_classification).backward()
+                previous_scale = scaler.get_scale()
                 scaler.step(optimizer_classifier)
                 scaler.update()
+                classifier_skips += int(scaler.get_scale() < previous_scale)
 
             
             # Second forward pass: Train model (classifier is frozen)
@@ -861,8 +867,10 @@ def fine_tune_epiagent_for_RDI(
 
             # Backpropagation (now only model is updated)
             scaler.scale(loss).backward()
+            previous_scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            model_skips += int(scaler.get_scale() < previous_scale)
             scheduler.step()
 
             global_step += 1
@@ -946,9 +954,12 @@ def fine_tune_epiagent_for_RDI(
                 torch.save(model.state_dict(), checkpoint_path)
                 logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
 
+            if global_step == num_steps:
+                break
+
         # End of epoch logging
         if is_logging:
-            epoch_total_loss = total_cca_loss + total_sr_loss - 0.01 * total_class_loss
+            epoch_total_loss = total_cca_loss + total_sr_loss - 0.1 * total_class_loss
             logging.info(
                 f"End of Epoch {epoch + 1}/{num_epochs}, Total Loss: {epoch_total_loss:.4f}, "
                 f"CCA Loss: {total_cca_loss:.4f}, SR Loss: {total_sr_loss:.4f}, "
@@ -958,6 +969,11 @@ def fine_tune_epiagent_for_RDI(
             total_sr_loss = 0.0
             total_class_loss = 0.0
 
+    if global_step != num_steps:
+        raise RuntimeError(f"RDI DataLoader supplied {global_step} of {num_steps} requested iterations")
+    model.training_observations = dict(executed_iterations=global_step, optimizer_updates=global_step-model_skips,
+                                       amp_skipped_updates=model_skips, classifier_optimizer_updates=global_step-classifier_skips,
+                                       classifier_amp_skipped_updates=classifier_skips)
     return model
 def set_requires_grad(model, requires_grad):
     for param in model.parameters():

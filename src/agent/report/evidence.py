@@ -56,6 +56,12 @@ from agent.schemas import (
 )
 
 
+RDI_REPRESENTATION_MEANINGS = {
+    'X_epiagent_zero_shot': 'Zero-shot embeddings from pretrained EpiAgent before RDI fine-tuning.',
+    'X_epiagent_rdi': 'RDI-integrated reference embeddings from the fine-tuned EpiAgent_BC.',
+    'X_epiagent_rdi_pca': 'Independent PCA baseline computed directly from the reference cCRE matrix.',
+}
+
 ANALYSIS_EVIDENCE_SCHEMA_VERSION = 1
 ANALYSIS_EVIDENCE_ARTIFACT_TYPE = "agent.analysis-evidence"
 ANALYSIS_EVIDENCE_FILENAME = "analysis_evidence.json"
@@ -314,8 +320,9 @@ from agent.tools.analysis import cell_representation as representation, predicti
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
     **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), representation.FACT_FIELDS, owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.KIND+'_manifest', ('native_completion','artifact_integrity'), digest_field='manifest_sha256'),
-        _ArtifactProjection(prefix+'_path', owner.KIND, ('exact_source_identity',), digest_field=prefix+'_sha256')))
-       for tool,owner in representation.OWNERS.items() for prefix in owner.publication.outputs},
+        *(_ArtifactProjection(prefix+'_path', owner.KIND if tool != representation.RDI else owner.KIND+'_'+prefix,
+            ('exact_source_identity',), digest_field=prefix+'_sha256') for prefix in owner.publication.outputs)))
+       for tool,owner in representation.OWNERS.items()},
     prediction_evaluation.TOOL: _ToolProjection(frozenset(prediction_evaluation.RESULT_FIELDS),prediction_evaluation.FACT_FIELDS,
         prediction_evaluation.CONTRACT,(_ArtifactProjection('metrics_path','prediction_metrics',('artifact_integrity',),digest_field='metrics_sha256'),)),
     _CHROMAP_NATIVE.TOOL: _ToolProjection(frozenset(_CHROMAP_NATIVE.RESULT_FIELDS), _CHROMAP_NATIVE.FACT_FIELDS, _CHROMAP_NATIVE.POLICY, (
@@ -1118,10 +1125,19 @@ def _prepare_evidence(
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
                 facts.update(assembly=arguments['assembly'], preparation=manifest['provenance']['preparation'])
+                if step.tool_name == representation.RDI:
+                    from agent.tools.analysis.sequence_prediction import read
+                    pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
+                    metrics = read(pin['path'], pin['sha256'])
+                    facts['integration_metrics'] = {
+                        key: {'representation': RDI_REPRESENTATION_MEANINGS[key],
+                              **{k: v for k, v in values.items() if k != 'batch_metrics'},
+                              **{k: v.get('value', v.get('unavailable')) for k, v in values['batch_metrics'].items()}}
+                        for key, values in metrics['representations'].items()}
                 if step.tool_name in representation.TRAINERS:
                     training = manifest['training']
-                    facts.update(model_state=_checkpoint_training_state(training), requested_iterations=arguments['steps'])
-                    facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates') if k in training})
+                    facts.update(model_state=_checkpoint_training_state(training), requested_iterations=training['requested_iterations'] if step.tool_name == representation.RDI else arguments['steps'])
+                    facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
                     if 'lora' in training:
                         flags = training['lora']
                         facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'

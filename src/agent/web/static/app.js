@@ -3663,9 +3663,10 @@ function nativeField(spec) {
     modelChoice.hidden = !constructing || spec.name !== 'model';
     const fn = element('native-function').value;
     const annotationTrainer = fn.includes('AnnotationTrainer');
+    const rdi = fn.endsWith('for_RDI');
     const sca = annotationTrainer || fn.endsWith('for_SCA');
     if (constructing && !value.value && spec.name === 'model') {
-      value.value = JSON.stringify(fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
+      value.value = JSON.stringify(rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
       value.title = 'Model construction options. Select EpiAgent_MSE or EpiZooDI for continuous reconstruction.';
     }
     if (constructing && !value.value && spec.name !== 'model') {
@@ -3674,6 +3675,10 @@ function nativeField(spec) {
       const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
         options:{dataset:joint ? (training ? 'CellDataset' : 'InferenceCellDataset') : (training ? 'CellDatasetForUFE' : 'CellDataset'),
           sentence_key:joint ? 'cell_indices' : 'cell_sentences', batch_size:1}};
+      if (rdi) {
+        loader.options.dataset = training ? 'CellDatasetForRDI' : 'TestCellDatasetForRDI';
+        loader.options.batch_column = 'batch_ids';
+      }
       if (sca) {
         loader.options.dataset = joint ? 'CellDatasetAnno' : 'CellDatasetForSCA';
         loader.options.label_column = '';

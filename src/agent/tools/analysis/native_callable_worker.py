@@ -21,7 +21,9 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 def functions(package):
     scientific = {
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
-                     'inference': ('infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
+                     'model': ('EpiAgent_BC','classifier'), 'utils': ('generate_adata_for_RDI',),
+                     'dataset': ('CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
+                     'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
         'epizoo': {'data.processing': ('compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
@@ -170,9 +172,19 @@ def preserve(value, root, name, figures=None):
     result = dict(type=typename)
     if figures is None:
         figures = {}
-    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+    if typename in ('epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
                     'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return model_objects().descriptor(value,root/(name+'.pth'))
+    if typename in ('epiagent.dataset.CellDatasetForRDI', 'epiagent.dataset.TestCellDatasetForRDI'):
+        fields = ('cell_sentences','batch_ids','max_length','is_random')
+        if hasattr(value, 'adata'):
+            fields += ('predicted_cell_sentences','alpha_for_CCA','num_cCRE')
+            result['adata'] = preserve(value.adata, root, name+'-signals')
+        options = {k:getattr(value, k) for k in fields}
+        options['batch_ids'] = [int(i) for i in options['batch_ids']]
+        path = root / (name+'-dataset.json')
+        path.write_text(json.dumps(options))
+        return dict(result, encoding='rdi_dataset', file=path.name)
     if typename == 'torch.Tensor':
         import torch
         path = root/(name+'.pth')
@@ -286,6 +298,12 @@ def restore(descriptor, root):
         for column in descriptor.get('json_list_columns',()):
             data.obs[column] = [json.loads(v) for v in data.obs[column]]
         return data
+    if encoding == 'rdi_dataset':
+        from epiagent.dataset import CellDatasetForRDI, TestCellDatasetForRDI
+        options = json.loads(path.read_text())
+        if 'adata' in descriptor:
+            return CellDatasetForRDI(restore(descriptor['adata'], root), **options)
+        return TestCellDatasetForRDI(**options)
     if encoding == 'model_state':
         model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'],
             architecture=descriptor.get('architecture'), classes=descriptor.get('classes'), from_backbone=False)
@@ -397,7 +415,7 @@ def fingerprint(value, root, name):
         return id(value.dataset)
     if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer'):
         return value.global_step
-    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+    if typename in ('epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
                     'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
@@ -498,6 +516,8 @@ def invoke(request):
     before_figures = set(open_figures())
     os.chdir(work)
     result = function(*bound.args, **bound.kwargs)
+    if package == 'epiagent' and name == 'model.EpiAgent_BC':
+        result._agent_rdi_config = {k:v for k,v in bound.arguments.items() if not k.startswith('pos_weight')}
     trainer = inputs.get('self')
     if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train'):
         result.training_observations = dict(executed_iterations=trainer.global_step,

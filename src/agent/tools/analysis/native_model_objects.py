@@ -20,6 +20,16 @@ def training_dataset_dimensions():
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
                 architecture=None, classes=None, from_backbone=True):
     from agent.tools.models import epiagent, epizoo
+    if architecture == 'EpiAgent_BC' and package == 'epiagent':
+        from agent.tools.models.epiagent_rdi import load_model
+        if not config or 'batch_num' not in config:
+            raise ValueError('Select the number of reference batches')
+        return load_model(checkpoint, config, device, from_backbone=from_backbone)
+    if architecture == 'classifier' and package == 'epiagent' and not from_backbone:
+        from epiagent.model import classifier
+        model = classifier(**config)
+        model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True))
+        return model.to(device)
     if architecture in ('EpiAgent_supervised','EpiZooAnno'):
         if not classes or len(set(classes)) != len(classes) or not all(isinstance(v,str) and v for v in classes):
             raise ValueError('Select the exact ordered classifier vocabulary')
@@ -63,11 +73,13 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
 
 
 def build_loader(data, *, package, dataset, sentence_key, species=None, dataset_kwargs=None, batch_size=1, label_column=None, classes=None,
-                 shuffle=False, drop_last=False):
+                 shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key="predicted_cell_sentences"):
     from epiagent import dataset as human
     from epizoo.data import datasets as joint
     choices = {'epiagent': {'CellDataset': (human.CellDataset,human.collate_fn),
                             'CellDatasetForSCA': (human.CellDatasetForSCA,human.collate_fn_for_SCA),
+                            'TestCellDatasetForRDI': (human.TestCellDatasetForRDI,human.collate_fn_for_RDI_test),
+                            'CellDatasetForRDI': (human.CellDatasetForRDI,human.collate_fn_for_RDI),
                             'CellDatasetForDI': (human.CellDatasetForDI,human.collate_fn_for_DI),
                             'CellDatasetForUFE': (human.CellDatasetForUFE,human.collate_fn_for_UFE)},
                'epizoo': {'InferenceCellDataset': (joint.InferenceCellDataset,joint.inference_collate_fn),
@@ -76,6 +88,10 @@ def build_loader(data, *, package, dataset, sentence_key, species=None, dataset_
                           'CellDataset': (joint.CellDataset,joint.collate_fn)}}
     factory, collate = choices[package][dataset]
     args = dict(dataset_kwargs or {}, cell_sentences=data.obs[sentence_key].tolist())
+    if dataset in ('CellDatasetForRDI', 'TestCellDatasetForRDI') and batch_column:
+        args['batch_ids'] = data.obs[batch_column].tolist()
+    if dataset == 'CellDatasetForRDI':
+        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key].tolist())
     if label_column is not None:
         labels = data.obs[label_column].tolist()
         if classes is not None:
@@ -123,18 +139,23 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
 
 
 def descriptor(model, destination):
-    from epiagent.model import EpiAgent, EpiAgent_supervised
+    from epiagent.model import EpiAgent, EpiAgent_supervised, EpiAgent_BC, classifier
     from epizoo.models.epizoo import EpiZoo
     from epizoo.models.epizoo_anno import EpiZooAnno
     from epizoo.models.epizoo_di import EpiZooDI
-    if not isinstance(model,(EpiAgent,EpiAgent_supervised,EpiZoo,EpiZooAnno)):
+    if not isinstance(model,(EpiAgent,EpiAgent_supervised,EpiZoo,EpiZooAnno,classifier)):
         raise TypeError('Unsupported native model type')
     torch.save(model.state_dict(), destination)
     joint = isinstance(model,(EpiZoo,EpiZooAnno))
     architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI)) else None
     if isinstance(model,EpiAgent) and isinstance(model.criterion_SR,torch.nn.MSELoss):
         architecture = 'EpiAgent_MSE'
+    config = asdict(model.cfg) if joint else {}
+    if isinstance(model, EpiAgent_BC):
+        architecture, config = 'EpiAgent_BC', model._agent_rdi_config
+    if isinstance(model, classifier):
+        architecture, config = 'classifier', dict(embedding_dim=model.fc1.in_features,num_classes=model.fc3.out_features)
     return dict(type=type(model).__module__+'.'+type(model).__name__,encoding='model_state',
                 file=destination.name,package='epizoo' if joint else 'epiagent',
-                config=asdict(model.cfg) if joint else {},lora=getattr(model,'_agent_native_lora',None),
+                config=config,lora=getattr(model,'_agent_native_lora',None),
                 architecture=architecture, classes=getattr(model,"_agent_classes",None), training=model.training, training_observations=getattr(model,'training_observations',None))

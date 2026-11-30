@@ -26,8 +26,14 @@ def registry():
 
 def test_default_registry_contains_exact_allowlist(registry) -> None:
     assert registry.names() == (
+        "integrate_reference_data",
         "fine_tune_foundation_model",
+        "train_cell_type_classifier",
+        "train_imputation_model",
+        "predict_cell_types",
+        "impute_accessibility",
         "extract_cell_embeddings",
+        "evaluate_cell_predictions",
         "invoke_native_function",
         "inspect_scATAC",
         "compute_motif_accessibility",
@@ -270,6 +276,12 @@ def test_label_transfer_addition_preserves_existing_recovery_identities(registry
         "epizoo_embed_cells": "epizoo-embed-cells-v2",
         "extract_cell_embeddings": "cell_representation.v1",
         "fine_tune_foundation_model": "trained_foundation_model.v1",
+        "train_cell_type_classifier": "trained_cell_type_classifier.v1",
+        "train_imputation_model": "trained_imputation_model.v1",
+        "predict_cell_types": "supervised_cell_annotation.v1",
+        "impute_accessibility": "imputed_accessibility.v1",
+        "evaluate_cell_predictions": "cell_prediction_evaluation.v1",
+        "integrate_reference_data": "epiagent_rdi_reference.v1",
         "evaluate_cell_clustering": "evaluate-cell-clustering-v1",
         "transfer_cell_labels": "transfer-cell-labels-v1",
 

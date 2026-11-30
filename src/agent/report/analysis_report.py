@@ -754,6 +754,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.DI: "Continuous reconstruction model",
     representation.IMPUTE: "Imputed accessibility",
     representation.EMBED: "Cell embeddings",
+    representation.RDI: "Integrated reference and RDI model",
     representation.TRAIN: "Model training checkpoint",
     **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": "Native chromVAR function results",
@@ -1140,7 +1141,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy','n_features','n_classes') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'strategy','n_features','n_classes') if k in raw_facts))
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:
         from .annotation import METHOD_FIELDS
         fields = (*fields, *(key for key in METHOD_FIELDS if key in raw_facts))
@@ -1769,6 +1770,7 @@ def _render_summary(
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
         "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        representation.RDI: "Integrated reference and batch-correction model saved",
         representation.CLASSIFIER: "Supervised classifier saved",
         representation.PREDICT: "Ordered cell type predictions published",
         representation.DI: "Continuous signal reconstruction model saved",

@@ -32,10 +32,10 @@ def tool_specs():
         required = dict(input_path=arg((str,Path),'Selected cell-by-cCRE or cell-by-peak H5AD.',
                                         source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,)),
                         output_dir=arg((str,Path),'Managed scientific output directory.'),
-                        method=arg((str,),'Selected representation learning method.',choices=('epiagent','epizoo'),**direct_choice),
-                        species=arg((str,),'Model feature space.',choices=('human','mouse'),**direct_choice),
-                        assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38','mm10'),**direct_choice))
-        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Installed representation resource identity when selecting a specific version.',
+                        method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if name == owner.RDI else ('epiagent','epizoo'),**direct_choice),
+                        species=arg((str,),'Model feature space.',choices=('human',) if name == owner.RDI else ('human','mouse'),**direct_choice),
+                        assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if name == owner.RDI else ('hg38','mm10'),**direct_choice))
+        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if name == owner.RDI else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Installed representation resource identity when selecting a specific version.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
@@ -55,6 +55,17 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
+            if name == owner.RDI:
+                optional['steps'] = required.pop('steps')
+                del optional['strategy']
+                for field, description in (('batch_label','Reference batch observation column (default dataset).'),
+                                           ('label_column','Cell type column for evaluation and plotting only.')):
+                    optional[field] = arg((str,), description, observation_source='dataset', scientific_parameter=True,
+                                          conversational_exact_string=True)
+                for field in ('inference_batch_size','save_steps'):
+                    optional[field] = arg((int,), field.replace('_',' '), minimum=1, scientific_parameter=True)
+                optional['weight_decay'] = arg((float,int), 'AdamW weight decay for both optimizers.', minimum=0, scientific_parameter=True)
+                optional['classifier_learning_rate'] = arg((float,int), 'Batch classifier AdamW learning rate.', scientific_parameter=True)
             if name == owner.CLASSIFIER:
                 del optional['strategy']
                 optional['label_column'] = arg((str,), 'Reference observation column containing cell type names.',
@@ -99,6 +110,11 @@ def tool_specs():
                 port = Producer('dataset','native_matrix_h5ad.v1',
                     (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset')
             outputs = ('analysis_path','analysis_sha256')
+        producers = (port,)
+        if name == owner.RDI:
+            producers += (Producer('dataset','native_matrix_h5ad.v1',
+                (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
+            outputs += ('analysis_path', 'analysis_sha256')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
@@ -106,19 +122,21 @@ def tool_specs():
             source_request_aliases={'dataset':dataset_alias},
             source_encodings={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
-            scientific_contract=(lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}})) if training else embedding_contract if name == owner.EMBED else
+            scientific_contract=(lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},
+                outputs={'dataset':{'format':'h5ad', 'obsm.X_epiagent_rdi':True, 'representations':('X_epiagent_rdi','X_epiagent_zero_shot','X_epiagent_rdi_pca'), 'produced_representation':'X_epiagent_rdi'}})) if name == owner.RDI else (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}})) if training else embedding_contract if name == owner.EMBED else
                 (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},outputs={'dataset':{'format':'h5ad'}}))
                 if name == owner.PREDICT else (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},
                     outputs={'dataset':{'format':'h5ad','x':True,'measurement.X':'imputed_tfidf','count_values.X':False}})),
-            scientific_delivery=delivery_spec(operation,'scientific_native_result',h5ad_roles=() if training else (owner.DATA_FILES[name],)),
+            scientific_delivery=delivery_spec(operation,'scientific_native_result',figure=('umap.png','umap') if name == owner.RDI else None, h5ad_roles=('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
             durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,
             recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
-                producer_ports=(port.name,),describe=pub.describe,publication_record=pub.publication_record,
+                producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
+                {owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
+                 owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
                  owner.EMBED:'Extract cell embeddings using pretrained or fine-tuned EpiAgent or EpiZoo.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
                  owner.PREDICT:'Predict query cell types with a trained classifier or official EpiAgent-B (brain) or NT (other human tissue).',
@@ -126,7 +144,7 @@ def tool_specs():
                  owner.IMPUTE:'Reconstruct continuous TF-IDF accessibility with the selected trained imputation model.'}[name],
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
                 'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.'),
-            semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(port,))))
+            semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))
     return (*specs, evaluation_spec())
 
 

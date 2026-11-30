@@ -5,9 +5,11 @@ This code-only snapshot is EpiAgent 0.0.3 at upstream commit
 https://github.com/xy-chen16/EpiAgent. The independent research checkout was clean.
 `SOURCE.json` records the exact upstream Git blobs and source/vendored SHA-256
 identities. The training module includes the step-budget, optimizer memory and
-update-accounting changes recorded in the manifest. The Dataset module documents
-the existing random sampling defaults in four Dataset classes. The other
-scientific Python modules match upstream byte for byte.
+update-accounting changes recorded in the manifest. The RDI trainer records model and classifier AMP outcomes separately. The
+Dataset module documents native sampling defaults and preserves the RDI caller's
+signal matrix. The RDI matching utility uses the supplied batch column, keeps
+original cell IDs and records both cells in each simulated row. Pair indices use the same
+LabelEncoder mapping as the model while matching retains native batch traversal.
 The original MIT license, README and build/package metadata are retained.
 
 In `setup.py`, `faiss-cpu` supplies the existing
@@ -25,4 +27,4 @@ The full cCRE BED is explicitly byte-identical to the existing canonical human
 hg38 cCRE reference; the EpiAgent frequency array is distinct from EpiZoo's and
 must not be substituted. No resource is searched through the old research tree.
 
-Agent uses this backend for representation learning, supervised classification and continuous accessibility imputation. See the [backend guide](../../docs/guides/backends.md) for installation and resource selection.
+Agent uses this backend for representation learning, supervised classification, continuous accessibility imputation and human reference data integration. See the [backend guide](../../docs/guides/backends.md) for installation and resource selection.

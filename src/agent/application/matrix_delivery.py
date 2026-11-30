@@ -460,7 +460,7 @@ def _redactions(source, *, preserve_annotation=True):
     return omitted
 
 
-def _copy(source, destination, omitted=(), _references=None):
+def _copy(source, destination, omitted=(), _references=None, *, long_string_columns=()):
     root = _references is None
     if root:
         _references = []
@@ -480,7 +480,7 @@ def _copy(source, destination, omitted=(), _references=None):
             continue
         if item.name in ('/uns/cell_type_annotation/matrix_manifest_path','/uns/cell_type_annotation/source_path'): continue
         if isinstance(item, h5py.Group):
-            _copy(item, destination.create_group(name), omitted, _references)
+            _copy(item, destination.create_group(name), omitted, _references, long_string_columns=long_string_columns)
             continue
         layout = dict(chunks=item.chunks, compression=item.compression, compression_opts=item.compression_opts,
             shuffle=item.shuffle, fletcher32=item.fletcher32)
@@ -504,6 +504,11 @@ def _copy(source, destination, omitted=(), _references=None):
                 target.attrs[key] = value
         if item.shape is None: continue  # AnnData's empty/null scalar encoding.
         if item.shape == (): target[()] = item[()]
+        elif h5py.check_string_dtype(item.dtype) is not None and item.name in long_string_columns:
+            # The source/storage and privacy inspections cover the complete string.
+            # Copy one native token sentence at a time without fixed-width truncation.
+            for row in range(len(item)):
+                target[row] = item.asstr()[row]
         elif h5py.check_string_dtype(item.dtype) is not None:
             for left in range(0, len(item), 16):
                 right = min(left + 16, len(item))
@@ -700,7 +705,7 @@ class MatrixDownloadPreparer:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
         from agent.tools.analysis import native_callable
         checkpoint = (model and model_role == model_delivery.CHECKPOINT or
-                      artifact.contract in ('trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
+                      artifact.contract in ('epiagent_rdi_reference.v1','trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
         if artifact.contract == native_callable.CONTRACT:
             preview = artifact.manifest['result']['preview']
             checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role

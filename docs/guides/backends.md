@@ -145,3 +145,46 @@ Run affected scientific/owner tests and native compatibility checks with explici
 resources. Keep generated build metadata, caches, wheels and test output out of
 the source snapshot. Use the existing disposable-output conventions in the
 [development guide](operating-and-development.md).
+
+## EpiAgent reference data integration
+
+In AI Research, select one merged human hg38 H5AD and request
+`integrate_reference_data`. Identify the observation column for the reference
+batches (default `dataset`). Each of at least two observed batches needs two
+or more cells. A cell type column is optional and defaults to `cell_type` when
+present. It supplies evaluation labels. For measured accessibility, the shared
+model input preparation aligns cCREs or projects peaks, or obtains native region
+counts from accepted fragment ancestry. For an already transformed reference,
+declare `native_tfidf` and supply the exact ordered human cCRE axis. Supplied
+sentences must match the accessible cCREs and their TF-IDF ordering.
+The resource list pins the selected checkpoint, vocabulary and frequency file.
+For measured counts, Agent applies the managed frequency during global TF-IDF.
+For precomputed input, Agent checks the ordered vocabulary and retains the
+supplied TF-IDF values. The original frequency file used to produce those
+values is unverified. RDI records this distinction in `tfidf_frequency_usage`
+in the training manifest and the integrated reference.
+
+The notebook budget is 200,000 alternating iterations with model and classifier
+AdamW learning rates 0.0005 and 0.00001, batch size 5, 30,000 Noam warmup
+steps, checkpoint interval 50,000 and logging interval 1,000. Use `steps` to
+request a bounded run. The default inference batch size is 8 and seed is 0.
+The integrated reference retains the selected source matrix, observations and
+`X_epiagent_rdi`. Its provenance identifies the exact model weights and
+canonical UTF-8 training JSON (sorted keys, compact separators). Batch IDs for
+reference inference are indices into the ordered `batches` list. Matching
+lineage uses the same batch indices for each OT pair. Lineage and classifier weights accompany the model for training audit.
+
+UMAPs compare zero-shot, integrated and top-50,000-cCRE PCA representations.
+Metrics include the resolution and cluster count when Leiden matches the number
+of known cell types. Optional batch metrics use scIB 1.1.7. Its iLISI executable
+must run on the host. To build it locally follow the README shipped in
+`scib/knn_graph`. kBET requires R with kBET, rpy2 and anndata2ri.
+The metrics JSON records prerequisites and undefined scores.
+
+In Native Functions select an individual EpiAgent module callable. For a
+pretrained `EpiAgent_BC`, choose the backbone resource and supply the batch
+count. The classifier constructor takes `embedding_dim` and `num_classes`.
+Select its accepted return for the trainer's `classifier_model`. DataLoader
+construction accepts `CellDatasetForRDI` or `TestCellDatasetForRDI`, a sentence
+column and a batch-ID column containing encoded integers. Standalone Dataset
+returns can also supply the native collators.

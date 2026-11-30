@@ -1418,13 +1418,14 @@ def verify_step(
             else:
                 checks.add('species_adaptation_owner', True, 'Exact owner proof, resources and lineage.',
                     'Species adaptation verification failed.', 'SPECIES_ADAPTATION_VERIFICATION_FAILED')
-        elif step.tool_name in ('extract_cell_embeddings', 'fine_tune_foundation_model', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
+        elif step.tool_name in ('extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
             from agent.tools.analysis.native_matrix import PACKAGES
             from agent.tools.analysis.native_tables import PACKAGES as TABLES
             from agent.tools.analysis import cicero_cds, monalisa, archr, native_callable
             from agent.tools.data import chromap_native
             from agent.tools.analysis.cell_representation import OWNERS as representation
-            owner = next(p for p in (*representation.values(), *PACKAGES, *TABLES, cicero_cds, monalisa, archr, chromap_native, native_callable) if p.TOOL == step.tool_name)
+            from agent.tools.analysis import prediction_evaluation
+            owner = next(p for p in (*representation.values(), prediction_evaluation, *PACKAGES, *TABLES, cicero_cds, monalisa, archr, chromap_native, native_callable) if p.TOOL == step.tool_name)
             try:
                 owner.verify_result(resolved_arguments, plain_result)
             except (ValueError, TypeError, OSError, RuntimeError, KeyError):

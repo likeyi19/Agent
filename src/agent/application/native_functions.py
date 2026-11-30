@@ -110,23 +110,40 @@ def bind(app, session_id, payload):
         if adapter == 'accepted':
             return accepted_input(key,entry)
         if adapter == 'trainer':
-            if package != 'epizoo' or set(entry) - {'adapter','model','loader','config','lora','optimizer_options'}:
+            if package != 'epizoo' or set(entry) - {'adapter','model','loader','config','lora','optimizer_options','val_loader'}:
                 raise ValueError('Invalid EpiZoo trainer construction')
             if entry['model']['adapter'] not in ('model','accepted') or entry['loader']['adapter'] != 'cell_loader':
                 raise ValueError('Trainer requires a native model and a native DataLoader')
             options = entry.get('optimizer_options', {})
             if set(options) - {'fused','foreach'} or any(type(v) is not bool for v in options.values()):
                 raise ValueError('Select boolean AdamW fused/foreach options')
-            return dict(adapter=adapter, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
+            annotation = function == 'train.EpiZooAnnotationTrainer.train'
+            validation = entry.get('val_loader')
+            if validation and (not annotation or validation.get('adapter') != 'cell_loader'):
+                raise ValueError('Select a validation DataLoader for the annotation trainer')
+            return dict(adapter=adapter, annotation=annotation,
+                        val_loader=model_object(validation,key) if validation else None, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         if adapter == 'model':
-            if set(entry) - {'adapter','model_resource_id','device'}:
+            if set(entry) - {'adapter','model_resource_id','device','architecture','classes'}:
                 raise ValueError('Select an installed model resource')
             record = app.resources.library.get(entry['model_resource_id'])
             if record['kind'] != 'representation_model' or record['resource']['method'] != package:
                 raise ValueError('Selected checkpoint belongs to a different model family')
-            checkpoint = app.resources.library.check(record)['files']['checkpoint']
-            return dict(adapter=adapter,package=package,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
+            resource = app.resources.library.check(record)
+            checkpoint = resource['files']['checkpoint']
+            config = {k:entry[k] for k in ('architecture','classes') if k in entry}
+            if 'classes' in resource['files']:
+                import json
+                # Official demos fit sklearn LabelEncoder on the JSON strings.
+                classes = json.loads(Path(resource['files']['classes']['path']).read_text())
+                if resource.get('official_classifier'):
+                    classes = sorted(set(classes))
+                arch = 'EpiAgent_supervised' if package == 'epiagent' else 'EpiZooAnno'
+                if config.get('architecture',arch) != arch or config.get('classes', classes) != classes:
+                    raise ValueError('Official classifier architecture and vocabulary must match the resource')
+                config = dict(architecture=arch, classes=classes, from_backbone=False, config=resource.get('architecture'))
+            return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
             source = accepted_input(key,entry['source'])
             if source['descriptor']['encoding'] != 'anndata':

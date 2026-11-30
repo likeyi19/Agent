@@ -17,12 +17,32 @@ from .sequence_prediction import library, write
 
 EMBED = 'extract_cell_embeddings'
 TRAIN = 'fine_tune_foundation_model'
+CLASSIFIER = 'train_cell_type_classifier'
+PREDICT = 'predict_cell_types'
+DI = 'train_imputation_model'
+IMPUTE = 'impute_accessibility'
+TRAINERS = {TRAIN, CLASSIFIER, DI}
+MODEL_SOURCE = {EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+KINDS = {TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
+         DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
+         IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
+DATA_FILES = {PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
 
-def prepare_operation(arguments, context):
+def _validate_rare_threshold(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError('rare_threshold must be a finite frequency between 0 and 1 inclusive.')
+
+
+def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
+    if tool == PREDICT and 'rare_threshold' in arguments:
+        try:
+            _validate_rare_threshold(arguments['rare_threshold'])
+        except ValueError as exc:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     method, species = arguments.get('method'), arguments.get('species')
     if not method or not species:
         return arguments
@@ -31,11 +51,28 @@ def prepare_operation(arguments, context):
         catalog = library()
     except NativeExecutionError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Configure the scientific model resource library.') from exc
+    library_classifier = tool == PREDICT and not arguments.get('trained_model_path')
+    explicit = arguments.get('model_resource_id')
+    tissue = arguments.get('tissue_scope')
+    if library_classifier and method == 'epizoo' and not explicit:
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a trained EpiZoo classifier or train one on labeled reference cells.')
+    if tool == IMPUTE and not arguments.get('trained_model_path'):
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a trained imputation model.')
+    if library_classifier and not tissue and not explicit:
+        raise ScientificInputRequired(ScientificInputRequirement('tissue_scope','tissue_scope','scalar',
+            choices=('brain','other'), messages=('Select the human tissue scope for the official classifier.',)))
     applicable = {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
+                and ('classes' in e['resource'].get('files',{})) == library_classifier
+                and (not library_classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
                 and e['resource']['method'] == method and e['resource']['species'] == species
                 and (not arguments.get('assembly') or e['resource']['assembly'] == arguments['assembly'])}
     ids = tuple(applicable)
     chosen = arguments.get('model_resource_id')
+    if library_classifier and chosen and chosen not in applicable:
+        matches = tuple(key for key,entry in applicable.items()
+                        if entry['resource'].get('official_classifier') == chosen)
+        if matches:
+            ids, chosen = matches, matches[0] if len(matches) == 1 else None
     saved = arguments.get('trained_model_path')
     from agent.schemas import PriorOutputRef, StepOutputRef
     pin = arguments.get('trained_model_sha256')
@@ -44,17 +81,22 @@ def prepare_operation(arguments, context):
         saved, pin = accepted.path, accepted.sha256
     if isinstance(saved, StepOutputRef):
         producer = context.selected.get(saved.step_id)
-        if producer and producer[0] == TRAIN and producer[1].get('method') not in (None, method):
+        if producer and (producer[0] != MODEL_SOURCE.get(tool) or
+                tool != EMBED and producer[1].get('species') not in (None, species)):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training task or species is incompatible.')
+        if producer and producer[0] == MODEL_SOURCE.get(tool) and producer[1].get('method') not in (None, method):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
-        if producer and producer[0] == TRAIN and producer[1].get('species') == species:
+        if producer and producer[0] == MODEL_SOURCE.get(tool) and producer[1].get('species') == species:
             original_id = producer[1].get('model_resource_id')
             if chosen and original_id and original_id != chosen:
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training and inference resources differ.')
             chosen = chosen or original_id
     base_checkpoint = None
     if isinstance(saved, (str, Path)) and isinstance(pin, str):
-        manifest, _ = OWNERS[TRAIN].load(saved, pin)
+        manifest, _ = OWNERS[MODEL_SOURCE[tool]].load(saved, pin)
         training = manifest['training']
+        if tool != EMBED and training['species'] != species:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected checkpoint species differs.')
         if training['method'] != method:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
         base_checkpoint = training['resources']['checkpoint']['sha256']
@@ -78,6 +120,41 @@ def prepare_operation(arguments, context):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                    'Required model or preprocessing files are unavailable or have changed.') from exc
     result = dict(arguments, model_resource_id=chosen)
+    if tool == CLASSIFIER:
+        table = arguments.get('label_table_path')
+        if table:
+            if arguments.get('label_column'):
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'Choose one reference label source: the observation column or associated table.')
+            for field, prompt in (('table_label_column', 'Select the label column in the associated table.'),
+                                  ('cell_id_column', 'Select the cell identifier column in the associated table.')):
+                if not arguments.get(field):
+                    raise ScientificInputRequired(ScientificInputRequirement(field, field, 'scalar',
+                        messages=(prompt,)), bindings=result)
+        if not table and not arguments.get('label_column'):
+            raise ScientificInputRequired(ScientificInputRequirement('label_column','label_column','scalar',
+                messages=('Select the training reference observation column containing cell type names.',)), bindings=result)
+        if arguments.get('validation_path'):
+            if method != 'epizoo':
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'The native validation DataLoader belongs to the EpiZoo annotation trainer.')
+            if not (arguments.get('validation_label_column') or arguments.get('label_column')):
+                raise ScientificInputRequired(ScientificInputRequirement('validation_label_column',
+                    'validation_label_column', 'scalar', messages=('Select the validation observation column containing cell type names.',)),
+                    bindings=result)
+            val = dict(arguments, input_path=arguments['validation_path'], matrix_semantics=arguments.get('validation_matrix_semantics'))
+            try:
+                validated = _prepare_measurement(val, context, {})
+            except ScientificInputRequired:
+                raise ScientificInputRequired(ScientificInputRequirement('validation_matrix_semantics','validation_matrix_semantics','scalar',
+                    choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
+            if 'matrix_semantics' in validated:
+                result['validation_matrix_semantics'] = validated['matrix_semantics']
+    return _prepare_measurement(arguments, context, result)
+
+
+def _prepare_measurement(arguments, context, result):
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
+    from agent.schemas import PriorOutputRef
     props = context.properties(arguments.get('input_path'), ('measurement.X','fragment_storage'))
     fragments = props.get('fragment_storage')
     source = arguments.get('input_path')
@@ -114,12 +191,12 @@ def training_strategy(strategy):
 
 
 def _owner(tool):
-    training = tool == TRAIN
-    kind = 'trained_foundation_model' if training else 'cell_representation'
-    outputs = {'model': 'model.pth'} if training else {'analysis': 'embedding.h5ad'}
+    training = tool in TRAINERS
+    kind = KINDS[tool]
+    outputs = {'model': 'model.pth'} if training else {'analysis': DATA_FILES[tool]}
     files = ({'model.pth': ('Trained parameters', 'application/octet-stream'),
               'training.json': ('Model and preprocessing configuration', 'application/json')}
-             if training else {'embedding.h5ad': ('Cell embeddings', 'application/x-hdf5')})
+             if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
         profile=digest([kind, 'upstream representation learning v1']),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=lambda v: v['output_files'],
@@ -135,6 +212,8 @@ def _owner(tool):
 
 
 def execute(tool, values, execution_identity=None):
+    if tool == PREDICT and 'rare_threshold' in values:
+        _validate_rare_threshold(values['rare_threshold'])
     args = _serialize(values)
     return call('cell_representation', dict(tool=tool, values=args, execution_identity=execution_identity),
                 lambda: _execute(tool, args, execution_identity))
@@ -151,6 +230,35 @@ def fine_tune_foundation_model(input_path, output_dir, method, species, assembly
     return execute(TRAIN, locals())
 
 
+def train_cell_type_classifier(input_path, output_dir, method, species, assembly, steps, label_column=None, *,
+                               label_table_path=None, table_label_column=None, cell_id_column=None,
+                               validation_path=None, validation_label_column=None, validation_matrix_semantics=None,
+                               model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
+                               device='cuda', seed=0, learning_rate=None, warmup_steps=None, log_steps=None):
+    return execute(CLASSIFIER, locals())
+
+
+def predict_cell_types(input_path, output_dir, method, species, assembly, *, trained_model_path=None,
+                       trained_model_sha256=None, model_resource_id=None, matrix_semantics=None,
+                       tissue_scope=None, filter_rare=None, rare_threshold=0.005, embeddings=False,
+                       batch_size=4, max_length=8192, device='cuda', seed=0):
+    return execute(PREDICT, locals())
+
+
+def train_imputation_model(input_path, output_dir, method, species, assembly, steps, *,
+                           strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=2,
+                           max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
+                           log_steps=None):
+    return execute(DI, locals())
+
+
+def impute_accessibility(input_path, output_dir, method, species, assembly, trained_model_path,
+                         trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
+                         feature_mode='top', top_n=50000, features=None, embeddings=False,
+                         batch_size=4, max_length=8192, device='cuda', seed=0):
+    return execute(IMPUTE, locals())
+
+
 def _execute(tool, args, execution_identity):
     import inspect
     import random
@@ -161,8 +269,8 @@ def _execute(tool, args, execution_identity):
     from agent.tools.models import epiagent, epizoo
     from agent.tools.data.model_ccre_matrix import measured_input
     owner = OWNERS[tool]
-    training = tool == TRAIN
-    function = fine_tune_foundation_model if training else extract_cell_embeddings
+    training = tool in TRAINERS
+    function = globals()[tool]
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
     options = effective.arguments
@@ -172,17 +280,18 @@ def _execute(tool, args, execution_identity):
     if any(root.iterdir()):
         raise ValueError('Model execution requires an empty result directory')
     sources = {str(args['input_path'])}
+    sources.update(str(options[k]) for k in ('label_table_path','validation_path') if options.get(k))
     resource_id = options.get('model_resource_id')
     saved = None
     if options.get('trained_model_path') or options.get('trained_model_sha256'):
         if not all(options.get(k) for k in ('trained_model_path', 'trained_model_sha256')):
             raise ValueError('Select the trained model publication and its exact checksum')
         path = Path(options['trained_model_path'])
-        trained = OWNERS[TRAIN].publication
+        trained = OWNERS[MODEL_SOURCE[tool]].publication
         result = trained.verify_publication(path, expected_sha256=options['trained_model_sha256'])
         manifest, _ = trained.load(path, options['trained_model_sha256'])
         saved = manifest['training']
-        if saved['method'] != method:
+        if saved['method'] != method or tool != EMBED and saved['species'] != species:
             raise ValueError('Selected model method differs from the trained checkpoint')
         sources.update([str(path), *(r['path'] for r in manifest['files'])])
         if saved['species'] == species:
@@ -195,6 +304,12 @@ def _execute(tool, args, execution_identity):
     resource = catalog.check(entry)
     if entry['kind'] != 'representation_model' or resource['method'] != method or resource['species'] != species:
         raise ValueError('Prepared model resource does not match the selected method and species')
+    library_classifier = tool == PREDICT and saved is None
+    official = bool(resource.get('official_classifier'))
+    if ('classes' in resource['files']) != library_classifier:
+        raise ValueError('Selected resource has an incompatible scientific task')
+    if official and options['tissue_scope'] and options['tissue_scope'] != resource['tissue_scope']:
+        raise ValueError('Selected classifier tissue scope differs')
     bindings = resource['files']
     if saved and saved['resources']['checkpoint']['sha256'] != bindings['checkpoint']['sha256']:
         raise ValueError('Prepared preprocessing resource belongs to a different base checkpoint')
@@ -223,22 +338,89 @@ def _execute(tool, args, execution_identity):
     provenance = dict(method=method, species=species, assembly=args['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
+    from agent.tools.models import cell_prediction as prediction
+    classifier = tool in (CLASSIFIER, PREDICT)
+    continuous = tool in (DI, IMPUTE)
+    if tool == CLASSIFIER:
+        labels = prediction.reference_labels(data, options['table_label_column'] if options['label_table_path'] else options['label_column'],
+            options['label_table_path'], options['cell_id_column'])
+        classes, encoded = prediction.encode_labels(labels)
+    elif tool == PREDICT:
+        if saved:
+            classes = saved['classes']
+        else:
+            import json
+            classes = json.loads(Path(bindings['classes']['path']).read_text())
+            encoded_classes, _ = prediction.encode_labels(classes)
+            if len(encoded_classes) != len(classes):
+                raise ValueError('Classifier vocabulary contains duplicate labels')
+            if official:
+                classes = encoded_classes
     if method == 'epiagent':
-        model = epiagent.load_model(checkpoint, device)
-        counts, sentences = epiagent.prepare(data, frequency)
+        if classifier:
+            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training)
+        else:
+            model = epiagent.load_model(checkpoint, device, continuous=tool == IMPUTE)
+        counts, sentences = epiagent.prepare(data, frequency, continuous=continuous)
+    elif classifier and not training:
+        from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
+        with torch.device('meta'):
+            config = EpiZooAnnoConfig(**(saved or resource)['architecture'])
+            if config.num_classes != len(classes):
+                raise ValueError('EpiZoo classifier head differs from selected class vocabulary')
+            model = EpiZooAnno(config)
+        model.load_state_dict(torch.load(checkpoint, mmap=True, map_location='cpu', weights_only=True),
+                              strict=True, assign=True)
     elif saved:
         from epizoo.train.finetune import LoRAConfig
-        model = epizoo.load_trained_model(checkpoint, saved['architecture'], LoRAConfig(**saved['lora']), device)
+        model = epizoo.load_trained_model(checkpoint, saved['architecture'], LoRAConfig(**saved['lora']),
+                                          device, continuous=continuous)
     else:
         model = epizoo.load_model(checkpoint, device='cpu' if training else device)
+        if classifier:
+            model = epizoo.supervised_from_backbone(model, len(classes))
+        elif continuous:
+            model = epizoo.imputation_from_backbone(model)
+    if method == 'epizoo' and (classifier or tool == IMPUTE):
+        sentences, counts = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
+                                                     bindings, continuous=continuous)
     if training:
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
         kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps') if options[k] is not None}
         record = dict(provenance,
-                      parameters={k:v for k,v in options.items() if k not in ('input_path','output_dir')},
+                      parameters={k:v for k,v in options.items() if k not in (
+                          'input_path','output_dir','validation_path','label_table_path')},
                       resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()})
-        if method == 'epiagent':
+        record['task'] = tool
+        if classifier:
+            if options.get('label_table_path'):
+                record['label_table_sha256'] = pins[options['label_table_path']]
+            validation = None
+            val_path = options.get('validation_path')
+            if val_path:
+                if method != 'epizoo':
+                    raise ValueError('The selected native trainer has no validation DataLoader')
+                val, val_route, val_source, val_sha = measured_input(val_path,pins[val_path],vocabulary,
+                    assembly=args['assembly'], reference_assembly=resource['assembly'], context=current(),
+                    declared_measurement=options.get('validation_matrix_semantics'))
+                if val_source not in sources:
+                    pin, = file_closure([val_source])
+                    if pin['sha256'] != val_sha:
+                        raise ValueError('Validation fragment ancestry changed')
+                    source_pins = sorted([*source_pins,pin],key=lambda item:item['path'])
+                val_sentences, _ = epizoo.prepare_sentences(val, epizoo._normalize_species(species), bindings)
+                label_index = {v:i for i,v in enumerate(classes)}
+                val_labels = val.obs[options['validation_label_column'] or options['label_column']]
+                if not val_labels.isin(classes).all():
+                    raise ValueError('Validation data contains labels outside the training vocabulary')
+                validation = (val_sentences, [label_index[v] for v in val_labels])
+                record.update(validation_source_sha256=pins[val_path], validation_preparation=val_route)
+            record.update(classes=classes, architecture=model.config.to_dict() if method=='epiagent' else asdict(model.cfg))
+            trained_model = prediction.train_classifier(method, model, sentences, encoded, root,
+                steps=options['steps'], validation=validation, **common, **kwargs)
+            record['training_config'] = trained_model._agent_training_config
+        elif method == 'epiagent':
             if options['strategy'] is not None:
                 raise ValueError('Module-wise FFT/LoRA strategy applies only to EpiZoo')
             record['architecture'] = model.config.to_dict()
@@ -249,23 +431,40 @@ def _execute(tool, args, execution_identity):
             record['training_config'].update(num_steps=options['steps'], alpha_for_CCA=1,
                 optimizer_fused=torch.device(device).type == 'cuda',
                 offload_optimizer_state=torch.device(device).type == 'cuda')
-            trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], **common, **kwargs)
+            trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
         else:
-            lora = training_strategy(options['strategy'])
+            lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous else None))
             record.update(architecture=asdict(model.cfg), lora=asdict(lora))
             if 'learning_rate' in kwargs:
                 kwargs['lr'] = kwargs.pop('learning_rate')
             trained_model = epizoo.fine_tune(model, data, species, bindings, root, steps=options['steps'],
-                                             lora=lora, **common, **kwargs)
+                                             lora=lora, continuous=continuous, **common, **kwargs)
             record['training_config'] = trained_model._agent_training_config
+        if continuous:
+            record.update(reconstruction_loss='MSELoss', reconstruction_target='observed_native_tfidf', cca_alpha=1)
         record.update(requested_iterations=options['steps'], **trained_model.training_observations)
         write(root / 'training.json', record)
+    elif tool == PREDICT:
+        original = ad.read_h5ad(args['input_path'])
+        if not original.obs_names.equals(data.obs_names):
+            raise ValueError('Query and prepared cells differ')
+        use_filter = official if options['filter_rare'] is None else options['filter_rare']
+        if use_filter and not official:
+            raise ValueError('Rare-class filtering requires an official classifier')
+        provenance['classifier'] = resource.get('official_classifier') or ('trained' if saved else 'external_classifier')
+        prediction.annotation_result(original, model, sentences, classes, provenance,
+            embeddings=options['embeddings'], rare_threshold=options['rare_threshold'] if use_filter else None
+        ).write_h5ad(root/DATA_FILES[tool])
+    elif tool == IMPUTE:
+        prediction.reconstruct(root/DATA_FILES[tool], data, model, counts, sentences, provenance,
+            mode=options['feature_mode'], top_n=options['top_n'], features=options['features'],
+            embeddings=options['embeddings'])
     else:
         if method == 'epiagent':
             values = epiagent.embed(model, sentences, **common)
         else:
             values = epizoo.embed_cells(model, data, species=species, resources_dir=bindings,
-                                        random_seed=seed, show_progress=False, **common).embeddings
+                                        random_sample=True, random_seed=seed, show_progress=False, **common).embeddings
         if values.shape != (data.n_obs, 512) or not np.isfinite(values).all():
             raise ValueError('Invalid ordered cell representation')
         ad.AnnData(obs=data.obs.copy(), obsm={'X_'+method:values},
@@ -287,4 +486,4 @@ def _execute(tool, args, execution_identity):
     return owner.publication.verify_publication(path, expected_sha256=checksum)
 
 
-OWNERS = {tool: _owner(tool) for tool in (TRAIN, EMBED)}
+OWNERS = {tool: _owner(tool) for tool in KINDS}

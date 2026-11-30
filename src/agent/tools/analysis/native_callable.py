@@ -117,6 +117,8 @@ def _execute(values, execution_identity):
     for binding in bindings:
         if binding['adapter'] == 'trainer':
             bindings.extend([binding['model'],binding['loader']])
+            if binding.get('val_loader'):
+                bindings.append(binding['val_loader'])
         if binding['adapter'] == 'cell_loader' and 'source' in binding:
             bindings.append(binding['source'])
         if 'path' in binding:

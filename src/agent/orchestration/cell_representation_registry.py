@@ -1,5 +1,6 @@
 """Representation learning operations and their typed dataset/model dependencies."""
 from pathlib import Path
+from functools import partial
 from agent.tools.analysis import cell_representation as owner
 from .native_delivery import delivery_spec
 from .native_callable_registry import classify
@@ -25,7 +26,7 @@ def embedding_contract(args):
 def tool_specs():
     specs = []
     for name, operation in owner.OWNERS.items():
-        training = name == owner.TRAIN
+        training = name in owner.TRAINERS
         pub = operation.publication
         direct_choice = dict(scientific_parameter=True, conversational_choice=True)
         required = dict(input_path=arg((str,Path),'Selected cell-by-cCRE or cell-by-peak H5AD.',
@@ -40,8 +41,12 @@ def tool_specs():
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
                         device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
+        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path'}.get(name,'input_path')
+        dataset_sources = [request(dataset_alias,rm('dataset',dataset_alias))]
+        if dataset_alias != 'input_path':
+            dataset_sources.append(request('input_path',rm('dataset','input_path')))
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
-            request_sources=(request('input_path',rm('dataset','input_path')),),
+            request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
         if training:
             required['steps'] = arg((int,),'Requested training-loop iterations. AMP can skip an optimizer update.',minimum=1,scientific_parameter=True)
@@ -50,34 +55,110 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
-            port = Producer('model','trained_foundation_model.v1',(member('path','manifest_path'),member('sha256','manifest_sha256')))
+            if name == owner.CLASSIFIER:
+                del optional['strategy']
+                optional['label_column'] = arg((str,), 'Reference observation column containing cell type names.',
+                    observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
+                for key, description in (('table_label_column','Cell type column in the selected label table.'),
+                        ('cell_id_column','Exact cell ID column in the selected label table.')):
+                    optional[key] = arg((str,), description, scientific_parameter=True, conversational_exact_string=True)
+                optional['validation_label_column'] = arg((str,), 'Cell type column in the optional EpiZoo validation data.',
+                    observation_source='validation',scientific_parameter=True,conversational_exact_string=True)
+                optional['validation_matrix_semantics'] = arg((str,), 'Measurement of the validation matrix.', choices=owner.MEASUREMENTS, **direct_choice)
+                for port_name, field, description in (('labels','label_table_path','Reference cell IDs and their exact labels.'),
+                        ('validation','validation_path','Explicit labeled validation dataset for EpiZoo.')):
+                    optional[field] = arg((str,Path), description, source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,) if port_name=='validation' else (Artifact.CELL_ANNOTATION,))
+                    ports.append(Consumer(port_name,(member('dataset',field),),False,
+                        request_sources=(request(field,rm('dataset',field)),)))
+            elif name == owner.DI:
+                optional['strategy'] = arg((str,), 'EpiZoo embedding / transformer / decoder strategy. Default FFT/FFT/FFT.',
+                    choices=owner.STRATEGIES, **direct_choice)
+            port = Producer('model',operation.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
             outputs = ('model_path','model_sha256')
         else:
             for key in ('trained_model_path','trained_model_sha256'):
-                optional[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
+                (required if name == owner.IMPUTE else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name == owner.IMPUTE,
                                   request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
-                                  accepted_upstream_types=('trained_foundation_model.v1',)))
-            port = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
-                            accepted_file_sha256_field='analysis_sha256')
+                                  accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
+            if name in (owner.PREDICT, owner.IMPUTE):
+                optional['embeddings'] = arg((bool,), 'Retain native cell embeddings.', scientific_parameter=True)
+            if name == owner.PREDICT:
+                optional.update(tissue_scope=arg((str,), 'Official EpiAgent tissue scope.', choices=('brain','other'), **direct_choice),
+                    filter_rare=arg((bool,), 'Apply native frequency filtering to official predictions.', scientific_parameter=True),
+                    rare_threshold=arg((float,int), 'Finite rare-class frequency cutoff from 0 to 1, inclusive.',
+                                       scientific_parameter=True, minimum=0))
+            if name == owner.IMPUTE:
+                optional.update(feature_mode=arg((str,), 'Delivered cCRE selection.', choices=('top','all','explicit'), **direct_choice),
+                    top_n=arg((int,), 'Count of top accessible cCREs. Default 50000.', scientific_parameter=True, minimum=1),
+                    features=arg((str,list,tuple), 'Explicit ordered genomic cCRE identities, as a list or comma-separated names.', scientific_parameter=True, conversational_exact_string=True))
+            if name == owner.EMBED:
+                port = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
+                                accepted_file_sha256_field='analysis_sha256')
+            else:
+                port = Producer('dataset','native_matrix_h5ad.v1',
+                    (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset')
             outputs = ('analysis_path','analysis_sha256')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('input_path','trained_model_path','trained_model_sha256'))
+                     if k not in ('input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=owner.prepare_operation, application_inputs=frozenset(('model_resource_id', 'matrix_semantics')),
-            source_encodings={'dataset':('h5ad',)},source_input_types={'dataset':('h5ad',)},
-            scientific_contract=(lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}})) if training else embedding_contract,
-            scientific_delivery=delivery_spec(operation,'scientific_native_result',h5ad_roles=() if training else ('embedding.h5ad',)),
-            result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact=Artifact.CELL_EMBEDDING if k=='analysis_path' else None)
+            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(('model_resource_id', 'matrix_semantics', *(['validation_matrix_semantics'] if name==owner.CLASSIFIER else []))),
+            source_request_aliases={'dataset':dataset_alias},
+            source_encodings={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
+            source_input_types={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
+            scientific_contract=(lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}})) if training else embedding_contract if name == owner.EMBED else
+                (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},outputs={'dataset':{'format':'h5ad'}}))
+                if name == owner.PREDICT else (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},
+                    outputs={'dataset':{'format':'h5ad','x':True,'measurement.X':'imputed_tfidf','count_values.X':False}})),
+            scientific_delivery=delivery_spec(operation,'scientific_native_result',h5ad_roles=() if training else (owner.DATA_FILES[name],)),
+            result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
             durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,
             recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
                 producer_ports=(port.name,),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                'Fine-tune pretrained EpiAgent human or EpiZoo human/mouse on observed accessibility and publish a reusable model.'
-                if training else 'Extract ordered cell embeddings from pretrained or selected fine-tuned EpiAgent human or EpiZoo human/mouse.',
+                {owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
+                 owner.EMBED:'Extract cell embeddings using pretrained or fine-tuned EpiAgent or EpiZoo.',
+                 owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
+                 owner.PREDICT:'Predict query cell types with a trained classifier or official EpiAgent-B (brain) or NT (other human tissue).',
+                 owner.DI:'Train a continuous accessibility imputation model on observed native TF-IDF and CCA.',
+                 owner.IMPUTE:'Reconstruct continuous TF-IDF accessibility with the selected trained imputation model.'}[name],
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
                 'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.'),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(port,))))
-    return tuple(specs)
+    return (*specs, evaluation_spec())
+
+
+def evaluation_spec():
+    from agent.tools.analysis import prediction_evaluation as ev
+    required = dict(output_dir=arg((str,Path),'Managed evaluation output directory.'),
+        evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals.',
+                       choices=('classification','imputation'),scientific_parameter=True,conversational_choice=True))
+    ports = []
+    for port, key in [('predictions','input_path'),('reference','reference_path')]:
+        required[key] = arg((str,Path),'Selected '+port+' H5AD.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,
+                            artifacts=(Artifact.RAW_SCATAC,))
+        ports.append(Consumer(port,(member('dataset',key),),True,
+            request_sources=(request(key,rm('dataset',key)),),accepted_upstream_types=('native_matrix_h5ad.v1',)))
+    optional = dict(reference_label=arg((str,), 'Reference cell type names.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
+        prediction_label=arg((str,), 'Exact original or filtered prediction column.', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
+        reference_model_resource_id=arg((str,), 'Exact model preprocessing resource used for reference native TF-IDF.',
+                                        scientific_parameter=True,conversational_exact_string=True))
+    ports.extend(scalar(k,required=k in required) for k in ('output_dir','evaluation',*optional))
+    pub = ev.publication
+    output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
+    return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
+        scientific_contract=lambda _:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}}),
+        source_encodings={k:('h5ad',) for k in ('predictions','reference')},
+        source_input_types={k:('h5ad',) for k in ('predictions','reference')},
+        scientific_delivery=delivery_spec(ev,'scientific_native_result'),
+        result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
+            bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
+        durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,
+        scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('evaluation',),describe=pub.describe,
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
+            independent_active_publications=True),
+        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell type predictions or imputed native TF-IDF against an explicitly supplied compatible reference.',
+            'Match cell and genomic feature identities. Use Accuracy, Kappa and Macro-F1 for labels and Pearson correlations for signals.'),
+        semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

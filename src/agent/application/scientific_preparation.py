@@ -452,9 +452,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 name, spec = _parameter_input(app.registry, op.tool_name, row['argument'])
                 value = op.arguments.get(row['argument'])
                 if row['argument'] not in op.arguments or row.get('member') and (not isinstance(value, dict) and not hasattr(value, 'keys') or row['member'] not in value):
-                    requirements.append(ScientificRequirement(analysis.candidate_id, op.step_id, op.tool_name,
+                    requested_requirement = ScientificRequirement(analysis.candidate_id, op.step_id, op.tool_name,
                         op.arguments.get('function_name'), row['argument'], row['argument'], 'scalar',
-                        member=row.get('member'), choices=tuple(spec.choices)).to_dict())
+                        member=row.get('member'), choices=tuple(spec.choices))
+                    # A missing required argument already has a compiler-owned question.
+                    if not any(r['requirement_id'] == requested_requirement.requirement_id for r in requirements):
+                        requirements.append(requested_requirement.to_dict())
             else:
                 raise ValueError('Requested scientific parameter has no selected operation.')
         owner_steps = {r['step_id'] for r in owner_requirements}

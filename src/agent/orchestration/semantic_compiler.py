@@ -809,6 +809,20 @@ def _analyze_candidate(
                 except ValueError as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                         'Unknown or incompatible historical source.') from exc
+                # A captured model can be offered both as accepted context and
+                # as the selected checkpoint companion on a new query upload.
+                # Bind the complete request pair only for the same publication.
+                from agent.tools.analysis.cell_representation import MODEL_SOURCE
+                if (step.tool_name in MODEL_SOURCE and source.target_port == 'model'
+                        and 'trained_model_path' in request.inputs):
+                    if request.inputs.get('trained_model_sha256') != binding.manifest_sha256:
+                        raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
+                            'Historical model differs from the explicitly selected checkpoint.')
+                    rules = tuple(rule for rule in contract.request_bindings
+                                  if rule.tool_name == step.tool_name and rule.target_port == 'model'
+                                  and rule.selector == 'trained_model_path')
+                    _bind_request_group(request=request, registry=registry, step=step, state=state, rules=rules)
+                    continue
                 for member in channel.members:
                     if member.argument_name in state.arguments:
                         raise SemanticPlanCompileError('OVERLAPPING_SOURCE_MEMBERS', 'Overlapping historical source.')

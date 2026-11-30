@@ -1257,6 +1257,10 @@ def public_citation_source(source):
 # Unlisted tools continue to use their existing reviewed report fields.
 RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
+    'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
+    'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
+    'train_imputation_model': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates','strategy'),
+    'train_cell_type_classifier': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates'),
     'extract_cell_embeddings': ('method', 'species', 'model_state', 'n_cells', 'embedding_dim'),
     'fine_tune_foundation_model': ('method', 'species', 'n_cells', 'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy'),
 

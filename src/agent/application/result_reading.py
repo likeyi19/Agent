@@ -46,7 +46,7 @@ def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
     seen = {(run_id, step_id)}
     while True:
         descriptor = describe(stored.tool_name, stored.result)
-        if stored.tool_name == 'annotate_scATAC_cell_types':
+        if stored.tool_name in ('annotate_scATAC_cell_types','predict_cell_types') or (cell_axis and stored.tool_name == 'impute_accessibility'):
             argument = 'input_path'
         elif descriptor and descriptor['preserves_cell_identity' if cell_axis else 'preserves_counts'] and stored.tool_name != 'annotate_scATAC_cell_types':
             argument = descriptor['input_argument']
@@ -74,6 +74,12 @@ def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
 def original_source(store, run_id, step_id, *, cell_axis=False):
     """Follow only exact accepted lineage; legacy EpiZoo has no input digest."""
     run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]
+    if stored.tool_name in ('predict_cell_types','impute_accessibility'):
+        from agent.tools.analysis.cell_representation import OWNERS
+        manifest, _ = OWNERS[stored.tool_name].load(stored.result['manifest_path'], stored.result['manifest_sha256'])
+        if stored.tool_name == 'impute_accessibility' and not cell_axis:
+            return None
+        return dict(path=manifest['arguments']['input_path'], sha256=manifest['provenance']['source_sha256'])
     if stored.tool_name == 'annotate_scATAC_cell_types':
         if stored.resolved_arguments.get('input_path'):
             return dict(path=stored.resolved_arguments['input_path'],
@@ -147,6 +153,12 @@ def _files(sessions, run, step):
 
 
 def _role(step, location, name, file):
+    if location == 'result' and step.tool_name in ('predict_cell_types','impute_accessibility'):
+        method = step.resolved_arguments['method']
+        if step.tool_name == 'predict_cell_types' and name in {method+'_'+field for field in (
+                'predicted_cell_type','filtered_cell_type','predicted_index','filtered_index')}:
+            return 'computational_assignment'
+        return 'copied_supplied_source_observation; biological validity not assessed'
     if location == 'result' and step.tool_name == 'annotate_scATAC_cell_types':
         from agent.tools.analysis.hierarchical_annotation import annotation_column
         return 'computational_assignment' if annotation_column(name) else 'copied_supplied_source_observation; biological validity not assessed'

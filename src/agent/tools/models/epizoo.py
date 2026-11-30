@@ -666,7 +666,7 @@ def _package_version(name: str) -> str | None:
         return None
 
 
-def prepare_sentences(adata, species_cfg, resources_dir):
+def prepare_sentences(adata, species_cfg, resources_dir, *, continuous=False):
     validated_adata = _validate_adata(adata, species_cfg)
     input_obs_names = _obs_names_tuple(validated_adata)
     resources = _load_resources(species_cfg, resources_dir)
@@ -710,9 +710,7 @@ def prepare_sentences(adata, species_cfg, resources_dir):
     _assert_cell_order(sentenced, input_obs_names, "cell-sentence generation")
     cell_sentences = sentenced.obs["cell_indices"].to_numpy(copy=True)
     _validate_cell_sentences(cell_sentences, input_obs_names, species_cfg)
-    del filtered, sentenced
-
-    return cell_sentences, resources
+    return cell_sentences, (sentenced if continuous else resources)
 
 
 def embed_cells(
@@ -876,14 +874,19 @@ def build_trainer(model, loader, config, lora):
 
 
 def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device, batch_size,
-              max_length, lora, **parameters):
+              max_length, lora, continuous=False, **parameters):
     from epizoo.data.datasets import CellDataset, collate_fn
     from epizoo.train.finetune import FineTuneConfig
     cfg = _normalize_species(species)
-    sentences, _ = prepare_sentences(data, cfg, resources_dir)
-    dataset = CellDataset(sentences, [cfg.species_id] * len(sentences), max_length=max_length,
-                          cca_alpha=1, human_num_ccres=model.cfg.human_vocab_size,
-                          mouse_num_ccres=model.cfg.mouse_vocab_size)
+    sentences, prepared = prepare_sentences(data, cfg, resources_dir, continuous=continuous)
+    dimensions = dict(human_num_ccres=model.cfg.human_vocab_size, mouse_num_ccres=model.cfg.mouse_vocab_size)
+    if continuous:
+        from epizoo.data.datasets import CellDatasetDI
+        dataset = CellDatasetDI(prepared, sentences, cfg.species_id, max_length=max_length,
+                                cca_alpha=1, random_sample=True, **dimensions)
+    else:
+        dataset = CellDataset(sentences, [cfg.species_id] * len(sentences), max_length=max_length,
+                              cca_alpha=1, random_sample=True, **dimensions)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
     config = FineTuneConfig(mode='sr_cca', max_steps=steps, output_dir=str(output_dir),
                             log_file=str(output_dir / 'training.csv'), device=device, **parameters)
@@ -902,13 +905,14 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     return trainer.model
 
 
-def load_trained_model(checkpoint, config, lora, device):
+def load_trained_model(checkpoint, config, lora, device, *, continuous=False):
     from epizoo.models.epizoo import EpiZoo, EpiZooConfig
     from epizoo.models.lora import apply_lora_to_embedding, apply_lora_to_transformer, apply_lora_to_decoder
     state = torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True)
     options = dict(r=lora.r, alpha=lora.alpha, dropout=lora.dropout)
     with torch.device('meta'):
-        model = EpiZoo(EpiZooConfig(**config))
+        from epizoo.models.epizoo_di import EpiZooDI
+        model = (EpiZooDI if continuous else EpiZoo)(EpiZooConfig(**config))
         if lora.use_embedding:
             model = apply_lora_to_embedding(model, **options)
         if lora.use_transformer:
@@ -921,3 +925,29 @@ def load_trained_model(checkpoint, config, lora, device):
     model._agent_checkpoint_sha256 = _sha256_file(checkpoint)
     model._agent_synthesized_checkpoint_buffers = ()
     return model.to(device).eval()
+
+
+def supervised_from_backbone(backbone, num_classes):
+    from dataclasses import fields
+    from epizoo.models.epizoo import init_weights
+    from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
+    shared = {f.name: getattr(backbone.cfg, f.name) for f in fields(EpiZooAnnoConfig)
+              if hasattr(backbone.cfg, f.name)}
+    config = EpiZooAnnoConfig(**shared, num_classes=num_classes)
+    with torch.device('meta'):
+        model = EpiZooAnno(config)
+    model.classifier.to_empty(device='cpu')
+    model.classifier.apply(lambda module: init_weights(module, config.init_range))
+    state = backbone.state_dict()
+    model.load_state_dict({k: v if k.startswith('classifier.') else state[k]
+                           for k, v in model.state_dict().items()}, assign=True, strict=True)
+    return model
+
+def imputation_from_backbone(backbone):
+    from epizoo.models.epizoo_di import EpiZooDI
+    with torch.device('meta'):
+        model = EpiZooDI(backbone.cfg)
+    state = backbone.state_dict()
+    state.pop('signal_loss_fn.pos_weight')
+    model.load_state_dict(state, strict=True, assign=True)
+    return model

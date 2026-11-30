@@ -1,0 +1,172 @@
+"""Prepare supervised labels and publish ordered native classifier and decoder returns."""
+
+import anndata as ad
+import h5py
+import numpy as np
+import pandas as pd
+import torch
+from sklearn.preprocessing import LabelEncoder
+from torch.utils.data import DataLoader
+
+
+def encode_labels(values):
+    values = list(values)
+    if not values or any(not isinstance(v, str) or not v.strip() for v in values):
+        raise ValueError('Cell type labels must be nonempty strings for every selected cell')
+    encoder = LabelEncoder().fit(values)
+    return encoder.classes_.tolist(), encoder.transform(values).tolist()
+
+
+def reference_labels(data, column, table=None, cell_id_column=None):
+    if table is None:
+        if cell_id_column:
+            raise ValueError('A label table is required for a cell ID column')
+        return data.obs[column]
+    if not cell_id_column:
+        raise ValueError('Select the cell identifier column in the label table')
+    labels = pd.read_csv(table, sep=None, engine='python', dtype=str, keep_default_na=False)
+    labels = labels.set_index(cell_id_column, verify_integrity=True)
+    if not data.obs_names.is_unique or not data.obs_names.isin(labels.index).all():
+        raise ValueError('Each training cell must match one label-table row by cell identity')
+    return labels.loc[data.obs_names, column]
+
+
+def train_classifier(method, model, sentences, encoded, root, *, max_length, batch_size,
+                     device, steps, validation=None, **parameters):
+    from dataclasses import asdict
+    import inspect
+    if method == 'epiagent':
+        from epiagent.dataset import CellDatasetForSCA, collate_fn_for_SCA
+        from epiagent.train import fine_tune_epiagent_for_SCA
+        dataset = CellDatasetForSCA(sentences, encoded, max_length=max_length, is_random=True)
+        loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn_for_SCA)
+        cuda = torch.device(device).type == 'cuda'
+        options = inspect.signature(fine_tune_epiagent_for_SCA).bind(model, loader, num_steps=steps,
+            device=device, save_dir=str(root), optimizer_fused=cuda, offload_optimizer_state=cuda, **parameters)
+        options.apply_defaults()
+        model = fine_tune_epiagent_for_SCA(*options.args, **options.kwargs)
+        training_config = {k:v for k,v in options.arguments.items() if k not in ('model','train_dataloader','save_dir')}
+    else:
+        from epizoo.data.datasets import CellDatasetAnno, collate_fn_anno
+        from epizoo.train.annotation import EpiZooAnnotationTrainer, AnnotationTrainConfig
+        dataset = CellDatasetAnno(sentences, encoded, max_length=max_length, random_sample=True)
+        loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn_anno)
+        if 'learning_rate' in parameters:
+            parameters['lr'] = parameters.pop('learning_rate')
+        cfg = AnnotationTrainConfig(output_dir=str(root), device=device, max_steps=steps, **parameters)
+        training_config = dict(asdict(cfg), output_dir='.')
+        val_loader = None
+        if validation is not None:
+            val_data = CellDatasetAnno(*validation, max_length=max_length, random_sample=True)
+            val_loader = DataLoader(val_data, batch_size=batch_size, collate_fn=collate_fn_anno)
+        trainer = EpiZooAnnotationTrainer(model, loader, cfg=cfg, val_loader=val_loader)
+        for group in trainer.optimizer.param_groups:
+            group.update(fused=trainer.device.type == 'cuda', foreach=False)
+        updates = 0
+        def observed(*args):
+            nonlocal updates
+            updates += 1
+        trainer.optimizer.register_step_post_hook(observed)
+        model = trainer.train()
+        model.training_observations = dict(executed_iterations=trainer.global_step,
+            optimizer_updates=updates, amp_skipped_updates=trainer.global_step-updates)
+    model._agent_training_config = training_config
+    torch.save(model.state_dict(), root/'model.pth')
+    return model
+
+
+def inference_loader(method, sentences, species, max_length, batch_size):
+    if method == 'epiagent':
+        from epiagent.dataset import CellDataset, collate_fn
+        dataset = CellDataset(sentences, max_length=max_length, is_random=True)
+    else:
+        from epizoo.data.datasets import InferenceCellDataset, inference_collate_fn as collate_fn
+        dataset = InferenceCellDataset(sentences, [int(species == 'mouse')]*len(sentences),
+                                       max_length=max_length, random_sample=True)
+    return DataLoader(dataset, batch_size=batch_size, collate_fn=collate_fn)
+
+
+def annotation_result(source, model, sentences, classes, provenance, *, embeddings, rare_threshold):
+    from .epiagent import classify
+    method = provenance['method']
+    common = {k:provenance[k] for k in ('device', 'max_length', 'batch_size')}
+    if method == 'epiagent':
+        result = classify(model, sentences, embeddings=embeddings, rare_threshold=rare_threshold, **common)
+    else:
+        from epizoo.inference.annotation import predict_cell_types
+        loader = inference_loader(method, sentences, provenance['species'], common['max_length'], common['batch_size'])
+        result = predict_cell_types(model, loader, device=common['device'], return_cell_emb=embeddings)
+    probs = np.asarray(result['predicted_probabilities'])
+    if probs.shape != (source.n_obs, len(classes)) or not np.isfinite(probs).all():
+        raise ValueError('Native probability matrix differs from query cells or classifier vocabulary')
+    def add(mapping, key, value):
+        if key in mapping:
+            raise ValueError('Existing annotation field would be overwritten: '+key)
+        mapping[key] = value
+    for key, prefix in [('predicted_labels','predicted'), ('filtered_labels','filtered')]:
+        if key in result:
+            idx = np.asarray(result[key])
+            if idx.shape != (source.n_obs,) or np.any((idx < 0) | (idx >= len(classes))):
+                raise ValueError('Invalid classifier indices')
+            add(source.obs, method+'_'+prefix+'_index', idx)
+            add(source.obs, method+'_'+prefix+'_cell_type', np.asarray(classes)[idx])
+    add(source.obsm, method+'_class_probabilities', probs)
+    if embeddings:
+        add(source.obsm, 'X_'+method+'_classifier', result['cell_embeddings'])
+    add(source.uns, method+'_classifier', dict(provenance, classes=classes, rare_threshold=rare_threshold))
+    return source
+
+
+def imputation_features(data, mode, top_n, features):
+    if mode == 'explicit':
+        if isinstance(features, str):
+            features = [name.strip() for name in features.split(',')]
+        if not features or len(set(features)) != len(features):
+            raise ValueError('Select distinct cCRE identities')
+        positions = data.var_names.get_indexer(features)
+        missing = [name for name, idx in zip(features, positions) if idx < 0]
+        if missing:
+            raise ValueError('Unsupported requested cCREs: '+', '.join(missing))
+        return positions
+    if features:
+        raise ValueError('Choose explicit feature selection for a supplied cCRE list')
+    if mode == 'all':
+        return np.arange(data.n_vars)
+    if mode != 'top' or not 1 <= top_n <= data.n_vars:
+        raise ValueError('Select a positive Top N within the supported vocabulary')
+    sums = np.asarray(data.X.sum(axis=0, dtype=np.float64)).ravel()
+    return np.argsort(-sums, kind='stable')[:top_n]
+
+
+def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n, features, embeddings):
+    from epiagent.inference import infer_reconstructed_signals
+    from epizoo.inference.signals import predict_signals
+    indices = imputation_features(data, mode, top_n, features)
+    method, batch_size = provenance['method'], provenance['batch_size']
+    output = ad.AnnData(obs=source.obs.copy(), var=data.var.iloc[indices].copy(),
+        uns=dict(matrix_semantics='imputed_tfidf', imputation=dict(provenance,
+            feature_mode=mode, effective_features=len(indices))))
+    output.write_h5ad(path)
+    with h5py.File(path, 'r+') as h:
+        for start in range(0, data.n_obs, batch_size):
+            end = min(start + batch_size, data.n_obs)
+            loader = inference_loader(method, sentences[start:end], provenance['species'],
+                                      provenance['max_length'], batch_size)
+            if method == 'epiagent':
+                batch = infer_reconstructed_signals(model, provenance['device'], loader,
+                    need_cell_embeddings=embeddings, predicted_cCRE_indices=indices)
+                signals = batch['predicted_signals']
+            else:
+                batch = predict_signals(model, loader, device=provenance['device'], apply_sigmoid=False,
+                    return_cell_emb=embeddings, show_progress=False)
+                signals = batch['predicted_signals'][:, indices]
+            arrays = {'X': signals}
+            if embeddings:
+                arrays['obsm/X_'+method] = batch['cell_embeddings']
+            for key, value in arrays.items():
+                if not np.isfinite(value).all() or value.shape[0] != end-start:
+                    raise ValueError('Invalid native decoder output')
+                if start == 0:
+                    ds = h.create_dataset(key, shape=(data.n_obs,value.shape[1]), dtype=value.dtype, chunks=True)
+                    ds.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
+                h[key][start:end] = value

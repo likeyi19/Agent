@@ -5,7 +5,7 @@ never grant these capabilities. No catalog, authority or scientific work lives h
 """
 from collections.abc import Mapping
 
-DEDICATED = ('annotate_scATAC_cell_types',)
+DEDICATED = ('annotate_scATAC_cell_types','predict_cell_types','impute_accessibility')
 NATIVE = ('run_snapatac2', 'run_scanpy', 'run_episcanpy')
 TOOLS = DEDICATED + NATIVE
 _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
@@ -51,7 +51,7 @@ def count_measurement(measurement):
                        'binary_accessibility','native_binarized_supplied_measurement'):
         return True
     if (measurement in _TRANSFORM_MEASUREMENTS.values() or measurement.endswith('_library_size_normalized')
-            or measurement in ('episcanpy_tfidf','chromVAR_bias_corrected_deviations')):
+            or measurement in ('imputed_tfidf','episcanpy_tfidf','chromVAR_bias_corrected_deviations')):
         return False
     return None
 
@@ -69,6 +69,10 @@ def describe(tool, result):
     """Describe actual produced slots; retained fields are not new computations."""
     if tool not in TOOLS:
         return None
+    if tool in ('predict_cell_types','impute_accessibility'):
+        return dict(path_field='analysis_path', sha_field='analysis_sha256', coordinates=None,
+                    grouping=None, preserves_counts=tool=='predict_cell_types',
+                    preserves_cell_identity=True, input_argument='input_path')
     if tool == 'annotate_scATAC_cell_types':
         return dict(path_field='annotated_h5ad_path', sha_field='annotated_h5ad_sha256',
                     coordinates=None, grouping=None, preserves_counts=True,

@@ -21,8 +21,12 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 def functions(package):
     scientific = {
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
-                     'inference': ('infer_cell_embeddings',), 'train': ('fine_tune_epiagent_for_UFE',)},
+                     'inference': ('infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
         'epizoo': {'data.processing': ('compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
+                   'inference.annotation': ('predict_cell_types',),
+                   'inference.signals': ('predict_signals',),
+                   'metrics.classification': ('compute_classification_metrics',),
+                   'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson'),
                    'inference.embeddings': ('extract_cell_embeddings',)},
     }
     if package in scientific:
@@ -30,6 +34,8 @@ def functions(package):
                 for namespace, names in scientific[package].items() for name in names}
         if package == 'epizoo':
             from epizoo.train.finetune import EpiZooFinetuneTrainer
+            from epizoo.train.annotation import EpiZooAnnotationTrainer
+            selected['train.EpiZooAnnotationTrainer.train'] = EpiZooAnnotationTrainer.train
             selected['train.EpiZooFinetuneTrainer.train'] = EpiZooFinetuneTrainer.train
         return selected
     module = importlib.import_module(package)
@@ -164,7 +170,8 @@ def preserve(value, root, name, figures=None):
     result = dict(type=typename)
     if figures is None:
         figures = {}
-    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo'):
+    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return model_objects().descriptor(value,root/(name+'.pth'))
     if typename == 'torch.Tensor':
         import torch
@@ -280,7 +287,9 @@ def restore(descriptor, root):
             data.obs[column] = [json.loads(v) for v in data.obs[column]]
         return data
     if encoding == 'model_state':
-        model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'])
+        model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'],
+            architecture=descriptor.get('architecture'), classes=descriptor.get('classes'), from_backbone=False)
+        model.training_observations = descriptor.get('training_observations')
         model._agent_native_lora = descriptor['lora']
         return model.train(descriptor['training'])
     if encoding == 'tensor':
@@ -331,7 +340,8 @@ def construct(binding, work):
     if adapter == 'array': return np.asarray(binding['value'])
     if adapter == 'trainer':
         return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
-                                             binding['config'],binding['lora'],work,binding.get('optimizer_options'))
+                                             binding['config'],binding['lora'],work,binding.get('optimizer_options'),
+                annotation=binding.get('annotation',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
     if adapter == 'accepted':
         descriptor = selected_descriptor(binding)
         if descriptor['encoding'] == 'file':
@@ -344,7 +354,8 @@ def construct(binding, work):
     path = Path(binding['path'])
     if sha(path) != binding['sha256']: raise ValueError('Bound input bytes changed')
     if adapter == 'model':
-        return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'))
+        return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'),
+            architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'), from_backbone=binding.get('from_backbone',True))
     if adapter == 'cell_loader':
         return model_objects().build_loader(ad.read_h5ad(path), package=binding['package'], **binding['options'])
     if adapter == 'anndata': return ad.read_h5ad(path)
@@ -384,9 +395,10 @@ def fingerprint(value, root, name):
     typename = type(value).__module__ + '.' + type(value).__qualname__
     if typename == 'torch.utils.data.dataloader.DataLoader':
         return id(value.dataset)
-    if typename == 'epizoo.train.finetune.EpiZooFinetuneTrainer':
+    if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer'):
         return value.global_step
-    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo'):
+    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
     directory.mkdir()
@@ -474,8 +486,8 @@ def invoke(request):
                 if any(p.name in supplied and p.kind is inspect.Parameter.POSITIONAL_ONLY
                        for p in list(signature.parameters.values())[later + 1:]):
                     positional.append(parameter.default)
-    if package == 'epiagent' and name == 'train.fine_tune_epiagent_for_UFE' and 'save_dir' not in supplied:
-        supplied['save_dir'] = str(work/'model/fine_tune/UFE/demo_dataset')
+    if package == 'epiagent' and name.startswith('train.fine_tune_epiagent_for_') and 'save_dir' not in supplied:
+        supplied['save_dir'] = str(work/'model/fine_tune'/name.rsplit('_',1)[1]/'demo_dataset')
     bound = signature.bind(*positional, **supplied)
     import importlib.metadata
     module = importlib.import_module(function.__module__)
@@ -487,7 +499,7 @@ def invoke(request):
     os.chdir(work)
     result = function(*bound.args, **bound.kwargs)
     trainer = inputs.get('self')
-    if package == 'epizoo' and name == 'train.EpiZooFinetuneTrainer.train':
+    if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train'):
         result.training_observations = dict(executed_iterations=trainer.global_step,
             optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
     receipt = dict(native_execution='succeeded', package=package, function=name,

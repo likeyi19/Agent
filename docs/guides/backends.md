@@ -3,7 +3,7 @@
 Agent manages code-only snapshots of both scientific backends under
 [`third_party/epizoo/`](../../third_party/epizoo/) and
 [`third_party/epiagent/`](../../third_party/epiagent/). Agent scientific owners call
-these packages for cell representation learning. AI Research offers
+these packages for representation learning, supervised classification and continuous accessibility imputation. For representation learning AI Research offers
 `extract_cell_embeddings` and `fine_tune_foundation_model` for human EpiAgent
 (hg38) and human or mouse EpiZoo (hg38 or mm10). Supply an explicit step budget
 in loop iterations for training. The publication records executed iterations,
@@ -15,7 +15,7 @@ update count. Embedding reports use the selected checkpoint's training history.
 
 Preparation binds the installed resource ID and asks for a choice if multiple versions fit. Supply the measurement of an unlabelled matrix when asked. Normalized or imputed values are unsuitable for model TF-IDF. Select the saved model to embed another compatible dataset. The
 compact H5AD preserves observation order and exposes `X_epiagent` or `X_epizoo`
-to compatible native analysis functions. EpiZoo training defaults to FFT/LoRA/LoRA
+to compatible native analysis functions. EpiZoo UFE training defaults to FFT/LoRA/LoRA
 in embedding, transformer and decoder order. All eight strategies are available
 in the result parameter editor. Direct native calls use upstream defaults.
 The EpiZoo native Trainer form exposes editable retained cCRE dimensions in the
@@ -104,7 +104,37 @@ The UFE representation model uses the EpiAgent base checkpoint, its document-fre
 array and the ordered human cCRE BED. EpiZoo uses separate frequency and filter files.
 The two human models share the BED by byte identity. Native Functions exposes these
 model families and their installed public calls through the same managed runtime.
-The optional EpiAgent NT checkpoint belongs to a separate objective.
+For supervised annotation, train a classifier on a selected observation column or
+an explicitly associated cell-label table, then predict on a separately bound query.
+The trained model publication pairs its checkpoint with the ordered class vocabulary
+and preprocessing identity. An external classifier uses a `representation_model`
+entry with `task=cell_type_classification`, a `classes` file and, for EpiZoo,
+its annotation architecture. Official human EpiAgent-B (brain) and EpiAgent-NT
+(other tissues) entries carry their official name and tissue scope. Official prediction
+keeps the original class indices, names and probabilities alongside the native rare-class
+filtered labels (default threshold 0.005).
+The filtering threshold must be finite and between 0 and 1 inclusive. If the
+threshold exceeds the frequency of the most common predicted category, lower
+the threshold to that frequency or disable filtering.
+
+Agent-managed cell embedding extraction, foundation model fine-tuning, and
+training and inference for classification and imputation use native random
+sequence sampling (`is_random=True` in EpiAgent and `random_sample=True` in
+EpiZoo). Sampling applies only to token sequences longer than `max_length - 2`,
+leaving room for both special tokens. The run seed controls sampling. The full
+observed TF-IDF reconstruction target and supported cCRE feature space remain
+intact. Direct Native Functions calls use the native constructor defaults and
+honor explicitly supplied sampling arguments.
+
+EpiZoo imputation defaults to FFT/FFT/FFT in embedding, transformer and decoder order. The eight module strategies also apply to imputation. Supervised annotation uses the native annotation trainer.
+
+Continuous imputation training uses the observed native TF-IDF as the reconstruction
+target. EpiAgent uses the MSE signal head and EpiZoo uses EpiZooDI. Restore the accepted
+imputation model to reconstruct all supported features, an ordered explicit selection,
+or the top features by summed input TF-IDF (default 50,000). The resulting H5AD stores
+continuous decoder outputs in X and identifies them as `imputed_tfidf`. For evaluation,
+supply reference native TF-IDF with the corresponding preprocessing resource identity
+and `matrix_semantics=native_tfidf`. Constant profiles have undefined Pearson correlation.
 
 
 ## Updating the snapshots

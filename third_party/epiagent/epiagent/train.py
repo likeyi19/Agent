@@ -8,6 +8,24 @@ from sklearn.metrics import roc_auc_score, average_precision_score
 from torch.optim.lr_scheduler import _LRScheduler
 from sklearn.metrics import accuracy_score, cohen_kappa_score, f1_score
 
+def _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state):
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01, fused=optimizer_fused)
+
+    if offload_optimizer_state:
+        # Keep AdamW moments in host RAM during the next forward/backward.
+        # The native optimizer consumes the same FP32 values on the same device.
+        def move_moments(to_host):
+            for parameter, state in optimizer.state.items():
+                for key in ('exp_avg', 'exp_avg_sq'):
+                    if key in state:
+                        state[key] = state[key].to('cpu' if to_host else parameter.device)
+
+        optimizer.register_step_pre_hook(lambda *_: move_moments(False))
+        optimizer.register_step_post_hook(lambda *_: move_moments(True))
+
+    return optimizer
+
+
 def fine_tune_epiagent_for_UFE(
     model,
     train_dataloader,
@@ -64,20 +82,7 @@ def fine_tune_epiagent_for_UFE(
         logging.getLogger('').addHandler(console)
 
     # Initialize optimizer and learning rate scheduler
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01, fused=optimizer_fused)
-
-    if offload_optimizer_state:
-        # Keep AdamW moments in host RAM during the next forward/backward.
-        # The native optimizer consumes the same FP32 values on the same device.
-        def move_moments(to_host):
-            for parameter, state in optimizer.state.items():
-                for key in ('exp_avg', 'exp_avg_sq'):
-                    if key in state:
-                        state[key] = state[key].to('cpu' if to_host else parameter.device)
-
-        optimizer.register_step_pre_hook(lambda *_: move_moments(False))
-        optimizer.register_step_post_hook(lambda *_: move_moments(True))
-
+    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state)
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
         return min((step+1)**-0.5, (step+1)*(warmup_steps**-1.5))
@@ -254,7 +259,9 @@ def fine_tune_epiagent_for_SCA(
     save_steps=20000,
     log_steps=500,
     warmup_steps=10000,
-    is_logging=True
+    is_logging=True,
+    optimizer_fused=None,
+    offload_optimizer_state=False,
 ):
     """
     Fine-tunes a pre-trained supervised EpiAgent model for Supervised Cell Type Annotation (SCA).
@@ -298,7 +305,7 @@ def fine_tune_epiagent_for_SCA(
         logging.getLogger('').addHandler(console)
 
     # Initialize optimizer and learning rate scheduler
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
+    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state)
 
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
@@ -311,6 +318,9 @@ def fine_tune_epiagent_for_SCA(
 
     # Training variables
     global_step = 0
+    skipped_updates = 0
+    if num_steps and not len(train_dataloader):
+        raise ValueError("Training requires at least one batch")
     total_steps = num_steps
     model.train()
 
@@ -345,8 +355,10 @@ def fine_tune_epiagent_for_SCA(
 
             # Backpropagation with mixed precision
             scaler.scale(classification_loss).backward()
+            previous_scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            skipped_updates += int(scaler.get_scale() < previous_scale)
             scheduler.step()
 
             global_step += 1
@@ -393,6 +405,8 @@ def fine_tune_epiagent_for_SCA(
                 if is_logging:
                     logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
 
+    model.training_observations = dict(executed_iterations=global_step,
+        optimizer_updates=global_step - skipped_updates, amp_skipped_updates=skipped_updates)
     return model
 
 def _calculate_classification_metrics(true_labels, predicted_labels):

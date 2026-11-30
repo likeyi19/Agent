@@ -384,6 +384,16 @@ class ScientificResourceLibrary:
             def qualifier():
                 method = resource['method']
                 roles = {'frequency', 'vocabulary', 'checkpoint'}
+                if resource.get('task') == 'cell_type_classification':
+                    roles.add('classes')
+                    if method == 'epizoo' and not isinstance(resource.get('architecture'),dict):
+                        _fail('A trained EpiZoo classifier requires its actual EpiZooAnnoConfig.')
+                if 'official_classifier' in resource:
+                    expected = {'EpiAgent-B':'brain', 'EpiAgent-NT':'other'}
+                    if (method != 'epiagent' or resource.get('official_classifier') not in expected
+                            or resource.get('tissue_scope') != expected[resource['official_classifier']]):
+                        _fail('Official classifier family or tissue scope differs.')
+                    roles.add('classes')
                 if method == 'epizoo':
                     roles.add('filter')
                 if (set(resource['files']) != roles or method not in ('epizoo', 'epiagent')

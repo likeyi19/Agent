@@ -1,0 +1,139 @@
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import sparse
+
+from agent.tools.models.cell_prediction import encode_labels, imputation_features, reference_labels
+from agent.tools.analysis.prediction_evaluation import evaluate
+
+
+def data(matrix, cells, features):
+    return ad.AnnData(sparse.csr_matrix(matrix, dtype=np.float32),
+                      obs=pd.DataFrame(index=cells), var=pd.DataFrame(index=features))
+
+
+def test_label_table_order_and_native_class_order(tmp_path):
+    ref = data([[1],[2]], ['B','A'], ['chr1:1-2'])
+    table = tmp_path/'labels.tsv'
+    table.write_text('barcode\tname\nA\tZ T cell\nB\tB cell\n')
+    labels = reference_labels(ref,'name',table,'barcode')
+    assert list(labels) == ['B cell','Z T cell']
+    assert encode_labels(labels) == (['B cell','Z T cell'],[0,1])
+    table.write_text('barcode\tname\nA\tZ T cell\nC\tB cell\n')
+    with pytest.raises(ValueError,match='cell identity'):
+        reference_labels(ref,'name',table,'barcode')
+
+
+def test_feature_selection_uses_full_observed_signals_and_stable_ties():
+    observed = data([[0,2,0,1],[1,0,1,0]], ['a','b'], ['w','x','y','z'])
+    assert imputation_features(observed,'top',3,None).tolist() == [1,0,2]
+    assert imputation_features(observed,'all',50000,None).tolist() == [0,1,2,3]
+    assert imputation_features(observed,'explicit',50000,['z','w']).tolist() == [3,0]
+    assert imputation_features(observed,'explicit',50000,'z, w').tolist() == [3,0]
+    with pytest.raises(ValueError,match='unknown'):
+        imputation_features(observed,'explicit',50000,['unknown'])
+    with pytest.raises(ValueError,match='Top N'):
+        imputation_features(observed,'top',5,None)
+
+
+def test_evaluation_aligns_both_axes_and_exposes_undefined_correlations():
+    reference = data([[0,1,2],[0,2,1]], ['a','b'], ['x','y','z'])
+    reference.uns.update(matrix_semantics='native_tfidf',model_resource='mouse-ccre')
+    reference.obs['labels']=['A','B']
+    prediction = reference[[1,0],[2,0,1]].copy()
+    prediction.uns.update(matrix_semantics='imputed_tfidf',imputation=dict(model_resource='mouse-ccre',assembly='mm10'))
+    scores=evaluate(prediction,reference,dict(evaluation='imputation',reference_label='labels'))
+    assert scores['cell_corr']['mean'] == pytest.approx(1)
+    assert scores['feature_corr']['undefined'] == 1
+    assert scores['cell_type_corr']['mean'] == pytest.approx(1)
+    reference.var_names=['x','y','u']
+    with pytest.raises(ValueError,match='identities'):
+        evaluate(prediction,reference,dict(evaluation='imputation'))
+    reference.uns['matrix_semantics']='peak_counts'
+    with pytest.raises(ValueError,match='TF-IDF'):
+        evaluate(prediction,reference,dict(evaluation='imputation'))
+
+
+def test_classifier_preparation_binds_official_scope_and_excludes_other_tasks(monkeypatch):
+    from types import SimpleNamespace
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired
+    from agent.schemas import StepOutputRef
+    from agent.tools.analysis import cell_representation as owner
+
+    args = dict(method='epiagent', species='human', assembly='hg38', input_path='query')
+    context = SimpleNamespace(properties=lambda *_: {'measurement.X':'fragment_counts'},
+                              selected={'train':(owner.DI, args)})
+    entries = [dict(id='base', kind='representation_model', resource=dict(args, files={}))]
+    for variant, tissue in [('B','brain'), ('NT','other')]:
+        entries.append(dict(id=variant, kind='representation_model',
+            resource=dict(args, files={'classes':{}}, official_classifier='EpiAgent-'+variant,
+                          tissue_scope=tissue)))
+    monkeypatch.setattr(owner,'library',lambda: SimpleNamespace(entries=lambda:entries, check=lambda e:e['resource']))
+    with pytest.raises(ScientificInputRequired) as exc:
+        owner.prepare_operation(args,context,tool=owner.PREDICT)
+    assert exc.value.requirements[0].choices == ('brain','other')
+    for tissue, expected in [('brain','B'), ('other','NT')]:
+        bound = owner.prepare_operation(dict(args,tissue_scope=tissue),context,tool=owner.PREDICT)
+        assert bound['model_resource_id'] == expected
+    bound = owner.prepare_operation(dict(args,model_resource_id='EpiAgent-NT'),context,tool=owner.PREDICT)
+    assert bound['model_resource_id'] == 'NT'
+    assert owner.prepare_operation(args,context,tool=owner.DI)['model_resource_id'] == 'base'
+    with pytest.raises(ScientificDiagnostic,match='incompatible'):
+        owner.prepare_operation(dict(args,trained_model_path=StepOutputRef('train','manifest_path')),
+                                context,tool=owner.PREDICT)
+    table_args = dict(args,label_table_path='labels.tsv')
+    for field in ('table_label_column', 'cell_id_column'):
+        with pytest.raises(ScientificInputRequired) as missing:
+            owner.prepare_operation(table_args, context, tool=owner.CLASSIFIER)
+        assert missing.value.requirements[0].argument == field
+        table_args[field] = 'cell_type' if field == 'table_label_column' else 'barcode'
+    assert owner.prepare_operation(table_args,context,tool=owner.CLASSIFIER)['model_resource_id'] == 'base'
+
+
+@pytest.mark.parametrize('threshold', [-0.01, 1.01, float('nan'), float('inf'), -float('inf'), True, None])
+def test_predict_rejects_invalid_rare_threshold_before_model_preparation(threshold):
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis import cell_representation as owner
+
+    args = dict(method='epiagent', species='human', rare_threshold=threshold, filter_rare=False)
+    with pytest.raises(ScientificDiagnostic, match='finite frequency between 0 and 1'):
+        owner.prepare_operation(args, None, tool=owner.PREDICT)
+    args.update(input_path='query', output_dir='unused', assembly='hg38')
+    with pytest.raises(ValueError, match='finite frequency between 0 and 1'):
+        owner.predict_cell_types(**args)
+
+
+@pytest.mark.parametrize(('threshold', 'labels', 'filtered'), [
+    (None, [0, 0, 1], None),
+    (0, [0, 0, 1], [0, 0, 1]),
+    (1 / 3, [0, 0, 1], [0, 0, 1]),
+    (0.5, [0, 0, 1], [0, 0, 0]),
+    (2 / 3, [0, 0, 1], [0, 0, 0]),
+    (1, [0, 0, 0], [0, 0, 0]),
+    (1, [0, 0, 1], 'all removed'),
+])
+def test_official_native_filter_preserves_raw_outputs(monkeypatch, threshold, labels, filtered):
+    from epiagent import inference
+    from agent.tools.models import epiagent
+    from agent.tools.analysis.cell_representation import _validate_rare_threshold
+
+    expected = np.array([[.8, .2] if label == 0 else [.3, .7] for label in labels])
+    original = expected.copy()
+    source_labels = labels.copy()
+    monkeypatch.setattr(inference, 'infer_cell_types', lambda *a, **k:
+        dict(predicted_labels=source_labels, predicted_probabilities=original))
+    options = dict(device='cpu', batch_size=2, max_length=64, rare_threshold=threshold)
+    if threshold is not None:
+        _validate_rare_threshold(threshold)
+    if filtered == 'all removed':
+        def unexpected_filter(*args, **kwargs):
+            pytest.fail('Native filtering would assign a class after masking every category')
+        monkeypatch.setattr(inference, 'filter_rare_cell_types', unexpected_filter)
+        with pytest.raises(ValueError, match='every predicted category.*or disable'):
+            epiagent.classify(None, [[4]] * len(labels), **options)
+    else:
+        result = epiagent.classify(None, [[4]] * len(labels), **options)
+        assert result.get('filtered_labels') == filtered
+    np.testing.assert_array_equal(original, expected)
+    assert source_labels == labels

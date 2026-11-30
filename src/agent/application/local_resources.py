@@ -1761,9 +1761,10 @@ class LocalResourceAdmission:
         values = _serialize(binding.execution_inputs)
         if 'trained_model_path' in values:
             supplied = ('trained_model_path', 'trained_model_sha256')
-            embeddings = [s for s in steps if s.tool_name == 'extract_cell_embeddings']
+            from agent.tools.analysis.cell_representation import MODEL_SOURCE
+            consumers = [s for s in steps if s.tool_name in MODEL_SOURCE]
             if not any(all((s.resolved_arguments if resolved else s.arguments).get(k) == values[k]
-                           for k in supplied) for s in embeddings):
+                           for k in supplied) for s in consumers):
                 raise _fail('LOCAL_RESOURCE_CONSUMPTION_MISMATCH')
         registry = self._group_registry()
         for step in steps:

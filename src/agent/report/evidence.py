@@ -309,13 +309,15 @@ from agent.tools.models.species_adaptation import RESULT_FIELDS as _ADAPT_FIELDS
 
 
 
-from agent.tools.analysis import cell_representation as representation
+from agent.tools.analysis import cell_representation as representation, prediction_evaluation
 
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
     **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), representation.FACT_FIELDS, owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.KIND+'_manifest', ('native_completion','artifact_integrity'), digest_field='manifest_sha256'),
         _ArtifactProjection(prefix+'_path', owner.KIND, ('exact_source_identity',), digest_field=prefix+'_sha256')))
        for tool,owner in representation.OWNERS.items() for prefix in owner.publication.outputs},
+    prediction_evaluation.TOOL: _ToolProjection(frozenset(prediction_evaluation.RESULT_FIELDS),prediction_evaluation.FACT_FIELDS,
+        prediction_evaluation.CONTRACT,(_ArtifactProjection('metrics_path','prediction_metrics',('artifact_integrity',),digest_field='metrics_sha256'),)),
     _CHROMAP_NATIVE.TOOL: _ToolProjection(frozenset(_CHROMAP_NATIVE.RESULT_FIELDS), _CHROMAP_NATIVE.FACT_FIELDS, _CHROMAP_NATIVE.POLICY, (
         _ArtifactProjection('manifest_path', 'native_chromap_manifest', ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),
         _ArtifactProjection('fragments_path', 'native_fragments_file', ('native_output_semantics',), digest_field='fragments_sha256'),
@@ -1106,13 +1108,17 @@ def _prepare_evidence(
             field: _plain_json(step_result.result[field], f"{step.step_id}.{field}")
             for field in projection.fact_fields
         }
+        if step.tool_name == prediction_evaluation.TOOL:
+            from agent.tools.analysis.sequence_prediction import read
+            metrics = read(step_result.result['metrics_path'],step_result.result['metrics_sha256'])
+            facts['metrics'] = _plain_json(metrics,'prediction_metrics')
         if step.tool_name in representation.OWNERS:
             manifest, _ = representation.OWNERS[step.tool_name].load(
                 step_result.result['manifest_path'], step_result.result['manifest_sha256'])
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
                 facts.update(assembly=arguments['assembly'], preparation=manifest['provenance']['preparation'])
-                if step.tool_name == representation.TRAIN:
+                if step.tool_name in representation.TRAINERS:
                     training = manifest['training']
                     facts.update(model_state=_checkpoint_training_state(training), requested_iterations=arguments['steps'])
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates') if k in training})
@@ -1123,16 +1129,21 @@ def _prepare_evidence(
                 else:
                     import h5py
                     with h5py.File(step_result.result['analysis_path'], 'r') as handle:
-                        facts['embedding_dim'] = handle['obsm']['X_'+arguments['method']].shape[1]
+                        if step.tool_name == representation.EMBED:
+                            facts['embedding_dim'] = handle['obsm']['X_'+arguments['method']].shape[1]
+                        elif step.tool_name == representation.IMPUTE:
+                            facts['n_features'] = handle['X'].shape[1]
+                        else:
+                            facts['n_classes'] = handle['obsm'][arguments['method']+'_class_probabilities'].shape[1]
                     if arguments.get('trained_model_path'):
-                        checkpoint, _ = representation.OWNERS[representation.TRAIN].load(
+                        checkpoint, _ = representation.OWNERS[representation.MODEL_SOURCE[step.tool_name]].load(
                             arguments['trained_model_path'], arguments['trained_model_sha256'])
                         training = checkpoint['training']
                         facts['model_state'] = _checkpoint_training_state(training)
                         if 'optimizer_updates' in training:
                             facts['checkpoint_optimizer_updates'] = training['optimizer_updates']
                     else:
-                        facts['model_state'] = 'pretrained'
+                        facts['model_state'] = ('training_completed_updates_unrecorded' if manifest['provenance'].get('classifier') == 'external_classifier' else 'pretrained')
         if step.tool_name == 'annotate_scATAC_cell_types':
             from .annotation import method_facts
             facts.update(_plain_json(method_facts(step_result.result), 'annotation_methods'))

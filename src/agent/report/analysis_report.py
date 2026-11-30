@@ -589,6 +589,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "posttrain_epizoo_model": tuple(k for k in _ADAPTATION_REPORT_FIELDS if k != "adaptation_spec_sha256") + ("parent_model_manifest_sha256",),
     "call_scATAC_peaks": _PEAK_FACTS,
     "run_motifmatchr": _MATCH_FACTS,
+    "evaluate_cell_predictions": ("evaluation","n_cells","metrics"),
     **{tool: representation.FACT_FIELDS for tool in representation.OWNERS},
     **{p.TOOL: p.FACT_FIELDS for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": _CHROMVAR_NATIVE_FACTS,
@@ -747,6 +748,11 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 _TOOL_TITLES: Mapping[str, str] = {
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
+    "evaluate_cell_predictions": "Cell prediction evaluation",
+    representation.CLASSIFIER: "Supervised classifier checkpoint",
+    representation.PREDICT: "Supervised cell type predictions",
+    representation.DI: "Continuous reconstruction model",
+    representation.IMPUTE: "Imputed accessibility",
     representation.EMBED: "Cell embeddings",
     representation.TRAIN: "Model training checkpoint",
     **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
@@ -878,6 +884,7 @@ _FIELD_LABELS: Mapping[str, str] = {
     "input_path": "Input path",
     "n_cells": "Cells",
     "n_features": "Features",
+    "n_classes": "Classifier classes",
     "x_storage_type": "Matrix storage type",
     "x_is_sparse": "Sparse matrix",
     "x_dtype": "Matrix dtype",
@@ -992,7 +999,7 @@ _FIELD_LABELS: Mapping[str, str] = {
 }
 
 _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
-    ("cell_representation", "Cell representation learning", frozenset(representation.OWNERS)),
+    ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions"))),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
     ("scatac_peaks", "Experimental accessible peaks", frozenset({"call_scATAC_peaks"})),
     ("native_chromvar_statistics", "Native chromVAR function results", frozenset({"run_chromvar"})),
@@ -1133,7 +1140,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy','n_features','n_classes') if k in raw_facts))
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:
         from .annotation import METHOD_FIELDS
         fields = (*fields, *(key for key in METHOD_FIELDS if key in raw_facts))
@@ -1563,7 +1570,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in tuple(representation.OWNERS) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+    if step.tool_name in tuple(representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1761,6 +1768,11 @@ def _render_summary(
         "import_scATAC_fragments": "External fragment adoption succeeded; source contents and exact conservation were independently verified",
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
+        "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        representation.CLASSIFIER: "Supervised classifier saved",
+        representation.PREDICT: "Ordered cell type predictions published",
+        representation.DI: "Continuous signal reconstruction model saved",
+        representation.IMPUTE: "Reconstructed accessibility signals published",
         representation.EMBED: "Cell embeddings extracted",
         representation.TRAIN: "Training completed and the model checkpoint was saved",
         "epizoo_embed_cells": "EpiZoo representation produced",

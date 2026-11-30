@@ -84,9 +84,10 @@
       "git_blob": "8510e545c98006e0c54e3ce158eea7c39e042790",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "93b9c2f5875c61d2eed82ea065f8406b880b2fd6aa19cc10df822965c1d6c51f",
-      "vendored_bytes": 66385,
-      "byte_exact": true
+      "vendored_sha256": "2d32b187f0621342acdbf0e73f7bf3b7dc4259f12be6c89db628fa05e68c934b",
+      "vendored_bytes": 66381,
+      "byte_exact": false,
+      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI."
     },
     {
       "path": "epiagent/inference.py",
@@ -139,10 +140,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "a370fb2716c94c0df4a070d309f6bede91b70daa28decad5902c203966722ad4",
-      "vendored_bytes": 42497,
+      "vendored_sha256": "48b0abc63f42b9da726bc15ef8e4398db265e53728191af1c24a56c9fdd29e70",
+      "vendored_bytes": 43203,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes."
     },
     {
       "path": "epiagent/utils.py",

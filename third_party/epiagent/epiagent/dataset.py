@@ -12,7 +12,7 @@ class CellDataset(Dataset):
         cell_sentences (list or other): Input cell sentences, where each cell sentence corresponds to
             a list of cCRE indices.
         max_length (int): Maximum length of the cell sentences, including special tokens (default is 8192).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is True).
 
     Raises:
         ValueError: If input cell_sentences is not properly formatted.
@@ -108,7 +108,7 @@ class CellDatasetForUFE(Dataset):
         max_length (int): Maximum length of the cell sentences, including special tokens [CLS] and [SEP] (default is 8192).
         alpha_for_CCA (int): Multiplier to determine the number of inaccessible cCREs sampled for the CCA task (default is 5).
         num_cCRE (int): Total number of candidate cis-regulatory elements (cCREs) (default is 1,355,445).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds `max_length - 2` (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds `max_length - 2` (default is True).
 
     Raises:
         ValueError: If `cell_sentences` is not properly formatted.
@@ -320,7 +320,7 @@ class CellDatasetForSCA(Dataset):
             to a list of cCRE indices.
         cell_types (list): A list of cell type labels corresponding to each cell sentence.
         max_length (int): Maximum length of the cell sentences, including special tokens (default is 8192).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is True).
 
     Raises:
         ValueError: If input cell_sentences is not properly formatted or does not align with cell_types.
@@ -752,7 +752,7 @@ class CellDatasetForDI(Dataset):
         max_length (int): Maximum length of the cell sentences, including special tokens [CLS] and [SEP] (default is 8192).
         alpha_for_CCA (int): Multiplier to determine the number of inaccessible cCREs sampled for the CCA task (default is 5).
         num_cCRE (int): Total number of candidate cis-regulatory elements (cCREs) (default is 1,355,445).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds `max_length - 2` (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds `max_length - 2` (default is True).
 
     Raises:
         ValueError: If `cell_sentences` is not properly formatted.

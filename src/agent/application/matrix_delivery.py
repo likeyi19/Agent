@@ -700,7 +700,7 @@ class MatrixDownloadPreparer:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
         from agent.tools.analysis import native_callable
         checkpoint = (model and model_role == model_delivery.CHECKPOINT or
-                      artifact.contract == 'trained_foundation_model.v1' and model_role == 'model.pth')
+                      artifact.contract in ('trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
         if artifact.contract == native_callable.CONTRACT:
             preview = artifact.manifest['result']['preview']
             checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role

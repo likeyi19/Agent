@@ -3661,20 +3661,32 @@ function nativeField(spec) {
   const update = () => {
     const constructing = mode.value === 'construction';
     modelChoice.hidden = !constructing || spec.name !== 'model';
+    const fn = element('native-function').value;
+    const annotationTrainer = fn.includes('AnnotationTrainer');
+    const sca = annotationTrainer || fn.endsWith('for_SCA');
+    if (constructing && !value.value && spec.name === 'model') {
+      value.value = JSON.stringify(fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
+      value.title = 'Model construction options. Select EpiAgent_MSE or EpiZooDI for continuous reconstruction.';
+    }
     if (constructing && !value.value && spec.name !== 'model') {
       const joint = element('native-package').value === 'epizoo';
       const training = element('native-function').value.includes('train.');
       const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
         options:{dataset:joint ? (training ? 'CellDataset' : 'InferenceCellDataset') : (training ? 'CellDatasetForUFE' : 'CellDataset'),
           sentence_key:joint ? 'cell_indices' : 'cell_sentences', batch_size:1}};
-      if (joint) loader.options.species = 0;
-      if (joint && training) {
+      if (sca) {
+        loader.options.dataset = joint ? 'CellDatasetAnno' : 'CellDatasetForSCA';
+        loader.options.label_column = '';
+        loader.options.classes = [];
+      }
+      if (joint && !sca) loader.options.species = 0;
+      if (joint && training && !sca) {
         loader.options.dataset_kwargs = {...spec.model_dimensions};
         const defaults = spec.dataset_defaults;
         value.title = `CellDataset native defaults: human_num_ccres=${defaults.human_num_ccres}, mouse_num_ccres=${defaults.mouse_num_ccres}. The editable values use the pretrained model dimensions.`;
       }
       value.value = JSON.stringify(spec.name === 'self' ?
-        {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value},loader,config:{},lora:{}} : loader, null, 2);
+        {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
     }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file'].includes(mode.value);
     const loaderFile = constructing && spec.name !== 'model';
@@ -3685,7 +3697,7 @@ function nativeField(spec) {
     value.hidden = !['value','array','output','construction'].includes(mode.value) || mode.value === 'value' && spec.kind === 'boolean';
     boolean.hidden = mode.value !== 'value' || spec.kind !== 'boolean' || Boolean(spec.choices?.length);
     choice.hidden = mode.value !== 'value' || !spec.choices?.length;
-    if (!choice.hidden || !modelChoice.hidden) value.hidden = true;
+    if (!choice.hidden) value.hidden = true;
   };
   function selectLoaderFile() {
     if (mode.value !== 'construction' || spec.name === 'model' || !source.value) return;
@@ -3745,7 +3757,7 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
       else if (mode === 'construction') body.inputs[key] = key === 'model'
-        ? {adapter:'model',model_resource_id:row.modelChoice.value,device:'cpu'} : JSON.parse(row.value.value);
+        ? {...JSON.parse(row.value.value || '{}'),adapter:'model',model_resource_id:row.modelChoice.value} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};
       else {
         if (!row.source.value) throw new Error(`Choose a file for ${key}`);

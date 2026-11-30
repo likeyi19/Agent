@@ -25,7 +25,7 @@ const state = {
   selectedResourceIds: [],
   parameterEditor: null, requestOptions: null, optionsEpoch: 0,
   fastqMembers: [], fastqCompletion: null,
-  inputSets: [], epizooResources: [],
+  inputSets: [],
   scientificFiles: new Map(),
   artifactPreview: false,
 };
@@ -97,7 +97,6 @@ function saveConveniences() {
     polledTurnId: state.activeTurn ? state.activeTurn.turn_id : "",
     draft: element("utterance").value,
     inputSetId: element("input-choice").value,
-    epizooResourceId: element("epizoo-resource-choice").value,
     viewedRevisionId: state.session && state.viewedRevisionId !== state.session.active_revision_id ? state.viewedRevisionId : null,
     workspacePanel: element("research-layout").dataset.panel,
   };
@@ -2091,7 +2090,6 @@ function updateControls() {
   element("upload-file-button").textContent = state.upload && state.upload.status === "failed" ? "Retry upload" : "Upload";
   element("clear-upload").hidden = !state.upload;
   element("input-choice").disabled = !element("input-choice").options.length || element("input-choice").options.length === 1 || uploading;
-  element("epizoo-resource-choice").disabled = selectedResourceType() !== "h5ad" || !state.epizooResources.length || uploading;
   const completing = Boolean(state.fastqCompletion && state.fastqCompletion.pending);
   for (const id of ["fastq-library", "fastq-layout", "fastq-role", "fastq-lane", "fastq-chunk", "fastq-compression", "fastq-collection-label"]) {
     element(id).disabled = !state.resourcesEnabled || uploading || completing;
@@ -2453,13 +2451,11 @@ function inputContext() {
   const resources = [...selectedResourceIds().map((id) => state.resources.find((choice) => choice.resource_id === id)),
     ...state.attachments.filter((a) => a.resource && a.resource.input_type === "h5ad").map((a) => a.resource)];
   const multiple = resources.length > 1 || state.selectedResourceIds.length > 0;
-  const epizoo = element("epizoo-resource-choice").selectedOptions[0];
   const labels = [...resources.map((resource, index) => `${multiple ? `${index + 1}. ` : ""}${resource.label}`),
-    choice && choice.value ? choice.textContent : "",
-    selectedResourceType() === "h5ad" && epizoo && epizoo.value ? epizoo.textContent : ""].filter(Boolean);
+    choice && choice.value ? choice.textContent : ""].filter(Boolean);
   const label = labels.length ? labels.join(" · ") : "none selected";
   element("selected-input-context").textContent = `Additional configured inputs: ${label}`;
-  element("selected-input-context").hidden = !selectedResourceIds().length && !(choice && choice.value) && !(epizoo && epizoo.value);
+  element("selected-input-context").hidden = !selectedResourceIds().length && !(choice && choice.value);
   const fragments = selectedResourceType() === "external_fragments";
   const bam = selectedResourceType() === "bam";
   const fastq = selectedResourceType() === "fastq";
@@ -2488,8 +2484,7 @@ function inputContext() {
   }
   element("configured-input-controls").hidden = !Array.from(element("input-choice").options)
     .some((option) => option.value && !option.disabled);
-  element("epizoo-resource-controls").hidden = selectedResourceType() !== "h5ad" || !state.epizooResources.length;
-  const irrelevant = element("configured-input-controls").hidden && element("epizoo-resource-controls").hidden;
+  const irrelevant = element("configured-input-controls").hidden;
   element("scientific-input-settings").hidden = irrelevant || Boolean(state.referenceQuestion && element("attachment-dialog").open);
 
 }
@@ -2872,7 +2867,6 @@ element("resource-choice").addEventListener("change", () => {
           || choice.fragments_companion === true || choice.bam_companion === true || choice.fastq_companion === true)))) {
     element("input-choice").value = "";
   }
-  if (selectedResourceType() !== "h5ad") element("epizoo-resource-choice").value = "";
   renderSelectedResources();
   saveResourceSelection();
   saveConveniences();
@@ -2933,7 +2927,6 @@ async function createSession() {
     state.selectedResourceIds = [];
     element("resource-choice").value = "";
     element("input-choice").value = "";
-    element("epizoo-resource-choice").value = "";
     saveResourceSelection(); renderSelectedResources();
     displaySession(view);
     saveConveniences();
@@ -3293,6 +3286,19 @@ async function refreshRequestOptions(sessionId = state.session?.session_id) {
     const view = await api(`${sessionPath(sessionId)}/interaction-options?${query}`);
     if (epoch !== state.optionsEpoch || state.session?.session_id !== sessionId) return;
     const checkedResults = new Set(Array.from(element("request-result-choices").querySelectorAll("input:checked")).map((input) => input.value));
+    const selector = element("input-choice");
+    const previousModel = selector.value;
+    for (const option of selector.querySelectorAll("option[data-trained-model]")) option.remove();
+    state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("captured-model-"));
+    for (const model of view.trained_models || []) {
+      state.inputSets.push(model);
+      const option = nativeOption(model.input_set_id, model.display_label);
+      option.dataset.trainedModel = "true";
+      selector.append(option);
+    }
+    selector.value = previousModel;
+    selector.disabled = selector.options.length <= 1;
+    inputContext();
     state.requestOptions = view;
     state.requestOptionsKey = key;
     element("request-results-panel").hidden = !view.results.length;
@@ -3360,7 +3366,6 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   const pendingRoles = lastTurn && lastTurn.response && lastTurn.response.clarification && ["missing_input_roles", "missing_fastq_declarations", "missing_bam_declarations", "missing_fragments_declarations", "missing_annotation_declarations"].includes(lastTurn.response.clarification.reason);
   if (h5ads.length === 1 && state.attachments.length === 1 && !pendingRoles) {
     body.resource_id = h5ads[0];
-    if (element("epizoo-resource-choice").value) body.epizoo_resource_id = element("epizoo-resource-choice").value;
     if (element("input-choice").value) body.input_set_id = element("input-choice").value;
   }
   else if (selectedIds.length > 1 || state.selectedResourceIds.length || selectedResourceType() === "groups") {
@@ -3371,7 +3376,6 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
     if (!element("resource-choice").value) element("resource-choice").value = selectedIds[0];
     body.resource_id = element("resource-choice").value;
     if (selectedCompanion()) body.input_set_id = element("input-choice").value;
-    if (selectedResourceType() === "h5ad" && element("epizoo-resource-choice").value) body.epizoo_resource_id = element("epizoo-resource-choice").value;
   }
   else if (element("input-choice").value) body.input_set_id = element("input-choice").value;
   startSubmission(body);
@@ -3424,17 +3428,12 @@ element("input-choice").addEventListener("change", () => {
       state.selectedResourceIds = [];
       element("resource-choice").value = "";
     }
-    element("epizoo-resource-choice").value = "";
   }
   renderSelectedResources();
   saveResourceSelection();
   saveConveniences();
   inputContext();
   updateControls();
-});
-element("epizoo-resource-choice").addEventListener("change", () => {
-  inputContext();
-  saveConveniences();
 });
 element("show-conversation").addEventListener("click", () => showWorkspacePanel("conversation", true));
 element("show-results").addEventListener("click", () => showWorkspacePanel("results", true));
@@ -3457,10 +3456,9 @@ async function initialize() {
   let resources;
   if (typeof conveniences.draft === "string") element("utterance").value = conveniences.draft.slice(0, 4096);
   try {
-    const [, models, inputs, epizoo] = await Promise.all([api("/health"), api("/models"), api("/input-sets"), api("/epizoo-resources")]);
+    const [, models, inputs] = await Promise.all([api("/health"), api("/models"), api("/input-sets")]);
     state.models = models.choices;
     state.inputSets = inputs.choices;
-    state.epizooResources = epizoo.choices;
     element("model-choice").replaceChildren(...state.models.map((choice) => {
       const option = document.createElement("option");
       option.value = choice.profile_id;
@@ -3484,15 +3482,6 @@ async function initialize() {
     if (state.inputSets.some((choice) => choice.input_set_id === conveniences.inputSetId)) {
       element("input-choice").value = conveniences.inputSetId;
     }
-    const resourceDefault = document.createElement("option");
-    resourceDefault.value = "";
-    resourceDefault.textContent = "Use applicable configured default";
-    element("epizoo-resource-choice").replaceChildren(resourceDefault, ...state.epizooResources.map((choice) => {
-      const option = document.createElement("option");
-      option.value = choice.resource_id;
-      option.textContent = `${choice.display_label} · ${choice.species}${choice.is_default ? " (default)" : ""}`;
-      return option;
-    }));
     resources = loadResources();
     inputContext();
     modelDescription();
@@ -3510,10 +3499,6 @@ async function initialize() {
     showError(error);
   }
   await resources;
-  if (selectedResourceType() === "h5ad" && state.epizooResources.some((choice) =>
-      choice.resource_id === conveniences.epizooResourceId)) {
-    element("epizoo-resource-choice").value = conveniences.epizooResourceId;
-  }
   inputContext();
   state.initializing = false;
   if (state.session) saveConveniences();
@@ -3583,6 +3568,7 @@ async function selectAgentMode(mode) {
     await nativeOpen();
     if (element('native-package').options.length === 1) {
       const catalog = await api('/native/packages');
+      nativeView.models = catalog.models || [];
       for (const p of catalog.packages) { const option = nativeOption(p.name, p.name); option.dataset.language = p.language; element('native-package').append(option); }
     }
   } catch (error) { nativeError(error); }
@@ -3640,6 +3626,9 @@ function nativeField(spec) {
   enabled.addEventListener('change', () => { controls.hidden = !enabled.checked; });
   const mode = document.createElement('select'); mode.setAttribute('aria-label', `${spec.name} input type`);
   for (const [value, name] of [['value', 'Parameter value'], ['null', 'Explicit null'], ['anndata', 'H5AD → AnnData'], ['r_matrix', 'H5AD → R matrix'], ['dataframe', 'CSV / TSV → DataFrame'], ['column', 'CSV / TSV column → list'], ['matrix', 'CSV / TSV → matrix'], ['array', 'Numeric array'], ['sparse', 'Sparse matrix'], ['numpy', 'NumPy array file'], ['file', 'Native file input'], ['accepted', 'Accepted result'], ['output', 'Managed output filename']]) mode.append(nativeOption(value, name));
+  const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
+  const construction = {model:'Model from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
+  if (modelPackage && construction[spec.name]) mode.append(nativeOption('construction', construction[spec.name]));
   const objectInput = spec.required && (/AnnData/.test(spec.annotation) || ['adata', 'data'].includes(spec.name));
   if (objectInput) mode.value = 'anndata';
   if (spec.input_kind === 'file') mode.value = 'file';
@@ -3665,17 +3654,50 @@ function nativeField(spec) {
   const orientation = document.createElement('select'); orientation.setAttribute('aria-label', `${spec.name} matrix orientation`);
   orientation.append(nativeOption('unchanged', 'Cells × features'), nativeOption('transpose', 'Features × cells (transpose)'));
   const accepted = document.createElement('select'); accepted.setAttribute('aria-label', `${spec.name} accepted result`);
+  const modelChoice = document.createElement('select');
+  modelChoice.setAttribute('aria-label', 'Pretrained model');
+  for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value))
+    modelChoice.append(nativeOption(model.id, model.label));
   const update = () => {
+    const constructing = mode.value === 'construction';
+    modelChoice.hidden = !constructing || spec.name !== 'model';
+    if (constructing && !value.value && spec.name !== 'model') {
+      const joint = element('native-package').value === 'epizoo';
+      const training = element('native-function').value.includes('train.');
+      const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
+        options:{dataset:joint ? (training ? 'CellDataset' : 'InferenceCellDataset') : (training ? 'CellDatasetForUFE' : 'CellDataset'),
+          sentence_key:joint ? 'cell_indices' : 'cell_sentences', batch_size:1}};
+      if (joint) loader.options.species = 0;
+      if (joint && training) {
+        loader.options.dataset_kwargs = {...spec.model_dimensions};
+        const defaults = spec.dataset_defaults;
+        value.title = `CellDataset native defaults: human_num_ccres=${defaults.human_num_ccres}, mouse_num_ccres=${defaults.mouse_num_ccres}. The editable values use the pretrained model dimensions.`;
+      }
+      value.value = JSON.stringify(spec.name === 'self' ?
+        {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value},loader,config:{},lora:{}} : loader, null, 2);
+    }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file'].includes(mode.value);
-    source.hidden = upload.hidden = !file;
+    const loaderFile = constructing && spec.name !== 'model';
+    source.hidden = upload.hidden = !file && !loaderFile;
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
     orientation.hidden = mode.value !== 'r_matrix';
     sparseFormat.hidden = mode.value !== 'sparse'; accepted.hidden = mode.value !== 'accepted';
-    value.hidden = !['value','array','output'].includes(mode.value) || mode.value === 'value' && spec.kind === 'boolean';
+    value.hidden = !['value','array','output','construction'].includes(mode.value) || mode.value === 'value' && spec.kind === 'boolean';
     boolean.hidden = mode.value !== 'value' || spec.kind !== 'boolean' || Boolean(spec.choices?.length);
     choice.hidden = mode.value !== 'value' || !spec.choices?.length;
-    if (!choice.hidden) value.hidden = true;
+    if (!choice.hidden || !modelChoice.hidden) value.hidden = true;
   };
+  function selectLoaderFile() {
+    if (mode.value !== 'construction' || spec.name === 'model' || !source.value) return;
+    try {
+      const recipe = JSON.parse(value.value);
+      const loader = spec.name === 'self' ? recipe.loader : recipe;
+      delete loader.source;
+      loader.resource_id = source.value;
+      value.value = JSON.stringify(recipe, null, 2);
+    } catch (error) { nativeError(error); }
+  }
+  source.addEventListener('change', selectLoaderFile);
   mode.addEventListener('change', update);
   upload.addEventListener('change', async () => {
     const file = upload.files[0]; if (!file) return;
@@ -3684,13 +3706,13 @@ function nativeField(spec) {
       const path = `${sessionPath(nativeView.session.session_id)}/uploads/${crypto.randomUUID()}?input_type=attachment&filename=${encodeURIComponent(file.name)}`;
       const response = await fetch('/api/v1' + path, {method:'PUT', headers:{'Content-Type':'application/octet-stream'}, body:file});
       const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'Upload failed');
-      nativeView.resources.push(data); nativeRefreshSources(); source.value = data.resource_id;
+      nativeView.resources.push(data); nativeRefreshSources(); source.value = data.resource_id; selectLoaderFile();
     } catch (error) { nativeError(error); }
     finally { element('native-run').disabled = false; }
   });
-  controls.append(mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted); row.append(controls);
+  controls.append(mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice); row.append(controls);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, enabled, mode, value, boolean, choice, source, separator, column, sparseFormat, orientation, accepted};
+  return {spec, enabled, mode, value, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
 function nativeRefreshSources() {
   for (const row of nativeView.fields) {
@@ -3722,6 +3744,8 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'value') body.parameters[key] = nativeValue(row);
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
+      else if (mode === 'construction') body.inputs[key] = key === 'model'
+        ? {adapter:'model',model_resource_id:row.modelChoice.value,device:'cpu'} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};
       else {
         if (!row.source.value) throw new Error(`Choose a file for ${key}`);
@@ -3759,7 +3783,7 @@ function nativeRenderResults() {
   for (const call of [...nativeView.session.calls].reverse()) {
     const section = nativeText('article', '', 'native-result');
     section.append(nativeText('h3', call.function || 'Function call'), nativeText('p', call.status));
-    if (call.status === 'awaiting_acceptance') { const recover = nativeText('button', 'Finish saved result'); recover.type = 'button'; recover.addEventListener('click', async () => { try { nativeView.session = await api(`/native/sessions/${nativeView.session.session_id}/calls/${call.call_id}/recover`, 'POST', {}); nativeRenderResults(); nativeRefreshSources(); } catch(error) { nativeError(error); } }); section.append(recover); }
+    if (call.status === 'awaiting_acceptance') { const recover = nativeText('button', 'Finish saved result'); recover.type = 'button'; recover.addEventListener('click', async () => { try { nativeView.session = await api(`/native/sessions/${nativeView.session.session_id}/calls/${call.call_id}/recover`, 'POST', {}); nativeRenderResults(); nativeRefreshSources(); if (!nativeView.active) element('native-status').textContent = nativeView.session.calls.at(-1)?.status || ''; } catch(error) { nativeError(error); } }); section.append(recover); }
     if (call.native_error) section.append(nativeText('p', `Native execution: ${call.native_error.native_execution}. ${call.native_error.message}`, 'turn-error'));
     if (call.error) section.append(nativeText('p', call.error, 'turn-error'));
     if (!call.native_error) for (const message of new Set((call.errors || []).map(e => e.message || e.code))) section.append(nativeText('p', message, 'turn-error'));

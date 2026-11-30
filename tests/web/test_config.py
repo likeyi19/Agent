@@ -9,7 +9,7 @@ from agent.application import InteractiveAgentApplication, InteractiveBoundaryEr
 from agent.orchestration import PlanningModelProfile
 from agent.providers import PlanningModelFactoryRegistry
 from agent.web.config import (
-    QualifiedEpiZooResource, ScientificInputSet, WebConfiguration, WebConfigurationError,
+    ScientificInputSet, WebConfiguration, WebConfigurationError,
     build_interactive_application, load_web_configuration,
 )
 
@@ -205,46 +205,14 @@ def test_configuration_size_and_identity_bounds(tmp_path):
         ScientificInputSet("../server-path", "Tiny", {})
 
 
-def qualified_resource(**changes):
-    values = dict(resource_id='mouse-reviewed', label='Reviewed mouse resource', species='mouse',
-        checkpoint_path='/operator/epizoo.pt', checkpoint_sha256='a' * 64,
-        frequencies_sha256='b' * 64, filter_indices_sha256='c' * 64,
-        qualification='Reviewed resource identities for the pinned execution', default=True)
-    values.update(changes)
-    return values
-
-
-def test_typed_companion_and_reviewed_epizoo_configuration_are_explicit_and_private(tmp_path):
+def test_typed_companion_is_explicit_and_private(tmp_path):
     value = configuration_json()
     value['input_sets'] = [dict(input_set_id='mouse', label='Mouse declarations',
         execution_inputs={'species': 'mouse', 'resolution': 0.7}, h5ad_companion=True)]
-    from helpers import model_library
-    value['scientific_resource_root'] = str(model_library(tmp_path/'library', [qualified_resource()]).root)
     config = load_web_configuration(write_configuration(tmp_path, value))
     companion = config.input_sets[0]
     assert companion.choice() == dict(input_set_id='mouse', display_label='Mouse declarations', h5ad_companion=True)
     assert companion.inputs() == {'species': 'mouse', 'resolution': 0.7}
-    resource = ScientificResourceLibrary(config.scientific_resource_root).models()[0]
-    assert resource.choice() == dict(resource_id='mouse-reviewed', display_label='Reviewed mouse resource',
-                                     species='mouse', is_default=True)
-    assert '/operator' not in json.dumps(resource.choice())
-    assert 'sha256' not in json.dumps(resource.choice())
-    assert resource.inputs() == dict(checkpoint_path='/operator/epizoo.pt', expected_resource_identity={
-        'resource_id': 'mouse-reviewed', 'checkpoint_sha256': 'a' * 64,
-        'frequencies_sha256': 'b' * 64, 'filter_indices_sha256': 'c' * 64})
-    changed = resource.inputs()
-    changed['expected_resource_identity']['checkpoint_sha256'] = 'd' * 64
-    assert resource.checkpoint_sha256 == 'a' * 64
-
-
-@pytest.mark.parametrize('changes', [
-    {'resource_id': '../checkpoint'}, {'species': 'macaque'}, {'checkpoint_path': ''},
-    {'checkpoint_sha256': 'a' * 63}, {'frequencies_sha256': 'B' * 64},
-    {'filter_indices_sha256': 123}, {'qualification': ''}, {'default': 1},
-])
-def test_epizoo_configuration_requires_explicit_review_and_exact_pins(changes):
-    with pytest.raises(WebConfigurationError):
-        QualifiedEpiZooResource(**qualified_resource(**changes))
 
 
 def test_companion_role_must_be_boolean(tmp_path):
@@ -388,7 +356,7 @@ def test_inline_common_reference_catalog_is_retired(tmp_path):
     with pytest.raises(WebConfigurationError, match='ScientificResourceLibrary'):
         load_web_configuration(write_configuration(tmp_path, value))
     value.pop('input_sets')
-    value['epizoo_resources'] = [qualified_resource()]
+    value['epizoo_resources'] = [{'species': 'mouse'}]
     with pytest.raises(WebConfigurationError):
         load_web_configuration(write_configuration(tmp_path, value))
 

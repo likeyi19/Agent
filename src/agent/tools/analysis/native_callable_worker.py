@@ -19,6 +19,19 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 
 
 def functions(package):
+    scientific = {
+        'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
+                     'inference': ('infer_cell_embeddings',), 'train': ('fine_tune_epiagent_for_UFE',)},
+        'epizoo': {'data.processing': ('compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
+                   'inference.embeddings': ('extract_cell_embeddings',)},
+    }
+    if package in scientific:
+        selected = {namespace + '.' + name: getattr(importlib.import_module(package + '.' + namespace), name)
+                for namespace, names in scientific[package].items() for name in names}
+        if package == 'epizoo':
+            from epizoo.train.finetune import EpiZooFinetuneTrainer
+            selected['train.EpiZooFinetuneTrainer.train'] = EpiZooFinetuneTrainer.train
+        return selected
     module = importlib.import_module(package)
     found = {}
     for namespace in PUBLIC_NAMESPACES:
@@ -98,6 +111,8 @@ def metadata(name, function):
             parameter_kind=p.kind.name, default_known=default is not inspect.Parameter.empty and json_default(default),
             default=default if default is not inspect.Parameter.empty and json_default(default) else None,
             default_label=str(default) if default is not inspect.Parameter.empty and json_default(default) else 'Native default'))
+    if name == 'train.EpiZooFinetuneTrainer.train':
+        parameters[0].update(model_objects().training_dataset_dimensions())
     return dict(name=name, signature=str(signature), parameters=parameters,
         description=(inspect.getdoc(function) or '').split('\n\n')[0], limitation=None)
 
@@ -149,6 +164,13 @@ def preserve(value, root, name, figures=None):
     result = dict(type=typename)
     if figures is None:
         figures = {}
+    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo'):
+        return model_objects().descriptor(value,root/(name+'.pth'))
+    if typename == 'torch.Tensor':
+        import torch
+        path = root/(name+'.pth')
+        torch.save(value.detach().cpu(), path)
+        return dict(type=typename,encoding='tensor',file=path.name,shape=list(value.shape),dtype=str(value.dtype))
     if value is None or type(value) in (str, bool, int, float):
         if type(value) is float and not math.isfinite(value):
             result.update(encoding='float', value=repr(value))
@@ -160,7 +182,19 @@ def preserve(value, root, name, figures=None):
         result.update(encoding='numpy', file=path.name, shape=[], dtype=str(value.dtype))
     elif isinstance(value, ad.AnnData):
         path = root / (name + '.h5ad')
-        value.write_h5ad(path)
+        # Native EpiZoo stores variable-length lists of token IDs per observation.
+        # AnnData has no HDF5 dataframe encoding for these. Store exact lists
+        # alongside the otherwise unchanged H5AD and restore on consumption.
+        sequences = {k:value.obs[k].tolist() for k in value.obs if len(value.obs) and
+                     all(isinstance(v,list) and all(type(i) is int for i in v) for v in value.obs[k])}
+        if sequences:
+            copy = value.copy()
+            for k,rows in sequences.items():
+                copy.obs[k] = [json.dumps(v,separators=(',',':')) for v in rows]
+            copy.write_h5ad(path)
+            result['json_list_columns'] = list(sequences)
+        else:
+            value.write_h5ad(path)
         result.update(encoding='anndata', file=path.name, shape=list(value.shape))
     elif sparse.issparse(value):
         path = root / (name + '.npz')
@@ -240,7 +274,18 @@ def restore(descriptor, root):
     path = root / descriptor['file'] if 'file' in descriptor else None
     if encoding == 'json': return descriptor['value']
     if encoding == 'float': return float(descriptor['value'])
-    if encoding == 'anndata': return ad.read_h5ad(path)
+    if encoding == 'anndata':
+        data = ad.read_h5ad(path)
+        for column in descriptor.get('json_list_columns',()):
+            data.obs[column] = [json.loads(v) for v in data.obs[column]]
+        return data
+    if encoding == 'model_state':
+        model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'])
+        model._agent_native_lora = descriptor['lora']
+        return model.train(descriptor['training'])
+    if encoding == 'tensor':
+        import torch
+        return torch.load(path,map_location='cpu',weights_only=True)
     if encoding == 'numpy':
         value = np.load(path, allow_pickle=False)
         return value[()] if descriptor['shape'] == [] and descriptor['type'] != 'numpy.ndarray' else value
@@ -266,6 +311,15 @@ def restore(descriptor, root):
     raise RepresentationError('The selected result representation has no input adapter: ' + encoding)
 
 
+def model_objects():
+    # The isolated worker imports only repository-owned construction code.
+    root = str(Path(__file__).resolve().parents[3])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from agent.tools.analysis import native_model_objects
+    return native_model_objects
+
+
 def construct(binding, work):
     import numpy as np
     import pandas as pd
@@ -275,6 +329,9 @@ def construct(binding, work):
     adapter = binding['adapter']
     if adapter == 'value': return binding['value']
     if adapter == 'array': return np.asarray(binding['value'])
+    if adapter == 'trainer':
+        return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
+                                             binding['config'],binding['lora'],work,binding.get('optimizer_options'))
     if adapter == 'accepted':
         descriptor = selected_descriptor(binding)
         if descriptor['encoding'] == 'file':
@@ -282,8 +339,14 @@ def construct(binding, work):
             target = work / descriptor['file']; shutil.copyfile(path, target)
             return str(target)
         return restore(descriptor, Path(binding['root']))
+    if adapter == 'cell_loader' and 'source' in binding:
+        return model_objects().build_loader(construct(binding['source'],work),package=binding['package'],**binding['options'])
     path = Path(binding['path'])
     if sha(path) != binding['sha256']: raise ValueError('Bound input bytes changed')
+    if adapter == 'model':
+        return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'))
+    if adapter == 'cell_loader':
+        return model_objects().build_loader(ad.read_h5ad(path), package=binding['package'], **binding['options'])
     if adapter == 'anndata': return ad.read_h5ad(path)
     if adapter in ('dataframe', 'column', 'matrix'):
         frame = pd.read_csv(path, sep=binding.get('separator', ','), **binding.get('options', {}))
@@ -318,6 +381,13 @@ def selected_descriptor(binding):
 
 
 def fingerprint(value, root, name):
+    typename = type(value).__module__ + '.' + type(value).__qualname__
+    if typename == 'torch.utils.data.dataloader.DataLoader':
+        return id(value.dataset)
+    if typename == 'epizoo.train.finetune.EpiZooFinetuneTrainer':
+        return value.global_step
+    if typename in ('epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo'):
+        return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
     directory.mkdir()
     try:
@@ -404,6 +474,8 @@ def invoke(request):
                 if any(p.name in supplied and p.kind is inspect.Parameter.POSITIONAL_ONLY
                        for p in list(signature.parameters.values())[later + 1:]):
                     positional.append(parameter.default)
+    if package == 'epiagent' and name == 'train.fine_tune_epiagent_for_UFE' and 'save_dir' not in supplied:
+        supplied['save_dir'] = str(work/'model/fine_tune/UFE/demo_dataset')
     bound = signature.bind(*positional, **supplied)
     import importlib.metadata
     module = importlib.import_module(function.__module__)
@@ -414,6 +486,10 @@ def invoke(request):
     before_figures = set(open_figures())
     os.chdir(work)
     result = function(*bound.args, **bound.kwargs)
+    trainer = inputs.get('self')
+    if package == 'epizoo' and name == 'train.EpiZooFinetuneTrainer.train':
+        result.training_observations = dict(executed_iterations=trainer.global_step,
+            optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
     receipt = dict(native_execution='succeeded', package=package, function=name,
         native_signature=str(signature), supplied_parameters=parameters,
         versions={package: importlib.metadata.version(package)}, implementation=implementation,
@@ -431,7 +507,12 @@ def invoke(request):
     for key, value in inputs.items():
         try:
             if fingerprint(value, root, 'after-' + key) != before[key]:
-                mutations[key] = preserve(value, output, 'modified-' + key, figures)
+                if result is not None and value is result:
+                    mutations[key] = returned
+                elif value is trainer and getattr(trainer, 'model', None) is result:
+                    mutations[key + '.model'] = returned
+                else:
+                    mutations[key] = preserve(value, output, 'modified-' + key, figures)
         except Exception as exc:
             representation_errors.append(key + ': ' + str(exc))
     produced = []

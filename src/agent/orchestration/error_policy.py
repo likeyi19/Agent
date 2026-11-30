@@ -391,18 +391,10 @@ _ERROR_POLICY_CATALOG.update({
         "Annotation requires compatible original accessibility, accepted native grouping, Gene Activity inputs and a managed unified marker reference. "
         "Cell Ranger .h5 must be converted with standard scientific software preserving cells, features and counts; "
         "renaming the extension is not conversion.", _USER),
-    "EPIZOO_RESOURCE_IDENTITY_INVALID": ErrorPolicyEntry(
-        "The approved EpiZoo resource selection is invalid.", _USER),
-    "EPIZOO_RESOURCE_IDENTITY_MISMATCH": ErrorPolicyEntry(
-        "EpiZoo resource identities do not match the approved selection; execution cannot proceed.", _NO),
     "H5AD_SPECIES_REQUIRED": ErrorPolicyEntry(
-        "Select an explicit human or mouse declaration for EpiZoo embedding.", _USER),
-    "EPIZOO_RESOURCE_SELECTION_INVALID": ErrorPolicyEntry(
-        "The selected EpiZoo resource is not qualified for the declared species.", _USER),
+        "Declare the dataset species for target-model inference.", _USER),
     "EPIZOO_RESOURCE_REQUIRED": ErrorPolicyEntry(
-        "Select a qualified EpiZoo resource or configure a unique applicable qualified default.", _USER),
-    "EPIZOO_RESOURCE_AMBIGUOUS": ErrorPolicyEntry(
-        "Choose one applicable qualified EpiZoo resource explicitly.", _USER),
+        "Select the accepted EpiZoo target model.", _USER),
     "H5AD_SOURCE_MISMATCH": ErrorPolicyEntry(
         "The planned H5AD input does not match the selected registered source.", _NO),
     "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ErrorPolicyEntry(

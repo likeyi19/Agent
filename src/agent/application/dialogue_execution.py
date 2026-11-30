@@ -546,20 +546,10 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
     return values
 
 
-def _select_declared_resource(values, resources):
-    """Use the existing catalog owner without replacing received declarations."""
-    from .local_resources import ResourceAdmissionError, select_epizoo_resource
-    selected_id = values.get('expected_resource_identity', {}).get('resource_id')
-    completed, error = select_epizoo_resource(values, selected_id, resources)
-    if any(completed.get(key) != value for key, value in values.items()):
-        raise ResourceAdmissionError('EPIZOO_RESOURCE_SELECTION_INVALID')
-    return completed, error
-
-
 def _replay_initial_inputs(registry, interaction, declarations):
     """Replay captured application policy; it grants no scientific authority."""
-    from .local_resources import (LocalResourceAdmission, QualifiedEpiZooResource, RegisteredInput,
-        RegisteredInputGroup, group_role_inputs, qualified_epizoo_resources)
+    from .local_resources import (LocalResourceAdmission, RegisteredInput,
+        RegisteredInputGroup, group_role_inputs)
     if (interaction.admitted or {}).get('roles'):
         from .local_resources import available_input_view
         interaction = available_input_view(interaction)
@@ -572,17 +562,6 @@ def _replay_initial_inputs(registry, interaction, declarations):
         values = _bind_arguments(registry, interaction.utterance,
             _with_retained(registry, group_role_inputs(binding, roles, registry), admitted.get('retained_parameters', ())), declarations,
             field_choices=_argument_fields(registry, interaction, binding, roles, declarations=declarations))
-        receipt = admitted.get('resource_selection')
-        if receipt is not None:
-            _shape(receipt, ('catalog', 'resource_context_sha256'))
-            resources = qualified_epizoo_resources(tuple(QualifiedEpiZooResource(**_serialize(row))
-                for row in receipt['catalog']))
-            if (resource_context_digest(resources) != receipt['resource_context_sha256']
-                    or not any(r['tool'] == 'epizoo_embed_cells' for r in roles)):
-                raise ValueError('Captured resource catalog changed.')
-            values, error = _select_declared_resource(values, resources)
-            if error is not None:
-                raise ValueError('Captured embedding resource is unavailable.')
         completed = RegisteredInputGroup(binding.members, values, roles=roles,
             resource_choice=binding.resource_choice, attachment_candidates=binding.attachment_candidates)
         expected = (completed.execution_attribution() if admitted.get('registered_input') is None
@@ -592,25 +571,6 @@ def _replay_initial_inputs(registry, interaction, declarations):
         return values
     values = _bind_arguments(registry, interaction.utterance,
         _with_retained(registry, received, admitted.get('retained_parameters', ())), declarations)
-    choice = any(isinstance(d, ScalarChoiceArgument) for d in declarations)
-    needs_resource = (choice and original.get('tool_name') == 'inspect_scATAC'
-        and original.get('composition') in (None, 'h5ad-science.v1'))
-    receipt = admitted.get('resource_selection')
-    if needs_resource:
-        _shape(receipt, ('catalog', 'resource_context_sha256'))
-        if type(receipt['catalog']) not in (list, tuple) or len(receipt['catalog']) > 64:
-            raise ValueError('Invalid captured resource catalog.')
-        resources = qualified_epizoo_resources(tuple(QualifiedEpiZooResource(**_serialize(row))
-            for row in receipt['catalog']))
-        if resource_context_digest(resources) != receipt['resource_context_sha256']:
-            raise ValueError('Captured resource catalog changed.')
-        values, error = _select_declared_resource(values, resources)
-        binding = RegisteredInput(original['resource_id'], original['record_sha256'], original['tool_name'],
-            values, 'h5ad-science.v1', error, original.get('resource_choice'))
-        if _serialize(admitted.get('registered_input')) != binding.attribution():
-            raise ValueError('Resource selection changed registered attribution.')
-    elif receipt is not None:
-        raise ValueError('Unexpected initial resource selection.')
     return values
 
 
@@ -734,7 +694,7 @@ def _parameter_source(reference, preceding):
     return origin, source, _serialize(source.admitted['inputs'])
 
 
-def admit_parameter_correction(sessions, interaction, raw, inputs, resources):
+def admit_parameter_correction(sessions, interaction, raw, inputs):
     """Retain grounded members and describe missing values for preparation."""
     if interaction.submission is None:
         raise IntentError('invalid_prerequisite')
@@ -797,7 +757,7 @@ def admit_parameter_correction(sessions, interaction, raw, inputs, resources):
     if not isinstance(safe, Execute):
         raise IntentError('invalid_prerequisite')
     safe = replace(safe, missing_parameters=tuple([*safe.missing_parameters, *missing]))
-    return admit(sessions, interaction, safe, inputs, epizoo_resources=resources)
+    return admit(sessions, interaction, safe, inputs)
 
 
 def _missing_parameter_inputs(registry, tool_name, names, values):
@@ -888,7 +848,7 @@ def _continue_native_count(sessions, interaction, origin, admitted):
     return dict(continued, native_plan=plan.to_dict())
 
 
-def request_parameters(sessions, interaction, admitted, names, resources):
+def request_parameters(sessions, interaction, admitted, names):
     """Capture the existing scoped parameter question and continuation identities."""
     from .structured_parameters import parameter_slots, missing_slots
     registry = sessions._application.registry
@@ -904,7 +864,7 @@ def request_parameters(sessions, interaction, admitted, names, resources):
     admitted = dict(admitted, parameter_slots=slots)
     pending = dict(origin_turn_id=interaction.turn_id, binding_turn_id=interaction.turn_id,
         field='parameters', tool=admitted['tool'], missing=missing,
-        resource_context_sha256=resource_context_digest(resources))
+        resource_context_sha256=digest(missing))
     return admitted, pending
 
 
@@ -1015,7 +975,7 @@ def _validate_parameter_prerequisite(interaction, preceding):
         raise SessionError('Invalid pending scientific parameter binding.') from exc
 
 
-def admit_parameters(sessions, interaction, decision, resources, *, execution_inputs=None):
+def admit_parameters(sessions, interaction, decision, *, execution_inputs=None):
     """Bind an answer atomically to the exact pending operation and inputs."""
     state = sessions.load(sessions._interaction_session_id)
     reference = interaction.snapshot.get('prerequisite')
@@ -1034,8 +994,6 @@ def admit_parameters(sessions, interaction, decision, resources, *, execution_in
         validate_slot_answers(slots, decision.arguments)
     elif any(d.tool != reference['tool'] for d in decision.arguments):
         raise IntentError('ambiguous_parameter')
-    if resource_context_digest(resources) != reference['resource_context_sha256']:
-        raise IntentError('invalid_prerequisite')
     current = (_serialize(interaction.submission)['execution_inputs'] if interaction.submission is not None
                else _serialize(execution_inputs or {}))
     declared_inputs = {_parameter_input(sessions._application.registry, d.tool, d.argument)[0]
@@ -1213,12 +1171,6 @@ def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction
     return authorized
 
 
-def resource_context_digest(resources):
-    # Exact operator policy, including pins and default designations. Changing
-    # the catalog during a clarification cannot silently select another model.
-    return digest(sorted((asdict(r) for r in resources), key=lambda r: r['resource_id']))
-
-
 def _role_source(reference, preceding):
     origin = next(i for i in preceding if i.turn_id == reference['origin_turn_id'])
     source = next(i for i in preceding if i.turn_id == reference['binding_turn_id'])
@@ -1381,7 +1333,7 @@ def _validate_role_prerequisite(interaction, preceding):
         raise SessionError('Invalid pending scientific role binding.') from exc
 
 
-def admit_role_request(sessions, interaction, decision, resources):
+def admit_role_request(sessions, interaction, decision):
     """Capture a known registered objective without creating a Run or Plan."""
     from .local_resources import available_input_view
     interaction = available_input_view(interaction, allow_empty=True)
@@ -1492,18 +1444,7 @@ def capture_prerequisite(preceding, revision_id, generation, submission, predece
             if key not in permitted and original['execution_inputs'].get(key) != value:
                 return None
         return dict(**pending, predecessor_turn_id=prior.turn_id)
-    original = _serialize(execution_submission(origin))
-    if selected is not None and any(selected.get(k) != original['registered_input'][k]
-                                   for k in ('resource_id', 'record_sha256')):
-        return None
-    values = current.get('execution_inputs', {})
-    for key, value in values.items():
-        if key in {'species', 'resolution'} or (key in {'checkpoint_path', 'expected_resource_identity'}
-                                and key not in original['execution_inputs']):
-            continue
-        if key not in original['execution_inputs'] or original['execution_inputs'][key] != value:
-            return None
-    return dict(**pending, predecessor_turn_id=prior.turn_id)
+    return None
 
 
 def validate_prerequisite(interaction, preceding):
@@ -1654,51 +1595,8 @@ def validate_prerequisite(interaction, preceding):
             or (interaction.admitted or {}).get('continuation', {}).get('field') == 'parameters'):
         _validate_parameter_prerequisite(interaction, preceding)
         return
-    if pending is not None:
-        if pending['origin_turn_id'] == interaction.turn_id:
-            admitted = interaction.admitted or {}
-            submission = execution_submission(interaction) or {}
-            if (admitted.get('kind') != 'execute' or admitted.get('operation') != 'plan'
-                    or submission.get('registered_input', {}).get('composition') != 'h5ad-science.v1'
-                    or 'species' in submission.get('execution_inputs', {})
-                    or _serialize(admitted.get('inputs')) != _serialize(submission.get('execution_inputs'))):
-                raise SessionError('Pending declaration has no original H5AD request.')
-        elif (reference is None or _serialize(pending) != {k: reference[k]
-                for k in ('origin_turn_id', 'field', 'resource_context_sha256')}
-                or interaction.admitted is None or interaction.admitted.get('kind') != 'clarify'
-                or interaction.admitted.get('reason') not in
-                    {'missing_species', 'ambiguous_species', 'unsupported_species', 'conflicting_species',
-                     'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand'}):
-            raise SessionError('Pending declaration lost its originating request.')
-    admitted = interaction.admitted or {}
-    continuation = admitted.get('continuation')
-    if continuation is not None:
-        if (reference is None or set(continuation) != {'origin_turn_id', 'species'}
-                or continuation['origin_turn_id'] != reference['origin_turn_id']
-                or continuation['species'] not in ('human', 'mouse')
-                or admitted.get('kind') != 'execute' or admitted.get('operation') != 'plan'
-                or admitted.get('inputs', {}).get('species') != continuation['species']):
-            raise SessionError('Invalid scientific clarification continuation.')
-        origin = next(i for i in preceding if i.turn_id == continuation['origin_turn_id'])
-        original = execution_submission(origin)
-        metadata = admitted.get('registered_input') or {}
-        original_choice = original['registered_input'].get('resource_choice')
-        received_choice = (interaction.submission or {}).get('registered_input', {}).get('resource_choice')
-        expected_choice = received_choice if received_choice is not None else original_choice
-        if metadata.get('resource_choice') != expected_choice:
-            raise SessionError('Continuation changed its captured resource choice.')
-        from agent.orchestration.registry import build_default_tool_registry
-        registry = build_default_tool_registry()
-        changed = {_parameter_input(registry, d['tool'], d['argument'])[0] for d in admitted.get('arguments', ())}
-        if (admitted.get('tool') != origin.admitted['tool']
-                or admitted.get('revision_id') != interaction.base_revision_id
-                or metadata.get('composition') != 'h5ad-science.v1'
-                or metadata.get('tool_name') != original['registered_input']['tool_name']
-                or any(metadata.get(k) != original['registered_input'][k]
-                       for k in ('resource_id', 'record_sha256'))
-                or any(admitted['inputs'].get(k) != _serialize(v)
-                       for k, v in original['execution_inputs'].items() if k not in changed)):
-            raise SessionError('Continuation changed its original scientific request.')
+    if pending is not None or (interaction.admitted or {}).get('continuation') is not None:
+        raise SessionError('Unknown scientific prerequisite continuation.')
 
 
 def prerequisite_public(interaction, preceding):
@@ -1727,8 +1625,7 @@ def prerequisite_public(interaction, preceding):
     if reference['field'] == 'parameters':
         return dict(handle='@parameters', field='parameters', tool=reference['tool'],
                     missing=list(reference['missing']), objective=_execution_objective(origin, preceding))
-    return dict(handle='@species', field='species', choices=['human', 'mouse'],
-                objective=origin.utterance)
+    return None
 
 
 def execution_submission(interaction):
@@ -1792,6 +1689,11 @@ def planning_task(interaction, state, registry=None):
     if ordinary:
         task['ordinary_clarification'] = ordinary
     current = interaction.admitted or {}
+    if current.get('requested_parameters'):
+        task['requested_parameters'] = [
+            {k:row[k] for k in ('tool','argument','native_function','member','port','source') if row.get(k)}
+            if isinstance(row, Mapping) else {'tool':current['tool'], 'argument':row}
+            for row in current['requested_parameters']]
     for field in ('fastq', 'fragments', 'bam'):
         receipt = current.get(field + '_context', {})
         if receipt.get('adapter') == 'native-inputs.v1':
@@ -1870,7 +1772,7 @@ def planning_task(interaction, state, registry=None):
     return task
 
 
-def admit(sessions, interaction, decision, inputs, *, epizoo_resources=()):
+def admit(sessions, interaction, decision, inputs):
     intent = _research_intent(interaction, decision)
     roles = _source_field_roles(sessions._application.registry, decision.roles, decision.arguments)
     if decision.context == 'current' and intent.get('retained_parameters'):
@@ -1934,36 +1836,19 @@ def admit(sessions, interaction, decision, inputs, *, epizoo_resources=()):
             owner = LocalResourceAdmission(sessions._application._workspace, registry=sessions._application.registry)
             original = owner._submission_binding(interaction.submission)
             owner.validate_binding(original)
-            if grouped:
-                # Scalar declarations add values; exact selected membership and
-                # Registry consumer associations remain the admitted group.
-                if (epizoo_resources and any(r['tool'] == 'epizoo_embed_cells' for r in roles)
-                        and 'species' in values and 'target_model_manifest_path' not in values):
-                    values, selection_error = _select_declared_resource(values, epizoo_resources)
-                    if selection_error is not None:
-                        raise ResourceAdmissionError(selection_error)
-                    admitted['resource_selection'] = dict(catalog=[asdict(r) for r in epizoo_resources],
-                        resource_context_sha256=resource_context_digest(epizoo_resources))
-                    admitted['inputs'] = values
-            elif original.tool_name == 'inspect_scATAC' and original.composition in (None, 'h5ad-science.v1'):
-                selection_error = original.resource_selection_error
-                if any(isinstance(d, ScalarChoiceArgument) for d in decision.arguments):
-                    values, selection_error = _select_declared_resource(values, epizoo_resources)
-                    admitted['resource_selection'] = dict(catalog=[asdict(r) for r in epizoo_resources],
-                        resource_context_sha256=resource_context_digest(epizoo_resources))
+            if not grouped and original.tool_name == 'inspect_scATAC' and original.composition in (None, 'h5ad-science.v1'):
                 completed = owner.compose_h5ad(original.resource_id,
                     {k: v for k, v in values.items() if k != 'input_path'},
-                    resource_selection_error=selection_error,
                     resource_choice=original.resource_choice)
                 admitted.update(inputs=_serialize(completed.execution_inputs), registered_input=completed.attribution())
-            else:
+            elif not grouped:
                 # Other registered-input categories keep their exact resource
                 # attribution; scientific scalar declarations change no identity.
                 admitted['registered_input'] = _serialize(interaction.submission['registered_input'])
     return admitted
 
 
-def execute(sessions, interaction, admitted, model, *, epizoo_resources=(), prepared_plan=None):
+def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     from .turns import _AdmittedPlanner, _update, TurnOutcome
     from .service import ResearchAgentApplication
     from .scientific_dialogue import _json
@@ -2245,7 +2130,7 @@ def execute(sessions, interaction, admitted, model, *, epizoo_resources=(), prep
                 # Interaction owns the newly discovered missing prerequisite.
                 failure, _ = _native_count_record(run, step)
                 _, pending = request_parameters(sessions, interaction, admitted, [dict(tool='run_episcanpy',
-                    native_function=failure['function_name'], argument='kwargs', member='num_clusters')], epizoo_resources)
+                    native_function=failure['function_name'], argument='kwargs', member='num_clusters')])
                 pending['native_failure'] = failure
                 from .turn_decisions import Clarify
                 from . import preparation_state as preparations

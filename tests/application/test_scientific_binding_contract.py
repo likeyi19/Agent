@@ -6,7 +6,7 @@ import pytest
 
 from agent.application.turn_decisions import (
     Execute, IntentError, ParameterAnswer, ScopedArgument,
-    SpeciesAnswer, admit_scientific_argument,
+    admit_scientific_argument,
     decision_schema, interpret, parse_decision,
 )
 from agent.orchestration import build_default_tool_registry
@@ -63,22 +63,6 @@ def test_initial_request_and_partial_or_complete_answer_share_typed_declarations
             arguments=[asdict(item) for item in arguments]))) == ParameterAnswer('@parameters', arguments)
 
 
-def test_species_identity_stays_distinct_from_registered_parameter_bindings():
-    utterance = 'This is human; use resolution 0.7.'
-    argument = declaration(utterance, '0.7', 'cluster_cells', 'resolution')
-    assert parse_decision(wire(dict(kind='answer_prerequisite', pending='@species',
-        species='human', arguments=[asdict(argument)]))) == SpeciesAnswer(
-            '@species', 'human', arguments=(argument,))
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.parametrize('utterance,literal', [
     ('Use threshold 14.5.', '4.5'), ('Use threshold -4.5.', '4.5'),
     ('Use threshold 4.5/2.', '4.5'), ('Use threshold 4.50.', '4.5'),
@@ -110,16 +94,14 @@ def test_scoped_argument_shape_is_closed(changes):
         parse_decision(wire(dict(kind='execute_plan', target='select_scATAC_cells', arguments=[candidate])))
 
 
-@pytest.mark.parametrize('kind', ['execute_plan', 'answer_parameters', 'answer_prerequisite'])
+@pytest.mark.parametrize('kind', ['execute_plan', 'answer_parameters'])
 def test_duplicate_argument_identities_cannot_choose_first_or_last(kind):
     argument = asdict(declaration('Use threshold 4.', '4'))
     value = dict(kind=kind, arguments=[argument, argument])
     if kind == 'execute_plan':
         value['target'] = 'select_scATAC_cells'
     else:
-        value['pending'] = '@species' if kind == 'answer_prerequisite' else '@parameters'
-        if kind == 'answer_prerequisite':
-            value['species'] = 'human'
+        value['pending'] = '@parameters'
     with pytest.raises(IntentError, match='invalid_decision'):
         parse_decision(wire(value))
 
@@ -243,7 +225,7 @@ def test_arbitrary_scientific_strings_and_query_operands_do_not_gain_declaration
 
 
 @pytest.mark.parametrize('tool,name', [
-    ('epizoo_embed_cells', 'checkpoint_path'),
+    ('epizoo_embed_cells', 'target_model_manifest_path'),
     ('epizoo_embed_cells', 'device'),
     ('evaluate_cell_clustering', 'output_dir'),
     ('adopt_scATAC_cell_by_ccre', 'reference_manifest_sha256'),

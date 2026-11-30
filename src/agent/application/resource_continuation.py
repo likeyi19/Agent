@@ -20,9 +20,6 @@ def pending_choices(reference, preceding):
     """Read this existing pending question's captured, authoritative options."""
     if reference is None:
         return ()
-    if reference['field'] == 'species':
-        return tuple(dict(handle='species:' + value, label=value, description=label)
-            for value, label in (('human', '人类 · human'), ('mouse', '小鼠 · mouse')))
     if reference['field'] == 'parameters':
         original = next(i for i in preceding if i.turn_id == reference['origin_turn_id'])
         from .structured_parameters import pending_slots
@@ -192,7 +189,7 @@ def _offered(submission, input_sets):
                 and set(s.execution_inputs) - set(captured)
                 and all(k not in captured or captured[k] == v for k, v in s.execution_inputs.items())]
     return [s for s in input_sets if family and getattr(s, family + '_companion')
-            and (family != 'h5ad' or 'target_model_manifest_path' in s.execution_inputs)]
+            and (family != 'h5ad' or {'trained_model_path','target_model_manifest_path'}.intersection(s.execution_inputs))]
 
 
 def catalog(input_sets):
@@ -202,7 +199,7 @@ def catalog(input_sets):
         raise IntentError('invalid_prerequisite')
     return [s.definition()
             for s in input_sets if not s.h5ad_companion
-            or any(k in s.execution_inputs for k in ('target_model_manifest_path','adaptation_spec_path',
+            or any(k in s.execution_inputs for k in ('trained_model_path','target_model_manifest_path','adaptation_spec_path',
                 'library_epizoo_transfer','library_genome','qualified_genome'))]
 
 

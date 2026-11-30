@@ -4,7 +4,7 @@
   "package_version": "0.0.3",
   "source_worktree_clean": true,
   "source_location_historical": "/home/likeyi/program/EpiAgent",
-  "scientific_modules_byte_exact": true,
+  "scientific_modules_byte_exact": false,
   "license": "MIT; original LICENSE retained verbatim",
   "packaging_only_changes": [
     "Use the faiss-cpu distribution, which supplies the unchanged upstream faiss import, instead of the upstream faiss distribution declaration.",
@@ -139,9 +139,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "61af7b22f151a232fd6445fb7a2dab092962d571d9ef49d2fd6960f3d46139f6",
-      "vendored_bytes": 41434,
-      "byte_exact": true
+      "vendored_sha256": "a370fb2716c94c0df4a070d309f6bede91b70daa28decad5902c203966722ad4",
+      "vendored_bytes": 42497,
+      "byte_exact": false,
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement."
     },
     {
       "path": "epiagent/utils.py",

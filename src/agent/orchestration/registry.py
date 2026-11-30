@@ -28,9 +28,6 @@ from agent.tools.analysis import clustering_evaluation as evaluation_owner, labe
 from agent.tools.analysis.differential_accessibility_backend import scientific_contract as da_scientific_contract
 from agent.tools.data.scatac import scientific_contract as inspection_scientific_contract
 from agent.tools.analysis.epizoo_embedding import (
-    EpiZooResourceIdentityError,
-    validate_expected_resource_identity,
-    validate_resource_provenance,
     scientific_contract as epizoo_scientific_contract,
 )
 from agent.tools.analysis.differential_accessibility import M82ScientificError
@@ -536,31 +533,6 @@ class ExactFileArgument(ArgumentSpec):
             else: metadata.absolute_path(str(value))
         except ValueError:
             raise ToolArgumentError('Invalid exact scientific file binding: ' + name) from None
-
-
-class _EpiZooSpeciesArgument(ArgumentSpec):
-    """Legacy string choices or an explicit neutral target species identity."""
-
-    def validate(self, name, value):
-        if isinstance(value, MappingABC):
-            from agent.tools.data.regulatory_feature_reference import validate_species
-            validate_species(dict(value))
-            return
-        return super().validate(name, value)
-
-
-class _EpiZooResourceIdentityArgument(ArgumentSpec):
-    """The embedding owner's narrow public resource-pin shape."""
-
-    def validate(self, name: str, value: object) -> None:
-        super().validate(name, value)
-        if value is not None:
-            try:
-                validate_expected_resource_identity(value)
-            except EpiZooResourceIdentityError as exc:
-                raise ToolArgumentError("EpiZoo resource identity pins are invalid.") from exc
-
-
 
 
 @dataclass(frozen=True)
@@ -1324,11 +1296,6 @@ def _classify_tool_exception(exception: Exception) -> ErrorClassification:
 
 
 def _classify_embedding_exception(exception: Exception) -> ErrorClassification:
-    if isinstance(exception, EpiZooResourceIdentityError):
-        category = (ErrorCategory.USER_INPUT_ERROR
-                    if exception.code == "EPIZOO_RESOURCE_IDENTITY_INVALID"
-                    else ErrorCategory.VERIFICATION_ERROR)
-        return ErrorClassification(category, exception.code)
     classification = _classify_tool_exception(exception)
     if (
         classification.code == "TOOL_EXCEPTION"
@@ -1413,18 +1380,6 @@ def _validate_embedding_result(result: Mapping[str, object]) -> None:
         raise ToolResultContractError(
             "epizoo_embed_cells must not return an embedding array in its result."
         )
-    if "resource_provenance" in result:
-        try:
-            validate_resource_provenance(result["resource_provenance"],
-                                         species=result["species"], device=result["device"])
-        except (EpiZooResourceIdentityError, TypeError, ValueError) as exc:
-            raise ToolResultContractError("EpiZoo resource provenance is invalid.") from exc
-
-
-
-
-
-
 
 
 def _validate_evaluation_result(result: Mapping[str, object]) -> None:
@@ -1927,14 +1882,11 @@ def build_default_tool_registry() -> ToolRegistry:
             ),
         ),
     )
-    from agent.application.local_resources import prepare_epizoo_operation
     embedding_spec = ToolSpec(
         source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
-        preparation_owner=prepare_epizoo_operation,
         scientific_contract=epizoo_scientific_contract,
         name="epizoo_embed_cells",
         function=epizoo_embed_cells,
-        application_inputs=frozenset({'checkpoint_path', 'expected_resource_identity'}),
         required_arguments={
             "input_path": _planning_argument(
                 path_types,
@@ -1948,18 +1900,14 @@ def build_default_tool_registry() -> ToolRegistry:
                 "Destination directory for embedding artifacts.",
                 source=direct,
             ),
-            "species": _EpiZooSpeciesArgument((str, MappingABC), choices=("human", "mouse"),
-                planning=ArgumentPlanningSemantics(
-                    description="Legacy human/mouse string or explicit neutral scientific_name/taxonomy_id object for a qualified target model.",
-                    source_eligibility=direct, scientific_parameter=True,
-                    conversational_choice=True, provenance_role=branch)),
-        },
-        optional_arguments={
+            "species": _planning_argument((MappingABC,), "Scientific name and taxonomy ID of the qualified target model.", source=direct),
             "target_model_manifest_path": _planning_argument(
                 path_types, "Qualified EpiZoo target model manifest; bind its exact SHA together.",
                 source=composable, artifacts=(ArtifactSemanticKind.EPIZOO_TARGET_MODEL,), provenance=branch),
             "target_model_manifest_sha256": _planning_argument(
                 (str,), "Exact target model manifest SHA-256.", source=composable, provenance=branch),
+        },
+        optional_arguments={
             "target_model_source_run_id": _planning_argument((str,),
                 "Operator-bound accepted target execution in the trusted source store.", source=direct),
             "target_model_source_step_id": _planning_argument((str,),
@@ -1969,32 +1917,11 @@ def build_default_tool_registry() -> ToolRegistry:
             "matrix_semantics": _planning_argument((str,), "Exact target-model measurement semantics.",
                 choices=("fragment_counts", "binary_accessibility"), source=direct, scientific_parameter=True,
                 conversational_choice=True),
-            "checkpoint_path": ArgumentSpec(
-                path_types,
-                planning=ArgumentPlanningSemantics(
-                    description="Explicit EpiZoo checkpoint; omit to use the registered tool default.",
-                    source_eligibility=direct,
-                    accepted_artifact_kinds=(ArtifactSemanticKind.EPIZOO_CHECKPOINT,),
-                    scientific_parameter=True,
-                    provenance_role=branch,
-                    default_when_omitted="registered_tool_default",
-                ),
-            ),
             "device": _planning_argument(
                 (str,),
                 "Explicit model execution device.",
                 source=direct,
                 scientific_parameter=True,
-            ),
-            "expected_resource_identity": _EpiZooResourceIdentityArgument(
-                (MappingABC, type(None)),
-                allow_step_output_ref=False,
-                planning=ArgumentPlanningSemantics(
-                    description="Exact approved EpiZoo resource ID and checkpoint, frequencies, and filter SHA-256 pins.",
-                    source_eligibility=direct,
-                    scientific_parameter=True,
-                    provenance_role=branch,
-                ),
             ),
             "overwrite": _planning_argument(
                 (bool,),
@@ -2005,6 +1932,7 @@ def build_default_tool_registry() -> ToolRegistry:
         result_contract=ResultContract(
             name="EpiZooEmbeddingToolResult",
             required_fields={
+                "target_model_provenance": (dict,),
                 "analysis_path": (str,), "analysis_sha256": (str,),
                 "status": (str,),
                 "input_path": (str,),
@@ -2060,7 +1988,7 @@ def build_default_tool_registry() -> ToolRegistry:
         recovery_policy_version="epizoo-embed-cells-v2",
         planning=_tool_planning(
             PlanningToolRole.OPERATION,
-            "Produce aligned EpiZoo embeddings and ordered cell IDs from raw scATAC.",
+            "Infer with an explicitly selected EpiZoo target-species adaptation model. Standard human and mouse models use extract_cell_embeddings.",
             capability_ids=('embedding_analysis', 'reference_annotation', 'species_adaptation'),
         ),
         semantic_planning=SemanticToolSpec(
@@ -2093,7 +2021,7 @@ def build_default_tool_registry() -> ToolRegistry:
                 _semantic_argument_port("species", required=True),
                 SemanticConsumerPortSpec("target_model", (
                     _semantic_member("manifest_path", "target_model_manifest_path"),
-                    _semantic_member("manifest_sha256", "target_model_manifest_sha256")), False,
+                    _semantic_member("manifest_sha256", "target_model_manifest_sha256")), True,
                     request_sources=(_semantic_request("target_model_manifest_path",
                         _semantic_request_member("manifest_path", "target_model_manifest_path"),
                         _semantic_request_member("manifest_sha256", "target_model_manifest_sha256")),),
@@ -2106,13 +2034,7 @@ def build_default_tool_registry() -> ToolRegistry:
                         _semantic_request_member("step_id", "target_model_source_step_id")),)),
                 _semantic_argument_port("assembly", required=False),
                 _semantic_argument_port("matrix_semantics", required=False),
-                _semantic_argument_port(
-                    "checkpoint_path",
-                    required=False,
-                    port_name="checkpoint",
-                ),
                 _semantic_argument_port("device", required=False),
-                _semantic_argument_port("expected_resource_identity", required=False),
                 _semantic_argument_port(
                     "overwrite",
                     required=False,
@@ -3132,7 +3054,9 @@ def build_default_tool_registry() -> ToolRegistry:
     from .chromvar_native_registry import tool_spec as chromvar_native_tool_spec
     from .sequence_registry import tool_specs as sequence_tool_specs
     from .native_callable_registry import tool_spec as native_callable_tool_spec
+    from .cell_representation_registry import tool_specs as representation_tool_specs
     specs = (
+        *representation_tool_specs(),
         native_callable_tool_spec(),
         inspect_spec,
         chromvar_tool_spec(),

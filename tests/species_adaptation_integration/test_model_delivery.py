@@ -140,7 +140,7 @@ def test_shared_transfer_capacity_and_role_limits(accepted,monkeypatch):
     assert p.active_count==2
     iterator=a.iter_chunks();next(iterator);iterator.close();a.close();a.close();b.close()
     assert p.active_count==p._reserved_bytes==0
-    with pytest.raises(transport.MatrixDeliveryError) as e:p.prepare(replace(artifact,size_bytes=delivery.MAX_CHECKPOINT_BYTES+1))
+    with pytest.raises(transport.MatrixDeliveryError) as e:p.prepare(replace(artifact,size_bytes=p.policy.checkpoint_bytes+1))
     assert e.value.code=='MODEL_DOWNLOAD_LIMIT'
     with pytest.raises(transport.MatrixDeliveryError):p.prepare(replace(artifact,role='other'))
     monkeypatch.setattr(transport.shutil,'disk_usage',lambda p:type('Disk',(),{'free':0})())

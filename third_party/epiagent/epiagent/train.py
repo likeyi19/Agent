@@ -18,7 +18,9 @@ def fine_tune_epiagent_for_UFE(
     save_steps=20000,
     log_steps=500,
     warmup_steps=10000,
-    is_logging=True
+    is_logging=True,
+    optimizer_fused=None,
+    offload_optimizer_state=False
 ):
     """
     Fine-tunes a pre-trained EpiAgent model using the provided DataLoader for unsupervised feature extraction.
@@ -62,7 +64,19 @@ def fine_tune_epiagent_for_UFE(
         logging.getLogger('').addHandler(console)
 
     # Initialize optimizer and learning rate scheduler
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01, fused=optimizer_fused)
+
+    if offload_optimizer_state:
+        # Keep AdamW moments in host RAM during the next forward/backward.
+        # The native optimizer consumes the same FP32 values on the same device.
+        def move_moments(to_host):
+            for parameter, state in optimizer.state.items():
+                for key in ('exp_avg', 'exp_avg_sq'):
+                    if key in state:
+                        state[key] = state[key].to('cpu' if to_host else parameter.device)
+
+        optimizer.register_step_pre_hook(lambda *_: move_moments(False))
+        optimizer.register_step_post_hook(lambda *_: move_moments(True))
 
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
@@ -74,6 +88,7 @@ def fine_tune_epiagent_for_UFE(
     scaler = GradScaler()
 
     # Training variables
+    skipped_updates = 0
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -87,10 +102,12 @@ def fine_tune_epiagent_for_UFE(
         cell_ccre_accessibility_list = []
         predicted_ccre_accessibility_list = []
 
-    num_epochs = int(num_steps/len(train_dataloader.dataset)*train_dataloader.batch_size)
+    num_epochs = (num_steps + len(train_dataloader) - 1) // len(train_dataloader)
     # Training loop
     for epoch in range(num_epochs):
         for step, batch in enumerate(train_dataloader):
+            if global_step >= num_steps:
+                break
             optimizer.zero_grad()
 
             # Move data to the appropriate device
@@ -122,8 +139,10 @@ def fine_tune_epiagent_for_UFE(
 
             # Backpropagation with mixed precision
             scaler.scale(loss).backward()
+            previous_scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            skipped_updates += int(scaler.get_scale() < previous_scale)
             scheduler.step()
 
             global_step += 1
@@ -219,6 +238,8 @@ def fine_tune_epiagent_for_UFE(
             total_cca_loss = 0.0
             total_sr_loss = 0.0
 
+    model.training_observations = dict(executed_iterations=global_step,
+        optimizer_updates=global_step - skipped_updates, amp_skipped_updates=skipped_updates)
     return model
 
 

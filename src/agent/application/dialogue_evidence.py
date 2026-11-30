@@ -455,8 +455,16 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                     functions.append(_serialize(vars(declaration)))
         from .structured_parameters import bound_records, matches, effective_value
         registry = sessions._application.registry
-        consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions)
+        consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions, interaction=interaction)
         rows = bound_records(admitted, state.interactions, registry, interaction=interaction)
+        resolved = step.resolved_arguments
+        # The terminal worker invocation starts with the entry operation.
+        # Its own native parameters live in the explicitly identified successor.
+        successors = resolved.get('continuous_operations', ())
+        if successors and successors[-1].get('step_id') == step.step_id:
+            from agent.tools.analysis.native_matrix import HANDOFF_ARGUMENTS
+            resolved = {**{key: value for key, value in resolved.items() if key not in HANDOFF_ARGUMENTS},
+                        **successors[-1]}
         names = {}
         for row in rows + functions:
             name = row['argument']
@@ -466,7 +474,7 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
             expected = row['value'] if name == 'function_name' else effective_value(row, rows, admitted['inputs'], registry)
             declared = row['value']
             planned_value = planned.arguments.get(name)
-            resolved_value = step.resolved_arguments.get(name)
+            resolved_value = resolved.get(name)
             if step.tool_name == 'annotate_scATAC_cell_types' and name in ('species', 'tissue'):
                 # The shared plan check above qualifies the canonical projection.
                 # Keep the quoted value exact and require the plan and execution
@@ -491,7 +499,7 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                         and requirement['native_function'] != planned.arguments.get('function_name')):
                     continue
                 name, member = answer['argument'], answer['member']
-                for arguments in (planned.arguments, step.resolved_arguments):
+                for arguments in (planned.arguments, resolved):
                     value = arguments.get(name)
                     if member is not None:
                         value = value.get(member) if isinstance(value, Mapping) else None
@@ -1249,6 +1257,8 @@ def public_citation_source(source):
 # Unlisted tools continue to use their existing reviewed report fields.
 RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
+    'extract_cell_embeddings': ('method', 'species', 'model_state', 'n_cells', 'embedding_dim'),
+    'fine_tune_foundation_model': ('method', 'species', 'n_cells', 'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy'),
 
     'epizoo_embed_cells': ('n_cells', 'embedding_dim', 'species'),
 

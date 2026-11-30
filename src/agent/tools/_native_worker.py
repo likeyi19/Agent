@@ -57,6 +57,9 @@ def main():
 
 
 def dispatch(operation, args):
+    if operation == 'cell_representation':
+        from agent.tools.analysis.cell_representation import execute
+        return execute(**args)
     if operation == 'native_callable':
         from agent.tools.analysis.native_callable import execute
         return execute(**args)

@@ -7,8 +7,10 @@ from agent.schemas import StepOutputRef, PriorOutputRef
 from agent.orchestration.prior_outputs import accepted_step_digest, validate_binding
 from agent.orchestration.verification_authority import _accepted_step
 
-from agent.tools.analysis.cell_result import TOOLS as CATEGORICAL_TOOLS, describe, file as result_file, unit_input_step
+from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step
 
+
+CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings')
 
 def _input_step(state, stored, planned, argument):
     if not stored.result.get('scientific_operations'):
@@ -127,7 +129,10 @@ def handoff(store, run_id, step_id):
 def _files(sessions, run, step):
     result = step.result
     files = {}
-    if step.tool_name == 'annotate_scATAC_cell_types':
+    if step.tool_name == 'extract_cell_embeddings':
+        files['result'] = dict(path=result['analysis_path'], sha256=result['analysis_sha256'],
+                               role='copied_supplied_source_observation; biological validity not assessed')
+    elif step.tool_name == 'annotate_scATAC_cell_types':
         files['result'] = dict(path=result['annotated_h5ad_path'], sha256=result['annotated_h5ad_sha256'],
             role='accepted_result_observation')
     elif result_file(step.tool_name, result) is not None:

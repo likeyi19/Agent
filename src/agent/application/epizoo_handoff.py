@@ -73,46 +73,6 @@ def resources(input_sets):
         ('target_model_manifest_path', 'adaptation_spec_path', 'qualified_genome', 'library_genome', 'library_epizoo_transfer')))
 
 
-def captured_models(sessions, state):
-    """Project exact captured outputs; never discover another Session's models."""
-    from .input_sets import ScientificInputSet
-    from agent.orchestration.verification_authority import _accepted_step
-    if state.active_revision_id is None:
-        return ()
-    revisions={r.revision_id:r for r in state.revisions}
-    choices={};revision=revisions[state.active_revision_id];distance=0
-    while revision is not None:
-        sessions._validate_revision(revision)
-        for output in revision.outputs:
-            run=sessions._application.run_store.load(output.run_id)
-            steps={s.step_id:s for s in run.steps}
-            planned={s.step_id:s for s in run.plan.steps}
-            pending=[output.step_id];seen=set()
-            while pending:
-                step_id=pending.pop()
-                if step_id in seen: continue
-                seen.add(step_id);step=steps[step_id]
-                pending.extend(planned[step_id].depends_on)
-                if step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):
-                    _accepted_step(sessions._application.run_store,output.run_id,step_id)
-                    values=dict(target_model_manifest_path=step.result['manifest_path'],
-                        target_model_manifest_sha256=step.result['manifest_sha256'],
-                        target_model_source_run_id=output.run_id,target_model_source_step_id=step_id)
-                elif step.tool_name=='epizoo_embed_cells' and all(step.resolved_arguments.get(k) for k in
-                        ('target_model_manifest_path','target_model_manifest_sha256','target_model_source_run_id','target_model_source_step_id')):
-                    _accepted_step(sessions._application.run_store,output.run_id,step_id)
-                    values={k:step.resolved_arguments[k] for k in ('target_model_manifest_path',
-                        'target_model_manifest_sha256','target_model_source_run_id','target_model_source_step_id')}
-                else: continue
-                identity='captured-model-'+digest(values)[:40]
-                if identity in choices: continue
-                values.update(captured_revision_id=revision.revision_id,captured_model_distance=distance)
-                choices[identity]=ScientificInputSet(identity,
-                    'EpiZoo model from accepted result '+str(revision.revision_id[:12])+' ('+step.tool_name+')',values,h5ad_companion=True)
-        revision=revisions.get(revision.parent_revision_id);distance+=1
-    return tuple(choices.values())
-
-
 def evidence(input_sets):
     from agent.tools.models.epizoo_inputs import observe_resource
     from .local_resources import LocalResourceRecord

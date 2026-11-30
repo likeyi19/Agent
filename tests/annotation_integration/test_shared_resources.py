@@ -115,22 +115,10 @@ def test_external_genome_installs_without_task_or_run(tmp_path, monkeypatch):
     with pytest.raises(ValueError): library.check(entry)
 
 
-def test_model_installation_rejects_invalid_native_checkpoint(tmp_path, monkeypatch):
-    import hashlib
-    import torch
-    from agent.tools.analysis import epizoo_embedding as owner
-    checkpoint = tmp_path/'invalid.pt'
-    torch.save({'wrong_tensor': torch.zeros(1)}, checkpoint)
-    sha = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    monkeypatch.setattr(owner, '_pinned_resource_paths', lambda *args: {
-        key: checkpoint for key in ('checkpoint_sha256', 'frequencies_sha256', 'filter_indices_sha256')})
-    resource = dict(resource_id='invalid', label='Invalid model', species='human',
-        checkpoint_path=str(checkpoint), checkpoint_sha256=sha, frequencies_sha256=sha,
-        filter_indices_sha256=sha, qualification='Synthetic malformed checkpoint')
+def test_retired_standard_model_resource_cannot_be_installed(tmp_path):
     library = shared.ScientificResourceLibrary(tmp_path/'library')
-    with pytest.raises(ValueError, match='missing required tensor'):
-        library.install('epizoo', resource, label='Invalid model', version='test',
-            provenance='Simulated fixture', usage='Isolated test only')
+    with pytest.raises(ValueError):
+        library.install('epizoo', {}, label='Retired model', version='fixture', provenance='fixture', usage='test')
     assert library.entries() == ()
 
 

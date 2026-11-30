@@ -12,8 +12,10 @@ from agent.orchestration.run_store import RunNotFoundError
 from .shared_resources import scientific_resource_scope
 
 
-def catalog():
-    return dict(packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name == 'MACS3' else 'Python') for name in owner.packages()])
+def catalog(library=None):
+    models = [] if library is None else [dict(id=e['id'],label=e['label'],package=e['resource']['method'])
+        for e in library.entries() if e['kind']=='representation_model']
+    return dict(models=models, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name == 'MACS3' else 'Python') for name in owner.packages()])
 
 
 def _accepted(app, session_id, revision_id):
@@ -64,7 +66,7 @@ def bind(app, session_id, payload):
     def file_parameter(key):
         annotation = specs[key]['annotation'].lower()
         return (specs[key].get('input_kind') == 'file' or 'path' in annotation or any(part in key.lower() for part in ('filename', 'directory', 'filepath', 'outdir', 'cache_dir', 'url'))
-            or key.lower() in ('file', 'output', 'path'))
+            or key.lower() in ('file', 'output', 'path', 'save_dir'))
     parameters = payload.get('parameters', {})
     bindings = payload.get('inputs', {})
     outputs = payload.get('outputs', {})
@@ -82,32 +84,73 @@ def bind(app, session_id, payload):
             raise ValueError(key + ' requires a managed file binding')
         if package == 'MACS3' and isinstance(parameters[key], str) and ('/' in parameters[key] or '\\' in parameters[key]):
             raise ValueError('CLI file paths require managed file bindings')
+    def accepted_input(key,entry):
+        if set(entry) != {'adapter', 'revision_id', 'output'}: raise ValueError('Invalid accepted output selection')
+        revision, manifest = _accepted(app, session_id, entry['revision_id'])
+        descriptor = _descriptors(manifest)[entry['output']]
+        if descriptor.get('restorable') is False:
+            raise ValueError('Rendered images cannot restore the original native object; use its downloadable visual artifact')
+        if descriptor['encoding'] == 'r' and package not in owner.R_RUNTIMES:
+            raise ValueError('The selected RDS object requires an installed R runtime')
+        if file_parameter(key) and descriptor['encoding'] != 'file':
+            raise ValueError(key + ' requires an accepted native-produced file')
+        root = Path(manifest['arguments']['output_dir']) / 'objects'
+        result_path = root.parent / 'result.json'
+        result_pin = next(p for p in manifest['files'] if p['path'] == str(result_path))
+        return dict(adapter='accepted', descriptor={k: descriptor[k] for k in ('type', 'encoding')}, root=str(root),
+            selection=entry['output'], result_path=str(result_path), result_sha256=result_pin['sha256'],
+            files=[p for p in manifest['files'] if Path(p['path']).is_relative_to(root) or p == result_pin],
+            source=dict(revision_id=revision.revision_id, run_id=revision.run_id, output=entry['output'],
+                manifest_sha256=digest(manifest)))
+
+    def model_object(entry, key):
+        adapter = entry['adapter']
+        if package not in ('epiagent','epizoo'):
+            raise ValueError('Choose a model package for this native object')
+        if adapter == 'accepted':
+            return accepted_input(key,entry)
+        if adapter == 'trainer':
+            if package != 'epizoo' or set(entry) - {'adapter','model','loader','config','lora','optimizer_options'}:
+                raise ValueError('Invalid EpiZoo trainer construction')
+            if entry['model']['adapter'] not in ('model','accepted') or entry['loader']['adapter'] != 'cell_loader':
+                raise ValueError('Trainer requires a native model and a native DataLoader')
+            options = entry.get('optimizer_options', {})
+            if set(options) - {'fused','foreach'} or any(type(v) is not bool for v in options.values()):
+                raise ValueError('Select boolean AdamW fused/foreach options')
+            return dict(adapter=adapter, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
+                        config=entry.get('config',{}), lora=entry.get('lora',{}))
+        if adapter == 'model':
+            if set(entry) - {'adapter','model_resource_id','device'}:
+                raise ValueError('Select an installed model resource')
+            record = app.resources.library.get(entry['model_resource_id'])
+            if record['kind'] != 'representation_model' or record['resource']['method'] != package:
+                raise ValueError('Selected checkpoint belongs to a different model family')
+            checkpoint = app.resources.library.check(record)['files']['checkpoint']
+            return dict(adapter=adapter,package=package,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
+        if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
+            source = accepted_input(key,entry['source'])
+            if source['descriptor']['encoding'] != 'anndata':
+                raise ValueError('Select a tokenized AnnData result for the native Dataset')
+            return dict(adapter=adapter,package=package,source=source,options=entry['options'])
+        if set(entry) != {'adapter','resource_id','options'}:
+            raise ValueError('Select a tokenized H5AD and native dataset options')
+        record = app.resources.load(entry['resource_id'])
+        if record.session_id != session_id:
+            raise ValueError('DataLoader source belongs to another Session')
+        return dict(adapter=adapter,package=package,path=record.source_path,sha256=record.source_sha256,
+                    options=entry['options'])
     bound = {}
     for key, entry in bindings.items():
         adapter = entry['adapter']
-        if adapter in ('value', 'array'):
+        if adapter in ('model','cell_loader','trainer'):
+            bound[key] = model_object(entry,key)
+        elif adapter in ('value', 'array'):
             if file_parameter(key):
                 raise ValueError(key + ' requires a managed file binding')
             if set(entry) != {'adapter', 'value'}: raise ValueError('Invalid inline object construction')
             bound[key] = dict(entry)
         elif adapter == 'accepted':
-            if set(entry) != {'adapter', 'revision_id', 'output'}: raise ValueError('Invalid accepted output selection')
-            revision, manifest = _accepted(app, session_id, entry['revision_id'])
-            descriptor = _descriptors(manifest)[entry['output']]
-            if descriptor.get('restorable') is False:
-                raise ValueError('Rendered images cannot restore the original native object; use its downloadable visual artifact')
-            if descriptor['encoding'] == 'r' and package not in owner.R_RUNTIMES:
-                raise ValueError('The selected RDS object requires an installed R runtime')
-            if file_parameter(key) and descriptor['encoding'] != 'file':
-                raise ValueError(key + ' requires an accepted native-produced file')
-            root = Path(manifest['arguments']['output_dir']) / 'objects'
-            result_path = root.parent / 'result.json'
-            result_pin = next(p for p in manifest['files'] if p['path'] == str(result_path))
-            bound[key] = dict(adapter=adapter, descriptor={k: descriptor[k] for k in ('type', 'encoding')}, root=str(root),
-                selection=entry['output'], result_path=str(result_path), result_sha256=result_pin['sha256'],
-                files=[p for p in manifest['files'] if Path(p['path']).is_relative_to(root) or p == result_pin],
-                source=dict(revision_id=revision.revision_id, run_id=revision.run_id, output=entry['output'],
-                    manifest_sha256=digest(manifest)))
+            bound[key] = accepted_input(key, entry)
         else:
             if adapter not in ('anndata', 'dataframe', 'column', 'matrix', 'sparse', 'numpy', 'file', 'r_matrix'):
                 raise ValueError('No input adapter for ' + adapter)

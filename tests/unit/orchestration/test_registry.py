@@ -26,6 +26,8 @@ def registry():
 
 def test_default_registry_contains_exact_allowlist(registry) -> None:
     assert registry.names() == (
+        "fine_tune_foundation_model",
+        "extract_cell_embeddings",
         "invoke_native_function",
         "inspect_scATAC",
         "compute_motif_accessibility",
@@ -103,43 +105,20 @@ def test_unknown_inspection_argument(registry) -> None:
 
 def test_valid_embedding_arguments(registry) -> None:
     validated = registry.validate_arguments(
-        "epizoo_embed_cells",
+        "extract_cell_embeddings",
         {
             "input_path": "input.h5ad",
             "output_dir": "/tmp/output",
-            "species": "mouse",
+            "species": "mouse", "assembly": "mm10", "method": "epizoo",
         },
     )
     assert validated["species"] == "mouse"
 
 
-def test_embedding_resource_pins_are_optional_bounded_and_not_output_refs(registry) -> None:
-    pins = {"resource_id": "reviewed-mouse", "checkpoint_sha256": "a" * 64,
-            "frequencies_sha256": "b" * 64, "filter_indices_sha256": "c" * 64}
-    argument = registry.get("epizoo_embed_cells").optional_arguments["expected_resource_identity"]
-    argument.validate("expected_resource_identity", pins)
-    argument.validate("expected_resource_identity", None)
-    for invalid in (dict(pins, path="/private"), dict(pins, checkpoint_sha256="A" * 64),
-                    StepOutputRef("inspect", "input_path")):
-        with pytest.raises(ToolArgumentError):
-            argument.validate("expected_resource_identity", invalid)
-
-
-def test_embedding_typed_pin_errors_have_safe_central_classification(registry) -> None:
-    from agent.tools.analysis.epizoo_embedding import EpiZooResourceIdentityError
-    for code, category in (("EPIZOO_RESOURCE_IDENTITY_INVALID", ErrorCategory.USER_INPUT_ERROR),
-                           ("EPIZOO_RESOURCE_IDENTITY_MISMATCH", ErrorCategory.VERIFICATION_ERROR)):
-        classified = registry.classify_exception("epizoo_embed_cells", EpiZooResourceIdentityError(code))
-        assert classified.code == code
-        assert classified.category is category
-        assert classified.recoverable is False
-        assert "/" not in classified.message
-
-
 def test_missing_required_embedding_arguments(registry) -> None:
     with pytest.raises(ToolArgumentError, match="output_dir"):
         registry.validate_arguments(
-            "epizoo_embed_cells",
+            "extract_cell_embeddings",
             {"input_path": "input.h5ad", "species": "mouse"},
         )
 
@@ -147,11 +126,11 @@ def test_missing_required_embedding_arguments(registry) -> None:
 def test_invalid_species(registry) -> None:
     with pytest.raises(ToolArgumentError, match="must be one of"):
         registry.validate_arguments(
-            "epizoo_embed_cells",
+            "extract_cell_embeddings",
             {
                 "input_path": "input.h5ad",
                 "output_dir": "/tmp/output",
-                "species": "rat",
+                "species": "rat", "assembly": "mm10", "method": "epizoo",
             },
         )
 
@@ -159,28 +138,27 @@ def test_invalid_species(registry) -> None:
 def test_wrong_primitive_argument_type(registry) -> None:
     with pytest.raises(ToolArgumentError, match="must have type"):
         registry.validate_arguments("inspect_scATAC", {"path": 123})
-    with pytest.raises(ToolArgumentError, match="must have type bool"):
+    with pytest.raises(ToolArgumentError, match="must have type int"):
         registry.validate_arguments(
-            "epizoo_embed_cells",
+            "extract_cell_embeddings",
             {
                 "input_path": "input.h5ad",
                 "output_dir": "/tmp/output",
-                "species": "human",
-                "overwrite": 1,
+                "species": "human", "assembly": "hg38", "method": "epiagent",
+                "max_length": "short",
             },
         )
 
 
 def test_optional_embedding_arguments(registry) -> None:
     validated = registry.validate_arguments(
-        "epizoo_embed_cells",
+        "extract_cell_embeddings",
         {
             "input_path": "input.h5ad",
             "output_dir": "/tmp/output",
-            "species": "human",
-            "checkpoint_path": Path("checkpoint.pth"),
+            "species": "human", "assembly": "hg38", "method": "epiagent",
+            "batch_size": 2,
             "device": "cuda:0",
-            "overwrite": False,
         },
     )
     assert validated["device"] == "cuda:0"
@@ -189,11 +167,11 @@ def test_optional_embedding_arguments(registry) -> None:
 def test_step_output_ref_is_accepted_before_resolution(registry) -> None:
     reference = StepOutputRef("inspect", "input_path")
     validated = registry.validate_arguments(
-        "epizoo_embed_cells",
+        "extract_cell_embeddings",
         {
             "input_path": reference,
             "output_dir": "/tmp/output",
-            "species": "mouse",
+            "species": "mouse", "assembly": "mm10", "method": "epizoo",
         },
     )
     assert validated["input_path"] is reference
@@ -290,6 +268,8 @@ def test_label_transfer_addition_preserves_existing_recovery_identities(registry
         "adapt_epizoo_species": "adapt-epizoo-species-v1",
         "posttrain_epizoo_model": "adapt-epizoo-species-v1",
         "epizoo_embed_cells": "epizoo-embed-cells-v2",
+        "extract_cell_embeddings": "cell_representation.v1",
+        "fine_tune_foundation_model": "trained_foundation_model.v1",
         "evaluate_cell_clustering": "evaluate-cell-clustering-v1",
         "transfer_cell_labels": "transfer-cell-labels-v1",
 
@@ -407,6 +387,7 @@ def test_result_contracts_validate_lightweight_real_shapes(registry) -> None:
         "var_names_sample": ["peak-1", "peak-2", "peak-3"],
     }
     embedding = {
+        "target_model_provenance": {},
         "analysis_path": "/output/embeddings.h5ad",
         "analysis_sha256": "a" * 64,
         "status": "success",

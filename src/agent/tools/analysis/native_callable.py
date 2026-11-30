@@ -54,11 +54,14 @@ load, result, verify_publication, verify_result, recover = (getattr(publication,
 def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
-    return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None}
+    return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'epiagent': None, 'epizoo': None}
 
 
 def executable(package):
     owner = packages()[package]
+    if package in ('epiagent', 'epizoo'):
+        import sys
+        return Path(sys.executable)
     if package == 'MACS3': return macs3()
     if package in R_RUNTIMES:
         path = rscript(package)
@@ -110,7 +113,12 @@ def _execute(values, execution_identity):
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()): raise ValueError('Native invocation destination is not empty; no automatic rerun')
     sources = []
-    for binding in args['inputs'].values():
+    bindings = list(args['inputs'].values())
+    for binding in bindings:
+        if binding['adapter'] == 'trainer':
+            bindings.extend([binding['model'],binding['loader']])
+        if binding['adapter'] == 'cell_loader' and 'source' in binding:
+            bindings.append(binding['source'])
         if 'path' in binding:
             pin = file_closure([binding['path']])[0]
             if pin['sha256'] != binding['sha256']: raise AuthorityError('Selected input bytes changed')
@@ -162,7 +170,8 @@ def _execute(values, execution_identity):
         raise AuthorityError('Input or invocation implementation changed during native execution')
     with zipfile.ZipFile(root / 'outputs.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(root / 'result.json', 'result.json')
-        for path in sorted((root / 'objects').iterdir()): archive.write(path, 'objects/' + path.name)
+        for path in sorted((root / 'objects').iterdir()):
+            archive.write(path, 'objects/' + path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.pth' else zipfile.ZIP_DEFLATED)
     summary = dict(status='success', contract_version=CONTRACT,
         function_name=args['package'] + '.' + args['function_name'], preview=read(root / 'preview.json'),
         parameters=args['parameters'], native_output_type=receipt['native_output_type'])

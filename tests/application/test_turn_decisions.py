@@ -14,50 +14,9 @@ def test_strict_decision_parser_and_bounded_schema():
 
 
 def pending_public():
-    return dict(bases={}, relations=[], dialogue=dict(outputs=[], tools=['epizoo_embed_cells'],
-        pending_prerequisite=dict(handle='@species', field='species', choices=['human', 'mouse'],
-            objective='Run EpiZoo embeddings, Leiden clustering and UMAP.',
-            dataset='Selected registered H5AD')))
-
-
-@pytest.mark.parametrize('species', ['human', 'mouse'])
-def test_pending_species_answer_is_a_narrow_typed_decision(species):
-    raw = json.dumps(dict(turn_schema_version=1,
-        decision=dict(kind='answer_prerequisite', pending='@species', species=species)))
-    assert parse_decision(raw) == SpeciesAnswer('@species', species)
-
-
-@pytest.mark.parametrize('decision', [
-    dict(kind='answer_prerequisite', pending='@species', species='Mouse'),
-    dict(kind='answer_prerequisite', pending='@species', species='macaque'),
-    dict(kind='answer_prerequisite', pending='@species', species=True),
-    dict(kind='answer_prerequisite', pending='', species='mouse'),
-    dict(kind='answer_prerequisite', pending='x' * 129, species='mouse'),
-    dict(kind='answer_prerequisite', pending='@species', species='mouse', input_path='/tmp/other.h5ad'),
-    dict(kind='answer_prerequisite', species='mouse'),
-])
-def test_pending_species_parser_rejects_unsupported_values_and_arbitrary_inputs(decision):
-    with pytest.raises(IntentError, match='invalid_decision'):
-        parse_decision(json.dumps(dict(turn_schema_version=1, decision=decision)))
-
-
-
-
-@pytest.mark.parametrize('utterance,species', [
-    ('Mouse.', 'mouse'), ("It's human.", 'human'), ('The dataset is from Mus musculus.', 'mouse'),
-])
-def test_species_meaning_comes_from_provider_in_captured_pending_context(utterance, species):
-    class Model:
-        def complete(self, *, prompt, response_schema):
-            captured = json.loads(prompt)
-            assert captured['utterance'] == utterance
-            assert captured['dialogue']['pending_prerequisite'] == pending_public()['dialogue']['pending_prerequisite']
-            assert any('original objective' in i for i in captured['instructions'])
-            assert any('biological identity' in i for i in captured['instructions'])
-            assert any('never answer a pending request' in i for i in captured['instructions'])
-            return json.dumps(dict(turn_schema_version=1,
-                decision=dict(kind='answer_prerequisite', pending='@species', species=species)))
-    assert interpret(Model(), utterance, pending_public()) == SpeciesAnswer('@species', species)
+    return dict(bases={}, relations=[], dialogue=dict(outputs=[], tools=['extract_cell_embeddings'],
+        pending_prerequisite=dict(handle='@parameters', field='parameters', missing=['species'],
+            objective='Run EpiZoo embeddings, Leiden clustering and UMAP.')))
 
 
 @pytest.mark.parametrize('reason', ['missing_species', 'ambiguous_species', 'unsupported_species',
@@ -94,7 +53,7 @@ def decision_wire(decision):
     return json.dumps(dict(turn_schema_version=1, decision=decision))
 
 
-@pytest.mark.parametrize('kind', ['execute_plan', 'answer_prerequisite'])
+@pytest.mark.parametrize('kind', ['execute_plan', 'answer_parameters'])
 def test_explicit_resolution_uses_shared_typed_arguments(kind):
     utterance = 'Cluster the selected cells using Leiden at resolution 0.7.'
     declaration = leiden_declaration(utterance)
@@ -103,14 +62,13 @@ def test_explicit_resolution_uses_shared_typed_arguments(kind):
         value['target'] = 'run_scanpy'
         expected = Execute('run_scanpy', arguments=(declaration,))
     else:
-        value.update(pending='@species', species='mouse')
-        expected = SpeciesAnswer('@species', 'mouse', arguments=(declaration,))
+        value.update(pending='@parameters')
+        expected = ParameterAnswer('@parameters', (declaration,))
     assert parse_decision(decision_wire(value)) == expected
 
 
 @pytest.mark.parametrize('value,expected', [
     (dict(kind='execute_plan', target='run_scanpy'), Execute('run_scanpy')),
-    (dict(kind='answer_prerequisite', pending='@species', species='mouse'), SpeciesAnswer('@species', 'mouse')),
 ])
 def test_omitted_arguments_keep_their_existing_meaning(value, expected):
     assert parse_decision(decision_wire(value)) == expected

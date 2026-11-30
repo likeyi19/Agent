@@ -84,7 +84,6 @@ def test_turn_resource_binding_admits_only_declared_companions_and_retry_keeps_t
     assert 'body.resource_id = element("resource-choice").value' in request
     assert 'else if (element("input-choice").value) body.input_set_id' in request
     assert 'if (selectedCompanion()) body.input_set_id' in request
-    assert 'body.epizoo_resource_id = element("epizoo-resource-choice").value' in request
     assert 'startSubmission(body)' in request
     assert 'Object.freeze(body)' in section('function startSubmission(', 'function submitRequest(')
     assert 'predecessor_turn_id = predecessorTurnId' in request
@@ -102,9 +101,9 @@ def test_turn_resource_binding_admits_only_declared_companions_and_retry_keeps_t
 
 def test_resource_and_companion_controls_use_only_safe_configured_choices():
     initialize = source()[source().index('async function initialize()'):]
-    assert 'api("/epizoo-resources")' in initialize
+    assert 'api("/input-sets")' in initialize
     assert 'state.inputSets = inputs.choices' in initialize
-    assert 'option.value = choice.resource_id' in initialize
+    assert 'option.value = choice.input_set_id' in initialize
     assert 'choice.display_label' in initialize and 'choice.is_default' in initialize
     assert 'checkpoint_path' not in source() and 'frequencies_sha256' not in source()
     helper = section('function selectedCompanion(', 'function saveResourceSelection()')
@@ -152,7 +151,7 @@ def test_fragment_role_and_pair_are_explicit_and_never_infer_a_scientific_workfl
     assert 'element("upload-index").disabled' in controls
     assert 'element("clear-upload-index").disabled = uploading' in controls
     request = section('function submitRequest(', 'element("turn-form").addEventListener')
-    assert 'selectedResourceType() === "h5ad"' in request
+    assert 'a.resource.input_type === "h5ad"' in request
     assert 'reference_bundle_path' not in source() and 'source_profile' not in source()
 
 
@@ -235,23 +234,17 @@ def test_fastq_transfer_pins_explicit_attribution_without_filename_inference():
     assert 'uploadId: newTurnId(), fastq: fastqAttribution()' in edits
 
 
-def test_epizoo_selection_refresh_rechecks_current_catalog_and_h5ad_selection():
-    initialize = source()[source().index('async function initialize()'):]
-    restoration = initialize[initialize.index('await resources;'):]
-    assert 'selectedResourceType() === "h5ad"' in restoration
-    assert 'state.epizooResources.some((choice)' in restoration
-    assert 'choice.resource_id === conveniences.epizooResourceId' in restoration
-    assert 'element("epizoo-resource-choice").value = conveniences.epizooResourceId' in restoration
-    assert 'epizooResourceId: element("epizoo-resource-choice").value' in source()
-    changed = section('element("epizoo-resource-choice").addEventListener', 'element("utterance").addEventListener')
-    assert 'saveConveniences()' in changed
+def test_trained_model_choices_are_loaded_for_the_current_session():
+    refresh = section('async function refreshRequestOptions(', 'element("cancel-parameters")')
+    assert 'state.session?.session_id !== sessionId' in refresh
+    assert 'view.trained_models' in refresh
+    assert 'selector.append(option)' in refresh
 
 
 def test_scientific_controls_use_existing_safe_catalog_visibility_without_inference():
     context = section('function inputContext()', 'function selectedResourceIds()')
     assert 'option.value && !option.disabled' in context
     assert 'element("configured-input-controls").hidden' in context
-    assert 'element("epizoo-resource-controls").hidden = selectedResourceType() !== "h5ad"' in context
     assert 'element("scientific-input-settings").hidden = irrelevant' in context
     assert 'toggle-scientific-inputs' not in source()
     assert not any(term in context for term in ('checkpoint_path', 'source_sha256', 'utterance', 'tool_name'))

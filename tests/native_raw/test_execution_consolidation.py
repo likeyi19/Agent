@@ -63,7 +63,9 @@ class Model:
             return json.dumps(dict(outputs=outputs))
         steps = []
         if self.infer:
-            steps.append(dict(step_id='embed', tool='epizoo_embed_cells', sources=[
+            steps.append(dict(step_id='embed', tool='extract_cell_embeddings', sources=[
+                dict(target='method', source=dict(kind='input', input='method')),
+                dict(target='assembly', source=dict(kind='input', input='assembly')),
                 dict(target='dataset', source=dict(kind='input', input='input_path')),
                 dict(target='species', source=dict(kind='input', input='species'))], control_dependencies=[]))
         if self.package == 'snapatac2':
@@ -91,8 +93,8 @@ class Model:
 def test_epizoo_producer_compiles_to_native_dataset_without_counts(tmp_path, package):
     registry = build_default_tool_registry()
     plan = LLMPlanner(Model(embedding=True, infer=True, package=package)).plan(AgentRequest('epizoo', 'Embed then cluster.',
-        dict(input_path=str(tmp_path/'input.h5ad'), output_dir=str(tmp_path/'out'), species='human')), registry)
-    assert [s.tool_name for s in plan.steps] == ['epizoo_embed_cells'] + ['run_' + package]*3
+        dict(input_path=str(tmp_path/'input.h5ad'), output_dir=str(tmp_path/'out'), species='human', assembly='hg38', method='epizoo')), registry)
+    assert [s.tool_name for s in plan.steps] == ['extract_cell_embeddings'] + ['run_' + package]*3
     assert plan.steps[1].arguments['input_path'].output_key == 'analysis_path'
     assert plan.steps[1].arguments['use_rep'] == 'X_epizoo'
     if package == 'snapatac2':

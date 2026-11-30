@@ -251,35 +251,6 @@ def test_two_ambiguous_parameters_resolve_in_the_same_saved_plan(tmp_path):
     assert sum('semantic_prompt_version' in c for c in model.calls) == 1
 
 
-@pytest.mark.parametrize('species', ['human', 'mouse'])
-def test_finite_species_selection_keeps_original_input_without_interpreter(tmp_path, species):
-    from test_human_epizoo_mapping import configuration, MappingWitness, OBJECTIVE, _tiny_h5ad
-    from agent.web.config import build_interactive_application
-    config = configuration(tmp_path)
-    registry = build_default_tool_registry()
-    executor = WithholdScience(registry)
-    calls = []
-    forbid = False
-    class FiniteSpecies(MappingWitness):
-        def complete(self, *, prompt, response_schema):
-            if 'turn_schema_version' in json.loads(prompt):
-                assert not forbid, 'Unexpected interpretation of a species click'
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    app = build_interactive_application(config, registry=registry, executor=executor,
-        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _: FiniteSpecies(species, calls)}))
-    app.create_session('session')
-    path = _tiny_h5ad(config.upload_root / 'species-fixture.h5ad')
-    record = app.resources.register('species-input', path, label='Source', attribution='Simulated species binding fixture.')
-    binding = app.resources.compose_h5ad(record.resource_id, config.input_sets[0].inputs(), resource_selection_error='EPIZOO_RESOURCE_REQUIRED')
-    first = app.submit_turn('session', 'task', OBJECTIVE, expected_generation=0, registered_input=binding)
-    assert first.status == 'clarification'
-    assert {c['value'] for c in first.clarification_choices} == {'human', 'mouse'}
-    forbid = True
-    result = app.submit_turn('session', 'species', species, expected_generation=0,
-        clarification_choice=dict(question_turn_id='task', handle=choice(first, value=species)['handle']))
-    assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
-    assert executor.plans[0].steps[0].arguments['input_path'] == record.source_path
-    assert executor.plans[0].steps[0].arguments['species'] == species
 
 
 def test_source_parameter_uses_file_identity_after_source_order_changes(tmp_path):

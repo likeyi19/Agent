@@ -240,20 +240,18 @@ class Interaction:
             object.__setattr__(self, 'submission', frozen)
         if self.prerequisite is not None:
             frozen = freeze_json_mapping(self.prerequisite, 'interaction.prerequisite')
-            legacy = set(frozen) == {'origin_turn_id', 'field', 'resource_context_sha256'} and frozen['field'] == 'species'
             parameters = (set(frozen) - {'native_failure','preparation_question'} == {'origin_turn_id', 'field', 'resource_context_sha256',
                                          'binding_turn_id', 'tool', 'missing'} and frozen['field'] == 'parameters')
             roles = (set(frozen) == {'origin_turn_id', 'field', 'resource_context_sha256',
                                     'binding_turn_id', 'tool', 'required_roles'} and frozen['field'] == 'roles')
             resources = (set(frozen) == {'origin_turn_id', 'field', 'resource_context_sha256',
                                         'binding_turn_id', 'tool'} and frozen['field'] in {'resources', 'fastq', 'bam', 'fragments', 'annotation', 'epizoo'})
-            if not (legacy or parameters or roles or resources):
+            if not (parameters or roles or resources):
                 raise SessionError('Invalid pending scientific declaration.')
             text(frozen['origin_turn_id'])
             sha(frozen['resource_context_sha256'])
-            if parameters or roles or resources:
-                text(frozen['binding_turn_id'])
-                text(frozen['tool'])
+            text(frozen['binding_turn_id'])
+            text(frozen['tool'])
             if roles:
                 from .turn_decisions import _role_requirements
                 try:
@@ -373,17 +371,12 @@ class AnalysisSession:
             if 'preparation_resources' in captured:
                 resources = captured.pop('preparation_resources')
                 if (not (interaction.submission or {}).get('resume_task_id')
-                        or 'catalog' not in resources or set(resources) - {'catalog','evidence','models'}):
+                        or 'catalog' not in resources or set(resources) - {'catalog','evidence'}):
                     raise SessionError('Resource recapture requires explicit preparation resume.')
                 from .input_sets import ScientificInputSet
                 from .resource_continuation import catalog
                 if catalog(tuple(ScientificInputSet(**row) for row in resources['catalog'])) != resources['catalog']:
                     raise SessionError('Invalid recaptured scientific resource catalog.')
-                if 'models' in resources:
-                    from .local_resources import QualifiedEpiZooResource, qualified_epizoo_resources
-                    models = qualified_epizoo_resources(tuple(QualifiedEpiZooResource(**row) for row in resources['models']))
-                    if [asdict(r) for r in models] != resources['models']:
-                        raise SessionError('Invalid recaptured qualified model catalog.')
             if set(captured) not in ({'relations', 'bases'}, {'relations', 'bases', 'dialogue'},
                                      {'relations', 'bases', 'dialogue', 'prerequisite'},
                                      {'relations', 'bases', 'dialogue', 'preparation'},

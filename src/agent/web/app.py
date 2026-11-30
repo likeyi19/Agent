@@ -20,8 +20,7 @@ from starlette.exceptions import HTTPException
 
 from agent.application import InteractiveAgentApplication, InteractiveBoundaryError
 from agent.application.interactive_schemas import ClientError, TurnView
-from agent.application.local_resources import (RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError,
-    select_epizoo_resource)
+from agent.application.local_resources import (RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
 from agent.application.matrix_delivery import MatrixDeliveryError
 from agent.application.uploads import H5ADUploadAdmission, UploadError
 
@@ -87,8 +86,6 @@ class SubmitTurn(_Body):
     resource_id: StrictStr | None = Field(default=None, pattern=r'^local-[0-9a-f]{64}$')
     attachment_ids: list[StrictStr] = Field(default_factory=list, max_length=16)
     resource_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=8)
-    epizoo_resource_id: StrictStr | None = Field(default=None, min_length=1, max_length=64,
-                                               pattern=r'^[a-z][a-z0-9_-]*$')
     predecessor_turn_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     clarification_choice: ClarificationChoice | None = None
     rerun_revision_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
@@ -349,7 +346,7 @@ class _ScientificFileResponse(StreamingResponse):
 
 
 # Retain the accepted Web helper import while sharing the application policy.
-_epizoo_selection = select_epizoo_resource
+
 
 
 def _input_set_choice(selected, input_sets):
@@ -486,7 +483,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.get('/api/v1/native/packages')
     def native_packages():
         from agent.application.native_functions import catalog
-        return catalog()
+        return catalog(application.resources.library)
 
     @app.get('/api/v1/native/functions')
     def native_functions(package: str, function: str | None = None):
@@ -550,10 +547,6 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     def scientific_inputs():
         return {'choices': [s.choice() for s in input_sets]}
 
-    @app.get('/api/v1/epizoo-resources')
-    def scientific_model_resources():
-        return {'choices': [r.choice() for r in application._epizoo_resources]}
-
     @app.get('/api/v1/resources')
     def uploaded_resources():
         result = {'enabled': uploads is not None,
@@ -565,12 +558,18 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             result['fastq_members'] = list(members)
         return result
 
+    def representation_models(state):
+        from agent.application.input_sets import captured_models
+        return [model for model in captured_models(application._application.sessions, state)
+                if 'trained_model_path' in model.execution_inputs]
+
     @app.get('/api/v1/sessions/{session_id}/interaction-options')
     def interaction_options(session_id: str, resource_ids: list[str] = Query(default=[])):
         from agent.application.structured_parameters import interaction_options
         from agent.application.local_resources import group_choices, source_field_choices, source_slot_choices
         state = application._application.sessions.load(session_id)
         result = interaction_options(application._application.sessions, state)
+        result['trained_models'] = [model.choice() for model in representation_models(state)]
         result['sources'] = []
         if resource_ids:
             binding = application.resources.compose_group(tuple(resource_ids), attachment_candidates=True, verify_source=False)
@@ -756,10 +755,13 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         input_set = None
         if body.input_set_id is not None:
             input_set = inputs_by_id.get(body.input_set_id)
+            if input_set is None and body.input_set_id.startswith('captured-model-'):
+                state = application._application.sessions.load(session_id)
+                input_set = next((s for s in representation_models(state) if s.input_set_id == body.input_set_id), None)
             if input_set is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
         if body.resource_ids is not None:
-            if (uploads is None or body.epizoo_resource_id is not None
+            if (uploads is None
                     or input_set is not None and any((input_set.h5ad_companion,
                         input_set.fragments_companion, input_set.bam_companion, input_set.fastq_companion))):
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
@@ -771,8 +773,6 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
             selected_source = uploads.resources.load(body.resource_id)
             if selected_source.input_type in ('fastq','bam','external_fragments'):
-                if body.epizoo_resource_id is not None:
-                    raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
                 from agent.application.native_raw_handoff import configured_inputs
                 tool = 'run_chromap' if selected_source.input_type == 'fastq' else 'run_snapatac2'
                 inputs = uploads.resolve(body.resource_id, scientific_inputs=configured_inputs(input_set,tool),
@@ -782,17 +782,12 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             if (selected_source.input_type != 'h5ad'
                     or input_set is not None and not input_set.h5ad_companion):
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-            companion_inputs, selection_error = {}, None
-            if input_set is not None or body.epizoo_resource_id is not None:
-                companion_inputs, selection_error = _epizoo_selection(
-                    {} if input_set is None else input_set.inputs(), body.epizoo_resource_id,
-                    application._epizoo_resources)
+            companion_inputs = {} if input_set is None else input_set.inputs()
             # Completed retries remain readable even after source bytes disappear.
             # The facade validates bytes itself before each new consumption.
             # Changed operator inputs/pins retain the facade's exact retry
             # conflict behavior; captured scientific work is never replayed.
             inputs = uploads.resolve(body.resource_id, scientific_inputs=companion_inputs,
-                resource_selection_error=selection_error,
                 resource_choice=_input_set_choice(input_set, input_sets), verify_source=False)
         else:
             if input_set is not None and input_set.fastq_companion:
@@ -801,7 +796,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 raise ResourceAdmissionError('BAM_SOURCE_REQUIRED')
             if input_set is not None and input_set.fragments_companion:
                 raise ResourceAdmissionError('FRAGMENTS_SOURCE_REQUIRED')
-            if body.epizoo_resource_id is not None or input_set is not None and input_set.h5ad_companion:
+            if input_set is not None and input_set.h5ad_companion:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
             if input_set is not None:
                 inputs = input_set.inputs()

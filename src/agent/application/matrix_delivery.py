@@ -234,7 +234,7 @@ class MatrixDeliveryError(ValueError):
         'SCIENTIFIC_DOWNLOAD_UNAVAILABLE': 'The accepted scientific file is unavailable or ineligible for download.',
         'SCIENTIFIC_DOWNLOAD_LIMIT': 'The accepted scientific file exceeds the configured download limit.',
         'SCIENTIFIC_DOWNLOAD_BUSY': 'Download capacity is busy. Let an active download finish, then retry this file.',
-        'MODEL_DOWNLOAD_LIMIT': 'The accepted model checkpoint exceeds the 5 GiB download limit.',
+        'MODEL_DOWNLOAD_LIMIT': 'The accepted model checkpoint exceeds the configured download capacity.',
     }
 
     def __init__(self, code='MATRIX_DOWNLOAD_UNAVAILABLE'):
@@ -698,12 +698,21 @@ class MatrixDownloadPreparer:
         size = artifact.size_bytes
         if type(size) is not int or size < 1:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
-        limit = (model_delivery.MAX_METADATA_BYTES if model_metadata else model_delivery.MAX_CHECKPOINT_BYTES) if model else self.policy.source_bytes
+        from agent.tools.analysis import native_callable
+        checkpoint = (model and model_role == model_delivery.CHECKPOINT or
+                      artifact.contract == 'trained_foundation_model.v1' and model_role == 'model.pth')
+        if artifact.contract == native_callable.CONTRACT:
+            preview = artifact.manifest['result']['preview']
+            checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role
+                             for item in (preview['return_value'], *preview['modified_inputs'].values()))
+        limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
+        if model_metadata:
+            limit = model_delivery.MAX_METADATA_BYTES
         if size > limit and model and not model_metadata:
             raise MatrixDeliveryError('MODEL_DOWNLOAD_LIMIT')
         if size > limit:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
-        if not model and not export and not sequence and not native_projection and size > self.policy.delivered_bytes:
+        if not checkpoint and not model and not export and not sequence and not native_projection and size > self.policy.delivered_bytes:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
         if type(artifact.sha256) is not str or re.fullmatch('[0-9a-f]{64}', artifact.sha256) is None:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')

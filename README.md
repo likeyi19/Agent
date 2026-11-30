@@ -14,14 +14,12 @@ Agent is an autonomous AI agent for single-cell epigenomic / scATAC-seq
 analysis. It turns natural-language requests and structured scientific inputs
 into validated workflows, reproducible artifacts, and verified reports.
 Existing foundation models such as EpiZoo and EpiAgent are scientific backends
-to reuse; the Agent does not reimplement them. EpiZoo is the currently validated
-embedding backend.
+for human EpiAgent and human or mouse EpiZoo representation learning.
 
 Both scientific backend packages are managed as code-only snapshots under
 `third_party/`; see the [backend installation guide](docs/guides/backends.md)
 for pinned source identities and installation into the qualified environment.
-EpiAgent remains a backend for future tools, with no current registered execution
-capability. Model weights and scientific resources remain outside Git.
+Model weights and scientific resources remain outside Git.
 
 See the [documentation index](docs/README.md) for current operating guidance,
 architecture owners and historical acceptance records.
@@ -729,7 +727,8 @@ Planner-visible coverage is registry-derived, not a permanent tool-count limit.
 | Fragment ingestion | `run_snapatac2` → `pp.import_fragments`: direct native fragments to fragment-storage H5AD |
 | BAM fragments | `run_snapatac2` → `pp.make_fragment_file`: native BAM method and recorded parameters |
 | Native QC and filtering | `run_snapatac2`: native import observations, `metrics.tsse`, library `metrics.frag_size_distr` and `pp.filter_cells` |
-| Inspect and embed | `inspect_scATAC`, `epizoo_embed_cells`: safe H5AD inspection, validated sparse preprocessing, process-local EpiZoo model reuse, 512-dimensional embeddings plus ordered cell IDs |
+| Representation learning | `extract_cell_embeddings`, `fine_tune_foundation_model`: ordered cell embeddings and reusable pretrained-model fine-tuning |
+| Inspect and embed | `inspect_scATAC`, `epizoo_embed_cells`: H5AD inspection and target-species inference |
 | Downstream embedding analysis | `run_scanpy`, `run_episcanpy`, `run_snapatac2`: native neighbors, Leiden and UMAP with each API’s compatible graph/representation, exact axes and source identities |
 | Clustering evaluation | `evaluate_cell_clustering`: NMI, ARI, AMI, and Homogeneity for fixed clustering; arithmetic averaging for NMI/AMI |
 | Primary marker annotation | `annotate_scATAC_cell_types`: canonical matrix, exact groups and pinned context/resources; separate annotation authority and annotated H5AD |
@@ -740,24 +739,12 @@ Planner-visible coverage is registry-derived, not a permanent tool-count limit.
 | Regulatory feature foundation | `validate_scATAC_feature_space`, `build_replicate_pseudobulk`: explicit raw sparse feature provenance and exact SUM by `(group, replicate, condition)` |
 | Differential accessibility | `run_replicate_differential_accessibility`: biological-replicate DA with pinned edgeR v4 quasi-likelihood fitting/testing and independent verification |
 
-EpiZoo embedding requires its species-specific raw feature layout: 1,355,445
-features for human or 1,341,077 for mouse, with retained cCRE names/order matching
-the local EpiZoo frequency/filter resources. Input must contain compatible
-sparse, finite, nonnegative count-like values. Arbitrary peak matrices are not
-automatically projected or converted. The checkpoint and local resources must
-be available; detailed prerequisites are in [AGENTS.md](AGENTS.md).
-
-The registered embedding tool defaults to `device="cuda:0"` and permits explicit
-checkpoint/device selection. It fixes batch size 4, maximum sequence length
-8192, truncation seed 0, random sampling, and requested AMP; these settings are
-not planner-configurable. The validated GPU path is the RTX 4090 acceptance
-described below; unavailable CUDA does not trigger a CPU fallback.
-
-Neighbors use all 512 EpiZoo dimensions, `n_neighbors=15`, Euclidean distance,
-and seed 0. Leiden defaults to weighted igraph flavor, resolution 1.0, seed 0;
-UMAP uses two dimensions, `min_dist=0.5`, `spread=1.0`, spectral initialization,
-and seed 0. Compact downstream artifacts never contain the original raw scATAC
-feature matrix, and source inputs are never modified.
+Model preparation preserves the selected cells and aligns measured accessibility to the
+installed assembly-specific cCRE vocabulary. It can count fragments using SnapATAC2
+or project peak signals by positive-length overlaps. EpiZoo applies its native
+species-specific frequency and filter resources. EpiAgent uses its own native
+preprocessing. The saved compact H5AD exposes ordered cells and the named embedding
+for compatible downstream operations. See the [backend guide](docs/guides/backends.md).
 
 Transfer defaults to exact Euclidean kNN (`k=20`), uniform plurality voting,
 and confidence threshold 0.0. Distance ties use reference row order; tied top
@@ -1079,8 +1066,7 @@ questions in the same conversation, adding supplementary files when requested.
 Upload completion is separate from scientific qualification. **Advanced inputs**
 retains declared libraries and existing registered inputs when needed. Failed
 uploads can be retried or removed without losing other attachments. The visible
-conversation model applies to the next turn; EpiZoo resource choices remain
-separate. Use Ctrl/⌘ + Enter to send; Enter inserts a newline. Results and direct
+conversation model applies to the next turn. Use Ctrl/⌘ + Enter to send; Enter inserts a newline. Results and direct
 streamed downloads appear beside accepted replies and under **Results, downloads
 & history**. Browse earlier results without changing context, or choose
 **Continue from here** to activate one. See the
@@ -1124,37 +1110,14 @@ unchanged; inspection does not generate a new downloadable scientific dataset.
 See the [UA3.1 implementation and validation record](docs/history/ua3.1-web-upload.md)
 for transfer/retry bounds and multi-turn acceptance.
 
-For EpiZoo analysis, state the selected dataset's species in the initial request,
-such as “Analyze these human scATAC-seq cells with EpiZoo, construct their neighbor
-graph, perform Leiden clustering, and compute UMAP.” The Interpreter supplies the
-explicit declaration through the shared typed binder; a model-support statement
-alone does not declare the dataset's species. An operator-configured H5AD
-companion or the missing-species answer in chat remains supported. For example,
-request “Run EpiZoo, cluster the cells, and generate UMAP,” then reply “Mouse”
-when Agent asks for species. Agent retains the original
-registered H5AD, objective and valid companions across refresh/restart and
-continues through the ordinary Planner and scientific checks. Ambiguous answers
-remain pending; changing the dataset, objective or revision cannot redirect the
-old request. The selected reviewed EpiZoo resource or its uniquely applicable
-approved default must still exist. The original
-joint human/mouse EpiZoo checkpoint is the approved foundation; reviewed original
-human and mouse auxiliary tuples use those same weights without training. Each
-deployment must install the exact species resource in `ScientificResourceLibrary`,
-configure `scientific_resource_root`, and designate its unique applicable default.
-Inline `epizoo_resources` configuration is retired. Files on disk
-alone do not activate that mapping. The ordinary Interpreter/Planner can select
-embedding directly or the existing inspection, embedding, neighbors, Leiden and
-UMAP chain. Actual source consumption and checkpoint/auxiliary resource pins
-are checked before accepted publication; numerical defaults remain the owners'
-existing values. Leiden resolution can also be supplied naturally: “Run EpiZoo,
-perform Leiden clustering at resolution 0.7, and generate UMAP.” Agent validates
-that one operation-scoped argument and retains it if the missing species must
-first be answered in chat. Omitting resolution keeps the clustering owner's
-default of 1.0; other omitted neighbor and UMAP settings keep their owner
-defaults. Invalid values or conflicting text/typed declarations require
-correction. Accepted evidence and parameter follow-ups expose the actual
-resolution and distinguish an explicit execution argument from an omitted
-owner default, without inferring historical values from today's defaults.
+For cell representation learning, specify the method, species and assembly, for
+example “Extract EpiZoo embeddings from this mouse mm10 matrix, then run Scanpy
+neighbors, Leiden and UMAP.” A training request also takes an explicit step
+budget. To reuse weights with a new upload, choose the model under **Configured
+resources** in the attachment dialog. Model resources and their exact
+preprocessing inputs are installed in the deployment ScientificResourceLibrary.
+See the [backend guide](docs/guides/backends.md).
+
 The shared conversational binder now accepts bounded, canonical registered
 scientific scalar declarations through the same Interpreter/Planner path. For a
 first Cell Selection with verified QC supplied, the existing compiler identifies

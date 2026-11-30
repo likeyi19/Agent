@@ -102,7 +102,7 @@ def test_refresh_reopens_instead_of_replaying_and_retry_keeps_identity():
     convenience_fields = code[code.index('const value = {', code.index('function saveConveniences')):]
     convenience_fields = convenience_fields[:convenience_fields.index('};')]
     assert set(re.findall(r'^\s+(\w+):', convenience_fields, re.M)) == {
-        'sessionId', 'profileId', 'polledTurnId', 'draft', 'inputSetId', 'epizooResourceId',
+        'sessionId', 'profileId', 'polledTurnId', 'draft', 'inputSetId',
         'viewedRevisionId', 'workspacePanel',
     }
 
@@ -506,7 +506,6 @@ def test_composer_keeps_message_selected_files_and_transfer_state_outside_disclo
     for identifier in ('upload-type', 'resource-choice', 'fastq-fields', 'upload-status', 'upload-progress'):
         assert 'attachment-dialog' in page.ancestors[identifier]
     assert 'scientific-input-settings' in page.ancestors['input-choice']
-    assert 'scientific-input-settings' in page.ancestors['epizoo-resource-choice']
 
 
 def test_history_restores_details_and_focus_by_exact_turn_and_action_identity():

@@ -68,7 +68,7 @@ def tool_spec(owner):
             'Exact representation for a function exposing native use_rep; X_epizoo is the compact EpiZoo embedding. '
             'Other exact representations may be supplied in native kwargs. Explicit kwargs prevail. '
             'Do not pass this selector to graph-consuming functions without use_rep, including Scanpy UMAP.',
-            choices=('X_spectral', 'X_epizoo', 'X_pca', 'X_lsi'), scientific_parameter=True,
+            choices=('X_spectral', 'X_epiagent', 'X_epizoo', 'X_pca', 'X_lsi'), scientific_parameter=True,
             conversational_choice=True, planner_choice=True)
     if owner.package in ('scanpy','episcanpy'):
         optional['root_cell'] = arg((str,), 'Explicit exact observation ID for DPT; adapted only on the task-local AnnData. Omission retains a valid source uns.iroot. Never infer a root.', scientific_parameter=True, conversational_exact_string=True)

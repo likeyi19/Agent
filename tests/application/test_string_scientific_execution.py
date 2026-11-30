@@ -100,7 +100,7 @@ class StringHarness:
     constructions: list
 
 
-def string_harness(workspace, *, decisions=None, tool=CLUSTER_TOOL, plan_variant=None, resources=()):
+def string_harness(workspace, *, decisions=None, tool=CLUSTER_TOOL, plan_variant=None):
     choices = {STRING_OBJECTIVE: dict(kind='execute_plan', target=tool),
                STRING_ANSWER: string_answer()} | (decisions or {})
     calls, constructions = [], []
@@ -110,11 +110,10 @@ def string_harness(workspace, *, decisions=None, tool=CLUSTER_TOOL, plan_variant
         constructions.append(model)
         return model
 
-    from test_human_epizoo_mapping import model_library
     service = InteractiveAgentApplication(workspace,
         model_profiles=(STRING_PROFILE,), default_profile_id=STRING_PROFILE.profile_id,
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': factory}),
-        scientific_resource_root=model_library(Path(workspace).parent / 'model-library', resources).root)
+        scientific_resource_root=Path(workspace).parent / 'model-library')
     return StringHarness(service, choices, calls, constructions)
 
 

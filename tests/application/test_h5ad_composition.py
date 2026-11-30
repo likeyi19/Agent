@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.application.local_resources import (LocalResourceAdmission, ResourceAdmissionError,
-    QualifiedEpiZooResource, ResourceConfigurationError, qualified_epizoo_resources, select_epizoo_resource)
+    ResourceConfigurationError)
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.llm_planner import LLMPlanner, PlanningWireMode
 from agent.orchestration.semantic_compiler import (
@@ -27,14 +27,10 @@ def registered(tmp_path):
     return owner, record, registry
 
 
-def pins():
-    return dict(resource_id='reviewed-model', checkpoint_sha256='a' * 64,
-                frequencies_sha256='b' * 64, filter_indices_sha256='c' * 64)
-
-
 def companions(tmp_path):
-    return dict(species='mouse', checkpoint_path=str(tmp_path / 'checkpoint.pth'),
-                expected_resource_identity=pins())
+    return dict(species={'scientific_name': 'Danio rerio', 'taxonomy_id': 7955},
+                assembly='danRer11', matrix_semantics='fragment_counts',
+                target_model_manifest_path=str(tmp_path/'model.json'), target_model_manifest_sha256='a'*64)
 
 
 def submission(binding):
@@ -52,8 +48,8 @@ def test_composition_preserves_source_identity_and_scoped_registry_inputs(regist
     assert binding.resource_id == record.resource_id and binding.record_sha256 == record.record_sha256
     assert binding.execution_inputs['input_path'] == record.source_path
     assert owner.validate_binding(binding) == declarations | dict(input_path=record.source_path)
-    declarations['expected_resource_identity']['checkpoint_sha256'] = 'd' * 64
-    assert binding.execution_inputs['expected_resource_identity']['checkpoint_sha256'] == 'a' * 64
+    declarations['species']['taxonomy_id'] = 1
+    assert binding.execution_inputs['species']['taxonomy_id'] == 7955
     assert owner._submission_binding(submission(binding)) == binding
     with pytest.raises(TypeError):
         binding.execution_inputs['species'] = 'human'
@@ -83,8 +79,8 @@ def test_invalid_declarations_and_scoped_overwrite_bypass_are_rejected(registere
     if values=={'species':'zebrafish'}:
         binding=owner.compose_h5ad(record.resource_id,values)
         assert binding.execution_inputs['species']=='zebrafish'
-        # Broad intake permits adaptation species; native embedding keeps its
-        # own human/mouse contract and cannot gain source/model qualification.
+        # Broad intake permits adaptation species; target inference retains its
+        # accepted model contract and cannot gain source/model qualification.
         with pytest.raises(ResourceAdmissionError):
             owner.validate_plan(submission(binding),plan(PlanStep('embed','epizoo_embed_cells',
                 dict(input_path=record.source_path,species='zebrafish'))))
@@ -107,10 +103,6 @@ def test_invalid_declarations_and_scoped_overwrite_bypass_are_rejected(registere
 def test_source_bytes_and_pin_conflicts_fail_closed(registered, tmp_path):
     owner, record, _ = registered
     binding = owner.compose_h5ad(record.resource_id, companions(tmp_path))
-    with pytest.raises(ResourceAdmissionError):
-        owner.compose_h5ad(record.resource_id, companions(tmp_path), resource_selection_error='EPIZOO_RESOURCE_AMBIGUOUS')
-    with pytest.raises(ResourceAdmissionError):
-        owner.validate_binding(replace(binding, resource_selection_error='EPIZOO_RESOURCE_AMBIGUOUS'))
     with open(record.source_path, 'wb') as stream:
         stream.write(b'changed source')
     with pytest.raises(ResourceAdmissionError) as error:
@@ -154,7 +146,7 @@ def test_compiled_plan_substitution_is_rejected_before_consumption(registered, t
     assert error.value.code == 'H5AD_SOURCE_MISMATCH'
 
 
-@pytest.mark.parametrize('field', ['species', 'checkpoint_path', 'expected_resource_identity', 'device'])
+@pytest.mark.parametrize('field', ['species', 'target_model_manifest_path', 'target_model_manifest_sha256', 'device'])
 def test_plan_cannot_change_captured_resource_or_declarations(registered, tmp_path, field):
     owner, record, _ = registered
     values = companions(tmp_path) | dict(device='cuda:0')
@@ -164,17 +156,6 @@ def test_plan_cannot_change_captured_resource_or_declarations(registered, tmp_pa
     with pytest.raises(ResourceAdmissionError) as error:
         owner.validate_plan(submission(binding), plan(PlanStep('embed', 'epizoo_embed_cells', arguments)))
     assert error.value.code == 'EPIZOO_RESOURCE_CONSUMPTION_MISMATCH'
-
-
-@pytest.mark.parametrize('code', [None, 'EPIZOO_RESOURCE_REQUIRED', 'EPIZOO_RESOURCE_AMBIGUOUS'])
-def test_resource_prerequisites_only_apply_to_actual_embedding(registered, code):
-    owner, record, _ = registered
-    binding = owner.compose_h5ad(record.resource_id, {'species': 'mouse'}, resource_selection_error=code)
-    owner.validate_plan(submission(binding), plan(PlanStep('source', 'inspect_scATAC', dict(path=record.source_path))))
-    with pytest.raises(ResourceAdmissionError) as error:
-        owner.validate_plan(submission(binding), plan(PlanStep('embed', 'epizoo_embed_cells',
-                            dict(input_path=record.source_path, species='mouse'))))
-    assert error.value.code == (code or 'EPIZOO_RESOURCE_REQUIRED')
 
 
 def test_unrelated_operations_are_not_assigned_the_selected_source(registered):
@@ -193,7 +174,7 @@ def test_legacy_source_only_binding_cannot_authorize_invented_embedding_context(
     assert error.value.code == 'H5AD_SPECIES_REQUIRED'
 
 
-@pytest.mark.parametrize('selected_input', ['input_path', 'checkpoint_path'])
+@pytest.mark.parametrize('selected_input', ['input_path', 'target_model_manifest_path'])
 def test_v3_actual_request_binding_is_checked_without_trusting_path_type(registered, tmp_path, selected_input):
     owner, record, registry = registered
     binding = owner.compose_h5ad(record.resource_id, companions(tmp_path))
@@ -223,66 +204,3 @@ def test_first_acceptance_and_unfinished_recovery_check_actual_consumption(regis
     with pytest.raises(ResourceAdmissionError) as error:
         owner.validate_result(submission(binding), [step])
     assert error.value.code == 'H5AD_SOURCE_MISMATCH'
-
-
-def reviewed_resource(**changes):
-    values = dict(resource_id='reviewed-model', label='Reviewed mouse model', species='mouse',
-        checkpoint_path='/operator/checkpoint.pth', checkpoint_sha256='a' * 64,
-        frequencies_sha256='b' * 64, filter_indices_sha256='c' * 64,
-        qualification='Previously qualified fixture resources.', default=True)
-    return QualifiedEpiZooResource(**(values | changes))
-
-
-def test_application_resource_policy_resolves_completed_declaration_and_preserves_companions(registered):
-    owner, record, _ = registered
-    resource = reviewed_resource()
-    values, error = select_epizoo_resource({'species': 'mouse', 'device': 'cpu'}, None, (resource,))
-    assert error is None
-    binding = owner.compose_h5ad(record.resource_id, values)
-    assert binding.resource_id == record.resource_id and binding.record_sha256 == record.record_sha256
-    assert binding.execution_inputs['device'] == 'cpu'
-    assert binding.execution_inputs['expected_resource_identity'] == pins()
-    assert binding.execution_inputs['input_path'] == record.source_path
-
-
-@pytest.mark.parametrize('species,resources,code', [
-    ('human', (reviewed_resource(),), 'EPIZOO_RESOURCE_REQUIRED'),
-    ('mouse', (), 'EPIZOO_RESOURCE_REQUIRED'),
-    ('mouse', (reviewed_resource(), reviewed_resource(resource_id='second')), 'EPIZOO_RESOURCE_AMBIGUOUS'),
-])
-def test_application_resource_policy_never_falls_back_across_species_or_ambiguity(species, resources, code):
-    original = {'species': species, 'device': 'cpu'}
-    values, error = select_epizoo_resource(original, None, resources)
-    assert values == original and error == code
-    assert 'checkpoint_path' not in values
-
-
-@pytest.mark.parametrize('values,selected,code', [
-    ({'species': 'human'}, 'reviewed-model', 'EPIZOO_RESOURCE_SELECTION_INVALID'),
-    ({'species': 'mouse'}, 'unavailable', 'EPIZOO_RESOURCE_SELECTION_INVALID'),
-])
-def test_application_resource_policy_rejects_invalid_explicit_selection(values, selected, code):
-    with pytest.raises(ResourceAdmissionError) as error:
-        select_epizoo_resource(values, selected, (reviewed_resource(),))
-    assert error.value.code == code
-
-
-def test_explicit_qualified_choice_preserves_pins_without_declaring_species(registered):
-    owner, record, _ = registered
-    selected = reviewed_resource(default=False)
-    values, error = select_epizoo_resource({'device': 'cpu'}, selected.resource_id, (selected,))
-    assert error is None and 'species' not in values
-    assert values == {'device': 'cpu'} | selected.inputs()
-    binding = owner.compose_h5ad(record.resource_id, values)
-    owner.validate_plan(submission(binding), plan(PlanStep('inspect', 'inspect_scATAC',
-        dict(path=record.source_path))))
-    with pytest.raises(ResourceAdmissionError) as failed:
-        owner.validate_plan(submission(binding), plan(PlanStep('embed', 'epizoo_embed_cells',
-            dict(input_path=record.source_path, species='mouse') | selected.inputs())))
-    assert failed.value.code == 'H5AD_SPECIES_REQUIRED'
-
-
-@pytest.mark.parametrize('resources', [[], ('untrusted',), (reviewed_resource(), reviewed_resource())])
-def test_application_resource_catalog_is_typed_bounded_and_unique(resources):
-    with pytest.raises(ResourceConfigurationError):
-        qualified_epizoo_resources(resources)

@@ -17,6 +17,17 @@ Native execution then works without an OpenAI key or any other provider credenti
 Existing scientific runtime/resource configuration and the
 [native process boundary](native-execution.md) still apply.
 
+## EpiAgent and EpiZoo objects
+
+Select a preprocessing function to operate on an uploaded matrix or an accepted
+AnnData result. For inference, choose a library checkpoint for the model input
+and construct a native DataLoader using a tokenized H5AD or a previous tokenization
+result. Specify the dataset class, observation column, batch size and native
+dataset options. The function runs against those supplied objects. An EpiZoo
+trainer additionally takes its native training and LoRA configurations. Each
+module's native LoRA flag defaults to false. Model outputs store state dictionaries
+and the architecture and adapter settings needed to restore them.
+
 ## Installed API metadata
 
 Python discovery reads public functions in the configured package's root, `pp`,

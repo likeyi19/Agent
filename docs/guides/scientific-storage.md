@@ -79,13 +79,11 @@ assets remain historical evidence. The
 [ICTA-3A record](../../../agent-data/acceptance/iterative-cell-type-annotation/icta-3a/REPORT.md)
 documents the earlier CellMarker index.
 
-The EpiZoo owner resolves `AGENT_EPIZOO_CHECKPOINT` and
-`AGENT_EPIZOO_RESOURCES_DIR` at scientific consumption. An omitted Python
-checkpoint/directory argument means the configured owner location; an explicit
-Python argument takes precedence. Missing configuration fails at EpiZoo use,
-without an old-directory fallback. Imports and generic PCA remain usable without
-these variables. Checkpoint shapes, token order, filtering, inference settings
-and scientific algorithms are unchanged.
+AI Research binds human or mouse model resources by their installed
+`representation_model` entry during Preparation. Native Functions uses the
+explicitly selected model entry. The standalone EpiZoo qualification helper
+can read `AGENT_EPIZOO_CHECKPOINT` and `AGENT_EPIZOO_RESOURCES_DIR`.
+The [backend guide](backends.md) lists the files for each model.
 
 The other existing operator bindings remain
 (retired historical annotation runtime settings),

@@ -29,7 +29,6 @@ from agent.tools.analysis.chromvar import RESULT_FIELDS as _MOTIF_FIELDS, FACT_F
 from agent.tools.analysis.scatac_regulatory_sequences import RESULT_FIELDS as _REGION_SEQUENCE_FIELDS
 from agent.tools.analysis.sequence_prediction import RESULT_FIELDS as _SEQUENCE_FIELDS, EVAL_FIELDS as _SEQUENCE_EVAL_FIELDS
 from agent.tools.data.fragment_inspection import RESULT_FIELDS as _FRAGMENT_INSPECTION_FIELDS
-from agent.tools.analysis.epizoo_embedding import validate_resource_provenance
 from .fragments import CONTRACT_FIELDS as _FRAGMENTS_FIELDS, FACT_FIELDS as _FRAGMENTS_FACT_FIELDS
 from .bam_fragments import CONTRACT_FIELDS as _BAM_FRAGMENTS_FIELDS, FACT_FIELDS as _BAM_FRAGMENTS_FACT_FIELDS
 from .annotation import CONTRACT_FIELDS as _ANNOTATION_FIELDS, FACT_FIELDS as _ANNOTATION_FACT_FIELDS
@@ -310,7 +309,13 @@ from agent.tools.models.species_adaptation import RESULT_FIELDS as _ADAPT_FIELDS
 
 
 
+from agent.tools.analysis import cell_representation as representation
+
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), representation.FACT_FIELDS, owner.CONTRACT, (
+        _ArtifactProjection('manifest_path', owner.KIND+'_manifest', ('native_completion','artifact_integrity'), digest_field='manifest_sha256'),
+        _ArtifactProjection(prefix+'_path', owner.KIND, ('exact_source_identity',), digest_field=prefix+'_sha256')))
+       for tool,owner in representation.OWNERS.items() for prefix in owner.publication.outputs},
     _CHROMAP_NATIVE.TOOL: _ToolProjection(frozenset(_CHROMAP_NATIVE.RESULT_FIELDS), _CHROMAP_NATIVE.FACT_FIELDS, _CHROMAP_NATIVE.POLICY, (
         _ArtifactProjection('manifest_path', 'native_chromap_manifest', ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),
         _ArtifactProjection('fragments_path', 'native_fragments_file', ('native_output_semantics',), digest_field='fragments_sha256'),
@@ -904,6 +909,15 @@ def _differential_accessibility_derived_facts(
 
 
 
+def _checkpoint_training_state(training):
+    updates = training.get('optimizer_updates')
+    if updates is None:
+        return 'training_completed_updates_unrecorded'
+    if updates == 0:
+        return 'training_completed_without_optimizer_updates'
+    return 'fine_tuned'
+
+
 def _prepare_evidence(
     run_result: AgentRunResult,
     registry: ToolRegistry,
@@ -1092,6 +1106,33 @@ def _prepare_evidence(
             field: _plain_json(step_result.result[field], f"{step.step_id}.{field}")
             for field in projection.fact_fields
         }
+        if step.tool_name in representation.OWNERS:
+            manifest, _ = representation.OWNERS[step.tool_name].load(
+                step_result.result['manifest_path'], step_result.result['manifest_sha256'])
+            if manifest.get('representation_evidence_version') == 1:
+                arguments = manifest['arguments']
+                facts.update(assembly=arguments['assembly'], preparation=manifest['provenance']['preparation'])
+                if step.tool_name == representation.TRAIN:
+                    training = manifest['training']
+                    facts.update(model_state=_checkpoint_training_state(training), requested_iterations=arguments['steps'])
+                    facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates') if k in training})
+                    if 'lora' in training:
+                        flags = training['lora']
+                        facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'
+                                                     for key in ('embedding', 'transformer', 'decoder'))
+                else:
+                    import h5py
+                    with h5py.File(step_result.result['analysis_path'], 'r') as handle:
+                        facts['embedding_dim'] = handle['obsm']['X_'+arguments['method']].shape[1]
+                    if arguments.get('trained_model_path'):
+                        checkpoint, _ = representation.OWNERS[representation.TRAIN].load(
+                            arguments['trained_model_path'], arguments['trained_model_sha256'])
+                        training = checkpoint['training']
+                        facts['model_state'] = _checkpoint_training_state(training)
+                        if 'optimizer_updates' in training:
+                            facts['checkpoint_optimizer_updates'] = training['optimizer_updates']
+                    else:
+                        facts['model_state'] = 'pretrained'
         if step.tool_name == 'annotate_scATAC_cell_types':
             from .annotation import method_facts
             facts.update(_plain_json(method_facts(step_result.result), 'annotation_methods'))
@@ -1117,13 +1158,6 @@ def _prepare_evidence(
                 facts.update(model_state=profile['purpose'],transfer_assessment=_plain_json(public_decision,'transfer_assessment'),
                     parent_initialized_manifest_sha256=model['arguments']['parent']['manifest_sha256'] if model['arguments']['parent'] else None)
 
-        if step.tool_name == "epizoo_embed_cells" and "resource_provenance" in step_result.result:
-            facts["resource_provenance"] = validate_resource_provenance(
-                step_result.result["resource_provenance"],
-                expected_resource_identity=step_result.resolved_arguments.get("expected_resource_identity"),
-                species=step_result.result["species"], device=step_result.result["device"],
-                overwrite=step_result.resolved_arguments.get("overwrite", False),
-            )
         if step.tool_name == 'epizoo_embed_cells' and 'target_model_provenance' in step_result.result:
             target = step_result.result['target_model_provenance']
             facts.update(target_model_method=target['method'], target_assembly=target['assembly'],

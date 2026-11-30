@@ -3,10 +3,29 @@
 Agent manages code-only snapshots of both scientific backends under
 [`third_party/epizoo/`](../../third_party/epizoo/) and
 [`third_party/epiagent/`](../../third_party/epiagent/). Agent scientific owners call
-these packages; their algorithms remain upstream code. The existing Registry has
-27 tools. EpiZoo supports current accepted capabilities. EpiAgent is an installed
-backend for future tools, with no current public Agent execution tool or automatic
-substitution for EpiZoo or PCA.
+these packages for cell representation learning. AI Research offers
+`extract_cell_embeddings` and `fine_tune_foundation_model` for human EpiAgent
+(hg38) and human or mouse EpiZoo (hg38 or mm10). Supply an explicit step budget
+in loop iterations for training. The publication records executed iterations,
+successful optimizer updates and AMP-skipped updates separately. Reports describe a
+checkpoint as fine-tuned when training recorded at least one successful optimizer
+update. A zero-update checkpoint remains available for inference. Its report shows
+that training completed with zero updates. Older records can have an unrecorded
+update count. Embedding reports use the selected checkpoint's training history.
+
+Preparation binds the installed resource ID and asks for a choice if multiple versions fit. Supply the measurement of an unlabelled matrix when asked. Normalized or imputed values are unsuitable for model TF-IDF. Select the saved model to embed another compatible dataset. The
+compact H5AD preserves observation order and exposes `X_epiagent` or `X_epizoo`
+to compatible native analysis functions. EpiZoo training defaults to FFT/LoRA/LoRA
+in embedding, transformer and decoder order. All eight strategies are available
+in the result parameter editor. Direct native calls use upstream defaults.
+The EpiZoo native Trainer form exposes editable retained cCRE dimensions in the
+Dataset configuration (700,460 human and 814,020 mouse for the pretrained model).
+Download model.pth and training.json from the accepted result. To reuse weights
+outside Agent, supply the recorded architecture and the matching ordered BED,
+frequency array and EpiZoo filter where applicable. The training JSON records
+resource identities and hashes. Set AGENT_DELIVERY_CHECKPOINT_BYTES and
+AGENT_DELIVERY_TEMPORARY_BYTES to accommodate the full checkpoint snapshot.
+
 
 Each snapshot's `SOURCE.json` records its upstream revision, original and included
 file hashes, exclusions and packaging/test amendments. EpiZoo is pinned to
@@ -14,8 +33,7 @@ file hashes, exclusions and packaging/test amendments. EpiZoo is pinned to
 `9c4b7902537b14871bdb13d2fad43bff9974310a`. SWC-3 adds an optional observation
 callback to native EpiZoo `build_ccre_map()` before temporary mapping files are
 removed; its algorithm and numerical defaults remain unchanged. `SOURCE.json`
-records this exact amendment and preserves original upstream hashes. Other
-scientific Python modules remain unchanged.
+records this exact amendment and preserves original upstream hashes. EpiAgent's native UFE trainer supports exact partial epochs, fused AdamW and CPU staging of optimizer state.
 Original MIT licenses and attribution remain; EpiZoo's SEAM configuration also
 retains its Apache-2.0 notice and DNABERT-2/MosaicBERT attribution. See
 [EpiZoo NOTICE](../../third_party/epizoo/NOTICE) and
@@ -64,6 +82,17 @@ configured checkpoint and species vocabulary/frequency files; SEAM's code and
 tokenizer configuration are in `third_party/epizoo/config/SEAM_config/`, while its
 checkpoint stays under `resources/models/epizoo/`.
 
+For representation learning, install a `representation_model` entry through
+`ScientificResourceLibrary.install` for each model and feature space. Its resource
+contains `method`, `species`, `assembly` and a `files` mapping with exact path,
+SHA-256 and size for each file. Both model families require `checkpoint`,
+`vocabulary` (ordered cCRE BED), and `frequency`. EpiZoo additionally requires
+its species-specific `filter` index. Human EpiAgent uses the base pretrained
+checkpoint and the corrected EpiAgent document frequencies. When the library
+holds several versions, `model_resource_id` selects the intended entry. Reusing
+a trained model on its training species resolves the recorded preprocessing
+entry by identity.
+
 The existing adaptation owner validates the vendored source manifest before
 recording the EpiZoo upstream revision. It does not mistake Agent's Git HEAD for
 the backend revision. New source bundles bind their actual new paths and code;
@@ -71,18 +100,12 @@ historical accepted bundles and outcomes are never rewritten or silently rebound
 The opt-in real-weight qualification helper can use `--epizoo third_party/epizoo`.
 It is not invoked by installation and its native training is outside FS-3C.
 
-Optional EpiAgent resources are described by
-`resources/models/epiagent/resources.json`: the exact NT checkpoint and class
-vocabulary, its separate document-frequency array, and the full ordered cCRE BED.
-The BED is shared physically only because complete source-byte equality was
-verified. EpiAgent's frequency array differs from EpiZoo's; equal dimensions do not
-make them interchangeable. No new ScientificResourceLibrary entry was created.
+The UFE representation model uses the EpiAgent base checkpoint, its document-frequency
+array and the ordered human cCRE BED. EpiZoo uses separate frequency and filter files.
+The two human models share the BED by byte identity. Native Functions exposes these
+model families and their installed public calls through the same managed runtime.
+The optional EpiAgent NT checkpoint belongs to a separate objective.
 
-Native EpiAgent callers explicitly instantiate its original model and supply the
-checkpoint to PyTorch's `load_state_dict`; there is no Agent-side replacement
-loader or preprocessing implementation. Importing Agent or either package never
-requires loading a checkpoint. Do not infer an accepted scientific capability from
-the installation or a successful small native forward.
 
 ## Updating the snapshots
 

@@ -11,7 +11,7 @@ from .session_state import Interaction, SessionConflictError, digest
 from .turn_context import snapshot, public_context
 from .preparation_state import captured_owner as captured_source_owner
 from agent.orchestration.planning_diagnostics import log_operation_event
-from .turn_decisions import (Execute, ExecuteCandidate, Navigate, Clarify, Answer, SpeciesAnswer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret, clauses,
+from .turn_decisions import (Execute, ExecuteCandidate, Navigate, Clarify, Answer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret, clauses,
                              resolve_relation)
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ def sessions_id(sessions):
 def _failed_admission(sessions, interaction, decision, *, preserve_pending=False):
     changes = dict(status='failed')
     reference = interaction.snapshot.get('prerequisite')
-    if reference and (preserve_pending or isinstance(decision, (Clarify, SpeciesAnswer, ParameterAnswer, RoleAnswer, ResourceAnswer))):
+    if reference and (preserve_pending or isinstance(decision, (Clarify, ParameterAnswer, RoleAnswer, ResourceAnswer))):
         # Failed binding is not authority to retry. A later explicit reply can
         # still address the same pending objective and last valid association.
         changes['prerequisite'] = {k: _serialize(v) for k, v in reference.items()
@@ -215,7 +215,7 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
 
 def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_generation=None,
             answerer=None, predecessor_turn_id=None, execution_inputs=None, submission=None,
-            epizoo_resources=(), input_sets=(), reference_resources=None):
+            input_sets=(), reference_resources=None):
     # AnalysisSessions.respond supplies a per-call facade over the shared store.
     sessions._interaction_session_id = session_id
     answerer = interpreter if answerer is None else answerer
@@ -249,13 +249,12 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     if any(t.turn_id == turn_id for t in state.turns): raise SessionConflictError('Turn identity already used.')
     generation = state.generation if expected_generation is None else expected_generation
     if generation != state.generation: raise SessionConflictError('Session generation changed.')
-    from .epizoo_handoff import captured_models
+    from .input_sets import captured_models
     input_sets = tuple(input_sets) + captured_models(sessions, state)
     if reference_resources is not None:
         from .shared_resources import discover
         input_sets = tuple(input_sets) + discover(reference_resources, session_id)
     sessions._input_sets = input_sets
-    sessions._epizoo_resources = tuple(epizoo_resources)
     try:
         tool_names = {}
         captured = snapshot(sessions, state, tool_names=tool_names)
@@ -266,7 +265,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .resource_continuation import catalog
             from .preparation_state import head, intake_task
             previous = head(state.interactions, submission['resume_task_id'])
-            resources = dict(catalog=catalog(input_sets), models=[asdict(r) for r in epizoo_resources])
+            resources = dict(catalog=catalog(input_sets))
             if previous is not None and 'raw_resource_evidence' in (previous.admitted or {}):
                 field = intake_task(state.interactions, previous.preparation)
                 if field in {'fastq', 'bam', 'fragments'}:
@@ -483,7 +482,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         if isinstance(decision, RequestResources) or isinstance(decision, RequestRoles) and decision.required_roles:
             raise IntentError('invalid_decision')
         if interaction.base_revision_id is None:
-            if not (isinstance(decision, (ExecuteCandidate, Clarify, SpeciesAnswer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
+            if not (isinstance(decision, (ExecuteCandidate, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
                     or isinstance(decision, Execute)
                     or isinstance(decision, Answer) and decision.intent == 'guidance'):
                 raise IntentError('unavailable_context')
@@ -540,7 +539,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
         elif isinstance(decision, RequestRoles):
             from .dialogue_execution import admit_role_request
-            admitted = admit_role_request(sessions, interaction, decision, epizoo_resources)
+            admitted = admit_role_request(sessions, interaction, decision)
             return _prepare_research(sessions, interaction, admitted)[2]
         elif isinstance(decision, RoleAnswer):
             if 'preparation' in captured:
@@ -561,7 +560,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 return outcome
         elif isinstance(decision, ParameterAnswer):
             from .dialogue_execution import admit_parameters
-            admitted = admit_parameters(sessions, interaction, decision, epizoo_resources, execution_inputs=execution_inputs)
+            admitted = admit_parameters(sessions, interaction, decision, execution_inputs=execution_inputs)
             if admitted['kind'] == 'clarify':
                 reference = captured['prerequisite']
                 prerequisite = {k: _serialize(v) for k, v in reference.items() if k != 'predecessor_turn_id'}
@@ -588,14 +587,10 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 if outcome is not None:
                     return outcome
             else:
-                admitted = admit_execution(sessions, interaction, decision, execution_inputs,
-                                           epizoo_resources=epizoo_resources)
+                admitted = admit_execution(sessions, interaction, decision, execution_inputs)
             if visible['dialogue'].get('resource_source'):
                 from .resource_continuation import catalog
                 admitted['resource_catalog'] = catalog(input_sets)
-        elif isinstance(decision, SpeciesAnswer):
-            # Retained wire decoding grants no retired species-only continuation.
-            raise IntentError('invalid_prerequisite')
         else:
             admitted = admit(sessions, interaction, decision)
         if admitted.get('kind') == 'execute' and admitted.get('operation') == 'plan' and 'native_failure' not in admitted and prepared_plan is None:
@@ -642,7 +637,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .dialogue_execution import admit_parameter_correction
             try:
                 admitted = admit_parameter_correction(sessions, interaction,
-                    raw_rejection, execution_inputs, epizoo_resources)
+                    raw_rejection, execution_inputs)
             except (ValueError, TypeError, KeyError):
                 pass  # An unsafe or unsupported objective stays an ordinary clarification.
             else:
@@ -690,8 +685,6 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             return TurnOutcome('navigate', 'activated')
         if admitted.get('operation') == 'plan':
             from .dialogue_execution import execute as execute_request
-            if epizoo_resources:
-                return execute_request(sessions, interaction, admitted, interpreter, epizoo_resources=epizoo_resources, prepared_plan=prepared_plan)
             return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
         raise IntentError('unsupported_intent')
     except Exception:

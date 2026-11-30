@@ -60,7 +60,6 @@ def h5ad_companion_tools(registry):
 _H5AD_SOURCE_ARGUMENTS = {'input_path', 'path', 'output_dir', 'embedding_path',
                           'cell_ids_path', 'analysis_path', 'source_path', 'source_sha256',
                           'matrix_manifest_path', 'matrix_manifest_sha256'}
-_RESOURCE_SELECTION_ERRORS = ('EPIZOO_RESOURCE_REQUIRED', 'EPIZOO_RESOURCE_AMBIGUOUS')
 _MESSAGES = {
     'MULTI_INPUT_ROLE_INVALID': 'The selected inputs need distinct, supported scientific roles.',
     'MULTI_INPUT_SOURCE_MISMATCH': 'The plan does not consume the exact selected inputs in their declared scientific roles.',
@@ -96,106 +95,15 @@ _MESSAGES = {
     'FASTQ_LIBRARY_CONTEXT_REQUIRED': 'Select an approved library context binding these exact FASTQ sources, barcode policy, namespace and applicable whitelist.',
     'FASTQ_REFERENCE_REQUIRED': 'Select an approved human/hg38 or mouse/mm10 reference bundle compatible with this FASTQ library.',
     'FASTQ_SOURCE_MISMATCH': 'The plan does not consume the selected registered FASTQ library and qualified context.',
-    'H5AD_SPECIES_REQUIRED': 'Declare the dataset species as human or mouse using a scientific input selection.',
+    'H5AD_SPECIES_REQUIRED': 'Declare the dataset species for target-model inference.',
     'H5AD_SOURCE_MISMATCH': 'The plan does not consume the selected registered H5AD.',
-    'EPIZOO_RESOURCE_REQUIRED': 'Select a qualified EpiZoo resource, or ask the operator to configure an applicable qualified default.',
-    'EPIZOO_RESOURCE_AMBIGUOUS': 'More than one qualified EpiZoo default applies. Select one explicitly.',
-    'EPIZOO_RESOURCE_SELECTION_INVALID': 'The selected EpiZoo resource is unavailable or conflicts with the declared species.',
-    'EPIZOO_RESOURCE_IDENTITY_INVALID': 'The selected EpiZoo resource identity is incomplete or invalid.',
-    'EPIZOO_RESOURCE_IDENTITY_MISMATCH': 'The EpiZoo resources no longer match the selected qualified identity.',
+    'EPIZOO_RESOURCE_REQUIRED': 'Select the accepted EpiZoo target model for inference.',
     'EPIZOO_RESOURCE_CONSUMPTION_MISMATCH': 'The plan does not consume the selected EpiZoo resource and declarations.',
 }
 
 
 class ResourceConfigurationError(ValueError):
     """Invalid operator configuration; never returned as client diagnostics."""
-
-
-@dataclass(frozen=True)
-class QualifiedEpiZooResource:
-    """Operator-reviewed exact resources for the existing embedding owner.
-
-    These declarations record qualification and content pins. The scientific
-    owner remains responsible for checking the resources actually consumed.
-    """
-
-    resource_id: str
-    label: str
-    species: str
-    checkpoint_path: str
-    checkpoint_sha256: str
-    frequencies_sha256: str
-    filter_indices_sha256: str
-    qualification: str
-    default: bool = False
-
-    def __post_init__(self):
-        if (type(self.resource_id) is not str
-                or re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', self.resource_id) is None):
-            raise ResourceConfigurationError('EpiZoo resource identifiers must be safe lowercase identifiers.')
-        for label in (self.label, self.qualification):
-            if (type(label) is not str or not label.strip() or len(label) > 512
-                    or any(not c.isprintable() for c in label)):
-                raise ResourceConfigurationError('Display labels must be nonempty printable text.')
-        if self.species not in ('human', 'mouse') or type(self.species) is not str:
-            raise ResourceConfigurationError('EpiZoo resources require an explicit supported species.')
-        if (type(self.checkpoint_path) is not str or not self.checkpoint_path.strip()
-                or len(self.checkpoint_path) > 4096 or '\x00' in self.checkpoint_path):
-            raise ResourceConfigurationError('EpiZoo checkpoint paths must be explicitly configured.')
-        try:
-            from agent.tools.analysis.epizoo_embedding import validate_expected_resource_identity
-            validate_expected_resource_identity(self.inputs()['expected_resource_identity'])
-        except (ValueError, TypeError) as exc:
-            raise ResourceConfigurationError('EpiZoo resource content identities must be exact approved SHA-256 pins.') from exc
-        if type(self.default) is not bool:
-            raise ResourceConfigurationError('EpiZoo default designation must be boolean.')
-
-    def choice(self):
-        return dict(resource_id=self.resource_id, display_label=self.label,
-                    species=self.species, is_default=self.default)
-
-    def inputs(self):
-        return dict(checkpoint_path=self.checkpoint_path, expected_resource_identity=dict(
-            resource_id=self.resource_id, checkpoint_sha256=self.checkpoint_sha256,
-            frequencies_sha256=self.frequencies_sha256, filter_indices_sha256=self.filter_indices_sha256))
-
-
-def qualified_epizoo_resources(resources):
-    """Validate the immutable operator resource catalog without loading science."""
-    if (type(resources) is not tuple or len(resources) > 64
-            or any(not isinstance(resource, QualifiedEpiZooResource) for resource in resources)
-            or len({resource.resource_id for resource in resources}) != len(resources)):
-        raise ResourceConfigurationError('EpiZoo resources must be a bounded unique configured tuple.')
-    return resources
-
-
-def select_epizoo_resource(inputs, selected_id, resources):
-    """Resolve exact qualified selection from typed species, without science."""
-    resources = qualified_epizoo_resources(resources)
-    target = ('target_model_manifest_path', 'target_model_manifest_sha256')
-    if any(k in inputs for k in target):
-        if (not all(k in inputs for k in target) or selected_id is not None
-                or {'checkpoint_path', 'expected_resource_identity'}.intersection(inputs)):
-            raise ResourceAdmissionError('EPIZOO_RESOURCE_SELECTION_INVALID')
-        # An exact operator InputSet may bind a target model. Eligibility and
-        # current artifact integrity remain the scientific owner's responsibility.
-        return inputs, None
-    species = inputs.get('species')
-    if selected_id is not None:
-        selected = next((resource for resource in resources if resource.resource_id == selected_id), None)
-        if selected is None:
-            raise ResourceAdmissionError('EPIZOO_RESOURCE_SELECTION_INVALID')
-        # Retain an explicit qualified choice while species is outstanding.
-        # This choice supplies no species declaration or scientific compatibility.
-        if species is not None and species != selected.species:
-            raise ResourceAdmissionError('EPIZOO_RESOURCE_SELECTION_INVALID')
-    else:
-        applicable = tuple(resource for resource in resources if resource.default and resource.species == species)
-        if len(applicable) != 1:
-            # Only actual embedding admission consumes this prerequisite.
-            return inputs, ('EPIZOO_RESOURCE_REQUIRED' if not applicable else 'EPIZOO_RESOURCE_AMBIGUOUS')
-        selected = applicable[0]
-    return {**inputs, **selected.inputs()}, None
 
 
 class ResourceAdmissionError(ValueError):
@@ -359,9 +267,7 @@ class RegisteredInput:
                 or (self.composition == _H5AD_COMPOSITION and self.tool_name != 'inspect_scATAC')
                 or (self.composition == _FRAGMENTS_COMPOSITION and self.tool_name != 'import_scATAC_fragments')
                 or (self.resource_selection_error is not None
-                    and not (self.composition == _H5AD_COMPOSITION
-                             and self.resource_selection_error in _RESOURCE_SELECTION_ERRORS
-                             or self.composition == _FRAGMENTS_COMPOSITION
+                    and not (self.composition == _FRAGMENTS_COMPOSITION
                              and self.resource_selection_error == 'FRAGMENTS_RESOURCE_AMBIGUOUS'))):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         try:
@@ -1440,11 +1346,6 @@ class LocalResourceAdmission:
                     raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
                 # As in group_role_inputs, shared declaration names are a union.
                 # The compiled selected consumer owns its scientific constraints.
-            if 'expected_resource_identity' in values:
-                from agent.tools.analysis.epizoo_embedding import validate_expected_resource_identity
-                values['expected_resource_identity'] = validate_expected_resource_identity(values['expected_resource_identity'])
-                if 'checkpoint_path' not in values:
-                    raise _fail('EPIZOO_RESOURCE_IDENTITY_INVALID')
         except ResourceAdmissionError:
             raise
         except (ValueError, TypeError) as exc:
@@ -1455,7 +1356,7 @@ class LocalResourceAdmission:
         return values | dict(input_path=record.source_path)
 
     def compose_h5ad(self, resource_id, scientific_inputs=None, *,
-                     resource_selection_error=None, resource_choice=None, verify_source=True):
+                     resource_choice=None, verify_source=True):
         """One registered H5AD plus explicitly typed focused analysis companions.
 
         No operation is selected here. Required declarations/resources are checked
@@ -1463,10 +1364,8 @@ class LocalResourceAdmission:
         """
         record = self.load(resource_id)
         inputs = self._h5ad_inputs(record, scientific_inputs)
-        if resource_selection_error is not None and 'expected_resource_identity' in inputs:
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         binding = RegisteredInput(record.resource_id, record.record_sha256, 'inspect_scATAC', inputs,
-                                  _H5AD_COMPOSITION, resource_selection_error, resource_choice)
+                                  _H5AD_COMPOSITION, resource_choice=resource_choice)
         self.validate_binding(binding, verify_source=verify_source)
         return binding
 
@@ -1680,8 +1579,6 @@ class LocalResourceAdmission:
             if verify_source: raise _fail('LOCAL_RESOURCE_OPERATION_UNSUPPORTED')
             from .native_raw_handoff import historical_binding
             return historical_binding(self, [record], binding)
-        if binding.resource_selection_error is not None and 'expected_resource_identity' in values:
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         fields = (('input_path',) if binding.tool_name == 'inspect_scATAC' else
                   ('source_path', 'source_sha256'))
         if record.source_index is not None:
@@ -1787,10 +1684,6 @@ class LocalResourceAdmission:
             spec = registry.get(step.tool_name)
             arguments = step.resolved_arguments if resolved else step.arguments
             planned = PlanExecutor.recorded_unit(by_id, step)[0] if resolved and plan is not None else None
-            if step.tool_name == 'epizoo_embed_cells' and 'expected_resource_identity' in binding.execution_inputs:
-                if any(arguments.get(k) != binding.execution_inputs.get(k)
-                       for k in ('species', 'checkpoint_path', 'expected_resource_identity')):
-                    raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')
             for port in spec.semantic_planning.consumer_ports:
                 values = binding.execution_inputs
                 # Complete paired request resources are explicit captured
@@ -1866,6 +1759,12 @@ class LocalResourceAdmission:
                  ArtifactSemanticKind.SCATAC_QC_REFERENCE,
                  ArtifactSemanticKind.SCATAC_LIBRARY_CONTEXT}
         values = _serialize(binding.execution_inputs)
+        if 'trained_model_path' in values:
+            supplied = ('trained_model_path', 'trained_model_sha256')
+            embeddings = [s for s in steps if s.tool_name == 'extract_cell_embeddings']
+            if not any(all((s.resolved_arguments if resolved else s.arguments).get(k) == values[k]
+                           for k in supplied) for s in embeddings):
+                raise _fail('LOCAL_RESOURCE_CONSUMPTION_MISMATCH')
         registry = self._group_registry()
         for step in steps:
             specification = registry.get(step.tool_name)
@@ -1972,17 +1871,14 @@ class LocalResourceAdmission:
             if step.tool_name == 'epizoo_embed_cells':
                 if 'species' not in values:
                     raise _fail('H5AD_SPECIES_REQUIRED')
-                new_target = ('target_model_manifest_path' not in values and 'expected_resource_identity' not in values
+                new_target = ('target_model_manifest_path' not in values
                               and self._new_target_binding(step, plan.steps))
-                if binding.resource_selection_error is not None and not new_target:
-                    raise _fail(binding.resource_selection_error)
-                if 'expected_resource_identity' not in values and 'target_model_manifest_path' not in values and not new_target:
+                if 'target_model_manifest_path' not in values and not new_target:
                     raise _fail('EPIZOO_RESOURCE_REQUIRED')
                 keys = (('species', 'assembly', 'matrix_semantics') if new_target else
                         ('species', 'target_model_manifest_path', 'target_model_manifest_sha256',
                          'assembly', 'matrix_semantics', 'target_model_source_run_id',
-                         'target_model_source_step_id') if 'target_model_manifest_path' in values
-                        else ('species', 'checkpoint_path', 'expected_resource_identity'))
+                         'target_model_source_step_id'))
                 for key in keys:
                     if step.arguments.get(key) != values.get(key):
                         raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')
@@ -2020,36 +1916,14 @@ class LocalResourceAdmission:
                         or step.result.get('input_path') != values['input_path']):
                     raise _fail('H5AD_SOURCE_MISMATCH')
                 if step.tool_name == 'epizoo_embed_cells':
-                    new_target = ('target_model_manifest_path' not in values and 'expected_resource_identity' not in values
+                    new_target = ('target_model_manifest_path' not in values
                                   and self._new_target_binding(step, steps, resolved=True))
-                    if binding.resource_selection_error is not None and not new_target:
-                        raise _fail(binding.resource_selection_error)
-                    if 'expected_resource_identity' not in values and 'target_model_manifest_path' not in values and not new_target:
+                    if 'target_model_manifest_path' not in values and not new_target:
                         raise _fail('EPIZOO_RESOURCE_REQUIRED')
                     keys = (('species', 'assembly', 'matrix_semantics') if new_target else
                             ('species', 'target_model_manifest_path', 'target_model_manifest_sha256',
                              'assembly', 'matrix_semantics', 'target_model_source_run_id',
-                             'target_model_source_step_id') if 'target_model_manifest_path' in values
-                            else ('species', 'checkpoint_path', 'expected_resource_identity'))
+                             'target_model_source_step_id'))
                     for key in keys:
                         if step.resolved_arguments.get(key) != values.get(key):
                             raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')
-
-
-def prepare_epizoo_operation(arguments, context):
-    """Qualified model selection remains with the existing resource owner."""
-    if 'species' not in arguments or 'target_model_manifest_path' in arguments:
-        return arguments
-    from .dialogue_execution import _select_declared_resource
-    for index, resources in enumerate(context.model_catalogs):
-        try:
-            completed, error = _select_declared_resource(arguments, resources)
-        except ResourceAdmissionError:
-            if index == len(context.model_catalogs) - 1:
-                raise
-            continue
-        if error is None:
-            return completed
-        if index == len(context.model_catalogs) - 1:
-            raise ResourceAdmissionError(error)
-    return arguments

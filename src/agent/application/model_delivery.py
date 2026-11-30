@@ -16,9 +16,6 @@ CHECKPOINT = 'model_checkpoint'
 METADATA = 'model_metadata'
 FEATURES = 'model_features'
 FREQUENCY = 'model_frequency'
-# Full-vocabulary accepted M14.4/M14.5 targets are 4.60/3.74 GiB.
-# Five GiB covers both without changing the 1 GiB limit of other roles.
-MAX_CHECKPOINT_BYTES = 5 * 1024**3
 MAX_METADATA_BYTES = 8 * 1024**2
 FILES = {
     CHECKPOINT: ('epizoox-checkpoint.pth', 'EpiZooX model checkpoint'),

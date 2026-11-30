@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import inspect
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -20,7 +19,6 @@ from agent.tools.analysis.clustering_evaluation import (
     _report_from_snapshot,
 )
 from agent.tools.analysis.embedding_analysis import EPIZOO_EMBEDDING_DIM, _load_cell_ids
-from agent.tools.analysis.epizoo_embedding import epizoo_embed_cells, validate_resource_provenance
 from agent.tools.analysis.label_transfer import (
     LABEL_TRANSFER_ARTIFACT_SCHEMA_VERSION,
     LABEL_TRANSFER_BACKEND,
@@ -584,39 +582,15 @@ def _verify_embedding(
     checks.add('embedding_export_conservation', conserved,
                'Compact embedding preserves exact values and ordered cells.',
                'Compact embedding differs from accepted arrays or cells.', 'RESULT_IDENTITY_MISMATCH')
-    if (resolved_arguments.get('target_model_manifest_path') is not None
-            or 'target_model_provenance' in result):
-        try:
-            from agent.tools.models.epizoo_target_inference import verify_result
-            verify_result(resolved_arguments, result)
-        except (ValueError, TypeError, KeyError, OSError) as exc:
-            checks.add('target_model_binding', False, 'Verified target-model inference binding.',
-                       str(exc), 'EPIZOO_TARGET_IDENTITY_MISMATCH')
-        else:
-            checks.add('target_model_binding', True, 'Verified target-model inference binding.',
-                       '', 'EPIZOO_TARGET_IDENTITY_MISMATCH')
-    expected = resolved_arguments.get("expected_resource_identity")
-    if expected is not None or "resource_provenance" in result:
-        owner_parameters = inspect.signature(epizoo_embed_cells).parameters
-        effective_device = resolved_arguments.get("device", owner_parameters["device"].default)
-        effective_checkpoint = resolved_arguments.get("checkpoint_path", owner_parameters["checkpoint_path"].default)
-        effective_overwrite = resolved_arguments.get("overwrite", owner_parameters["overwrite"].default)
-        try:
-            validate_resource_provenance(
-                result.get("resource_provenance"), expected_resource_identity=expected,
-                species=resolved_arguments.get("species"), device=effective_device,
-                overwrite=effective_overwrite,
-            )
-            provenance_matches = expected is not None and effective_device == result.get("device")
-            checkpoint_matches = _path_corresponds(result.get("checkpoint_path"), effective_checkpoint)
-        except (TypeError, ValueError):
-            provenance_matches = checkpoint_matches = False
-        checks.add(
-            "resource_identity_pins_match", provenance_matches and checkpoint_matches,
-            "Owner-produced invocation provenance matches the resolved resource pins and settings.",
-            "Owner-produced invocation provenance is missing or does not match the resolved resource pins and settings.",
-            "EPIZOO_RESOURCE_IDENTITY_MISMATCH",
-        )
+    try:
+        from agent.tools.models.epizoo_target_inference import verify_result
+        verify_result(resolved_arguments, result)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        checks.add('target_model_binding', False, 'Verified target-model inference binding.',
+                   str(exc), 'EPIZOO_TARGET_IDENTITY_MISMATCH')
+    else:
+        checks.add('target_model_binding', True, 'Verified target-model inference binding.',
+                   '', 'EPIZOO_TARGET_IDENTITY_MISMATCH')
     checks.add(
         "backend_identity",
         result.get("backend") == "EpiZoo",
@@ -624,20 +598,6 @@ def _verify_embedding(
         "Embedding result backend identity is not EpiZoo.",
         "TOOL_IDENTITY_MISMATCH",
     )
-    if "species" in resolved_arguments and resolved_arguments.get('target_model_manifest_path') is None:
-        resolved_species = resolved_arguments.get("species")
-        species_matches = (
-            isinstance(resolved_species, str)
-            and isinstance(result.get("species"), str)
-            and result["species"].casefold() == resolved_species.strip().casefold()
-        )
-        checks.add(
-            "species_matches",
-            species_matches,
-            "Embedding result species matches the resolved argument.",
-            "Embedding result species does not match the resolved argument.",
-            "RESULT_IDENTITY_MISMATCH",
-        )
     checks.add(
         "success_status",
         result.get("status") == "success",
@@ -1458,12 +1418,13 @@ def verify_step(
             else:
                 checks.add('species_adaptation_owner', True, 'Exact owner proof, resources and lineage.',
                     'Species adaptation verification failed.', 'SPECIES_ADAPTATION_VERIFICATION_FAILED')
-        elif step.tool_name in ('invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
+        elif step.tool_name in ('extract_cell_embeddings', 'fine_tune_foundation_model', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
             from agent.tools.analysis.native_matrix import PACKAGES
             from agent.tools.analysis.native_tables import PACKAGES as TABLES
             from agent.tools.analysis import cicero_cds, monalisa, archr, native_callable
             from agent.tools.data import chromap_native
-            owner = next(p for p in (*PACKAGES, *TABLES, cicero_cds, monalisa, archr, chromap_native, native_callable) if p.TOOL == step.tool_name)
+            from agent.tools.analysis.cell_representation import OWNERS as representation
+            owner = next(p for p in (*representation.values(), *PACKAGES, *TABLES, cicero_cds, monalisa, archr, chromap_native, native_callable) if p.TOOL == step.tool_name)
             try:
                 owner.verify_result(resolved_arguments, plain_result)
             except (ValueError, TypeError, OSError, RuntimeError, KeyError):

@@ -271,7 +271,7 @@ def test_native_parameter_followup_uses_accepted_values_without_science(app,monk
     assert path.read_bytes()==pinned
 
 
-@pytest.mark.parametrize('location',['planned','resolved'])
+@pytest.mark.parametrize('location',['planned','resolved','terminal'])
 @pytest.mark.parametrize('changed',[True,.9])
 def test_native_numeric_attribution_rejects_type_or_value_substitution(app,monkeypatch,location,changed):
     from types import SimpleNamespace as N
@@ -289,11 +289,16 @@ def test_native_numeric_attribution_rejects_type_or_value_substitution(app,monke
     run=N(run_id='science:run',request_id='science',plan=N(steps=(planned,)))
     state=N(turns=(N(run_id=run.run_id,turn_id='turn'),),interactions=(interaction,))
     step=N(tool_name=planned.tool_name,step_id=planned.step_id,resolved_arguments=planned.arguments)
+    if location == 'terminal':
+        step.resolved_arguments = dict(function_name='pp.neighbors', continuous_operations=[
+            dict(step_id=planned.step_id, **planned.arguments)])
     monkeypatch.setattr(h5py,'File',lambda *a,**k:pytest.fail('Metadata attribution reopened science'))
     fact,=_explicit_user_parameter_facts(app.sessions,state,run,step,planned)
     assert fact.value['parameters']=={'kwargs':'explicit_user_instruction'}
     before=files(app)
     if location=='planned':planned=replace(planned,arguments=dict(function_name='tl.leiden',kwargs={'resolution':changed}))
+    elif location == 'terminal':
+        step.resolved_arguments['continuous_operations'][0]['kwargs'] = {'resolution': changed}
     else:step=N(tool_name=planned.tool_name,step_id=planned.step_id,resolved_arguments=dict(function_name='tl.leiden',kwargs={'resolution':changed}))
     with pytest.raises(_Unavailable,match='session_parameter_binding_mismatch'):
         _explicit_user_parameter_facts(app.sessions,state,run,step,planned)

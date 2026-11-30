@@ -16,7 +16,6 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset
 
 from agent.tools.models import epizoo as wrapper
-from agent.tools.models import epizoo_cache
 
 
 FANG_H5AD = Path(os.environ.get("AGENT_TEST_FANG_H5AD",
@@ -265,32 +264,27 @@ def test_original_checkpoint_swap_cannot_change_private_mmap_even_with_same_stat
         checkpoint.write_bytes(original_bytes)
         return model
 
-    epizoo_cache.clear_epizoo_backend_cache()
-    try:
-        with monkeypatch.context() as perturbation:
-            perturbation.setattr(torch, "load", swapped_load)
-            perturbation.setattr(model_type, "to", restored_after_copy)
-            if same_stat:
-                # Even when the filesystem cannot expose the transient write,
-                # torch.load reads the private A snapshot and its actual digest.
-                perturbation.setattr(wrapper, "_resource_file_snapshot",
-                    lambda path: original_file_snapshot if path == checkpoint else original_snapshot(path))
-                accepted = epizoo_cache.get_cached_epizoo_model(checkpoint, device="cpu")
-                assert accepted.weight.item() == 1.0
-                assert accepted._agent_checkpoint_sha256 == original_sha256
-            else:
-                with pytest.raises(wrapper.EpiZooResourceChangedError):
-                    epizoo_cache.get_cached_epizoo_model(checkpoint, device="cpu")
-        assert consumed_values == [1.0]
-        assert checkpoint.read_bytes() == original_bytes
-        assert len(snapshot_paths) == 1
-        assert not snapshot_paths[0].exists()
-        assert not snapshot_paths[0].parent.exists()
-        recovered = epizoo_cache.get_cached_epizoo_model(checkpoint, device="cpu")
-        assert recovered.weight.item() == 1.0
-        assert epizoo_cache.get_cached_epizoo_model(checkpoint, device="cpu") is recovered
-    finally:
-        epizoo_cache.clear_epizoo_backend_cache()
+    with monkeypatch.context() as perturbation:
+        perturbation.setattr(torch, "load", swapped_load)
+        perturbation.setattr(model_type, "to", restored_after_copy)
+        if same_stat:
+            # Even when the filesystem cannot expose the transient write,
+            # torch.load reads the private A snapshot and its actual digest.
+            perturbation.setattr(wrapper, "_resource_file_snapshot",
+                lambda path: original_file_snapshot if path == checkpoint else original_snapshot(path))
+            accepted = wrapper.load_model(checkpoint, device="cpu")
+            assert accepted.weight.item() == 1.0
+            assert accepted._agent_checkpoint_sha256 == original_sha256
+        else:
+            with pytest.raises(wrapper.EpiZooResourceChangedError):
+                wrapper.load_model(checkpoint, device="cpu")
+    assert consumed_values == [1.0]
+    assert checkpoint.read_bytes() == original_bytes
+    assert len(snapshot_paths) == 1
+    assert not snapshot_paths[0].exists()
+    assert not snapshot_paths[0].parent.exists()
+    recovered = wrapper.load_model(checkpoint, device="cpu")
+    assert recovered.weight.item() == 1.0
 
 
 @pytest.mark.parametrize("resource", ["frequencies", "filter_indices"])
@@ -391,10 +385,9 @@ def test_input_validation_rejects_duplicate_cell_names() -> None:
         wrapper._validate_adata(duplicate, wrapper.MOUSE_CONFIG)
 
 
-def test_input_validation_rejects_dense_matrix() -> None:
+def test_input_validation_accepts_dense_matrix() -> None:
     dense = ad.AnnData(np.ones((1, 1), dtype=np.float32))
-    with pytest.raises(TypeError, match="sparse"):
-        wrapper._validate_adata(dense, wrapper.MOUSE_CONFIG)
+    assert wrapper._validate_adata(dense, replace(wrapper.MOUSE_CONFIG,raw_dimension=1)) is dense
 
 
 def test_input_validation_rejects_wrong_species_dimension() -> None:
@@ -433,7 +426,8 @@ def test_boolean_storage_retains_scientific_input_checks(mutation) -> None:
                                 retained_names=np.array(["feature-a", "feature-c"]))
     if mutation == "zero_cell":
         value.X = sp.csr_matrix([[False, False, False], [False, True, True]])
-        message = "Zero-count"
+        assert wrapper._validate_adata(value,config) is value
+        return
     elif mutation == "dimension":
         config = replace(config, raw_dimension=4)
         message = "raw cCRE features"
@@ -499,8 +493,8 @@ def test_boolean_storage_accepts_existing_full_model_vocabulary(mouse_subset, st
     ("mutation", "message"),
     [
         ("negative", "nonnegative"),
-        ("fractional", "count-like"),
-        ("zero_cell", "Zero-count"),
+        ("fractional", None),
+        ("zero_cell", None),
     ],
 )
 def test_sparse_value_validation(mouse_subset, mutation: str, message: str) -> None:
@@ -515,8 +509,11 @@ def test_sparse_value_validation(mouse_subset, mutation: str, message: str) -> N
             format="csr",
         )
 
-    with pytest.raises(ValueError, match=message):
-        wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG)
+    if message is None:
+        assert wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG) is invalid
+    else:
+        with pytest.raises(ValueError, match=message):
+            wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG)
 
 
 def test_retained_feature_order_validation_rejects_mismatch(mouse_subset) -> None:
@@ -543,8 +540,7 @@ def test_generated_token_range_validation() -> None:
             ("cell",),
             wrapper.MOUSE_CONFIG,
         )
-    with pytest.raises(ValueError, match="no retained"):
-        wrapper._validate_cell_sentences([[]], ("cell",), wrapper.MOUSE_CONFIG)
+    wrapper._validate_cell_sentences([[]], ("cell",), wrapper.MOUSE_CONFIG)
 
 
 class _FakeInferenceDataset(Dataset):

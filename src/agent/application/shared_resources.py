@@ -271,7 +271,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'epizoo', 'liftover_chain', 'epizoo_transfer', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'representation_model', 'liftover_chain', 'epizoo_transfer', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -380,21 +380,16 @@ class ScientificResourceLibrary:
                 from agent.tools.data.scatac_reference import load_scatac_reference_bundle,reinspect_scatac_reference_bundle_sources
                 for ref in resource['source_references']:
                     reinspect_scatac_reference_bundle_sources(load_scatac_reference_bundle(ref['path'],expected_sha256=ref['sha256'])[1])
-        elif kind == 'epizoo':
-            from .local_resources import QualifiedEpiZooResource
-            from agent.tools.analysis.epizoo_embedding import _pinned_resource_paths, _check_resource_files
-            model = QualifiedEpiZooResource(**resource)
-            paths = _pinned_resource_paths(model.checkpoint_path, model.species)
-            expected = model.inputs()['expected_resource_identity']
-            pins = {str(path): expected[key] for key, path in paths.items()}
+        elif kind == 'representation_model':
             def qualifier():
-                import torch
-                from agent.tools.models import epizoo
-                _check_resource_files(paths, expected)
-                state = epizoo._unwrap_state_dict(torch.load(model.checkpoint_path,
-                    map_location='cpu', weights_only=True, mmap=True))
-                epizoo._validate_checkpoint_state_dict(state)
-                epizoo._load_resources(epizoo._normalize_species(model.species), paths['frequencies_sha256'].parent)
+                method = resource['method']
+                roles = {'frequency', 'vocabulary', 'checkpoint'}
+                if method == 'epizoo':
+                    roles.add('filter')
+                if (set(resource['files']) != roles or method not in ('epizoo', 'epiagent')
+                        or resource['species'] not in (('human',) if method == 'epiagent' else ('human','mouse'))):
+                    _fail('Model resource roles or species differ from the native method.')
+            pins = {v['path']:v['sha256'] for v in resource['files'].values()}
         else:
             _fail('Only explicit common scientific reference roles can enter the library.')
         files = VerificationContext().files(pins)
@@ -573,14 +568,9 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'epizoo', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
+            if row['kind'] in ('annotation', 'representation_model', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
             result.append(self.input_set(row))
         return tuple(result)
-
-    def models(self):
-        from .local_resources import QualifiedEpiZooResource
-        return tuple(QualifiedEpiZooResource(**r['resource']) for r in self.entries() if r['kind'] == 'epizoo')
-
 
 def install_private(resources, session_id, resource_id, *, shared_use):
     """Explicit shared-future-use action over a Session-owned scientific reference.

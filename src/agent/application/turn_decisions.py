@@ -659,23 +659,6 @@ class ExecuteCandidate:
 
 
 @dataclass(frozen=True)
-class SpeciesAnswer:
-    """A declaration answering one offered, exact pending clarification."""
-
-    pending: str
-    species: str
-    arguments: tuple[ScopedArgument, ...] = ()
-
-    def __post_init__(self):
-        if (type(self.pending) is not str or not 0 < len(self.pending) <= 128
-                or type(self.species) is not str or self.species not in ('human', 'mouse')):
-            raise ValueError('Invalid pending species declaration.')
-        _validate_arguments(self.arguments)
-        if any(isinstance(item, ScalarChoiceArgument) for item in self.arguments):
-            raise ValueError('Species answers use the existing species field.')
-
-
-@dataclass(frozen=True)
 class ParameterAnswer:
     """Exact scalar declarations answering one pending scientific request."""
 
@@ -812,7 +795,7 @@ class Answer:
             raise ValueError('Guidance answers require a structured question.')
 
 
-TurnDecision = RequestResources | ResourceAnswer | Execute | ExecuteCandidate | SpeciesAnswer | ParameterAnswer | RequestRoles | RoleAnswer | Navigate | Clarify | Answer
+TurnDecision = RequestResources | ResourceAnswer | Execute | ExecuteCandidate | ParameterAnswer | RequestRoles | RoleAnswer | Navigate | Clarify | Answer
 RELATIONS = ('current', 'parent', 'previous_active', 'previous')
 REASONS = ('missing_parameter_value', 'ambiguous_parameter', 'ambiguous_revision',
            'unsupported_intent', 'unavailable_model_condition', 'invalid_parameter_value', 'ungrounded_operand',
@@ -1160,11 +1143,6 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
         if kind == 'execute_candidate':
             _shape(value, ('kind', 'candidate', 'evidence'))
             return ExecuteCandidate(value['candidate'], value['evidence'])
-        if kind == 'answer_prerequisite':
-            _shape(value, ('kind', 'pending', 'species') + tuple(
-                key for key in ('arguments',) if key in value))
-            return SpeciesAnswer(value['pending'], value['species'],
-                                 _scientific_arguments(value.get('arguments', [])))
         if kind == 'request_resources':
             _shape(value, ('kind', 'target', 'arguments') + tuple(k for k in ('roles', 'reference_category', 'context', 'input_results') if k in value))
             if 'input_results' in value and type(value['input_results']) is not list:
@@ -1730,7 +1708,7 @@ def _intent_instructions():
         'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. Missing evidence stays unknown. Questions never authorize computation.',
         'Use execute_plan for a clear supported scientific objective even when a required file, resource, parameter or existing field is absent or awaits researcher selection. Bind only known source roles and explicit declarations; Planner selects operations and Preparation derives their actual missing requirements and exact controls. Missing input is not an unclear objective. Ordinary objectives use execute_plan, including missing external inputs. request_roles is only the offered specialized raw/annotation/model declaration intake, never an ordinary missing-file alternative. Do not use request_resources for an ordinary objective; Preparation obtains applicable reference requirements after planning. Never require optional resource uploads merely because a port is offered.',
         'Bind source.N only from selected_sources to its actual requested tool/port. current_turn_sources marks newly selected files; other sources are available Session candidates, not automatically selected inputs. Labels, order, filenames, counts and input_type hints establish no scientific eligibility or biological role. Explicit positional references may identify the captured selection positions. Unused sources remain unused; new tasks inherit no prior roles.',
-        'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred.',
+        'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred. A model supporting human and mouse is not a declaration about the sample. Never infer species from model support.',
         'For annotation, a result group may include original_specimen_request. Only when using that same accepted source, you may reuse an explicit specimen anatomy quoted verbatim from that request as annotation.context, with annotation.context_result set to the exact group handle. Give current explicit specimen corrections priority and leave context_result null in that case. Keep marker query overrides in tissue_scope. Uncertain or unstated anatomy can be omitted.',
         'For annotation, capture an explicitly requested GA-F or GA-X in annotation.activity_method. Put any exact accepted result explicitly selected for Gene Activity in input_results. For a pending annotation tissue scope, use answer_resources with the exact offered choice, including ALL when the researcher says they do not know the tissue or want unrestricted markers.',
         'A package alone is not a single-function request. Capture only explicitly requested methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
@@ -1738,7 +1716,7 @@ def _intent_instructions():
         'Use matrix_semantics only for a researcher declaration about an existing input measurement. Keep requested output measurements in the task objective.',
         'For structured parameters, verbatim explicit JSON is one literal; prose assignments use members with canonical name, kind and separate literal/evidence. Do not fabricate JSON or combine conflicting JSON/prose. kind=string excludes quote delimiters and preserves Unicode/case/whitespace; number preserves tokens; boolean quotes explicit true/false, yes/no or equivalent; json quotes an actual JSON value.',
         'For normalized offered choices value is canonical, while literal and evidence remain verbatim researcher text: Chinese “用 Scanpy 构建邻居图” can use literal=构建邻居图, value=pp.neighbors, native_function=pp.neighbors; it cannot use literal=pp.neighbors unless those bytes occur in the utterance. Exact field/representation strings such as X_pca remain exact literals. observation_source mode=offered associates a clearly selected field with its captured source; mode=literal requires the explicitly named column. If the researcher asks to choose an existing field through the interface, omit its declaration and let Preparation inspect the selected consumer source and offer actual fields. Do not clarify before planning or select a field on their behalf. Agent-produced fields are Planner/Preparation dependencies, never researcher declarations. Roles and field source must agree; never borrow another source’s field or change mode after refusal.',
-        'Qualitative or ambiguous requested values remain local in execute_plan.missing_parameters, using exact tool, argument, native_function/member and applicable source/port, plus the exact evidence clause. Omitted optional values are not missing requests. A request to keep native defaults ordinarily leaves remaining kwargs omitted; it does not declare the clustering-only parameter_selection selector on unrelated functions. Use that selector only for the offered applicable clustering policy explicitly requested. Do not invent numeric alternatives, optimizer scans or additional operations. Explanatory parameter questions stay read-only.',
+        'Qualitative or ambiguous requested values remain local in execute_plan.missing_parameters, using exact tool, argument, native_function/member and applicable source/port, plus the exact evidence clause. For fine_tune_foundation_model, an explicit but unclear EpiZoo module strategy requests the scoped strategy field. Preserve explicit FFT/LoRA selections in embedding/transformer/decoder order. Omitted optional values are not missing requests. A request to keep native defaults ordinarily leaves remaining kwargs omitted; it does not declare the clustering-only parameter_selection selector on unrelated functions. Use that selector only for the offered applicable clustering policy explicitly requested. Do not invent numeric alternatives, optimizer scans or additional operations. Explanatory parameter questions stay read-only.',
         'Pending answers continue the offered question and original objective. Use the exact pending handle and offered source, parameter and resource identities. Partial explicit answers are allowed. A qualified reference selection carries its recorded coordinates for the selected scientific source. Unrelated messages, new objectives, cancellation and uncertainty never answer a pending request. No stale or cross-task identity is valid.',
         'For a pending source question, capture any explicit source identity or scientific correction in the matching answer_roles declaration, including when the message also names a compatible reference component. For example, “这份 BAM 比对到人类 UCSC hg19（GRCh37）。请使用资源库中与 hg19 匹配的人类 GENCODE 19 基因注释。” sets bam.species=human and bam.assembly=hg19 and records GENCODE 19 as the verbatim bam.resource_preference literal using the exact utterance span. Preserve the captured source; use null for fields the current reply leaves unchanged.',
         'Execute an offered execution_candidate only with its exact candidate ID and a complete explicit command clause as evidence. Interest or agreement alone is not authorization. Do not reconstruct its workflow. A rationale question uses answer_guidance with a quoted guidance_predecessor reference (or @candidate if unique); new objectives use candidate=null.',

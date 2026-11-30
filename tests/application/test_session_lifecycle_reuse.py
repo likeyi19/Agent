@@ -107,7 +107,6 @@ def test_completed_retry_never_discovers_unrelated_shared_models(tmp_path, monke
     accepted = first(service, source)
     def forbidden(self):
         pytest.fail('Historical retry rediscovered shared models')
-    monkeypatch.setattr(type(service), '_epizoo_resources', property(forbidden))
     assert first(service, source) == accepted
     service.validate_submission('session', 'first', 'Inspect the supplied matrix.',
         expected_generation=0, execution_inputs={'input_path': str(source)})

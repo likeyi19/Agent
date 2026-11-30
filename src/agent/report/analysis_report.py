@@ -6,6 +6,7 @@ from agent.tools.analysis.macs3 import FACT_FIELDS as _PEAK_FACTS
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
 from agent.tools.analysis import cicero_cds as _CICERO_CDS
+from agent.tools.analysis import cell_representation as representation
 from agent.tools.analysis.native_tables import PACKAGES as _NATIVE_TABLE_PACKAGES
 from agent.tools.analysis.native_matrix import PACKAGES as _NATIVE_MATRIX_PACKAGES
 from agent.tools.analysis.chromvar_native import FACT_FIELDS as _CHROMVAR_NATIVE_FACTS
@@ -588,6 +589,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "posttrain_epizoo_model": tuple(k for k in _ADAPTATION_REPORT_FIELDS if k != "adaptation_spec_sha256") + ("parent_model_manifest_sha256",),
     "call_scATAC_peaks": _PEAK_FACTS,
     "run_motifmatchr": _MATCH_FACTS,
+    **{tool: representation.FACT_FIELDS for tool in representation.OWNERS},
     **{p.TOOL: p.FACT_FIELDS for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": _CHROMVAR_NATIVE_FACTS,
     "compute_motif_accessibility": _MOTIF_FACTS,
@@ -745,6 +747,8 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 _TOOL_TITLES: Mapping[str, str] = {
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
+    representation.EMBED: "Cell embeddings",
+    representation.TRAIN: "Model training checkpoint",
     **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": "Native chromVAR function results",
     "compute_motif_accessibility": "Native motif-associated accessibility",
@@ -782,6 +786,14 @@ _TOOL_TITLES: Mapping[str, str] = {
 }
 
 _FIELD_LABELS: Mapping[str, str] = {
+    "runtime_seconds": "Execution time (seconds)",
+    "preparation": "Model input preparation",
+    "requested_iterations": "Requested training iterations",
+    "executed_iterations": "Executed training iterations",
+    "optimizer_updates": "Successful optimizer updates",
+    "checkpoint_optimizer_updates": "Successful optimizer updates during checkpoint training",
+    "amp_skipped_updates": "Updates skipped by AMP",
+    "method": "Scientific method",
     "function_name": "Native function",
     "population": "Selected fragment population",
     "window_policy": "Genomic extraction window policy",
@@ -980,6 +992,7 @@ _FIELD_LABELS: Mapping[str, str] = {
 }
 
 _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
+    ("cell_representation", "Cell representation learning", frozenset(representation.OWNERS)),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
     ("scatac_peaks", "Experimental accessible peaks", frozenset({"call_scATAC_peaks"})),
     ("native_chromvar_statistics", "Native chromVAR function results", frozenset({"run_chromvar"})),
@@ -1032,6 +1045,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
 
 _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     "call_scATAC_peaks": ("population", "limitations"),
+    **{tool: ('method','species') for tool in representation.OWNERS},
     **{p.TOOL: ("function_name", "measurement", "limitations") for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": ("function_name", "measurement", "limitations"),
     "run_motifmatchr": ("function_name", "measurement", "limitations"),
@@ -1117,6 +1131,9 @@ def report_fact_fields(tool_name, raw_facts):
     gain no new meaning; optional extensions are selected by their recorded keys.
     """
     fields = _REPORT_FIELDS.get(tool_name, ())
+    if tool_name in representation.OWNERS:
+        fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy') if k in raw_facts))
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:
         from .annotation import METHOD_FIELDS
         fields = (*fields, *(key for key in METHOD_FIELDS if key in raw_facts))
@@ -1546,10 +1563,20 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+    if step.tool_name in tuple(representation.OWNERS) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
-            lines.append(f'- {fact.field.replace("_", " ").capitalize()}: {_inline_code(fact.value)}')
+            label = fact.field.replace('_', ' ').capitalize()
+            rendered = _inline_code(fact.value)
+            if fact.field == 'checkpoint_optimizer_updates':
+                label = _FIELD_LABELS[fact.field]
+            if fact.field == 'model_state' and step.tool_name in representation.OWNERS:
+                rendered = {
+                    'fine_tuned': 'Fine-tuned',
+                    'training_completed_without_optimizer_updates': 'Training completed with zero successful optimizer updates',
+                    'training_completed_updates_unrecorded': 'Training completed. Successful optimizer update count was not recorded',
+                }.get(fact.value, rendered)
+            lines.append(f'- {label}: {rendered}')
         lines.extend(('', _fact_ids_line(step.facts), ''))
         return lines
     if step.tool_name == 'epizoo_embed_cells' and any(f.field == 'target_model_method' for f in step.facts):
@@ -1734,6 +1761,8 @@ def _render_summary(
         "import_scATAC_fragments": "External fragment adoption succeeded; source contents and exact conservation were independently verified",
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
+        representation.EMBED: "Cell embeddings extracted",
+        representation.TRAIN: "Training completed and the model checkpoint was saved",
         "epizoo_embed_cells": "EpiZoo representation produced",
 
 

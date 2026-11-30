@@ -10,9 +10,10 @@ class DeliveryPolicy:
     source_bytes: int = 1024**3
     delivered_bytes: int = 1024**3
     logical_bytes: int = 2 * 1024**3
-    temporary_bytes: int = 8 * 1024**3
+    temporary_bytes: int = 16 * 1024**3
     chunk_bytes: int = 16 * 1024**2
     transfers: int = 2
+    checkpoint_bytes: int = 16 * 1024**3
 
     def __post_init__(self):
         if any(type(value) is not int or value < 1 for value in vars(self).values()):

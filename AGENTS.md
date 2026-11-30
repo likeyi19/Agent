@@ -1,3 +1,13 @@
+# Foundation model integration (FMI-1R)
+
+AI Research uses `extract_cell_embeddings` and `fine_tune_foundation_model` for
+human EpiAgent and human or mouse EpiZoo. Canonical Preparation binds the library
+resource and input measurement. Native Functions constructs explicitly selected native
+objects and uses shared execution and publication. The separate target-species
+adaptation, post-training and inference tools retain their EpiZooX contracts.
+See the [backend guide](docs/guides/backends.md) and [FMI-1R review](../agent-data/acceptance/foundation-model-integration/fmi-1/closeout/REPORT.md).
+Earlier milestone descriptions below record their respective acceptance scopes.
+
 # Iterative cell-type annotation final closeout (2026-11-26)
 
 The registered annotation operation uses the managed phase6b-v2 database,
@@ -215,16 +225,16 @@ staging, commit or push is authorized by this task.
 
 Agent is an autonomous AI agent for single-cell epigenomic / scATAC-seq
 analysis. Existing EpiZoo and EpiAgent foundation models are scientific
-backends to reuse, not models to reimplement inside the Agent. EpiZoo is the
-currently validated embedding backend; mentioning EpiAgent does not imply a
-registered EpiAgent execution tool.
+backends to reuse, not models to reimplement inside the Agent. FMI-1 registers shared embedding extraction and unsupervised
+fine-tuning for human EpiAgent and human or mouse EpiZoo. Exact trained model
+publications can supply subsequent embedding runs.
 
 FS-3C manages code-only EpiZoo and EpiAgent backend snapshots under
 `third_party/epizoo/` and `third_party/epiagent/`. Scientific modules remain
 upstream implementations with explicit source identities. The
 [backend installation guide](docs/guides/backends.md) owns reproducible local
 installation and optional dependencies; model/reference assets remain outside Git.
-An installed EpiAgent backend does not add a Registry tool or scientific workflow.
+The [FMI-1 report](../agent-data/acceptance/foundation-model-integration/fmi-1/REPORT.md) records the bounded scientific and browser verification.
 
 This is the detailed engineering contract and acceptance record. Start with
 [README.md](README.md) for the overview and CLI examples. Current contracts

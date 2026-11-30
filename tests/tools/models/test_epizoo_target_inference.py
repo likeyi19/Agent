@@ -77,20 +77,10 @@ def test_model_pair_and_legacy_conflict_fail_before_loading(tmp_path):
     for options in [dict(target_model_manifest_path='/missing'),
                     dict(target_model_manifest_path='/missing', target_model_manifest_sha256='a'*64,
                          checkpoint_path='/another')]:
-        with pytest.raises(ValueError, match='complete target model'):
+        with pytest.raises(TypeError, match='keyword'):
             epizoo_embed_cells('/missing.h5ad', tmp_path, species='Test species', **options)
 
 
-def test_target_resource_inputset_does_not_select_legacy_default():
-    from agent.application.local_resources import select_epizoo_resource, ResourceAdmissionError
-    values = dict(species='Test species', target_model_manifest_path='/private/model.json',
-                  target_model_manifest_sha256='a'*64)
-    assert select_epizoo_resource(values, None, ()) == (values, None)
-    with pytest.raises(ResourceAdmissionError):
-        select_epizoo_resource(values, 'legacy', ())
-    del values['target_model_manifest_sha256']
-    with pytest.raises(ResourceAdmissionError):
-        select_epizoo_resource(values, None, ())
 
 
 def test_registry_target_edge_and_legacy_port():

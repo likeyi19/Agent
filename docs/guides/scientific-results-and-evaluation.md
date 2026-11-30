@@ -41,7 +41,7 @@ analysis result nor another scientific Run.
 decoded-chunk, temporary-storage and concurrent-transfer limits. Defaults are
 1 GiB source/destination, 2 GiB decoded storage, 16 MiB decoded chunks, 8 GiB
 aggregate temporary reservation and two transfers. Operators may configure
-`AGENT_DELIVERY_SOURCE_BYTES`, `AGENT_DELIVERY_DELIVERED_BYTES`,
+`AGENT_DELIVERY_SOURCE_BYTES`, `AGENT_DELIVERY_DELIVERED_BYTES`, `AGENT_DELIVERY_CHECKPOINT_BYTES`,
 `AGENT_DELIVERY_LOGICAL_BYTES`, `AGENT_DELIVERY_CHUNK_BYTES`,
 `AGENT_DELIVERY_TEMPORARY_BYTES` and `AGENT_DELIVERY_TRANSFERS` with finite positive
 integers. Checkpoint-specific limits remain separate. Configuration does not alter

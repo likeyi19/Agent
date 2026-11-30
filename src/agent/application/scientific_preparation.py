@@ -60,36 +60,6 @@ def validate_direct_source(interactions, record):
         raise ResourceAdmissionError('LOCAL_RESOURCE_INTEGRITY_INVALID')
 
 
-def _model_catalogs(interactions, record, *, addition=None):
-    """Append explicit recaptures while keeping earlier model decisions exact."""
-    from .dialogue_execution import resource_context_digest
-    from .local_resources import QualifiedEpiZooResource, qualified_epizoo_resources
-    original = record if 'task' in record else records.origin_record(interactions, record)
-    receipt = original['task'].get('context', {}).get('resource_selection')
-    if receipt is None:
-        return ()
-    original_models = qualified_epizoo_resources(tuple(QualifiedEpiZooResource(**_serialize(row)) for row in receipt['catalog']))
-    if resource_context_digest(original_models) != receipt['resource_context_sha256']:
-        raise ValueError('Captured qualified model catalog changed.')
-    batches = [i.snapshot['preparation_resources']['models'] for i in interactions
-        if i.preparation is not None and i.preparation['task_id']==record['task_id'] and 'resume' in i.preparation
-        and 'models' in i.snapshot.get('preparation_resources', {})
-        and not any(d.get('code') == 'PREPARATION_RESOURCE_CHANGED'
-                    for d in (records.observation(i) or {}).get('diagnostics', ()))]
-    if addition is not None:
-        batches.append(addition)
-    models = {row.resource_id:row for row in original_models}
-    catalogs = [original_models]
-    for batch in batches:
-        additions = qualified_epizoo_resources(tuple(QualifiedEpiZooResource(**_serialize(row)) for row in batch))
-        for row in additions:
-            if row.resource_id in models and models[row.resource_id] != row:
-                raise ValueError('Captured qualified model definition changed.')
-            models[row.resource_id] = row
-        catalogs.append(tuple(models.values()))
-    return tuple(catalogs)
-
-
 def _context(sessions, interaction, admitted):
     from .dialogue_execution import planning_task, _execution_objective
     state = sessions.load(sessions._interaction_session_id)
@@ -219,10 +189,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         return dict(admitted, preparation_result=result), None, error, None
 
     app = sessions._application
-    resources = getattr(sessions, '_epizoo_resources', ())
-    from .dialogue_execution import resource_context_digest
-    resource_context = dict(resource_selection=dict(catalog=[asdict(r) for r in resources],
-        resource_context_sha256=resource_context_digest(resources)))
     state = sessions.load(sessions._interaction_session_id)
     record = record or interaction.preparation
     if intake_owner is not None and record is None:
@@ -240,7 +206,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 datasets = [item for item in datasets if locators.get(item.handle)] or datasets
                 sources = dict(sources, accepted_results=[datasets[0].binding.to_dict()] if len(datasets) == 1 else [])
         record = records.start(state.session_id, interaction, interaction.utterance,
-            sources=sources, context=dict(intake_owner=intake_owner, **resource_context))
+            sources=sources, context=dict(intake_owner=intake_owner))
         if sources.get('source_path') and not sources.get('source_sha256'):
             return invalid_source(record)
     if intake_needs:
@@ -253,7 +219,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     if admitted.get('kind') == 'request_resources':
         if record is None:
             record = records.start(state.session_id, interaction, interaction.utterance,
-                sources=admitted.get('registered_input', admitted.get('inputs', {})), context=dict(intake_owner='resources', **resource_context))
+                sources=admitted.get('registered_input', admitted.get('inputs', {})), context=dict(intake_owner='resources'))
         origin = (interaction if record['task_origin'] == interaction.turn_id else
                   next(i for i in state.interactions if i.turn_id == record['task_origin']))
         requirements = resource_requirements(sessions, origin, admitted)
@@ -264,7 +230,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     if admitted.get('kind') == 'request_roles':
         if record is None:
             record = records.start(state.session_id, interaction, interaction.utterance,
-                sources=admitted['registered_input'], context=dict(intake_owner='roles', **resource_context))
+                sources=admitted['registered_input'], context=dict(intake_owner='roles'))
         requirements = role_requirements(admitted, app.registry)
         result = records.question(record, interaction, requirements)
         _update(sessions, interaction.turn_id, preparation=record,
@@ -302,7 +268,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 record = records.start(sessions._interaction_session_id, interaction, objective,
                     candidate=candidate, contract_identity=contract_identity,
                     sources=sources,
-                    context=dict(base_revision_id=interaction.base_revision_id, task=_serialize(context.task), **resource_context))
+                    context=dict(base_revision_id=interaction.base_revision_id, task=_serialize(context.task)))
                 if sources.get('source_path') and not sources.get('source_sha256'):
                     return invalid_source(record)
             else:
@@ -450,8 +416,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     if tool.preparation_owner is not None:
                         from agent.orchestration.scientific_inputs import OperationPreparationContext
                         owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
-                            selected_resources, bindings_receipt, sessions, current, record,
-                            _model_catalogs(sessions.load(sessions._interaction_session_id).interactions, record))
+                            selected_resources, bindings_receipt, sessions, current, record)
                         arguments = tool.preparation_owner(arguments, owner_context)
                     from agent.orchestration.scientific_inputs import OperationPreparationContext, validate_input_properties
                     validate_input_properties(arguments,OperationPreparationContext(tool,step_id,app.registry,selected,
@@ -630,7 +595,7 @@ def typed_answer(sessions, interaction):
         from .turn_decisions import ParameterAnswer,ExplicitArgument
         from .dialogue_execution import admit_parameters
         admitted=admit_parameters(sessions,interaction,ParameterAnswer('@parameters',tuple(
-            ExplicitArgument(**_serialize(row)) for row in settings)),getattr(sessions,'_epizoo_resources',()))
+            ExplicitArgument(**_serialize(row)) for row in settings)))
         return admitted,record,(),None
     return records.continued_admission(preceding, record,
         'turn-' + digest(dict(session=sessions._interaction_session_id, turn=interaction.turn_id))), record, (), None
@@ -844,11 +809,6 @@ def resume(sessions, interaction, task_id):
     if resume_resource_conflict(previous, interaction.snapshot.get('preparation_resources')):
         return invalid('PREPARATION_RESOURCE_CHANGED',
                        'A captured scientific resource definition changed; its original identity is preserved.')
-    try:
-        _model_catalogs(preceding, record, addition=interaction.snapshot.get('preparation_resources', {}).get('models'))
-    except ValueError:
-        return invalid('PREPARATION_RESOURCE_CHANGED',
-                       'A captured qualified model definition changed; its original identity is preserved.')
     candidate = records.candidate_for(preceding, record)
     from agent.orchestration.semantic_compiler import SemanticContextSource
     if (interaction.base_revision_id != original.base_revision_id

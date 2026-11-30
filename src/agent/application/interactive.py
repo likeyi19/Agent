@@ -29,8 +29,7 @@ from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
 from .session_state import SessionConflictError, SessionError, canonical, digest
 from .matrix_delivery import MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
-from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError,
-    qualified_epizoo_resources)
+from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
 
 
 _MESSAGES = {
@@ -406,10 +405,6 @@ class InteractiveAgentApplication:
             scientific_resource_root=scientific_resource_root)
         from .matrix_delivery import MatrixDownloadPreparer
         self._matrix_downloads = MatrixDownloadPreparer()
-
-    @property
-    def _epizoo_resources(self):
-        return () if self.resources.library is None else qualified_epizoo_resources(self.resources.library.models())
 
     def _profile(self, profile_id):
         profile = self._profiles.get(profile_id) if type(profile_id) is str else None
@@ -916,11 +911,10 @@ class InteractiveAgentApplication:
                 model = app.runtime.planner.model
                 app.sessions._store = sessions._store
                 try:
-                    resources = self._epizoo_resources
                     outcome = app.sessions.respond(session_id, turn_id, utterance,
                         interpreter=model, answerer=model, expected_generation=expected_generation,
                         execution_inputs=inputs, predecessor_turn_id=predecessor_turn_id,
-                        submission=submission, epizoo_resources=resources, input_sets=input_sets,
+                        submission=submission, input_sets=input_sets,
                         reference_resources=self.resources)
                     presentation = _present(outcome, self._load(session_id), turn_id=turn_id)
                 except SessionConflictError as exc:

@@ -75,7 +75,6 @@ class OperationPreparationContext:
     sessions: object
     interaction: object
     record: Mapping
-    model_catalogs: tuple = ()
     observe_existing: bool = True
 
     def planned(self, value, *, seen=(), names=()):

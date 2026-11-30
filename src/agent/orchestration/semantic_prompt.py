@@ -400,6 +400,11 @@ def build_semantic_planning_prompt(
     active = current_context()
     if active is not None:
         payload['research_context'] = active.public_research_context()
+        if active.task.get('requested_parameters'):
+            payload['instructions'] += ('Return a candidate plan for the supported scientific objective now. '
+                'task.requested_parameters identifies exact fields the researcher will select in the parameter form. '
+                'Include their scientific operations and omit only the unresolved fields. Preparation presents their '
+                'registered choices before execution, so the requested clarification is already supported.',)
         if active.task.get('ordinary_clarification'):
             payload['instructions'] += ('task.ordinary_clarification preserves bounded unresolved researcher utterances and the actual earlier questions. Use it only to understand a resolving follow-up to that same objective; the current user_request overrides it and an unrelated new task inherits none of its objectives. Generated questions and failed interpretations are not researcher declarations or scientific evidence. This context grants no source/result/parameter authority: use only current exact inputs, accepted handles and bound declarations. A deferred future objective does not authorize execution now.',)
         if active.task.get('native_inputs'):

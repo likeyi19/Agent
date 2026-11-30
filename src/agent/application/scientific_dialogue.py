@@ -511,7 +511,7 @@ def admit(sessions, interaction, question):
             if available.status != 'available':
                 raise IntentError('unavailable_context')
             if field not in {row['field'] for row in available.detail[0].value['fields']}:
-                raise IntentError('invalid_reference', diagnostic_reason='unknown_categorical_field', operand=field_operand)
+                raise IntentError('ambiguous_subject', diagnostic_reason='unknown_categorical_field', operand=field_operand)
     result = dict(kind='answer', intent='scientific', dialogue_version=1, target=target, comparison=comparison,
         previous_subject=previous_subject, focus=prior['focus'] if question.focus == 'continue' else interaction.utterance,
         predecessor=captured['predecessor'])

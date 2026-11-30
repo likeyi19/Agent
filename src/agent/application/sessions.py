@@ -45,7 +45,7 @@ class AnalysisSessions:
 
     def respond(self, session_id, turn_id, utterance, *, interpreter, expected_generation=None,
                 answerer=None, predecessor_turn_id=None, execution_inputs=None, submission=None,
-                epizoo_resources=(), input_sets=(), reference_resources=None):
+                input_sets=(), reference_resources=None):
         """Interpret one bounded follow-up; existing one-shot/session APIs are unchanged."""
         from .turns import respond
         scoped = AnalysisSessions(self._application, self._store.root)
@@ -54,7 +54,7 @@ class AnalysisSessions:
         outcome = respond(scoped, session_id, turn_id, utterance, interpreter=interpreter,
                        expected_generation=expected_generation, answerer=answerer,
                        predecessor_turn_id=predecessor_turn_id, execution_inputs=execution_inputs,
-                       submission=submission, epizoo_resources=epizoo_resources, input_sets=input_sets, reference_resources=reference_resources)
+                       submission=submission, input_sets=input_sets, reference_resources=reference_resources)
         from .responses import summarize
         return summarize(self, session_id, turn_id, outcome, model=interpreter if answerer is None else answerer)
 

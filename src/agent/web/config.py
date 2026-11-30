@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 from agent.application import InteractiveAgentApplication
 from agent.application.input_sets import ScientificInputSet, _label
-from agent.application.local_resources import QualifiedEpiZooResource, ResourceConfigurationError
+from agent.application.local_resources import ResourceConfigurationError
 from agent.application.workspace import ManagedWorkspace, ApplicationWorkspaceError
 from agent.application.uploads import DEFAULT_UPLOAD_BYTES, validate_upload_limit
 from agent.orchestration import PlanningModelProfile

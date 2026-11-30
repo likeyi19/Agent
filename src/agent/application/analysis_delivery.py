@@ -85,11 +85,9 @@ def accepted_analysis(service, session_id, revision, origin, output, *, step_id=
             execution['embedding']['recorded_execution_arguments'] = {k: producer.resolved_arguments[k]
                 for k in ('device',)
                 if k in producer.resolved_arguments}
-            resources = producer.result.get('resource_provenance', {})
-            if 'expected_resource_identity' in resources:
-                execution['embedding']['resource_identity'] = dict(resources['expected_resource_identity'])
-            if 'inference_settings' in resources:
-                execution['embedding']['parameters'] = dict(resources['inference_settings'])
+            target = producer.result['target_model_provenance']
+            execution['embedding']['model_manifest_sha256'] = target['manifest_sha256']
+            execution['embedding']['parameters'] = dict(target['settings'])
     provenance['lineage'] = {str(index): item for index, item in enumerate(lineage)}
     return _ScientificMatrixArtifact(reference, path, root, sha, size, CONTRACT,
         dict(n_cells=result['n_cells'], stage=stage, provenance=provenance,

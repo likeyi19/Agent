@@ -23,6 +23,7 @@ from agent.report import (
     ANALYSIS_EVIDENCE_SCHEMA_VERSION,
     AnalysisEvidenceError,
     build_analysis_evidence,
+    build_analysis_report,
     verify_analysis_evidence,
 )
 from agent.schemas import (
@@ -43,7 +44,7 @@ from agent.tools import (
     transfer_cell_labels,
 )
 from agent.tools._file_identity import file_closure
-from agent.tools.analysis import macs3
+from agent.tools.analysis import cell_representation, macs3
 from agent.tools.analysis.native_matrix import SNAPATAC2
 from agent.tools.analysis.sequence_prediction import write
 
@@ -428,6 +429,63 @@ def _recorded_publication(owner, arguments, facts, sources):
         "sources": file_closure(sources),
     })
     return owner.verify_publication(manifest, expected_sha256=digest)
+
+
+@pytest.mark.parametrize(("updates", "state", "description"), [
+    (0, "training_completed_without_optimizer_updates", "Training completed with zero successful optimizer updates"),
+    (2, "fine_tuned", "Fine-tuned"),
+    (None, "training_completed_updates_unrecorded", "Successful optimizer update count was not recorded"),
+])
+def test_representation_reports_selected_checkpoints_actual_updates(tmp_path, updates, state, description):
+    registry = _guarded_registry()
+    data = ad.AnnData(X=np.ones((1, 1)))
+    source = tmp_path / "source.h5ad"
+    data.write_h5ad(source)
+    common = dict(method="epizoo", species="human", assembly="hg38", input_path=str(source))
+
+    def report(tool, args, sources, **observations):
+        owner = cell_representation.OWNERS[tool]
+        root = Path(args["output_dir"])
+        path = root / "manifest.json"
+        payload = dict(contract=owner.CONTRACT, profile=owner.publication.profile, arguments=args,
+                       files=file_closure(root.iterdir()), sources=file_closure(sources),
+                       output_files=sorted(p.name for p in root.iterdir()), native_completion="succeeded",
+                       result=dict(status="success", method="epizoo", species="human", n_cells=1, runtime_seconds=1.0),
+                       provenance=dict(preparation="ordered_cCRE_matrix"), representation_evidence_version=1,
+                       **observations)
+        digest = write(path, payload)
+        result = owner.publication.verify_publication(path, expected_sha256=digest)
+        run = _single_step_run(PlanStep("step", tool, args), args, result, registry, request_id=tool)
+        evidence = build_analysis_evidence(run, root.parent / (tool + "-evidence"), registry=registry)
+        facts = json.loads(Path(evidence["evidence_path"]).read_text())["steps"][0]["facts"]
+        rendered = build_analysis_report(run, evidence, root.parent / (tool + "-report"), registry=registry)
+        markdown = Path(rendered["report_path"]).read_text()
+        assert facts["model_state"] == state
+        assert description in markdown
+        if updates in (0, None):
+            assert "fine-tuned" not in markdown.lower()
+        return facts, digest
+
+    training_dir = tmp_path / "training"
+    training_dir.mkdir()
+    (training_dir / "model.pth").write_bytes(b"checkpoint fixture")
+    training = dict(requested_iterations=3)
+    if updates is not None:
+        training.update(executed_iterations=3, optimizer_updates=updates, amp_skipped_updates=3 - updates)
+    write(training_dir / "training.json", training)
+    facts, digest = report(cell_representation.TRAIN, dict(common, steps=3, output_dir=str(training_dir)),
+                           [source], training=training)
+    assert {key: facts[key] for key in training} == training
+
+    embed_dir = tmp_path / "embedding"
+    embed_dir.mkdir()
+    data.obsm["X_epizoo"] = np.zeros((1, 512))
+    data.write_h5ad(embed_dir / "embedding.h5ad")
+    args = dict(common, output_dir=str(embed_dir), trained_model_path=str(training_dir / "manifest.json"),
+                trained_model_sha256=digest)
+    reused, _ = report(cell_representation.EMBED, args, [source, *training_dir.iterdir()])
+    assert reused.get("checkpoint_optimizer_updates") == updates
+    assert "optimizer_updates" not in reused
 
 
 def test_verified_snapatac2_macs3_run_composes_evidence(tmp_path: Path) -> None:

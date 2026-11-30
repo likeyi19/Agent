@@ -240,17 +240,20 @@ def test_cancelled_training_is_not_resumed(integration,tmp_path,monkeypatch):
 @pytest.mark.parametrize('species',['human','mouse'])
 def test_existing_embedding_request_not_redirected(tmp_path,species):
     class EmbeddingModel:
-        model_id='scripted-existing-embedding'
-        def complete(self,*,prompt,response_schema):
-            if 'selection_schema_version' in response_schema.get('properties',{}):
-                return json.dumps(dict(selection_schema_version=1,decision=dict(kind='select',capability_ids=['embedding_analysis'])))
-            assert 'adapt_epizoo_species' not in prompt
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='embed',tool='epizoo_embed_cells',
-                sources=[dict(target=target,source=dict(kind='input',input=key)) for target,key in [('dataset','input_path'),('species','species')]],control_dependencies=[])])))
-    result=ResearchAgentApplication(tmp_path/'app',planner=LLMPlanner(EmbeddingModel())).run(
-        AgentRequest('embed',f'Embed this {species} scATAC matrix using EpiZoo.',dict(input_path='/explicit/matrix.h5ad',species=species),RunMode.PLAN_ONLY))
-    assert result.status.value=='PLANNED',result.run_result.errors
-    assert [s.tool_name for s in result.run_result.plan.steps]==['epizoo_embed_cells']
+        model_id = 'scripted-existing-embedding'
+
+        def complete(self, *, prompt, response_schema):
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                dict(step_id='embed', tool='extract_cell_embeddings', control_dependencies=[],
+                     sources=[dict(target=port,kind='input',input=key) for port,key in
+                              [('dataset','input_path'),('species','species'),('assembly','assembly'),('method','method')]])])))
+
+    result = ResearchAgentApplication(tmp_path/'app', planner=LLMPlanner(EmbeddingModel())).run(
+        AgentRequest('embed', f'Embed this {species} scATAC matrix using EpiZoo.',
+                     dict(input_path='/explicit/matrix.h5ad', species=species, method='epizoo',
+                          assembly='hg38' if species == 'human' else 'mm10'), RunMode.PLAN_ONLY))
+    assert result.status.value == 'PLANNED', result.run_result.errors
+    assert [s.tool_name for s in result.run_result.plan.steps] == ['extract_cell_embeddings']
 
 
 def test_v3_direct_semantics(case,tmp_path):

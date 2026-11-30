@@ -216,9 +216,8 @@ def test_scientific_parameters_and_registered_defaults_are_exposed_safely(
 ) -> None:
     tools = _catalog_by_tool(registry)
     assert _argument(tools['run_snapatac2'], 'kwargs')['scientific_parameter'] is True
-    checkpoint = _argument(tools["epizoo_embed_cells"], "checkpoint_path")
-    assert checkpoint["scientific_parameter"] is True
-    assert checkpoint["default_when_omitted"] == "registered_tool_default"
+    method = _argument(tools["extract_cell_embeddings"], "method")
+    assert method["scientific_parameter"] is True
 
 
 def test_conditional_m8_semantics_are_declarative_notes(registry) -> None:

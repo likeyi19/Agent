@@ -137,3 +137,54 @@ def test_official_native_filter_preserves_raw_outputs(monkeypatch, threshold, la
         assert result.get('filtered_labels') == filtered
     np.testing.assert_array_equal(original, expected)
     assert source_labels == labels
+
+
+@pytest.mark.parametrize('consumer', [
+    'extract_cell_embeddings', 'predict_cell_types', 'impute_accessibility',
+    'map_query_data', 'predict_osp_response', 'predict_pt_response',
+])
+def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
+    from types import SimpleNamespace
+    from agent.orchestration.active_context import ActivePlanningContext, planning_context
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis import cell_representation as owner
+    from agent.schemas import StepOutputRef
+
+    checkpoint = {'sha256': 'a'*64}
+    entries = [dict(id=key, kind='representation_model', resource=dict(method='epiagent', species='human',
+               assembly='hg38', files=dict(checkpoint=checkpoint))) for key in ('base', 'alternative')]
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries,
+                                                                   check=lambda entry: entry['resource']))
+    training = dict(model_resource='base', method='epiagent', species='human', resources=dict(checkpoint=checkpoint),
+                    supervised=['ATF1'], graph=dict(genes=['ATF1'], hgnc=dict(ATF1='HGNC:783')))
+    monkeypatch.setitem(owner.OWNERS, owner.MODEL_SOURCE[consumer], SimpleNamespace(
+        load=lambda path, pin: (dict(training=training, result=dict(n_cells=64)), pin)))
+    context = SimpleNamespace(tool=SimpleNamespace(name=consumer), step_id='query',
+        properties=lambda *_: {'measurement.X':'fragment_counts'}, existing=lambda _: None,
+        interaction=SimpleNamespace(submission={}), selected={})
+    args = dict(method='epiagent', species='human', assembly='hg38', input_path='cells',
+                trained_model_path='model', trained_model_sha256='a'*64, model_resource_id='alternative')
+    # Separate coverage for the gene checklist and OT population, independent of resource binding.
+    args['target_genes'] = ['ATF1']
+    from agent.tools.analysis import perturbation_panel as panel
+    from agent.tools.analysis.unified_annotation import Gene, Vocabulary
+    monkeypatch.setattr(panel, 'vocabulary', lambda: Vocabulary([Gene('HGNC:783', 'ATF1')]))
+    explicit = dict(tool=consumer, argument='model_resource_id', value='alternative')
+    with planning_context(ActivePlanningContext('session',None,0,(),task={})):
+        assert owner.prepare_operation(args, context, tool=consumer)['model_resource_id'] == 'base'
+        context.selected['fit'] = (owner.MODEL_SOURCE[consumer], dict(method='epiagent', species='human'))
+        planned = dict(args, trained_model_path=StepOutputRef('fit', 'manifest_path'))
+        assert 'model_resource_id' not in owner.prepare_operation(planned, context, tool=consumer)
+        context.selected['fit'][1]['model_resource_id'] = 'base'
+        assert owner.prepare_operation(planned, context, tool=consumer)['model_resource_id'] == 'base'
+    with planning_context(ActivePlanningContext('session',None,0,(),task=dict(parameter_overrides=[explicit]))):
+        with pytest.raises(ScientificDiagnostic, match='resource differ'):
+            owner.prepare_operation(args, context, tool=consumer)
+    if consumer == owner.EMBED:
+        training.update(method='epizoo')
+        entries.extend(dict(id=key, kind='representation_model', resource=dict(species='mouse', method='epizoo',
+            assembly='mm10', files=dict(checkpoint=chk))) for key, chk in [('mouse', checkpoint), ('other', {'sha256':'b'*64})])
+        cross = dict(args, method='epizoo', species='mouse', assembly='mm10', model_resource_id='mouse')
+        assert owner.prepare_operation(cross, context, tool=consumer)['model_resource_id'] == 'mouse'
+        with pytest.raises(ScientificDiagnostic, match='unavailable'):
+            owner.prepare_operation(dict(cross, model_resource_id='other'), context, tool=consumer)

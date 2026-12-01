@@ -90,8 +90,9 @@ SHA-256 and size for each file. Both model families require `checkpoint`,
 its species-specific `filter` index. Human EpiAgent uses the base pretrained
 checkpoint and the corrected EpiAgent document frequencies. When the library
 holds several versions, `model_resource_id` selects the intended entry. Reusing
-a trained model on its training species resolves the recorded preprocessing
-entry by identity.
+a trained model on its training species binds the exact entry from its manifest.
+Select the model once. Cross-species EpiZoo embedding uses the target species'
+preprocessing entry and verifies that its base checkpoint matches the trained model.
 
 The existing adaptation owner validates the vendored source manifest before
 recording the EpiZoo upstream revision. It does not mistake Agent's Git HEAD for
@@ -280,3 +281,41 @@ annotations, by cell type. Integration metrics remain in the structured results.
 OSP publishes separate signal, change and available joint state plots. Observed
 stimulated truth enables the mean-fit, direction and DA plots when their evidence
 exists. Each published PNG has its own preview and download in the result gallery.
+
+### Train and reuse a human PT model
+
+`train_pt_model` takes a human hg38 Reference, a perturbation column, a control label and an iteration budget. Select the supervised genes and optionally a matching context column and experimental modality. The model vocabulary contains the resolved genes with measured perturbation cells in the Reference. Unchecked genes stay in the graph. Their cells are excluded from zero-shot matching, continuous decoder feature selection and gradient fitting.
+
+Training uses the managed original EpiAgent checkpoint and its canonical vocabulary and frequency files. The GO mapping is the pinned GEARS Dataverse 6153417 conversion in `resources/references/gene-ontology/gears-dataverse-6153417/gene-to-go.json.gz`, with approved human names resolved using the managed HGNC reference. Training publishes a checkpoint, ordered decoder axis, per-gene OT matches and configuration. The default decoder covers the 50,000 highest summed training TF-IDF features. `feature_mode` also accepts `all` and `explicit`. Use `top_n` with `top` for a different training-ranked width.
+
+`predict_pt_response` restores that model for one or several panel genes. Declare `query_population=control_only` or identify the controls in a mixed Query with `by_condition`. The output has one row per selected gene and query cell, continuous decoder values, both cell embeddings and an ordered feature axis. The change table uses the measured Query controls as its baseline. Experiments from a previously unseen cell line can supply Query cells. Cross-context prediction accuracy requires independent measurements.
+
+AI Research provides training, accepted model selection, prediction and independent evaluation through the Registry. Its gene checklists display approved symbols and HGNC IDs. Training counts pool original experimental labels that resolve to the same gene. Native Functions exposes installed package interfaces, including the EpiAgent metric function.
+
+A selected context column defines the populations for matching or summarization. Omitting it pools cells, including when a cell line column exists. Each predicted change subtracts the mean of the corresponding measured Query controls. Modality annotations describe the experimental panel. Mixed annotations do not produce separate modality-specific estimates.
+
+### Evaluate a fixed PT response
+
+Use `evaluate_cell_predictions` with `evaluation=perturbation_response` to compare a
+saved prediction H5AD with an independently selected measured H5AD. The prediction
+contains continuous values in X, declares `uns.matrix_semantics=pt_predicted_tfidf`,
+and identifies the target gene on each row (default `obs.target_gene`). The reference
+can contain raw measured accessibility or prepared `native_tfidf`. Raw data are aligned to the full hg38 cCRE vocabulary and transformed with the matching EpiAgent global TF-IDF before decoder selection. A measured peak set may coincide with the decoder. Its measured counts follow the same canonical alignment and normalization. If the source is known to omit counts, those original cell totals cannot be reconstructed. Prepared signals carry the same
+`frequency_sha256` and `vocabulary_sha256`. Reference columns may have a different
+order or include additional cCREs. The evaluator aligns them to the decoder by ID.
+
+Select `reference_label` and `control_label` for the measured comparison. Supply
+`context_column` to compare each target within matching contexts in both files.
+Omitting the context pools both populations. Measured perturbation labels resolve through the same managed HGNC vocabulary. Unmatched reference labels appear in the metrics. Prediction and measured
+cell IDs can differ. An optional prediction `obs.training_role` identifies the
+target's relationship to training.
+
+DA ranking uses the same measured-only epiScanpy ATAC t-test as OSP. The official
+PT notebook uses Scanpy Wilcoxon. Metrics include population-mean Pearson correlation
+over all decoder features and the top 1,000 measured DA features, alongside the
+measured control baseline. For fewer than 1,000 DA features, the available-feature
+PCC is recorded separately. Direction accuracy uses the actual number of available
+features per direction at each requested N. Zero predicted change counts as incorrect
+for a measured directional change. The combined fraction pools correct calls across
+directions. The metrics file records missing populations, denominators and undefined
+correlations. Figures and a cCRE-level change table accompany informative DA results.

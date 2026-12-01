@@ -1336,7 +1336,7 @@ class InteractiveAgentApplication:
             # Each reused reference model retains its original download Revision.
             mapped_references = {
                 step.resolved_arguments.get('trained_model_sha256') for step in current_run.steps
-                if step.tool_name in ('map_query_data', 'predict_osp_response')
+                if step.tool_name in ('map_query_data', 'predict_osp_response', 'predict_pt_response')
             }
             for output in revision.outputs:
                 if turn_id is not None and (output.run_id != origin.run_id
@@ -1344,7 +1344,7 @@ class InteractiveAgentApplication:
                     continue
                 run = self._application.run_store.load(output.run_id)
                 step = next(s for s in run.steps if s.step_id == output.step_id)
-                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data', 'train_osp_model')
+                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data', 'train_osp_model', 'train_pt_model')
                         and step.result['manifest_sha256'] in mapped_references):
                     continue
                 if (step.result or {}).get('execution_unit'):

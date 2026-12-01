@@ -6,6 +6,37 @@ import torch
 from sklearn.mixture import GaussianMixture
 import faiss
 
+def perturbation_go_graph(term_sets, threshold=0.1, k=20):
+    """Weighted incoming Jaccard neighbors in the supplied gene order (including self)."""
+    sources, targets, weights = [], [], []
+    for target, target_terms in enumerate(term_sets):
+        incoming = []
+        for source, source_terms in enumerate(term_sets):
+            union = target_terms | source_terms
+            if union:
+                similarity = len(target_terms & source_terms) / len(union)
+                if similarity > threshold:
+                    incoming.append((source, similarity))
+        for source, weight in sorted(incoming, key=lambda pair: (-pair[1], pair[0]))[:k + 1]:
+            sources.append(source)
+            targets.append(target)
+            weights.append(weight)
+    return [sources, targets], weights
+
+
+def match_control_cells(embeddings, resting, stimulated):
+    """Exact uniform cosine transport; return the maximum-mass target for each control."""
+    cost = ot.dist(embeddings[stimulated].astype(np.float64, copy=False),
+                   embeddings[resting].astype(np.float64, copy=False), metric="cosine")
+    plan, info = ot.emd(ot.unif(len(stimulated)), ot.unif(len(resting)), cost,
+                        numItermax=2000000, log=True)
+    if info['warning']:
+        raise ValueError(f"Cosine optimal transport failed: {info['warning']}")
+    idx = plan.argmax(axis=0)
+    columns = np.arange(len(resting))
+    return stimulated[idx], cost[idx, columns], plan[idx, columns]
+
+
 def generate_adata_for_OSP(adata, 
                            cell_embedding_key="cell_embeddings_zero_shot",
                            perturbation_label="condition",
@@ -41,16 +72,7 @@ def generate_adata_for_OSP(adata,
     distances = np.zeros(len(obs))
     masses = np.zeros(len(obs))
     for resting, stimulated in groups:
-        cost = ot.dist(embeddings[stimulated].astype(np.float64, copy=False),
-                       embeddings[resting].astype(np.float64, copy=False), metric="cosine")
-        plan, info = ot.emd(ot.unif(len(stimulated)), ot.unif(len(resting)), cost,
-                            numItermax=2000000, log=True)
-        if info['warning']:
-            raise ValueError(f"OSP optimal transport failed: {info['warning']}")
-        idx = plan.argmax(axis=0)
-        targets[resting] = stimulated[idx]
-        distances[resting] = cost[idx, np.arange(len(resting))]
-        masses[resting] = plan[idx, np.arange(len(resting))]
+        targets[resting], distances[resting], masses[resting] = match_control_cells(embeddings, resting, stimulated)
 
     inputs = np.concatenate([post, pre, pre])
     outputs = np.concatenate([post, pre, targets[pre]])
@@ -367,3 +389,63 @@ def osp_response_metrics(predicted_mean, resting_mean, stimulated_mean, predicti
                               predicted_change=delta[chosen], top1000=np.isin(chosen, top)))
     frame['da_score'] = pd.Series(scores, index=indices).reindex(chosen).to_numpy()
     return metrics, frame
+
+
+TOP_COUNTS = (100, 200, 500, 1000, 2000)
+
+
+def _pt_pearson(x, y):
+    if len(x) < 2 or np.ptp(x) == 0 or np.ptp(y) == 0:
+        return None
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def pt_response_metrics(prediction, control, observed, indices, scores):
+    """Use measured DA scores for selection and measured control for both changes."""
+    prediction, control, observed = [np.asarray(v, dtype=np.float64) for v in (prediction, control, observed)]
+    if (prediction.ndim != 1 or not prediction.size or control.shape != prediction.shape or
+            observed.shape != prediction.shape or not all(np.isfinite(v).all() for v in (prediction, control, observed))):
+        raise ValueError('Select three finite population means on the same ordered decoder axis')
+    indices = np.asarray(indices)
+    scores = np.asarray(scores, dtype=np.float64)
+    if (indices.ndim != 1 or scores.shape != indices.shape or
+            (indices.size and (not np.issubdtype(indices.dtype, np.integer) or
+            indices.min() < 0 or indices.max() >= prediction.size or len(np.unique(indices)) != len(indices)))):
+        raise ValueError('Each measured DA score requires one distinct valid decoder feature index')
+    indices = indices.astype(np.intp, copy=False)
+    observed_change = observed - control
+    predicted_change = prediction - control
+    selected = (np.isfinite(scores) & (scores != 0) &
+                (np.sign(scores) == np.sign(observed_change[indices])))
+    idx, weights = indices[selected], scores[selected]
+    order = np.lexsort((idx, -np.abs(weights)))
+    ordered = idx[order]
+    top = ordered[:1000]
+    up = ordered[observed_change[ordered] > 0]
+    down = ordered[observed_change[ordered] < 0]
+    metrics = dict(pearson_all=_pt_pearson(prediction, observed),
+                   control_pearson_all=_pt_pearson(control, observed),
+                   top_da_features=len(top), pearson_available_da=_pt_pearson(prediction[top], observed[top]),
+                   pearson_top1000=_pt_pearson(prediction[top], observed[top]) if len(top) == 1000 else None,
+                   control_pearson_top1000=_pt_pearson(control[top], observed[top]) if len(top) == 1000 else None)
+    direction = {}
+    for n in TOP_COUNTS:
+        entry = {}
+        correct = total = 0
+        for name, features, sign in [('up', up, 1), ('down', down, -1)]:
+            chosen = features[:n]
+            hits = int((sign * predicted_change[chosen] > 0).sum())
+            entry[name] = dict(count=len(chosen), correct=hits,
+                               accuracy=hits / len(chosen) if len(chosen) else None)
+            correct += hits
+            total += len(chosen)
+        entry['combined'] = correct / total if total else None
+        entry['complete'] = len(up) >= n and len(down) >= n
+        direction[str(n)] = entry
+    metrics['direction_accuracy'] = direction
+    chosen = np.unique(np.concatenate([top, up[:2000], down[:2000]]))
+    changes = pd.DataFrame(dict(feature_index=chosen, measured_mean=observed[chosen],
+        predicted_mean=prediction[chosen], control_mean=control[chosen],
+        measured_change=observed_change[chosen], predicted_change=predicted_change[chosen],
+        top1000=np.isin(chosen, top), da_score=pd.Series(weights,index=idx).reindex(chosen).to_numpy()))
+    return metrics, changes

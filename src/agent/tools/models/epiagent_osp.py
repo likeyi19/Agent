@@ -1,7 +1,6 @@
 """Bind a single EpiAgent stimulation contrast to its model and measured cells."""
 from importlib import metadata
 from pathlib import Path
-import tempfile
 
 import anndata as ad
 import h5py
@@ -250,30 +249,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
 
 
 def evaluate(rest, truth, path, predicted_mean, root, rest_mean, true_mean):
-    from agent.tools.analysis.native_matrix import EPISCANPY
+    from agent.tools.analysis.response_evaluation import rank_measured_features
     from epiagent.utils import osp_response_metrics
-    from scipy.sparse import vstack
-    signals = vstack([rest.X, truth.X], format='csr')
-    # Features with no measured signal in either group have no DA direction.
-    present = np.flatnonzero(signals.getnnz(axis=0))
-    scores = np.empty(0)
-    indices = np.empty(0, dtype=int)
-    if min(rest.n_obs, truth.n_obs) >= 2 and len(present):
-        with tempfile.TemporaryDirectory(prefix='osp-da-') as tmp:
-            stage = Path(tmp)
-            contrast = ad.AnnData(signals[:, present], obs=pd.DataFrame({'condition':pd.Categorical(
-                ['rest']*rest.n_obs + ['stim']*truth.n_obs)}, index=rest.obs_names.append(truth.obs_names)),
-                var=pd.DataFrame(index=rest.var_names[present]))
-            contrast.write_h5ad(stage/'input.h5ad')
-            kwargs = dict(groupby='condition', groups=['stim'], reference='rest', omic='ATAC',
-                          use_raw=False, n_features=len(present))
-            EPISCANPY.native(dict(function_name='tl.rank_features', input_path=str(stage/'input.h5ad'),
-                                  kwargs=kwargs), stage, contrast)
-            ranked = ad.read_h5ad(stage/'result.h5ad').uns['rank_features_groups']
-            indices = rest.var_names.get_indexer(ranked['names']['stim'])
-            if (indices < 0).any():
-                raise ValueError('Native DA feature identity differs from the decoder axis')
-            scores = ranked['scores']['stim']
+    indices, scores = rank_measured_features(rest, truth)
     with h5py.File(path, 'r') as h:
         metrics, features = osp_response_metrics(predicted_mean, rest_mean, true_mean,
             h['X'], truth.X, indices, scores)

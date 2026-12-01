@@ -1,0 +1,311 @@
+"""Bind a measured human perturbation panel to native EpiAgent training and inference."""
+import gzip
+import json
+import tempfile
+from importlib import metadata
+from pathlib import Path
+
+import anndata as ad
+import h5py
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import DataLoader
+
+from agent.tools.analysis.cell_representation import selected_genes
+from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, hgnc_resource, identities, selected_symbols, vocabulary
+from agent.tools.analysis.sequence_prediction import write
+from agent.tools.training_progress import observe_trainer, phase
+from . import epiagent
+from .cell_prediction import imputation_features
+from .epiagent_osp import ARCHITECTURE, _signals
+
+
+def resource_files(library):
+    from agent.tools._file_identity import checked_file
+    folder = library.root.parent / 'references/gene-ontology/gears-dataverse-6153417'
+    go = folder / 'gene-to-go.json.gz'
+    checked_file(go, '372438e6b892fb6b4e26f04596a333eb8cc643ff17232beff2fe1f1c1b3bac73')
+    return dict(go=str(go), hgnc=hgnc_resource(library)['path'])
+
+
+def observed_graph(observed, resources, vocab):
+    with gzip.open(resources['go'], 'rt') as stream:
+        mapping = json.load(stream)
+    names, ids = {}, {}
+    resolved, _ = identities(observed, vocab)
+    for label, identifier in resolved.items():
+        name = vocab.names[identifier]
+        if name not in mapping or not mapping[name]:
+            raise ValueError(f'No GO term set for approved gene {name}')
+        names[label] = name
+        ids[name] = identifier
+    genes = sorted(ids)
+    from epiagent.utils import perturbation_go_graph
+    edges, weights = perturbation_go_graph([set(mapping[name]) for name in genes])
+    return names, dict(genes=genes, hgnc=ids, edge_index=edges, edge_weight=weights,
+                       threshold=.1, k=20, gnn_layers=1)
+
+
+def load_model(checkpoint, graph, width, device, *, from_backbone):
+    from epiagent.model import EpiAgent_PT
+    state = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
+    unit_weight = torch.tensor(1.)
+    with torch.device('meta'):
+        model = EpiAgent_PT(**ARCHITECTURE, gene_count=len(graph['genes']), decoder_features=width,
+            edge_index=graph['edge_index'], edge_weight=graph['edge_weight'],
+            pos_weight_for_RLM=state.get('criterion_RLM.pos_weight', False), pos_weight_for_CCA=unit_weight)
+    edges = torch.tensor(graph['edge_index'], dtype=torch.long)
+    weights = torch.tensor(graph['edge_weight'], dtype=torch.float32)
+    if from_backbone:
+        if 'criterion_SR.pos_weight' not in state:
+            raise ValueError('PT training requires an original pretrained EpiAgent model')
+        del state['criterion_SR.pos_weight']
+        for layer in ('signal_decoder','perturbation_embedding','sim_layers','layer_norm_for_GCN'):
+            module = getattr(model, layer).to_empty(device='cpu')
+            if isinstance(module, torch.nn.ModuleList):
+                for submodule in module:
+                    submodule.reset_parameters()
+            else:
+                module.reset_parameters()
+            state.update({layer+'.'+key: value for key,value in module.state_dict().items()})
+        state.update(edge_index=edges, edge_weight=weights)
+        state['criterion_CCA.pos_weight'] = torch.tensor(1.)
+    elif not torch.equal(state['edge_index'], edges) or not torch.equal(state['edge_weight'], weights):
+        raise ValueError('Checkpoint topology differs from the accepted panel graph')
+    model.load_state_dict(state, strict=True, assign=True)
+    return model.to(device)
+
+
+def train(data, checkpoint, frequency, root, options, provenance, bindings, resources):
+    from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
+    from epiagent.train import fine_tune_epiagent_for_UFE
+    from epiagent.utils import match_control_cells
+    column, control = options['condition_column'], options['control_label']
+    labels = data.obs[column]
+    if (not data.obs_names.is_unique or not all(isinstance(v,str) and v.strip() for v in labels)
+            or control not in set(labels)):
+        raise ValueError('Training requires unique cell IDs, complete perturbation labels and measured controls')
+    observed = sorted(set(labels) - {control})
+    if not observed:
+        raise ValueError('Supply measured perturbations in the Reference')
+    vocab = vocabulary(resources['hgnc'])
+    names, graph = observed_graph(observed, resources, vocab)
+    counts = {name: int((labels == name).sum()) for name in observed}
+    supervised = (sorted(selected_symbols(selected_genes(options['training_genes']), vocab))
+                  if options['training_genes'] is not None else graph['genes'])
+    if not set(supervised) <= set(graph['genes']):
+        raise ValueError('Training selections must be observed Reference perturbations')
+    held_out = sorted(set(graph['genes']) - set(supervised))
+    context = options['context_column']
+    eligible = labels.map(names).isin(supervised)
+    reference_metadata = experimental_metadata(data.obs, context)
+    observed_modalities = reference_metadata.get('perturbation_type', [])
+    if context:
+        strata = data.obs[context]
+        if strata[eligible].isna().any():
+            raise ValueError('Supervised cells lack selected matching contexts')
+        eligible |= labels.eq(control) & strata.isin(strata[eligible])
+    else:
+        eligible |= labels.eq(control)
+    data = data[eligible].copy()
+    tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
+    axis = imputation_features(tfidf, options['feature_mode'], options['top_n'], options['features'])
+    pd.DataFrame(dict(canonical_index=axis, ccre=tfidf.var_names[axis])).to_csv(
+        root/'decoder.tsv.gz', sep='\t', index=False)
+    device = options['device']
+    model = load_model(checkpoint, graph, len(axis), device, from_backbone=True)
+    zero = epiagent.embed(model, sentences, device=device, batch_size=options['batch_size'],
+                          max_length=options['max_length'], is_random=False)
+    if not np.isfinite(zero).all() or (np.linalg.norm(zero, axis=1) == 0).any():
+        raise ValueError('Per-gene cosine matching requires finite nonzero zero-shot embeddings')
+    observe_trainer(model)
+    phase('preparing_ot')
+    labels = data.obs[column]
+    contexts = data.obs[context].to_numpy() if context else np.full(data.n_obs, 'all')
+    cell_ids = data.obs_names.to_numpy()
+    examples = [(i,i,-1) for i in range(data.n_obs)]
+    evidence = []
+    for group in pd.unique(contexts):
+        controls = np.flatnonzero((contexts == group) & labels.eq(control))
+        if not len(controls):
+            raise ValueError(f'No measured controls for matching context {group}')
+        for gene in supervised:
+            measured = np.flatnonzero((contexts == group) & labels.map(names).eq(gene))
+            if not len(measured):
+                continue
+            matched, distance, mass = match_control_cells(zero, controls, measured)
+            gene_id = graph['genes'].index(gene)
+            examples.extend((int(s),int(t),gene_id) for s,t in zip(controls,matched))
+            evidence.extend(zip(cell_ids[controls], cell_ids[matched], [gene]*len(matched),
+                                [group]*len(matched), distance, mass))
+    pd.DataFrame(evidence, columns=['source_cell','target_cell','target_gene','context','cosine_distance',
+        'transport_mass']).to_csv(root/'ot_matches.tsv.gz', sep='\t', index=False)
+    dataset = TrainCellDatasetForPT(tfidf.X, sentences, examples, axis, max_length=options['max_length'])
+    loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_for_PT_train)
+    native_options = dict(num_steps=options['steps'], learning_rate=options['learning_rate'],
+        warmup_steps=options['warmup_steps'], log_steps=options['log_steps'], is_logging=False,
+        optimizer_fused=torch.device(device).type=='cuda', offload_optimizer_state=torch.device(device).type=='cuda')
+    fine_tune_epiagent_for_UFE(model, loader, device=device, save_dir=str(root), **native_options)
+    phase('saving_checkpoint')
+    torch.save(model.state_dict(), root/'model.pth')
+    support = {gene:sum(graph['genes'][s] in supervised and s != t for s,t in zip(*graph['edge_index'])
+                        if graph['genes'][t] == gene) for gene in graph['genes']}
+    modality = options['modality']
+    if modality is None and len(observed_modalities) == 1:
+        modality = observed_modalities[0]
+    record = dict(provenance, task='train_pt_model', model_class='EpiAgent_PT', architecture=ARCHITECTURE,
+        graph=graph, supervised=supervised, held_out=held_out, supervised_neighbors=support,
+        observed_labels=names, observed_label_counts=counts, reference_metadata=reference_metadata,
+        analysis_scope='grouped' if context else 'pooled', condition_column=column,
+        control_label=control, context_column=context,
+        training_contexts=list(map(str,pd.unique(contexts))) if context else [], modality=modality,
+        declared_modality=options['modality'], observed_modalities=observed_modalities,
+        training_cells=data.n_obs, training_rows=len(examples), conditioned_rows=len(evidence),
+        resources={k:{'sha256':v['sha256']} for k,v in bindings.items()}, feature_mode=options['feature_mode'],
+        decoder_features=len(axis), initialization='torch.nn.Linear.reset_parameters', training_config=native_options,
+        objective='unit-weight CCA + continuous TF-IDF MSE', requested_iterations=options['steps'],
+        versions={pkg:metadata.version(pkg) for pkg in ['torch','torch-geometric','epiagent','POT','anndata']},
+        **model.training_observations)
+    write(root/'training.json', record)
+    return record
+
+
+def summarize_query(signal, measured, axis, requested, graph, obs, context, root):
+    """Summarize published predictions against the corresponding measured Query rows."""
+    from .scientific_figures import panels, save
+    strata = context_labels(obs, context) if context else np.full(len(obs), 'pooled')
+    width = len(axis)
+    block = max(1, 1_000_000 // width)
+    scope = f'grouped by {context}' if context else 'pooled'
+    limits = [[np.inf, -np.inf] for _ in range(2)]
+    series = []
+    with tempfile.TemporaryDirectory(dir=root) as tmp, gzip.open(root/'changes.tsv.gz', 'wt') as stream:
+        for group in pd.unique(strata):
+            rows = np.flatnonzero(strata == group)
+            baseline = np.asarray(measured[rows].mean(axis=0, dtype=np.float64)).ravel()
+            for i, gene in enumerate(requested):
+                total = np.zeros(width, dtype=np.float64)
+                for start in range(0, len(rows), block):
+                    idx = i * len(obs) + rows[start:start + block]
+                    total += signal[idx, :].sum(axis=0, dtype=np.float64)
+                mean = total / len(rows)
+                values = (mean, mean - baseline)
+                changes = pd.DataFrame(dict(target_gene=gene, target_hgnc_id=graph['hgnc'][gene],
+                    context_column=context, context=group, query_controls=len(rows), ccre=axis,
+                    predicted_mean=mean, measured_control_mean=baseline, predicted_change=values[1]))
+                changes.to_csv(stream, sep='\t', index=False, header=not series)
+                path = Path(tmp)/f'{len(series)}.npy'
+                np.save(path, values)
+                series.append((gene if not context else f'{gene} ({group})', path))
+                for limit, vector in zip(limits, values):
+                    limit[:] = min(limit[0], vector.min()), max(limit[1], vector.max())
+        for index, (title, output) in enumerate([
+                ('Predicted mean accessibility', 'pt-signal.png'),
+                ('Predicted change from measured Query controls', 'pt-change.png')]):
+            edges = np.histogram_bin_edges(limits[index], bins=60)
+            fig, (ax,) = panels()
+            for label, path in series:
+                vector = np.load(path, mmap_mode='r')[index]
+                ax.stairs(np.histogram(vector, bins=edges)[0], edges, label=label)
+            ax.set(title=f'{title}\nMeasured Query controls · {scope}', xlabel='Native TF-IDF', ylabel='cCREs',
+                   xlim=(edges[0], edges[-1]))
+            ax.legend()
+            save(fig, root, output)
+
+
+def predict(data, checkpoint, frequency, root, options, provenance, bindings, saved, hgnc_path):
+    from epiagent.dataset import CellDataset, collate_fn
+    from anndata.io import write_elem
+    from .osp_figure import state_projection
+    from .scientific_figures import panels, save
+    original = selected_genes(options['target_genes'])
+    resolved, _ = identities(original, vocabulary(hgnc_path))
+    graph = saved['graph']
+    nodes = {graph['hgnc'][gene]: gene for gene in graph['genes']}
+    target_ids = list(dict.fromkeys(resolved.values()))
+    if not set(target_ids).issubset(nodes):
+        raise ValueError('Select target genes from the accepted model panel')
+    requested = [nodes[key] for key in target_ids]
+    condition = options['condition_column']
+    if condition or options['control_label'] or options['query_population'] == 'by_condition':
+        condition = condition or saved['condition_column']
+        mask = data.obs[condition].eq(options['control_label'] or saved['control_label'])
+        data = data[mask].copy()
+    elif options['query_population'] != 'control_only':
+        raise ValueError('Declare control_only or identify the Query control population')
+    elif saved['condition_column'] in data.obs and not data.obs[saved['condition_column']].eq(saved['control_label']).all():
+        raise ValueError('Control-only declaration conflicts with recorded Query conditions')
+    if not data.n_obs or not data.obs_names.is_unique:
+        raise ValueError('PT requires selected control cells with unique identities')
+    tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
+    frozen = pd.read_csv(checkpoint.parent/'decoder.tsv.gz', sep='\t')
+    axis = frozen.canonical_index.to_numpy()
+    if not np.array_equal(tfidf.var_names[axis], frozen.ccre) or len(axis) != saved['decoder_features']:
+        raise ValueError('Frozen decoder feature identities differ from Query preprocessing')
+    device = options['device']
+    model = load_model(checkpoint, graph, len(axis), device, from_backbone=False).eval()
+    common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
+    resting = epiagent.embed(model, sentences, **common).astype('f4')
+    rows = []
+    for gene in requested:
+        obs = data.obs.copy()
+        obs['query_cell_id'] = data.obs_names
+        obs['target_gene'] = gene
+        obs['target_hgnc_id'] = graph['hgnc'][gene]
+        obs['training_role'] = 'supervised' if gene in saved['supervised'] else 'held_out'
+        obs.index = [f'{gene}:{cell}' for cell in data.obs_names]
+        rows.append(obs)
+    obs = pd.concat(rows)
+    path = root/'predicted.h5ad'
+    output = ad.AnnData(obs=obs, var=tfidf.var.iloc[axis].copy())
+    output.uns.update(matrix_semantics='pt_predicted_tfidf', assembly='hg38',
+                      frequency_sha256=bindings['frequency']['sha256'], vocabulary_sha256=bindings['vocabulary']['sha256'])
+    output.write_h5ad(path)
+    source = CellDataset(sentences, max_length=options['max_length'], is_random=False)
+    loader = DataLoader(source, batch_size=options['batch_size'], collate_fn=collate_fn)
+    context = options['context_column']
+    if context:
+        context_labels(data.obs, context)
+    conditioned = np.empty((len(obs),resting.shape[1]),dtype='f4')
+    with torch.inference_mode(), torch.autocast(device_type=torch.device(device).type, enabled=torch.device(device).type=='cuda'), h5py.File(path,'r+') as h:
+        genes = model.gene_representations()
+        X = h.create_dataset('X', shape=(len(obs),len(axis)),dtype='f4',chunks=True)
+        X.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
+        start = 0
+        for gene in requested:
+            for batch in loader:
+                stop = start + len(batch)
+                result = model(batch.to(device), cls_condition_cached=genes[graph['genes'].index(gene)].expand(len(batch),-1),
+                               return_SD_output=True)
+                signal = result['predicted_signals'].float().cpu().numpy()
+                if not np.isfinite(signal).all():
+                    raise ValueError('Nonfinite PT decoder output')
+                X[start:stop] = signal
+                conditioned[start:stop] = result['transformer_outputs'][:,0].float().cpu().numpy()
+                start = stop
+        summarize_query(X, tfidf.X[:, axis], frozen.ccre, requested, graph, data.obs, context, root)
+        write_elem(h['obsm'],'X_epiagent_pt',conditioned)
+        write_elem(h['obsm'],'X_epiagent_control',np.tile(resting,(len(requested),1)))
+        groups = ['Control']*len(resting) + list(obs.target_gene)
+        projection = state_projection([resting,conditioned],groups,list(data.obs_names)+list(obs.query_cell_id),options['seed'])
+        write_elem(h['uns'],'pt_state_projection',projection)
+        if 'coordinates' in projection:
+            fig,(ax,) = panels()
+            for label in dict.fromkeys(groups):
+                ax.scatter(*projection['coordinates'][np.asarray(groups)==label].T,s=14,label=label)
+            ax.set(xlabel='UMAP 1',ylabel='UMAP 2',title='Joint query cell states'); ax.legend()
+            save(fig,root,'pt-states.png')
+        query_contexts = sorted(set(map(str,data.obs[context].dropna()))) if context in data.obs else []
+        known_contexts = set(saved['training_contexts']) if context and context == saved['context_column'] else set()
+        provenance.update(context_column=context, analysis_scope='grouped' if context else 'pooled',
+            query_metadata=experimental_metadata(data.obs, context), requested_labels=original, target_hgnc_ids=target_ids,
+            observed_query_modalities=sorted(set(data.obs['perturbation_type'].dropna().astype(str))) if 'perturbation_type' in data.obs else [],
+            seen_query_contexts=sorted(set(query_contexts) & known_contexts),
+            unseen_query_contexts=sorted(set(query_contexts) - known_contexts) if known_contexts else [], target_genes=requested, supervised=saved['supervised'],held_out=saved['held_out'],
+            predicted_cells=len(obs), query_controls=data.n_obs, decoder_features=len(axis), modality=saved['modality'],
+            observed_training_modalities=saved.get('observed_modalities', []),
+            query_contexts=query_contexts, training_contexts=saved['training_contexts'], state_projection=projection['method'],
+            measurement='pt_predicted_tfidf',trained_model_sha256=options['trained_model_sha256'])
+        write_elem(h['uns'],'pt_prediction',{k:v for k,v in provenance.items() if v is not None})
+    return len(obs)

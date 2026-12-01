@@ -21,7 +21,7 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 def functions(package):
     scientific = {
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
-                     'model': ('EpiAgent_OSP','EpiAgent_BC','classifier'), 'utils': ('generate_adata_for_OSP','generate_adata_for_RDI', 'label_transfer_for_QDM'),
+                     'model': ('EpiAgent_OSP','EpiAgent_BC','classifier'), 'utils': ('pt_response_metrics','generate_adata_for_OSP','generate_adata_for_RDI', 'label_transfer_for_QDM'),
                      'dataset': ('CellDatasetForOSP','TestCellDatasetForOSP','collate_fn_for_OSP','collate_fn_for_OSP_test',
                                  'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
                      'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},

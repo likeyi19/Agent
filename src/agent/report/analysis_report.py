@@ -754,6 +754,8 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.DI: "Continuous reconstruction model",
     representation.IMPUTE: "Imputed accessibility",
     representation.EMBED: "Cell embeddings",
+    representation.PT_TRAIN: "Genetic perturbation model",
+    representation.PT_PREDICT: "Predicted genetic perturbation responses",
     representation.OSP_TRAIN: "OSP stimulation model",
     representation.OSP_PREDICT: "Predicted stimulated TF-IDF",
     representation.QDM: "Query mapped to the integrated RDI reference",
@@ -1147,6 +1149,10 @@ def report_fact_fields(tool_name, raw_facts):
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
                                          'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'strategy','n_features','n_classes') if k in raw_facts))
+    if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
+        fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
+            'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
+            'training_contexts', 'query_contexts', 'measurement') if key in raw_facts and key not in fields)
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:
         from .annotation import METHOD_FIELDS
         fields = (*fields, *(key for key in METHOD_FIELDS if key in raw_facts))
@@ -1775,6 +1781,8 @@ def _render_summary(
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
         "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        representation.PT_TRAIN: "Perturbation model, decoder axis and transport matches saved",
+        representation.PT_PREDICT: "Conditioned query predictions and changes saved",
         representation.OSP_TRAIN: "Stimulation model and reference matches saved",
         representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
         representation.QDM: "Ordered query mapping and neighbor evidence saved",

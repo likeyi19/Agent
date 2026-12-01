@@ -273,6 +273,14 @@ class Reference:
     ontology: Ontology
 
 
+def approved_genes(path):
+    with Path(path).open(newline='') as stream:
+        return [Gene(r['hgnc_id'], r['symbol'],
+                (*split_ids(r['ensembl_gene_id']), *((f"NCBIGene:{r['entrez_id']}",) if r['entrez_id'] else ())),
+                split_ids(r['alias_symbol']), split_ids(r['prev_symbol']))
+                for r in csv.DictReader(stream, delimiter='\t') if r['status'] == 'Approved']
+
+
 def load_reference(path, species, tissue, *, approved_hgnc=None):
     """Load Phase 6B marker_support with the accepted load_support_scope semantics."""
     if not species or not tissue:
@@ -305,11 +313,7 @@ def load_reference(path, species, tissue, *, approved_hgnc=None):
         terms = dict(db.execute("SELECT cl_id, cl_name FROM cl_terms"))
         edges = list(db.execute("SELECT child_cl_id, parent_cl_id FROM cl_hierarchy"))
     if approved_hgnc is not None and species == 'NCBITaxon:9606':
-        with Path(approved_hgnc).open(newline='') as stream:
-            genes.extend(Gene(r['hgnc_id'], r['symbol'],
-                (*split_ids(r['ensembl_gene_id']), *((f"NCBIGene:{r['entrez_id']}",) if r['entrez_id'] else ())),
-                split_ids(r['alias_symbol']), split_ids(r['prev_symbol']))
-                for r in csv.DictReader(stream, delimiter='\t') if r['status'] == 'Approved')
+        genes.extend(approved_genes(approved_hgnc))
     return Reference({k: Mapping(name, cl or "", relation) for k, (name, cl, relation) in candidates.items()},
                      dict(support), genes, Ontology(terms, edges))
 

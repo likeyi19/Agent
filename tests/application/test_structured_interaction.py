@@ -433,3 +433,22 @@ def test_grounded_text_scalar_uses_canonical_requirement_and_original_candidate(
     from agent.application.session_state import AnalysisSession
     with pytest.raises((SessionError,ValueError)):
         AnalysisSession.from_dict(forged)
+
+
+def test_selected_fmi_artifact_is_not_a_separate_preprocessing_identifier():
+    from types import SimpleNamespace
+    from agent.application.structured_parameters import merge_decision
+    from agent.application.turn_decisions import Execute, ScopedArgument
+    for field, tool, source in [('model_resource_id','predict_pt_response', dict(trained_model_path='selected')),
+                                ('reference_model_resource_id','evaluate_cell_predictions', {})]:
+        for prefix, literal, expected in [
+                ('Use the ', 'selected accepted PT model', False),
+                (f'Derive {field} from the ', 'selected accepted PT model', False),
+                ('Use resource ', 'b'*56, True), ('Use ', 'EpiAgent-NT', True),
+                (f'{field}=', 'unavailable', True)]:
+            request = prefix+literal
+            declared = ScopedArgument(tool=tool, argument=field, literal=literal, start=len(prefix), end=len(request))
+            decision = Execute(tool, (declared,), input_results=('g1',) if not source else ())
+            interaction = SimpleNamespace(submission=dict(execution_inputs=source), utterance=request)
+            result = merge_decision(decision, interaction, None)
+            assert bool(result.arguments) is expected

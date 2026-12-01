@@ -131,8 +131,35 @@ def resolve_sources(rows, binding):
     return resolved
 
 
+def artifact_reference_as_resource(declaration, interaction, *, selected_results=()):
+    """Distinguish a language reference to a selected artifact from a named resource."""
+    from .turn_decisions import ScopedArgument
+    if interaction is None or not isinstance(declaration, ScopedArgument):
+        return False
+    field = declaration.argument
+    if field not in ('model_resource_id', 'reference_model_resource_id'):
+        return False
+    submission = interaction.submission or {}
+    model_selected = field == 'model_resource_id' and (submission.get('execution_inputs') or {}).get('trained_model_path')
+    if not (model_selected or selected_results or submission.get('selected_results')):
+        return False
+    # ScientificResourceLibrary issues 56 hex digits per entry and also accepts
+    # the named EpiAgent classifiers. An explicitly named parameter stays exact,
+    # including an invalid ID, so its scientific owner can report the conflict.
+    import re
+    from .shared_resources import EPIAGENT_CLASSIFIER_SCOPES
+    literal = declaration.literal.strip("\"'“”‘’`")
+    assigned = re.search(rf"\b{field}\s*[=:]\s*[\"'“‘`]?$", interaction.utterance[:declaration.start].rstrip())
+    return not (assigned or re.fullmatch('[0-9a-f]{56}', literal) or literal in EPIAGENT_CLASSIFIER_SCOPES)
+
+
 def merge_decision(decision, interaction, registry):
-    """Explicit values enter as declarations, never model-produced text evidence."""
+    """Bind researcher settings before building Planner request inputs."""
+    if hasattr(decision, 'arguments'):
+        arguments = tuple(d for d in decision.arguments if not artifact_reference_as_resource(
+            d, interaction, selected_results=getattr(decision, 'input_results', ())))
+        if arguments != decision.arguments:
+            decision = replace(decision, arguments=arguments)
     rows = (interaction.submission or {}).get('parameter_overrides', ())
     if not rows:
         return decision
@@ -175,6 +202,8 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
             original = next(i for i in interactions if i.turn_id == source['scope_selection'])
             source = original.admitted
         for declaration in _scientific_arguments(_serialize(record.get('arguments', ()))):
+            if artifact_reference_as_resource(declaration, original, selected_results=source.get('input_results', ())):
+                continue
             if isinstance(declaration, ExplicitArgument) or declaration.argument == 'function_name':
                 continue
             scope = {k:getattr(declaration,k) for k in ('tool','argument','native_function','port','source','step_id')

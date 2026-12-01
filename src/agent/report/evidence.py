@@ -1138,6 +1138,8 @@ def _prepare_evidence(
                     training = manifest['training']
                     facts.update(model_state=_checkpoint_training_state(training), requested_iterations=training['requested_iterations'] if step.tool_name == representation.RDI else arguments['steps'])
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
+                    if step.tool_name == representation.PT_TRAIN:
+                        facts.update({k:training[k] for k in ('supervised','held_out','training_rows','conditioned_rows','decoder_features','supervised_neighbors')})
                     if step.tool_name == representation.OSP_TRAIN:
                         facts.update(matching=training['matching'], reference_cell_types=training['reference_cell_types'],
                                      training_rows=training['training_rows'], resting_label=training['resting_label'],
@@ -1146,6 +1148,8 @@ def _prepare_evidence(
                         flags = training['lora']
                         facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'
                                                      for key in ('embedding', 'transformer', 'decoder'))
+                elif step.tool_name == representation.PT_PREDICT:
+                    facts.update({k:manifest['provenance'][k] for k in ('target_genes','predicted_cells','query_controls','decoder_features','query_contexts','training_contexts','measurement')})
                 elif step.tool_name == representation.OSP_PREDICT:
                     facts.update({k:manifest['provenance'][k] for k in ('predicted_cells', 'truth_cells',
                                  'measurement', 'reference_type_relationship', 'evaluation_scope', 'representation',

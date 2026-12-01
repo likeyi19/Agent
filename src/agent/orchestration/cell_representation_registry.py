@@ -35,6 +35,10 @@ def matrix_contract(name, args):
                 if name == owner.RDI else ('X_epiagent_qdm',))
         dataset.update(representations=keys, produced_representation=keys[0])
         dataset['obsm.' + keys[0]] = True
+    elif name == owner.PT_PREDICT:
+        dataset.update({'x': True, 'measurement.X':'pt_predicted_tfidf', 'count_values.X':False,
+                        'representations':('X_epiagent_pt','X_epiagent_control'), 'produced_representation':'X_epiagent_pt',
+                        'obsm.X_epiagent_pt':True, 'obsm.X_epiagent_control':True})
     elif name == owner.OSP_PREDICT:
         dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp',), 'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True})
     elif name == owner.IMPUTE:
@@ -55,19 +59,38 @@ def tool_specs():
                         method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if human_only else ('epiagent','epizoo'),**direct_choice),
                         species=arg((str,),'Model feature space.',choices=('human',) if human_only else ('human','mouse'),**direct_choice),
                         assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if human_only else ('hg38','mm10'),**direct_choice))
-        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Installed representation resource identity when selecting a specific version.',
+        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
                         device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
-        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.OSP_TRAIN:'reference_path',owner.OSP_PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
+        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.PT_TRAIN:'reference_path',owner.PT_PREDICT:'query_path',owner.OSP_TRAIN:'reference_path',owner.OSP_PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
         dataset_sources = [request(dataset_alias,rm('dataset',dataset_alias))]
         if dataset_alias != 'input_path':
             dataset_sources.append(request('input_path',rm('dataset','input_path')))
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
             request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
+        if name in (owner.PT_TRAIN, owner.PT_PREDICT):
+            fields = required if training else optional
+            fields['condition_column'] = arg((str,), 'Measured gene perturbation observation column.', scientific_parameter=True,
+                conversational_exact_string=True, observation_source='dataset')
+            fields['control_label'] = arg((str,), 'Exact unperturbed control label.', scientific_parameter=True, conversational_exact_string=True)
+            optional['context_column'] = arg((str,), 'Optional context column for within-context matching or Query control summaries. Omit to pool cells.',
+                scientific_parameter=True, conversational_exact_string=True, observation_source='dataset')
+            operand = 'training_genes' if training else 'target_genes'
+            (optional if training else required)[operand] = arg((str,list,tuple),
+                'Selected supervised genes; omit to train on all observed perturbations.' if training else
+                'Selected panel genes for independent single-gene predictions. Supply names as a list or comma-separated string.',
+                scientific_parameter=True, conversational_exact_string=True)
+            if training:
+                optional.update(feature_mode=arg((str,), 'Select decoder cCREs on training cells.', choices=('top','all','explicit'), **direct_choice),
+                    top_n=arg((int,), 'Number of training-ranked cCREs.',minimum=1,scientific_parameter=True),
+                    features=arg((str,list,tuple),'Ordered explicit cCREs.',scientific_parameter=True,conversational_exact_string=True),
+                    modality=arg((str,), 'Experimental perturbation modality.',scientific_parameter=True,conversational_exact_string=True))
+            else:
+                optional['query_population'] = arg((str,), 'Identify unperturbed input cells.',choices=('control_only','by_condition'), **direct_choice)
         if name in (owner.OSP_TRAIN, owner.OSP_PREDICT):
             (required if training else optional)['condition_column'] = arg((str,), 'Observation column identifying resting and stimulated cells.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
             optional['cell_type_column'] = arg((str,), 'Reference stratification column, or optional descriptive cell types.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
@@ -88,7 +111,7 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
-            if name == owner.OSP_TRAIN:
+            if name in (owner.OSP_TRAIN, owner.PT_TRAIN):
                 del optional['strategy']
             if name == owner.RDI:
                 optional['steps'] = required.pop('steps')
@@ -123,8 +146,8 @@ def tool_specs():
             outputs = ('model_path','model_sha256')
         else:
             for key in ('trained_model_path','trained_model_sha256'):
-                (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT),
+                (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT),
                                   request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
                                   accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
             if name == owner.QDM:
@@ -174,7 +197,9 @@ def tool_specs():
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
+                {owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Select supervised genes; all other measured genes are held out entirely.',
+                 owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
+                 owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
                  owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Optional stimulated Query rows in the same H5AD supply independent evaluation only.',
                  owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
                  owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
@@ -194,21 +219,30 @@ def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
     required = dict(output_dir=arg((str,Path),'Managed evaluation output directory.'),
         evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals.',
-                       choices=('classification','imputation'),scientific_parameter=True,conversational_choice=True))
+                       choices=('classification','imputation','perturbation_response'),scientific_parameter=True,conversational_choice=True))
     ports = []
     for port, key in [('predictions','input_path'),('reference','reference_path')]:
         required[key] = arg((str,Path),'Selected '+port+' H5AD.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,
                             artifacts=(Artifact.RAW_SCATAC,))
         ports.append(Consumer(port,(member('dataset',key),),True,
             request_sources=(request(key,rm('dataset',key)),),accepted_upstream_types=('native_matrix_h5ad.v1',)))
-    optional = dict(reference_label=arg((str,), 'Reference cell type names.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
-        prediction_label=arg((str,), 'Exact original or filtered prediction column.', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
-        reference_model_resource_id=arg((str,), 'Exact model preprocessing resource used for reference native TF-IDF.',
+    optional = dict(reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
+        prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
+        reference_model_resource_id=arg((str,), 'Explicit declaration about the measured reference preprocessing. PT uses the selected prediction’s resource automatically.',
                                         scientific_parameter=True,conversational_exact_string=True))
+    optional.update(reference_matrix_semantics=arg((str,), 'Measurement of X in the evaluation reference.',
+        choices=(*owner.MEASUREMENTS, 'native_tfidf'), scientific_parameter=True, conversational_choice=True),
+        reference_assembly=arg((str,), 'Assembly of the measured PT reference.', choices=('hg38',),
+        scientific_parameter=True, conversational_choice=True),
+        control_label=arg((str,), 'Exact measured control label for PT evaluation.',
+        scientific_parameter=True, conversational_exact_string=True),
+        context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.',
+        scientific_parameter=True, conversational_exact_string=True, observation_source='reference'))
     ports.extend(scalar(k,required=k in required) for k in ('output_dir','evaluation',*optional))
     pub = ev.publication
     output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
     return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
+        preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_matrix_semantics', 'reference_model_resource_id')),
         scientific_contract=lambda _:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}}),
         source_encodings={k:('h5ad',) for k in ('predictions','reference')},
         source_input_types={k:('h5ad',) for k in ('predictions','reference')},
@@ -219,6 +253,6 @@ def evaluation_spec():
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('evaluation',),describe=pub.describe,
             publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
             independent_active_publications=True),
-        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell type predictions or imputed native TF-IDF against an explicitly supplied compatible reference.',
-            'Match cell and genomic feature identities. Use Accuracy, Kappa and Macro-F1 for labels and Pearson correlations for signals.'),
+        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell type, imputation or single-gene perturbation response predictions against compatible measured reference data.',
+            'For PT, match cCREs and experimental populations by target and context. Compare mean signals and direction accuracy without paired cells. For classification and imputation align individual cells.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

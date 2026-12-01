@@ -1201,6 +1201,10 @@ def field_semantics(registry, tool, field, *, function=None):
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if tool == 'evaluate_cell_predictions' and (field == 'metrics' or field.startswith('metrics.')):
+        semantics.update(kind='prediction_evaluation', description_source='accepted_prediction_metrics',
+            description='For perturbation_response, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. '
+            'DA ranks use measured populations. Direction accuracy compares the signs after subtracting the measured control mean.')
     if tool == 'integrate_reference_data' and field.startswith('integration_metrics.'):
         representation = field.split('.')[1]
         if representation in RDI_REPRESENTATION_MEANINGS:
@@ -1332,6 +1336,10 @@ RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
     'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
+    'train_pt_model': ('method','species','supervised','held_out','training_rows','conditioned_rows','decoder_features',
+                       'supervised_neighbors','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates'),
+    'predict_pt_response': ('method','target_genes','predicted_cells','query_controls','decoder_features',
+                            'query_contexts','training_contexts','measurement'),
     'train_osp_model': ('method','species','model_state','requested_iterations','n_cells','reference_cell_types','matching','training_rows','executed_iterations','optimizer_updates','amp_skipped_updates','training_signal','resting_label','stimulated_label'),
     'predict_osp_response': ('method','species','predicted_cells','truth_cells','measurement','reference_type_relationship','evaluation_scope','representation','query_population','parent_optimizer_updates','query_resting_label','query_stimulated_label','held_out_type','evaluation','resting_label','stimulated_label'),
     'map_query_data': ('method','species','n_cells','embedding_dim','mapping_metrics'),

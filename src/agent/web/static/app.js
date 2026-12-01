@@ -3072,6 +3072,28 @@ function requestedParameterControl(option, questionTurnId, caption, language) {
   const sessionId = state.session.session_id, generation = state.session.generation;
   const question = {question_turn_id: questionTurnId, handle: option.handle};
   const name = caption || readableLabel(option.member || option.argument);
+  if (option.multiple_selection) {
+    const boxes = option.multiple_selection.map(({value, label}) => {
+      const box = document.createElement("input");
+      box.type = "checkbox"; box.value = value; box.checked = option.select_all;
+      const item = document.createElement("label");
+      item.append(box, document.createTextNode(label)); form.append(item);
+      return box;
+    });
+    const apply = document.createElement("button");
+    apply.className = "secondary"; apply.type = "submit"; apply.textContent = wording("Apply and continue");
+    const update = () => { apply.disabled = state.posting || !boxes.some(box => box.checked); };
+    form.addEventListener("change", update); form.append(apply); update();
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (apply.disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
+      const value = boxes.filter(box => box.checked).map(box => box.value);
+      startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
+        profile_id: element("model-choice").value, clarification_choice: question,
+        parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
+    });
+    return form;
+  }
   requestedParameterStep(option, sessionId).then((step) => {
     if (!form.isConnected || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
     const [spec] = step.parameters;

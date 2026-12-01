@@ -11,6 +11,8 @@ from .reference_supplementation import _fail
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+EPIAGENT_CLASSIFIER_SCOPES = {'EpiAgent-B': 'brain', 'EpiAgent-NT': 'other'}
+
 _SCIENTIFIC_LIBRARY = ContextVar('scientific_resource_library', default=None)
 
 
@@ -389,7 +391,7 @@ class ScientificResourceLibrary:
                     if method == 'epizoo' and not isinstance(resource.get('architecture'),dict):
                         _fail('A trained EpiZoo classifier requires its actual EpiZooAnnoConfig.')
                 if 'official_classifier' in resource:
-                    expected = {'EpiAgent-B':'brain', 'EpiAgent-NT':'other'}
+                    expected = EPIAGENT_CLASSIFIER_SCOPES
                     if (method != 'epiagent' or resource.get('official_classifier') not in expected
                             or resource.get('tissue_scope') != expected[resource['official_classifier']]):
                         _fail('Official classifier family or tissue scope differs.')

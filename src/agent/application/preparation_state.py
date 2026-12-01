@@ -84,7 +84,11 @@ def choices(interaction):
         if req['kind']=='external_input' or req.get('applicability',{}).get('source_input_types'):
             options.append(dict(identity, handle=token+'.upload', action='upload_source', label='Upload '+req['argument']))
         if req['kind'] == 'scalar' and not req.get('choices'):
-            options.append(dict(identity, action='parameter'))
+            option = dict(identity, action='parameter')
+            selection = req.get('applicability', {})
+            if 'multiple_selection' in selection:
+                option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
+            options.append(option)
         offers = req.get('offers', ())
         if req['kind'] in ('scope', 'scalar') and req.get('choices'):
             offers = [dict(handle=str(value), label=str(value), value=value) for value in req['choices']]
@@ -166,6 +170,14 @@ def question_text(requirement, language=None):
     from .dialogue_evidence import _unsafe_fact_value
     name = requirement['argument']
     label = operand_label(requirement, language)
+    if requirement.get('applicability', {}).get('multiple_selection'):
+        if name == 'training_genes':
+            return ('请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。'
+                    if language == 'zh' else 'Select the perturbations to train on. Counts show measured cells. '
+                    'Uncheck a gene to hold out all its perturbed cells.')
+        if name == 'target_genes':
+            return ('请选择要独立预测的一个或多个基因。括号内为各基因的训练角色。' if language == 'zh' else
+                    'Select one or more genes for independent predictions. Each label shows its training role.')
     if is_annotation_tissue(requirement):
         anatomy = requirement.get('applicability', {}).get('tissue_context')
         if language == 'zh':

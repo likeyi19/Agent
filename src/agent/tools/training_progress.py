@@ -20,7 +20,7 @@ def target(tool, args):
     if tool == 'invoke_native_function':
         return args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
     return tool in ('fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
-                    'integrate_reference_data', 'train_osp_model')
+                    'integrate_reference_data', 'train_osp_model', 'train_pt_model')
 
 
 def identity(run, step, attempt, root):

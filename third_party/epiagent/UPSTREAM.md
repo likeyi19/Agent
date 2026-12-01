@@ -49,3 +49,14 @@ implements the fitted mean regression, direction and Euclidean transport
 comparisons in [Figure 3 and Methods](https://doi.org/10.1038/s41592-025-02822-z).
 
 OSP stratified OT requires a stimulated target for each resting type. Extra stimulated types remain reconstruction samples. The shared inference functions support both conditioned response decoding and observed unconditioned states.
+
+The local `pt_response_metrics` extension evaluates fixed PT population means
+on a common ordered decoder axis. It uses measured-only DA scores, reports
+Pearson correlations and records the actual denominators for each direction.
+The application obtains the signed scores through the shared isolated
+epiScanpy ATAC ranking function. The upstream PT demonstration uses Scanpy
+Wilcoxon for its comparison. [Published PT benchmark](https://doi.org/10.1038/s41592-025-02822-z).
+
+The managed PT amendment uses an independent gene embedding followed by weighted SGConv and LayerNorm. It adds the resulting vector to the existing CLS for each conditioned example, as described in the published method. The notebook and original class used a replacement token. Gene indices now travel separately from canonical cCRE tokens. The newly initialized linear decoder predicts continuous TF-IDF on the frozen training axis. Its width is independent of the token embedding table. The state dictionary includes the directed graph and its weights. The accepted model publication also carries gene order, role assignments and decoder feature order.
+
+The PT Dataset uses the source sentence and the matched target's accessible cCREs and TF-IDF signal. Random source truncation samples without replacement. The shared native UFE trainer applies the PT model's CCA and MSE objectives and observes actual optimizer updates. Cosine EMD is shared with OSP. The graph uses the notebook's Jaccard threshold and weighted incoming neighbors. See the [official PT notebook](https://github.com/xy-chen16/EpiAgent/blob/9c4b7902537b14871bdb13d2fad43bff9974310a/demo/Fine-tuning%20EpiAgent%20for%20perturbation%20prediction.ipynb).

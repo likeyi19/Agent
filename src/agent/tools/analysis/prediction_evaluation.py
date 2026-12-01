@@ -17,7 +17,21 @@ DELIVERY_FILES = {'metrics.json': ('Evaluation metrics and coverage','applicatio
 FIGURES = (('confusion.png','classification_confusion'),('correlations.png','imputation_correlations'))
 DELIVERY_FILES.update({'confusion.png':('Classification confusion matrix','image/png'),
                        'correlations.png':('Pearson correlation distributions','image/png')})
+PT_FIGURES = {
+    'pt-means.png': 'Predicted and measured mean accessibility at measured DA cCREs',
+    'pt-direction.png': 'Direction accuracy by measured accessibility change',
+    'pt-changes.png': 'Measured and predicted accessibility changes',
+}
+FIGURES += tuple((name, Path(name).stem) for name in PT_FIGURES)
+DELIVERY_FILES.update({name: (title, 'image/png') for name, title in PT_FIGURES.items()})
+DELIVERY_FILES['pt-da.tsv.gz'] = ('Measured and predicted changes by cCRE', 'application/gzip')
+
+
 def evaluation_files(value):
+    if value['result']['evaluation'] == 'perturbation_response':
+        if value['has_measured_da']:
+            return ('metrics.json', 'pt-da.tsv.gz', *PT_FIGURES)
+        return ('metrics.json',)
     if value['profile']==digest([KIND,1]):
         return ('metrics.json',)
     return ('metrics.json','confusion.png' if value['result']['evaluation']=='classification' else 'correlations.png')
@@ -30,9 +44,61 @@ publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=di
 arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
 
 
+def prepare_operation(arguments, context):
+    # PT derives preprocessing from the prediction in prepare_pt_reference.
+    # Imputation still requires independent provenance for measured native TF-IDF.
+    if arguments.get('evaluation') in ('imputation', 'perturbation_response') and arguments.get('reference_model_resource_id'):
+        from .cell_representation import researcher_resource
+        if researcher_resource(arguments, 'reference_model_resource_id', context) is None:
+            arguments = dict(arguments)
+            del arguments['reference_model_resource_id']
+    if arguments.get('evaluation') != 'perturbation_response':
+        return arguments
+    from agent.orchestration.scientific_inputs import ScientificInputRequirement, ScientificInputRequired
+    import h5py
+    from anndata.io import read_elem
+    from agent.tools._file_identity import checked_file
+
+    source = context.existing(arguments.get('reference_path'))
+    column = arguments.get('reference_label')
+    choices = ()
+    if source is not None:
+        checked_file(source.path, source.sha256)
+        with h5py.File(source.path) as handle:
+            obs = handle['obs']
+            if column in tuple(obs.attrs['column-order']):
+                labels = read_elem(obs[column])
+                choices = tuple(sorted({v for v in labels if isinstance(v, str) and v.strip()}))
+            else:
+                column = None
+                choices = tuple(obs.attrs['column-order'])
+        checked_file(source.path, source.sha256)
+    if not column:
+        raise ScientificInputRequired(ScientificInputRequirement('reference_label', 'reference_label',
+            'scalar', choices=choices, messages=('Select the measured condition column.',)), bindings=arguments)
+    if not arguments.get('control_label') or choices and arguments['control_label'] not in choices:
+        raise ScientificInputRequired(ScientificInputRequirement('control_label', 'control_label',
+            'scalar', choices=choices, messages=('Select the measured control condition.',)), bindings=arguments)
+    from .cell_representation import _prepare_measurement
+    result = _prepare_measurement(arguments, context, dict(arguments), native_tfidf=True,
+                                  input_key='reference_path', measurement_key='reference_matrix_semantics')
+    if source is not None and not result.get('reference_assembly'):
+        with h5py.File(source.path) as handle:
+            if 'uns/assembly' not in handle:
+                raise ScientificInputRequired(ScientificInputRequirement('reference_assembly', 'reference_assembly',
+                    'scalar', choices=('hg38',), messages=('Identify the assembly of the measured reference.',)),
+                    bindings=result)
+    return result
+
+
 def evaluate_cell_predictions(input_path, reference_path, output_dir, evaluation, *, reference_label=None,
-                              prediction_label=None, reference_model_resource_id=None):
-    return execute(locals())
+                              prediction_label=None, reference_model_resource_id=None, control_label=None,
+                              context_column=None, reference_matrix_semantics=None, reference_assembly=None):
+    values = locals().copy()
+    for key in ('control_label', 'context_column', 'reference_matrix_semantics', 'reference_assembly'):
+        if values[key] is None:
+            del values[key]
+    return execute(values)
 
 
 def execute(values, execution_identity=None):
@@ -42,6 +108,9 @@ def execute(values, execution_identity=None):
 
 
 def evaluate(predicted, reference, args, *, figure_dir=None):
+    if args['evaluation'] == 'perturbation_response':
+        from .response_evaluation import evaluate_populations
+        return evaluate_populations(predicted, reference, args, figure_dir)
     import numpy as np
     from epizoo.metrics.classification import compute_classification_metrics
     from epizoo.metrics.correlations import compute_imputation_correlations, get_matrix, rowwise_pearson
@@ -105,6 +174,60 @@ def evaluate(predicted, reference, args, *, figure_dir=None):
                 **{key:summary(values) for key,values in metrics.items()})
 
 
+def prepare_pt_reference(predicted, reference, args, checksum, catalog):
+    import anndata as ad
+    import numpy as np
+    from scipy import sparse
+    from epiagent.preprocessing import global_TFIDF
+    from agent.tools._file_identity import checked_file
+    from agent.tools.data.model_ccre_matrix import MEASUREMENTS, measured_input
+
+    recorded = reference.uns.get('matrix_semantics')
+    declared = args.get('reference_matrix_semantics')
+    if recorded == 'unspecified_retained_measurement':
+        recorded = None
+    if recorded and declared and recorded != declared:
+        raise ValueError('Declared measurement conflicts with the reference')
+    measurement = recorded or declared
+    assembly = reference.uns.get('assembly', args.get('reference_assembly'))
+    if assembly != 'hg38' or args.get('reference_assembly', assembly) != assembly:
+        raise ValueError('PT reference assembly must match hg38')
+    resource_id = predicted.uns.get('pt_prediction', {}).get('model_resource')
+    explicit = args.get('reference_model_resource_id')
+    if explicit and resource_id and explicit != resource_id:
+        raise ValueError('Selected preprocessing resource differs from prediction')
+    if measurement == 'native_tfidf':
+        reference.uns.update(matrix_semantics=measurement, assembly=assembly)
+        return reference, dict(route='supplied_native_tfidf', source_sha256=checksum), {}
+    if measurement is not None and measurement not in MEASUREMENTS:
+        raise ValueError('Select measured accessibility or native TF-IDF')
+    entry = catalog.get(resource_id or explicit)
+    resource = entry['resource']
+    if entry['kind'] != 'representation_model' or (resource['method'], resource['species']) != ('epiagent', 'human'):
+        raise ValueError('Raw PT evaluation requires human EpiAgent preprocessing')
+    bindings = {role: resource['files'][role] for role in ('frequency', 'vocabulary')}
+    pins = {}
+    for role, item in bindings.items():
+        if item['sha256'] != predicted.uns.get(role+'_sha256'):
+            raise ValueError(f'Prediction and reference preprocessing differ for {role}')
+        checked_file(item['path'], item['sha256'])
+        pins[item['path']] = item['sha256']
+    matrix, route, path, pin = measured_input(args['reference_path'], checksum, bindings['vocabulary'],
+        context=current(), assembly=assembly, reference_assembly=resource['assembly'], declared_measurement=measurement,
+        in_memory_counts=True)
+    counts = sparse.csr_matrix(matrix.X, dtype=np.float32)
+    if not np.isfinite(counts.data).all() or (counts.data < 0).any():
+        raise ValueError('Measured accessibility must be finite and nonnegative')
+    full = global_TFIDF(ad.AnnData(counts, obs=matrix.obs, var=matrix.var),
+                        np.load(bindings['frequency']['path'], allow_pickle=False))
+    full.X = full.X.tocsr()
+    full.uns.update(assembly=assembly, matrix_semantics='native_tfidf',
+                    **{role+'_sha256': item['sha256'] for role, item in bindings.items()})
+    return full, dict(route=route, transform='epiagent.preprocessing.global_TFIDF',
+        canonical_features=full.n_vars, source_sha256=checksum, measured_source_sha256=pin,
+        input_measurement=measurement or route, model_resource=entry['id']), {**pins, path: pin}
+
+
 def _execute(args, execution_identity):
     import anndata as ad
     root = Path(args['output_dir'])
@@ -114,13 +237,42 @@ def _execute(args, execution_identity):
     paths = {args['input_path'],args['reference_path']}
     before = snapshots(paths)
     sources = file_closure(paths)
-    predicted = ad.read_h5ad(args['input_path'])
-    reference = ad.read_h5ad(args['reference_path'])
-    scores = evaluate(predicted,reference,args,figure_dir=root)
+    from contextlib import ExitStack
+    backed = 'r' if args['evaluation'] == 'perturbation_response' else None
+    with ExitStack() as files:
+        predicted = ad.read_h5ad(args['input_path'], backed=backed)
+        if backed:
+            files.callback(predicted.file.close)
+        reference = ad.read_h5ad(args['reference_path'], backed=backed)
+        if backed:
+            files.callback(reference.file.close)
+        if backed:
+            from .perturbation_panel import hgnc_resource, vocabulary
+            from .sequence_prediction import library
+            from .response_evaluation import evaluate_populations
+            catalog = library()
+            hgnc = hgnc_resource(catalog)
+            expected = predicted.uns.get('pt_prediction', {}).get('hgnc_sha256')
+            if expected and expected != hgnc['sha256']:
+                raise ValueError('Prediction and measured gene vocabularies differ')
+            checksum = next(row['sha256'] for row in sources if row['path'] == args['reference_path'])
+            reference, preparation, pins = prepare_pt_reference(predicted, reference, args, checksum, catalog)
+            pins[hgnc['path']] = hgnc['sha256']
+            scores = evaluate_populations(predicted, reference, args, root, vocab=vocabulary(hgnc['path']))
+            sources = sorted([*sources, *file_closure(set(pins) - paths)], key=lambda row: row['path'])
+            if any(row['path'] in pins and pins[row['path']] != row['sha256'] for row in sources):
+                raise ValueError('PT evaluation resource changed')
+            scores.update(reference_preparation=preparation, hgnc_sha256=hgnc['sha256'],
+                          vocabulary_sha256=reference.uns['vocabulary_sha256'],
+                          frequency_sha256=reference.uns['frequency_sha256'])
+        else:
+            scores = evaluate(predicted, reference, args, figure_dir=root)
     write(root/'metrics.json',scores)
     output = dict(status='success',evaluation=args['evaluation'],n_cells=predicted.n_obs)
     manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
         contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
+    if backed:
+        manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
     unchanged(before)
     path = root/'manifest.json'
     checksum = write(path,manifest)

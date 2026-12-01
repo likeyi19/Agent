@@ -84,10 +84,10 @@
       "git_blob": "8510e545c98006e0c54e3ce158eea7c39e042790",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "0911ba08d147f118ea8634540a18d8d123109e08bd96197bd91102abf668d31a",
-      "vendored_bytes": 68543,
+      "vendored_sha256": "c75f996dba3a5cbd3aeb63e54fc1886ad2fc5c655d3a614f1c6e5206c3de689f",
+      "vendored_bytes": 65924,
       "byte_exact": false,
-      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy. OSP validates aligned continuous targets, class labels and vocabulary, preserves original CLS tokens, and collates explicit training and query PER flags. Query truncation defaults to deterministic native rank order. Explicitly resting Query sentences can be used without condition metadata."
+      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy. OSP validates aligned continuous targets, class labels and vocabulary, preserves original CLS tokens, and collates explicit training and query PER flags. Query truncation defaults to deterministic native rank order. Explicitly resting Query sentences can be used without condition metadata. PT uses sparse selected continuous targets and a logical source/target/panel-node index. CCA uses the complete target sentence and canonical complement. Source truncation samples without replacement."
     },
     {
       "path": "epiagent/inference.py",
@@ -108,10 +108,10 @@
       "git_blob": "f45445692369bb488a1181d279df631a0a3a5705",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "ec76f715584bf941644f4fba1476b5556969ef0ead95e1fed035593b5db9b9d8",
-      "vendored_bytes": 43900,
+      "vendored_sha256": "d69a0192d30928ef8729137154e8dc837d7ce21cc2cede0f49bf48165829fac0",
+      "vendored_bytes": 34632,
       "byte_exact": false,
-      "amendment": "OSP owns a trainable 512-dimensional embedding added to the original CLS plus rank input for flagged rows. It shares the transformer and decoder and uses MSE for continuous TF-IDF."
+      "amendment": "OSP owns a trainable 512-dimensional embedding added to the original CLS plus rank input for flagged rows. It shares the transformer and decoder and uses MSE for continuous TF-IDF. PT uses a separate learnable gene table, weighted SGConv and LayerNorm, additive CLS conditioning, registered graph buffers and a fresh linear decoder on a selected cCRE axis."
     },
     {
       "path": "epiagent/preprocessing.py",
@@ -142,10 +142,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "25c4e6aeac000aebccb3bf504baaabd116ecb3fce3bf328a6e5599aaf0d0b6b7",
-      "vendored_bytes": 47070,
+      "vendored_sha256": "6ea405a4e4d1a01329390f3564d491e24fadb87adcb2826196a4aaa53366203d",
+      "vendored_bytes": 47164,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches."
     },
     {
       "path": "epiagent/utils.py",
@@ -154,10 +154,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "179bf42c477d45e1aedf8d9b0a86971a0d8cafcb8c78cdae732ce06657e6b3be",
-      "vendored_bytes": 21478,
+      "vendored_sha256": "9c9129b5ab5571bdc0a05f934e093d2ffddf18e83d32af32415c33b9d0afe61a",
+      "vendored_bytes": 25796,
       "byte_exact": false,
-      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only."
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT adds retrospective population-mean Pearson and directional evaluation on supplied measured DA ranks. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity."
     }
   ],
   "excluded_content": [
@@ -179,5 +179,17 @@
       "https://github.com/xy-chen16/EpiAgent/tree/9c4b7902537b14871bdb13d2fad43bff9974310a"
     ]
   },
-  "training_progress_amendment": "Optional observer reports existing native iteration and optimizer counts to the active training attempt."
+  "training_progress_amendment": "Optional observer reports existing native iteration and optimizer counts to the active training attempt.",
+  "pt_scientific_amendment": {
+    "operations": [
+      "train_pt_model",
+      "predict_pt_response",
+      "evaluate_cell_predictions"
+    ],
+    "notebook_sha256": "8c6c54d665940e29c2acb48db979093473188f97e33f9b5cd43a9e63f3c5affc",
+    "sources": [
+      "https://doi.org/10.1038/s41592-025-02822-z",
+      "https://github.com/xy-chen16/EpiAgent/blob/9c4b7902537b14871bdb13d2fad43bff9974310a/demo/Fine-tuning%20EpiAgent%20for%20perturbation%20prediction.ipynb"
+    ]
+  }
 }

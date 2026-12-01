@@ -134,7 +134,8 @@ def fine_tune_epiagent_for_UFE(
                     calculate_sr_loss=True,
                     ex_cell_ccre_ids=ex_cell_ccre_ids_for_CCA,
                     ex_cell_ccre_accessibility=ex_cell_ccre_accessibility_for_CCA,
-                    signals=signals
+                    signals=signals,
+                    **({"perturbation_ids": batch[4].to(device)} if len(batch) == 5 else {})
                 )
 
                 # Retrieve losses and outputs

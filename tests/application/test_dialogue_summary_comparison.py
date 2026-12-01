@@ -64,7 +64,7 @@ def diagnostic(caplog):
      ('evidence_binding', 'missing_evidence')),
 ])
 def test_safe_failure_classification(app, monkeypatch, caplog, response, expected):
-    accepted(app, 'cluster_cells')
+    accepted(app, 'inspect_scATAC')
     result = ask(forbid_work(app, monkeypatch), 'bad', 'Explain the accepted result.', Model(question(), response=response))
     assert result.status == 'unavailable' and result.scientific is None
     assert diagnostic(caplog) == expected
@@ -146,29 +146,6 @@ def test_provider_exception_is_sanitized(app, monkeypatch, caplog):
     assert result.status == 'unavailable'
     assert diagnostic(caplog) == ('provider', 'provider_failure')
     assert 'API_SECRET' not in caplog.text and '/private' not in result.text
-
-
-def test_unasserted_pair_does_not_license_comparative_prose(app, monkeypatch, caplog):
-    for name in ('original', 'new'):
-        accepted(app, 'select_scATAC_cells', name=name,
-            arguments=dict(min_qc_fragment_records=1, min_tss_enrichment='4'),
-            overrides=dict(qc_identity_sha256='a'*64, n_selected=8, n_rejected=2))
-    def different_fields(value):
-        claims = value['evidence']['claims']
-        ids = [c['claim_id'] for c in claims if (c['target'], c['field']) in
-               {('t0', 'n_selected'), ('t1', 'n_rejected')}]
-        return dict(support='supported', paragraphs=[paragraph('The accepted results differ.', ids)])
-    class Unsupported(Model):
-        def complete(self, *, prompt, response_schema):
-            p = json.loads(prompt)
-            if 'grounding_review_version' in p:
-                assert not p['paragraphs'][0]['comparisons']
-                return json.dumps(dict(verdicts={row['id']: dict(verdict='unsupported', independent=True) for row in p['paragraphs']}))
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    result = ask(forbid_work(app, monkeypatch), 'pairs', 'Compare with the parent.',
-        Unsupported(question(comparison=dict(output='r1', subject=None)), response=different_fields))
-    assert result.status == 'unavailable'
-    assert diagnostic(caplog) == ('semantic_review', 'unsupported_statement')
 
 
 def test_cluster_count_must_match_accepted_owner_result(app, monkeypatch):

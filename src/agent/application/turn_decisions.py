@@ -754,8 +754,14 @@ class ScientificQuestion:
 
 def validate_scientific_detail(detail, comparison):
     """Validate the existing two-target selection, not a list of read queries."""
-    _shape(detail, ('section', 'field', 'other_field', 'offset', 'limit'))
     from .dialogue_evidence import DetailRequest
+    if isinstance(detail, dict) and detail.get('section') == 'qdm_predictions':
+        _shape(detail, ('section', 'subject', 'offset', 'limit'))
+        if comparison is not None:
+            raise ValueError('QDM prediction detail belongs to a single accepted result.')
+        normalized = DetailRequest(**detail)
+        return dict(detail, offset=normalized.offset, limit=normalized.limit)
+    _shape(detail, ('section', 'field', 'other_field', 'offset', 'limit'))
     if detail['section'] not in DetailRequest.CATEGORICAL_SECTIONS:
         raise ValueError('Unsupported scientific detail request.')
     single = dict(detail)
@@ -771,9 +777,13 @@ def validate_scientific_detail(detail, comparison):
 class GuidanceQuestion:
     targets: tuple[ScientificTarget, ...] = ()
     candidate: str | None = None
+    capability_details: tuple[str, ...] = ()
 
     def __post_init__(self):
-        if (type(self.targets) is not tuple or len(self.targets) > 4
+        if (type(self.capability_details) is not tuple or len(self.capability_details) > 8
+                or any(type(t) is not str or not t.isidentifier() for t in self.capability_details)
+                or len(set(self.capability_details)) != len(self.capability_details)
+                or type(self.targets) is not tuple or len(self.targets) > 4
                 or any(not isinstance(t, ScientificTarget) for t in self.targets)
                 or self.candidate is not None and (type(self.candidate) is not str or not 0 < len(self.candidate) <= 128)
                 or self.candidate is not None and self.targets):
@@ -1191,11 +1201,13 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                 declaration(value['epizoo'], 'epizoo') if 'epizoo' in value else None,
                               unknown_fields=tuple(value.get('unknown_fields', ())))
         if kind == 'answer_guidance':
-            _shape(value, ('kind', 'targets', 'candidate'))
+            _shape(value, ('kind', 'targets', 'candidate') + (('capability_details',) if 'capability_details' in value else ()))
+            if type(value.get('capability_details', [])) is not list: raise IntentError('invalid_decision')
             if type(value['targets']) is not list: raise IntentError('invalid_decision')
             for target in value['targets']: _shape(target, ('output', 'subject'))
             return Answer('guidance', guidance=GuidanceQuestion(
-                tuple(ScientificTarget(**t) for t in value['targets']), value['candidate']))
+                tuple(ScientificTarget(**t) for t in value['targets']), value['candidate'],
+                tuple(value.get('capability_details', ()))))
         # Branch identity determines these internal facts. Accept the complete
         # historical wire only with matching assertions, never partial forms.
         if kind == 'answer_scientific':
@@ -1290,6 +1302,9 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
     definitions['target'] = _object(dict(output=text(), subject=optional(text())))
     from .dialogue_evidence import DetailRequest
     definitions['detail'] = DetailRequest.categorical_schema()
+    definitions['qdm_detail'] = _object(dict(section=enum(('qdm_predictions',)), subject=optional(text(128)),
+        offset=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=DetailRequest.MAX_LIMIT)))
+    definitions['detail']['anyOf'].append(ref('qdm_detail'))
     definitions['two_target_detail'] = DetailRequest.categorical_schema(second_target=True)
     definitions['comparison_detail'] = DetailRequest.categorical_schema(comparison=True)
     definitions['visualization'] = {'anyOf': [
@@ -1330,7 +1345,7 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
         _object(dict(kind=enum(('answer_scientific',)), target=ref('target'), comparison=ref('target'),
                      focus=enum(('question', 'continue')), detail=optional(ref('two_target_detail')),
                      visualization=optional(ref('visualization')), export=optional(ref('export')))),
-        _object(dict(kind=enum(('answer_guidance',)), targets=array(ref('target'), 4), candidate={'type': 'null'})),
+        _object(dict(kind=enum(('answer_guidance',)), targets=array(ref('target'), 4), candidate={'type': 'null'}, capability_details=array(text(), 8))),
         _object(dict(kind=enum(('answer_guidance',)), targets=array(ref('target'), 0), candidate=text())),
         _object(dict(kind=enum(('execute_plan',)), **execution, missing_parameters=array({'anyOf': [text(),
             _object(dict(tool=text(), argument=text(), native_function=optional(text()),
@@ -1580,6 +1595,9 @@ def _offered_schema(schema, public, *, utterance=None):
     resource = exact('offered_resource_answer', resources)
     parameters = parameter_choice_offers(public)
     parameter = exact('offered_parameter_choice', parameters)
+    qdm_detail = any(group.get('prediction_detail') for group in d.get('result_groups', ()))
+    if not qdm_detail:
+        defs['detail']['anyOf'].remove({'$ref': '#/$defs/qdm_detail'})
     variants = []
     for variant in schema['properties']['decision']['anyOf']:
         p = variant['properties']
@@ -1598,11 +1616,16 @@ def _offered_schema(schema, public, *, utterance=None):
                 continue
             p['relation'] = exact('offered_relation', relations)
         if kind == 'answer_scientific':
+            if not any(group.get('categorical') for group in d.get('result_groups', ())):
+                p['detail'] = (nullable({'$ref': '#/$defs/qdm_detail'})
+                               if qdm_detail and p['comparison'] == {'type': 'null'} else {'type': 'null'})
             if not targets:
                 continue
             p['visualization'] = (nullable({'$ref': '#/$defs/accepted_visualization'})
                                   if groups else {'type': 'null'})
         if kind == 'answer_guidance':
+            if 'capability_details' in p:
+                p['capability_details'] = items(tool, 8)
             if p['candidate'] != {'type': 'null'}:
                 if not guidance:
                     continue
@@ -1705,7 +1728,7 @@ def _intent_instructions():
         'Classify researcher intent and capture explicit grounded declarations. dialogue.capabilities is the complete Registry-derived inventory: concise purposes, input roles and every native function name. Detailed metadata expands explicit tool/package/function/parameter references or a captured pending question. The Planner composes methods; canonical Preparation resolves requirements; Registry, compiler and native owners decide scientific legality. No package has priority. Preserve named methods and the whole objective; never invent preprocessing, biological identity, defaults or a workflow.',
         'An unclear operation is clarify/ambiguous_subject with choices=[]. A number alone does not request an operation. Do not turn unspecified processing into a parameter question. Parameter clarification choices must be actual current pending offers, never Registry-wide possibilities or prose encoded as identifiers. Unsupported named implementations use unsupported_intent, never a substitute.',
         'dialogue.ordinary_clarification is bounded prior conversation, not a scientific predecessor, evidence or execution authority. Use its researcher objective and actual prior question only when the current utterance continues it. A new unrelated objective starts independently. Prior generated prose supplies no declarations, sources or results. Literal/evidence grounding always quotes the current utterance; exact current sources remain independently captured.',
-        'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. Missing evidence stays unknown. Questions never authorize computation.',
+        'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. For a question about this analysis with no explicit result selection, use the unique verified @active_analysis read-only target. If it is ambiguous and the question does not identify a group, clarify ambiguous_subject. Do not substitute history for unavailable evidence. For general method principles or an overview use empty capability_details. For specific capability or readiness questions select the relevant registered tools in capability_details to expand their contracts. This only requests advisory metadata. Methodological questions independent of the result use guidance with empty targets. Never use this default as an execution input. Use detail=null for aggregate metrics alone. For differences between L2 and cosine predictions on a QDM result offering prediction_detail, select qdm_predictions. Use subject=null for differing cells in source order, or the exact cell ID from the question for a specific cell; start at offset 0. Request categorical detail only for a target offering that field. Missing evidence stays unknown. Questions never authorize computation.',
         'Use execute_plan for a clear supported scientific objective even when a required file, resource, parameter or existing field is absent or awaits researcher selection. Bind only known source roles and explicit declarations; Planner selects operations and Preparation derives their actual missing requirements and exact controls. Missing input is not an unclear objective. Ordinary objectives use execute_plan, including missing external inputs. request_roles is only the offered specialized raw/annotation/model declaration intake, never an ordinary missing-file alternative. Do not use request_resources for an ordinary objective; Preparation obtains applicable reference requirements after planning. Never require optional resource uploads merely because a port is offered.',
         'Bind source.N only from selected_sources to its actual requested tool/port. current_turn_sources marks newly selected files; other sources are available Session candidates, not automatically selected inputs. Labels, order, filenames, counts and input_type hints establish no scientific eligibility or biological role. Explicit positional references may identify the captured selection positions. Unused sources remain unused; new tasks inherit no prior roles.',
         'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred. A model supporting human and mouse is not a declaration about the sample. Never infer species from model support.',

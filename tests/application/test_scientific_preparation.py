@@ -25,7 +25,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
                     dict(step_id='call_peaks',tool='call_scATAC_peaks',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])])))
             if 'output_selection_schema_version' in value:
                 return json.dumps(dict(outputs=[dict(name='peaks',step_id='call_peaks',output_key='peaks_path')]))
-            if value.get('focus')=='outcome' or 'grounding_review_version' in value:
+            if value.get('focus')=='outcome':
                 from test_response_contracts import OutcomeModel
                 return OutcomeModel('科学执行尚未开始。请提供所需参数。').complete(prompt=prompt,response_schema=response_schema)
             raise AssertionError('Unexpected model phase: '+str(list(value)))
@@ -88,7 +88,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
     first=app.submit_turn('session','answer','',expected_generation=0,
         clarification_choice=dict(question_turn_id=first.turn_id,handle=choice['handle']),
         parameter_overrides=[dict(tool='call_scATAC_peaks',step_id='call_peaks',argument='effective_genome_size',value=100)])
-    assert first.preparation_answers == ({'label': 'effective genome size', 'value': 100},)
+    assert first.preparation_answers == ({'label': '有效基因组大小', 'value': 100},)
     if generation_race:
         assert first.status == 'failed', first.to_dict()
         state = app._application.sessions.load('session')

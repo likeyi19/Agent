@@ -30,10 +30,10 @@ def prepare(data, frequency_path, *, continuous=False):
     return (tfidf if continuous else counts), tfidf.obs['cell_sentences'].tolist()
 
 
-def embed(model, sentences, *, device, batch_size, max_length):
+def embed(model, sentences, *, device, batch_size, max_length, is_random=True):
     from epiagent.dataset import CellDataset, collate_fn
     from epiagent.inference import infer_cell_embeddings
-    dataset = CellDataset(sentences, max_length=max_length, is_random=True)
+    dataset = CellDataset(sentences, max_length=max_length, is_random=is_random)
     return infer_cell_embeddings(model, device, DataLoader(dataset, batch_size=batch_size, collate_fn=collate_fn))
 
 

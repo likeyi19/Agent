@@ -52,6 +52,37 @@ def preprocessed_input(path, vocabulary, resource, assembly):
     return data
 
 
+def prepare_sentences(data, frequency, provenance):
+    if provenance['preparation'] == 'ordered_native_tfidf':
+        provenance['tfidf_frequency_usage'] = 'precomputed_input_frequency_unverified'
+        from epiagent.tokenization import tokenization
+        tfidf = ad.AnnData(sparse.csr_matrix(data.X), obs=data.obs[[]].copy())
+        if 'cell_sentences' in data.obs:
+            sentences = data.obs['cell_sentences'].tolist()
+            # Notebook releases may order equal TF-IDF values differently across NumPy versions.
+            # Verify the supplied sequence against the entire row and preserve its tie ordering.
+            for i, encoded in enumerate(sentences):
+                tokens = json.loads(encoded) if isinstance(encoded, str) else encoded
+                if not isinstance(tokens, list) or not all(type(t) is int and 4 <= t < 1355449 for t in tokens):
+                    raise ValueError('Invalid cCRE IDs in preprocessed input')
+                indices = np.asarray(tokens, dtype=np.int64) - 4
+                row = tfidf.X.getrow(i)
+                if not np.array_equal(np.sort(indices), np.sort(row.nonzero()[1])):
+                    raise ValueError('Supplied sentence differs from accessible cCRE identities')
+                if len(indices) and (np.diff(row[:, indices].toarray().ravel()) > 0).any():
+                    raise ValueError('Supplied sentence does not follow TF-IDF rank')
+        else:
+            tokenization(tfidf)
+            sentences = tfidf.obs['cell_sentences'].tolist()
+    else:
+        provenance['tfidf_frequency_usage'] = 'applied_managed_frequency'
+        tfidf, sentences = epiagent.prepare(data, frequency, continuous=True)
+    values = tfidf.X.data
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError('EpiAgent requires finite nonnegative native TF-IDF')
+    return tfidf, sentences
+
+
 def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     from epiagent.dataset import (CellDatasetForRDI, TestCellDatasetForRDI, collate_fn_for_RDI,
                                   collate_fn_for_RDI_test)
@@ -85,33 +116,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     keys = ('X_epiagent_zero_shot', 'X_epiagent_rdi', 'X_epiagent_rdi_pca')
     if (set(keys) | {key + '_umap' for key in keys}) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
         raise ValueError('Input already contains RDI output representations or provenance')
-    if provenance['preparation'] == 'ordered_native_tfidf':
-        provenance['tfidf_frequency_usage'] = 'precomputed_input_frequency_unverified'
-        from epiagent.tokenization import tokenization
-        tfidf = ad.AnnData(sparse.csr_matrix(data.X), obs=data.obs[[batch]].copy())
-        if 'cell_sentences' in data.obs:
-            sentences = data.obs['cell_sentences'].tolist()
-            # Notebook releases may order equal TF-IDF values differently across NumPy versions.
-            # Verify the supplied sequence against the entire row and preserve its tie ordering.
-            for i, encoded in enumerate(sentences):
-                tokens = json.loads(encoded) if isinstance(encoded, str) else encoded
-                if not isinstance(tokens, list) or not all(type(t) is int and 4 <= t < 1355449 for t in tokens):
-                    raise ValueError('Invalid cCRE IDs in preprocessed RDI reference')
-                indices = np.asarray(tokens, dtype=np.int64) - 4
-                row = tfidf.X.getrow(i)
-                if not np.array_equal(np.sort(indices), np.sort(row.nonzero()[1])):
-                    raise ValueError('Supplied RDI sentence differs from accessible cCRE identities')
-                if len(indices) and (np.diff(row[:, indices].toarray().ravel()) > 0).any():
-                    raise ValueError('Supplied RDI sentence does not follow TF-IDF rank')
-        else:
-            tokenization(tfidf)
-            sentences = tfidf.obs['cell_sentences'].tolist()
-    else:
-        provenance['tfidf_frequency_usage'] = 'applied_managed_frequency'
-        tfidf, sentences = epiagent.prepare(data, frequency, continuous=True)
-    values = tfidf.X.data
-    if not np.isfinite(values).all() or (values < 0).any():
-        raise ValueError('RDI requires finite nonnegative native TF-IDF')
+    tfidf, sentences = prepare_sentences(data, frequency, provenance)
     tfidf.obs = data.obs[[batch]].copy()
     tfidf.obs['cell_sentences'] = sentences
     config = dict(batch_num=len(classes), vocab_size=1355449, embedding_dim=512, num_layers=18,

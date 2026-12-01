@@ -26,7 +26,7 @@ from test_scientific_completion import overlay_service
 REQUEST = 'Show the accepted UMAP colored by its exact cohort categories without recalculating it.'
 
 
-def case(tmp_path, monkeypatch):
+def case(tmp_path, monkeypatch, *, invalid_citation=False):
     seed, coords, _, _, science, _ = overlay_service(tmp_path, monkeypatch)
     guarded = forbid_work(seed._application, monkeypatch)
     models, rendered = [], []
@@ -55,10 +55,8 @@ def case(tmp_path, monkeypatch):
             if 'dialogue_schema_version' in value:
                 self.phases.append('generation')
                 return json.dumps(dict(support='insufficient_evidence', paragraphs=[dict(
-                    kind='limitation', text='No biological identity is established.', citations=[], comparisons=[])]))
-            if 'grounding_review_version' in value:
-                self.phases.append('review')
-                return json.dumps(dict(verdicts={p['id']: dict(verdict='unsupported', independent=True) for p in value['paragraphs']}))
+                    kind='limitation', text='No biological identity is established.',
+                    citations=['unoffered'] if invalid_citation else [], comparisons=[])]))
             raise AssertionError('Read-only presentation entered a planning/provider phase')
 
     factory = PlanningModelFactoryRegistry({'scripted': Model})
@@ -91,13 +89,13 @@ def restarted(current):
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': forbidden}))
 
 
-def test_standalone_figure_survives_review_withholding_save_reopen_and_duplicate(tmp_path, monkeypatch):
+def test_standalone_figure_accompanies_answer_on_save_reopen_and_duplicate(tmp_path, monkeypatch):
     current = case(tmp_path, monkeypatch)
     view = submit(current)
     assert view.response.version == 3 and len(view.response.artifacts) == 1, view.to_dict()
     assert view.status == 'answered' and len(current.rendered) == 1
-    assert current.models[0].phases == ['interpretation', 'generation', 'review']
-    assert view.response.text == 'Response unavailable: UNSUPPORTED_STATEMENT'
+    assert current.models[0].phases == ['interpretation', 'generation']
+    assert view.response.text == 'No biological identity is established.'
     reference, = current.facade.presentation_artifact_handles('session', 'draw')
     assert reference.revision_id is None and reference.turn_id == 'draw'
     content = current.facade.presentation_artifact_content('session', 'draw', reference.handle)

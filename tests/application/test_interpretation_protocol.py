@@ -217,7 +217,7 @@ def test_model_strings_never_authorize_invented_or_crossed_identities(registry, 
             if 'clarification' in data:
                 return json.dumps(dict(text=data['request']))
             calls.append(json.loads(prompt))
-            if data.get('focus')=='outcome' or 'grounding_review_version' in data:
+            if data.get('focus')=='outcome':
                 return outcome_model.complete(prompt=prompt,response_schema=response_schema)
             if 'semantic_prompt_version' in data:
                 assert change=='value', 'Invalid identity reached the Planner'

@@ -22,12 +22,13 @@ PREDICT = 'predict_cell_types'
 DI = 'train_imputation_model'
 IMPUTE = 'impute_accessibility'
 RDI = 'integrate_reference_data'
+QDM = 'map_query_data'
 TRAINERS = {TRAIN, CLASSIFIER, DI, RDI}
-MODEL_SOURCE = {EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
+MODEL_SOURCE = {QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+KINDS = {QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -45,9 +46,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     method, species = arguments.get('method'), arguments.get('species')
-    if tool == RDI and (method not in (None, 'epiagent') or species not in (None, 'human') or
+    if tool in (RDI, QDM) and (method not in (None, 'epiagent') or species not in (None, 'human') or
                         arguments.get('assembly') not in (None, 'hg38')):
-        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'RDI requires human hg38 EpiAgent.')
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Reference integration and query mapping require human hg38 EpiAgent.')
     if not method or not species:
         return arguments
     from agent.tools._native_process import NativeExecutionError
@@ -98,6 +99,11 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     base_checkpoint = None
     if isinstance(saved, (str, Path)) and isinstance(pin, str):
         manifest, _ = OWNERS[MODEL_SOURCE[tool]].load(saved, pin)
+        if tool == QDM:
+            k = arguments.get('k', 20)
+            if type(k) is not int or not 1 <= k <= manifest['result']['n_cells']:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    f"k must be an integer between 1 and {manifest['result']['n_cells']}, inclusive.")
         training = manifest['training']
         if tool != EMBED and training['species'] != species:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected checkpoint species differs.')
@@ -153,11 +159,11 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
             if 'matrix_semantics' in validated:
                 result['validation_matrix_semantics'] = validated['matrix_semantics']
-    return _prepare_measurement(arguments, context, result, rdi=tool == RDI)
+    return _prepare_measurement(arguments, context, result, rdi=tool == RDI, qdm=tool == QDM)
 
 
-def _prepare_measurement(arguments, context, result, *, rdi=False):
-    measurements = (*MEASUREMENTS, "native_tfidf") if rdi else MEASUREMENTS
+def _prepare_measurement(arguments, context, result, *, rdi=False, qdm=False):
+    measurements = (*MEASUREMENTS, "native_tfidf") if rdi or qdm else MEASUREMENTS
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     from agent.schemas import PriorOutputRef
     fields = ('measurement.X','fragment_storage')
@@ -216,9 +222,14 @@ def _owner(tool):
                       'matching.tsv': ('RDI training cell lineage', 'text/tab-separated-values'),
                       'metrics.json': ('Integration metrics', 'application/json'),
                       'umap.png': ('Reference UMAP comparisons', 'image/png')})
+    if tool == QDM:
+        files['query.h5ad'] = ('Mapped query cells and original accessibility', 'application/x-hdf5')
+        files.update({'neighbors.tsv.gz': ('Ranked reference neighbors and FAISS scores', 'application/gzip'),
+                      'metrics.json': ('Mapping and prediction metrics', 'application/json'),
+                      'qdm.png': ('Query mapping in the reference embedding space', 'image/png')})
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
         profile=digest([kind, 'upstream representation learning v1']),
-        verifier=dict(id='agent.'+kind, compatibility_version='1'), files=lambda v: v['output_files'],
+        verifier=dict(id='agent.'+kind, compatibility_version='1'), files=tuple(files) if tool == QDM else lambda v: v['output_files'],
         arguments=_serialize, outputs=outputs)
     result_fields = dict(status=(str,), method=(str,), species=(str,), n_cells=(int,), runtime_seconds=(float,),
                          manifest_path=(str,), manifest_sha256=(str,))
@@ -280,6 +291,13 @@ def integrate_reference_data(input_path, output_dir, method, species, assembly, 
     return execute(RDI, locals())
 
 
+def map_query_data(input_path, output_dir, method, species, assembly, trained_model_path,
+                   trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
+                   k=20, reference_label=None, query_truth_label=None, batch_size=None,
+                   max_length=None, seed=None, is_random=None, device=None):
+    return execute(QDM, locals())
+
+
 def impute_accessibility(input_path, output_dir, method, species, assembly, trained_model_path,
                          trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
                          feature_mode='top', top_n=50000, features=None, embeddings=False,
@@ -323,6 +341,8 @@ def _execute(tool, args, execution_identity):
             raise ValueError('Selected model method differs from the trained checkpoint')
         sources.update([str(path), *(r['path'] for r in manifest['files'])])
         if saved['species'] == species:
+            if tool == QDM and resource_id is None:
+                resource_id = saved['model_resource']
             if resource_id != saved['model_resource']:
                 raise ValueError('Selected preprocessing resource differs from the trained model')
     catalog = library()
@@ -347,21 +367,36 @@ def _execute(tool, args, execution_identity):
     sources.update(r['path'] for r in entry['files'])
     before = snapshots(sources)
     source_pins = file_closure(sources)
-    input_sha = next(p['sha256'] for p in source_pins if p['path'] == args['input_path'])
-    if tool == RDI and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
+    pins = {row['path']:row['sha256'] for row in source_pins}
+    if tool == QDM:
+        if saved is None or (pins[str(path)] != options['trained_model_sha256']
+                or any(pins[row['path']] != row['sha256'] for row in manifest['files'])):
+            raise ValueError('Selected RDI publication or member changed before query mapping')
+    input_sha = pins[args['input_path']]
+    if tool in (RDI, QDM) and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
         raise ValueError('RDI requires human hg38 EpiAgent')
-    if tool == RDI and options['matrix_semantics'] == 'native_tfidf':
+    if tool in (RDI, QDM) and options['matrix_semantics'] == 'native_tfidf':
         from agent.tools.models.epiagent_rdi import preprocessed_input
         data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), args['assembly'])
         route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
     else:
         data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
-            assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'))
+            assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
+            in_memory_counts=tool == QDM)
     if measured_source not in sources:
         extra = file_closure([measured_source])[0]
         if extra['sha256'] != measured_sha:
             raise ValueError('Accepted fragment source changed')
         source_pins = sorted([*source_pins,extra],key=lambda pin:pin['path'])
+    if tool == QDM:
+        if any(saved['resources'][name]['sha256'] != bindings[name]['sha256'] for name in ('vocabulary', 'frequency')):
+            raise ValueError('Query mapping requires the exact RDI model and preprocessing resources')
+        options['explicit_inference'] = {key:args[key] for key in ('max_length','batch_size','seed','is_random','device')
+                                         if args.get(key) is not None}
+        for field, recorded in (('batch_size', 'inference_batch_size'), ('max_length', 'max_length'),
+                                ('seed', 'seed'), ('is_random', 'is_random'), ('device', 'device')):
+            if options[field] is None:
+                options[field] = saved[recorded]
     seed = options['seed']
     random.seed(seed)
     np.random.seed(seed)
@@ -369,7 +404,6 @@ def _execute(tool, args, execution_identity):
     device = options['device']
     start = time.monotonic()
     common = {key: options[key] for key in ('device', 'batch_size', 'max_length')}
-    pins = {item['path']: item['sha256'] for item in source_pins}
     provenance = dict(method=method, species=species, assembly=args['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
@@ -394,6 +428,9 @@ def _execute(tool, args, execution_identity):
     if tool == RDI:
         from agent.tools.models.epiagent_rdi import integrate
         record = integrate(data, checkpoint, frequency, root, options, provenance, bindings)
+    elif tool == QDM:
+        from agent.tools.models.epiagent_qdm import map_query
+        map_query(data, frequency, root, options, provenance, manifest, result)
     elif method == 'epiagent':
         if classifier:
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training)

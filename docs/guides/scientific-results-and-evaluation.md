@@ -2,7 +2,9 @@
 
 Agent delivers native scientific analysis, cell-type annotation, source-bound figures, readable factual reports and downloads. Cell-type label mapping, automatic ontology enrichment and comparison of predicted labels against reference labels have been retired. External benchmark metrics, mapping policies and the independent Gate 2 scientific evidence remain outside Agent.
 
-Scientific prose retains exact evidence binding and paragraph-level factual review. Incorrect attribution or unsupported claims are withheld at that paragraph. Complete supported paragraphs may survive in a partial answer. Accepted facts, figures and downloads remain available independently of optional model-authored explanations. No additional reviewer or prompt-repair workflow is introduced.
+Scientific Dialogue builds claims from exact accepted outputs in the selected Session and Revision. One provider call generates the answer. Before delivery, the application checks its schema, binds finding citations and both operands of each referenced comparison, and rechecks the evidence for changes. The selected model interprets the science. Valid citations establish the identities of the cited facts and their sources. They cannot verify every assertion in prose.
+
+Scientific Guidance uses the same generation and citation contract. The application verifies offered capabilities against the Registry, attaches recorded readiness and preserves candidate references for later selections. Guidance is read-only. Intent interpretation and planning have their own provider calls. Accepted figures, result actions and downloads use the existing result panel.
 
 ## Accepted native handoff and delivery
 
@@ -151,7 +153,7 @@ or advanced EpiAgent/EpiZoo experiment is started by SRV-1B.
 ## Owners and scientific principles
 
 Reuse Registry planning, the Executor, scientific owners, ScientificResourceLibrary,
-Session/RunStore/Revision acceptance, R5 evidence/review and Web result/artifact
+Session/RunStore/Revision acceptance, R5 evidence binding and Web result/artifact
 owners. Scientific task requests and explicit native-function requests remain one
 Agent. Presentation composes accepted evidence after execution; it grants no new
 scientific authority and never reruns algorithms to improve appearance.

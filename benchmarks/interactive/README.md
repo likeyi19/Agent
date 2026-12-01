@@ -13,7 +13,7 @@ remain. Read-only F1 tests construct labelled historical metadata directly; they
 do not regenerate old answers or reinterpret historical source hashes.
 
 R5 current checks use `harness.run_attempt`: direct layer-2 planning, ordinary
-bounded recovery, natural explanations plus semantic review, exact references,
+bounded recovery, single-generation explanations with exact citation and operand checks,
 zero-science guards and source privacy. The accepted Q2/F1/F2 records below are
 historical evidence; their command lines and exact call schedules are archival.
 

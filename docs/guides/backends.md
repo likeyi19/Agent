@@ -188,3 +188,40 @@ Select its accepted return for the trainer's `classifier_model`. DataLoader
 construction accepts `CellDatasetForRDI` or `TestCellDatasetForRDI`, a sentence
 column and a batch-ID column containing encoded integers. Standalone Dataset
 returns can also supply the native collators.
+
+### EpiAgent query data mapping
+
+In AI Research, attach a human hg38 query H5AD and select the accepted RDI
+model and integrated reference under **Configured resources**. The same-plan
+model port also accepts the manifest produced by `integrate_reference_data`.
+`map_query_data` restores the trained BC checkpoint and inherits its inference
+batch size, sequence length, token sampling setting and seed. Query inference
+omits batch IDs. Measured counts use the pinned preprocessing resources.
+Precomputed TF-IDF retains its values and valid sentence ordering, with the
+original frequency identity recorded as unverified.
+
+The default `k=20` must fit the reference population. Each query has K neighbors
+by squared Euclidean distance and K by cosine similarity in the 512-dimensional
+embedding space. The two predictions use independent pandas mode votes. The
+recorded reference label column supplies both votes when complete. Missing or
+incomplete reference labels retain all reference cells for mapping. Omitting
+`query_truth_label` still allows both predictions. When provided, this original
+query column is used only to evaluate the completed predictions. The figure
+footer labels these comparisons **Query labels (evaluation only)**.
+
+For a read-only follow-up, AI Research offers the unique result of the active
+scientific Revision, including after conversational turns. An explicit result
+selection takes precedence. Choose the intended result when several independent
+results could answer the question. New scientific requests use normal input
+preparation.
+
+One publication contains `query.h5ad`, `neighbors.tsv.gz`, `metrics.json` and
+`qdm.png`. The joint UMAP is descriptive. The compressed table preserves
+reference cell IDs, ranks and native scores for both searches, including when
+the reference has no usable labels.
+
+In Native Functions, select **epiagent → utils.label_transfer_for_QDM** and
+bind a combined AnnData. Set `return_neighbor_details=True` to retain the
+ordered reference IDs, optional labels, indices and scores in
+`uns['epiagent_qdm_neighbors']`. Set `cell_type_key` to explicit null for
+mapping only. The return value is the query AnnData.

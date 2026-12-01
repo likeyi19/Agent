@@ -665,7 +665,7 @@ class EvidenceView(DialogueEvidence):
         if (type(self.supported_details) is not tuple or len(self.supported_details) > 5
                 or len(set(self.supported_details)) != len(self.supported_details)
                 or any(s not in ('annotation_rationale', 'length_histogram', 'categorical_fields',
-                                 'category_counts', 'category_association') for s in self.supported_details)):
+                                 'category_counts', 'category_association', 'qdm_predictions') for s in self.supported_details)):
             raise ValueError('Invalid supported evidence detail inventory.')
         available = {fact.field for name in ('facts', 'coverage', 'detail') for fact in getattr(self, name)}
         if not isinstance(self.field_labels, Mapping) or set(self.field_labels) - available:

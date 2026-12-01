@@ -116,9 +116,8 @@ result checkboxes likewise submit exact Revision/output/accepted-step identities
 Choosing a result for a new open task does not eliminate that task's ordinary
 interpretation/planning. Exact offered controls and their status labels remain
 application-owned. Scientific clarification and failure explanations use the same
-scientific response generator and factual reviewer as accepted-result questions;
-there is no separate clarification rewrite or operational answer engine. An
-already reviewed answer or guidance card is not generated again. Provider failure
+scientific response generator and deterministic validation as accepted-result
+questions. Saved answers and guidance cards are displayed directly. Provider failure
 leaves a short coded status, with accepted results and downloads still available.
 No automatic response retry, translation chain or alternate provider is used.
 

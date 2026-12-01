@@ -12,11 +12,7 @@ from test_preparation_source_contracts import app_fixture
 from test_response_contracts import OutcomeModel
 
 
-def outcome_prompts(model):
-    return [c for c in model.calls if c.get('focus')=='outcome' or 'grounding_review_version' in c]
-
-
-def test_existing_field_offers_and_selected_answer_reach_generation_and_review(tmp_path,monkeypatch):
+def test_existing_field_offers_and_selected_answer_reach_generation(tmp_path,monkeypatch):
     app,model,executor,source,_=app_fixture(tmp_path,monkeypatch)
     first=app.submit_turn('session','task','请注释人类数据。',expected_generation=0,
         registered_input=app.resources.compose_group([source.resource_id],attachment_candidates=True))
@@ -31,7 +27,7 @@ def test_existing_field_offers_and_selected_answer_reach_generation_and_review(t
         TurnOutcome('clarify','clarification',Clarify('missing_parameter_value',(),True)),language)
     pending=language.calls
     facts=pending[0]['evidence']['outcome']['preparation']
-    assert pending[1]['evidence']['outcome']['preparation']==facts
+    assert len(pending)==1
     assert {c['label'] for r in facts['requirements'] for c in r['offered_choices']}=={
         'obs.cellranger_graphclust','obs.other_groups'}
     assert facts['resolved_inputs'][0]['label']=='Human'
@@ -47,7 +43,7 @@ def test_existing_field_offers_and_selected_answer_reach_generation_and_review(t
         TurnOutcome('clarify','clarification',Clarify('missing_parameter_value',(),True)),language)
     pending=language.calls
     facts=pending[0]['evidence']['outcome']['preparation']
-    assert pending[1]['evidence']['outcome']['preparation']==facts
+    assert len(pending)==1
     assert {r['argument'] for r in facts['requirements']}=={'gene_anno_path'}
     selected=next(r for r in facts['resolved_inputs'] if r['argument']=='group_column')
     assert selected['label']=='obs.other_groups'

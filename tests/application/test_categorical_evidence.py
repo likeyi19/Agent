@@ -177,7 +177,7 @@ def selected(section='category_counts',field='source:treatment',other_field=None
     return dict(section=section,field=field,other_field=other_field,limit=limit,offset=offset)
 
 
-def test_field_selection_structured_table_and_r5_review(app, monkeypatch):
+def test_field_selection_structured_table_and_bound_citations(app, monkeypatch):
     rid,path,source=publication(app)
     before=files(app)
     def decision(payload):
@@ -324,23 +324,6 @@ def test_recorded_dependency_checks_are_pure_and_exact(monkeypatch, change):
         return (source,None,S(lifecycle_status=S(value='SUCCEEDED'))) if step=='producer' else (stored,planned,None)
     monkeypatch.setattr(reader,'_accepted_step',accepted_step)
     with pytest.raises(ValueError): reader.dependency(None,'run','consumer','analysis_path')
-
-
-def test_derived_table_does_not_bypass_r5_consistency_review(app):
-    publication(app)
-    class RejectingReview(Model):
-        reviews=0
-        def complete(self, *, prompt, response_schema):
-            value=json.loads(prompt)
-            if 'grounding_review_version' in value:
-                self.reviews+=1
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='unsupported', independent=True) for row in value['paragraphs']}))
-            return super().complete(prompt=prompt,response_schema=response_schema)
-    model=RejectingReview(dict(question('g0'),detail=selected()),['detail.category_counts'])
-    result=ask(app,'review','Describe the supplied treatment distribution.',model)
-    assert result.status=='unavailable' and result.scientific is None and model.reviews==1
-
-
 
 
 def test_later_fields_are_paged_and_exact_user_selection_is_not_first_page_limited(app,monkeypatch):

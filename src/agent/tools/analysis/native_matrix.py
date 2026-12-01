@@ -737,7 +737,7 @@ class MatrixPackage:
         return {name:({**item,'value_from_planned_input':dict(port='dataset',property='grouping_key')}
             if name in ('groupby','groups') and item.get('required') else item) for name,item in metadata.items()}
 
-    def native(self, args, stage, matrix, *, operations=(), projection=None, direct_input=None, raw_input=None):
+    def native(self, args, stage, matrix, *, operations=(), projection=None, direct_input=None, raw_input=None, fragment_rows=None):
         is_r = self.package == 'Signac'
         override = os.environ.get('AGENT_' + self.package.upper() + ('_RSCRIPT' if is_r else '_PYTHON'))
         executable = Path(override) if override else library().root.parent / 'runtimes' / self.runtime / 'env/bin' / ('Rscript' if is_r else 'python')
@@ -803,6 +803,10 @@ class MatrixPackage:
                 request['visualization_representations'] = sorted(visualizations)
             if args.get('cell_subset') is not None or args.get('input_orientation') == 'features_by_cells':
                 request['graph_inputs'] = []
+        if fragment_rows is not None:
+            if self.package != 'snapatac2' or args['function_name'] != 'pp.make_peak_matrix':
+                raise ValueError('Selected fragment rows require native peak counting')
+            request['fragment_rows'] = list(fragment_rows)
         if raw_call:
             from .snapatac_raw import active_qc
             request['raw_inputs'] = {key: args[key] for key in ('input_path', 'matrix_semantics', 'species', 'assembly', 'tissue_context',

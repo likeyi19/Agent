@@ -24,10 +24,6 @@ class RoleModel(ScriptedModel):
             self.calls.append(value)
             return json.dumps(dict(support='supported', paragraphs=[dict(kind='limitation',
                 text='Please provide the requested scientific inputs.', citations=[], comparisons=[])]))
-        if 'grounding_review_version' in value and value['evidence'].get('scope') == 'recorded_interaction_outcome':
-            self.calls.append(value)
-            return json.dumps(dict(verdicts={p['id']:dict(verdict='entailed', independent=True)
-                for p in value['paragraphs']}))
         if 'turn_schema_version' in value:
             self.calls.append(value)
             if value['utterance'] == OBJECTIVE:
@@ -152,7 +148,7 @@ def test_empty_source_set_uses_existing_typed_resource_prerequisites(tmp_path, f
     class EmptySourceModel(RoleModel):
         def complete(self, *, prompt, response_schema):
             value = json.loads(prompt)
-            if 'dialogue_schema_version' in value or 'grounding_review_version' in value:
+            if 'dialogue_schema_version' in value:
                 return super().complete(prompt=prompt, response_schema=response_schema)
             assert 'turn_schema_version' in value, 'Missing files entered planning'
             valid_enums(response_schema)
@@ -202,7 +198,7 @@ def test_raw_declaration_arguments_continue_without_science(tmp_path, field, tar
     class DeclarationModel(RoleModel):
         def complete(self, *, prompt, response_schema):
             value = json.loads(prompt)
-            if 'dialogue_schema_version' in value or 'grounding_review_version' in value:
+            if 'dialogue_schema_version' in value:
                 return super().complete(prompt=prompt, response_schema=response_schema)
             assert 'turn_schema_version' in value, 'Incomplete declarations entered planning'
             self.calls.append(value)

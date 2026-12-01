@@ -94,7 +94,7 @@ def test_candidate_less_resume_checks_declared_file_but_not_unused_offers(tmp_pa
         model_id='declared-source-resume'
         def complete(self, *, prompt, response_schema):
             value=json.loads(prompt);calls.append(value)
-            if value.get('focus')=='outcome' or 'grounding_review_version' in value:
+            if value.get('focus')=='outcome':
                 from test_response_contracts import OutcomeModel
                 return OutcomeModel('Please supply the scientific declarations.').complete(prompt=prompt,response_schema=response_schema)
             assert 'turn_schema_version' in value

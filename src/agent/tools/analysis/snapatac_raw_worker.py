@@ -102,6 +102,26 @@ def main(request_path):
             a = fn(**call); result = a
             _, slot, measurement = import_storage(call.get('is_paired', True))
             slots = ['obsm.'+slot, 'obs.n_fragment', 'obs.frac_dup', 'obs.frac_mito']
+        elif 'fragment_rows' in req:
+            # In-memory return for a model consuming native counts in another Python runtime.
+            import h5py
+            import numpy as np
+            from anndata.io import read_elem, sparse_dataset
+            with h5py.File(inputs['input_path'], 'r') as source:
+                rows = req['fragment_rows']
+                obs = read_elem(source['obs']).iloc[rows]
+                slot = next(k for k in ('fragment_paired','fragment_single') if k in source['obsm'])
+                selected = ad.AnnData(obs=obs, uns=read_elem(source['uns']),
+                    obsm={slot:sparse_dataset(source['obsm'][slot])[rows]})
+            call['peak_file'] = inputs['peaks_path']
+            result = fn(selected, **call)
+            counts = result.X.tocsr()
+            np.savez(stage/'region-counts.npz', data=counts.data, indices=counts.indices,
+                     indptr=counts.indptr, shape=counts.shape, cells=result.obs_names.to_numpy(dtype=str),
+                     regions=result.var_names.to_numpy(dtype=str))
+            slots = ['X']
+            measurement = peak_measurement('paired_fragments' if slot == 'fragment_paired'
+                                           else 'single_end_insertions', call['counting_strategy'])
         else:
             shutil.copyfile(inputs['input_path'], stage / 'result.h5ad')
             a = snap.read(str(stage / 'result.h5ad'))

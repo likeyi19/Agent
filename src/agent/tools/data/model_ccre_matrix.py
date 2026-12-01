@@ -72,7 +72,7 @@ def prepare_matrix(data, vocabulary, *, assembly, reference_assembly,
     return ad.AnnData(matrix, obs=data.obs.copy(), var=pd.DataFrame(index=names)), 'summed_peak_signal'
 
 
-def measured_input(path, checksum, vocabulary, *, context, assembly, reference_assembly, declared_measurement=None):
+def measured_input(path, checksum, vocabulary, *, context, assembly, reference_assembly, declared_measurement=None, in_memory_counts=False):
     """Use exact accepted population ancestry when fragment measurements are available."""
     import h5py
     import hdf5plugin  # Register native fragment compression filters.
@@ -107,23 +107,38 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
     for (source, source_sha), positions in lineage.items():
         if not scientific_properties(source, ('fragment_storage',)).get('fragment_storage'):
             continue
-        with tempfile.TemporaryDirectory(prefix='model-fragments-') as tmp:
+        # The isolated SnapATAC2 interpreter exchanges sparse arrays with the
+        # model worker. Use shared memory for this private, short-lived transfer.
+        ipc_dir = '/dev/shm' if in_memory_counts and Path('/dev/shm').is_dir() else None
+        with tempfile.TemporaryDirectory(prefix='model-fragments-', dir=ipc_dir) as tmp:
             original = Path(source)
             with h5py.File(original, 'r') as handle:
                 src_obs = read_elem(handle['obs'])
                 if not src_obs.index.take(positions).equals(obs.index):
                     raise ValueError('Fragment lineage differs from the selected cell identities')
-                if len(positions) != len(src_obs) or list(positions) != list(range(len(obs))):
+                if not in_memory_counts and (len(positions) != len(src_obs) or list(positions) != list(range(len(obs)))):
                     key = next(k for k in ('fragment_paired','fragment_single') if k in handle['obsm'])
                     subset = ad.AnnData(obs=obs.copy(), obsm={key:sparse_dataset(handle['obsm'][key])[list(positions)]},
                                         uns=read_elem(handle['uns']))
                     original = Path(tmp)/'selected.h5ad'
                     subset.write_h5ad(original)
-            with authority_operation(None):
-                result = SNAPATAC2.invoke_snapatac2(input_path=str(original), output_dir=str(Path(tmp)/'counts'),
-                    function_name='pp.make_peak_matrix', peaks_path=vocabulary['path'], peaks_sha256=vocabulary['sha256'],
-                    counting_strategy='fragment')
-            matrix = ad.read_h5ad(result['matrix_path'])
+            if in_memory_counts:
+                stage = Path(tmp)/'counts'
+                stage.mkdir()
+                args = dict(input_path=str(original), function_name='pp.make_peak_matrix',
+                            peaks_path=vocabulary['path'], counting_strategy='fragment')
+                SNAPATAC2.native(args, stage, None, fragment_rows=positions)
+                with np.load(stage/'region-counts.npz', allow_pickle=False) as result:
+                    counts = sparse.csr_matrix((result['data'], result['indices'], result['indptr']),
+                                               shape=tuple(result['shape']))
+                    matrix = ad.AnnData(counts, obs=pd.DataFrame(index=result['cells']),
+                                        var=pd.DataFrame(index=result['regions']))
+            else:
+                with authority_operation(None):
+                    result = SNAPATAC2.invoke_snapatac2(input_path=str(original), output_dir=str(Path(tmp)/'counts'),
+                        function_name='pp.make_peak_matrix', peaks_path=vocabulary['path'], peaks_sha256=vocabulary['sha256'],
+                        counting_strategy='fragment')
+                matrix = ad.read_h5ad(result['matrix_path'])
             if not matrix.obs_names.equals(obs.index):
                 raise ValueError('Native region matrix changed selected cell order')
             matrix.obs = obs.copy()

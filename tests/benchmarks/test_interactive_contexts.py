@@ -24,8 +24,6 @@ class Witness:
     def complete(self, *, prompt, response_schema):
         data = json.loads(prompt)
         self.calls.append((data, response_schema))
-        if "grounding_review_version" in data:
-            return json.dumps(dict(verdicts={row['id']: dict(verdict="entailed", independent=True) for row in data['paragraphs']}))
         return json.dumps(self.response(data))
 
 

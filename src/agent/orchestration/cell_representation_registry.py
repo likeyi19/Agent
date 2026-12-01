@@ -23,25 +23,43 @@ def embedding_contract(args):
     return ScientificContract(inputs={'dataset':{'format':'h5ad'}}, outputs={'dataset':data})
 
 
+def matrix_contract(name, args):
+    if name == owner.EMBED:
+        return embedding_contract(args)
+    inputs = {'dataset': {'format':'h5ad'}}
+    if name in owner.TRAINERS and name != owner.RDI:
+        return ScientificContract(inputs=inputs)
+    dataset = {'format':'h5ad'}
+    if name in (owner.RDI, owner.QDM):
+        keys = (('X_epiagent_rdi', 'X_epiagent_zero_shot', 'X_epiagent_rdi_pca')
+                if name == owner.RDI else ('X_epiagent_qdm',))
+        dataset.update(representations=keys, produced_representation=keys[0])
+        dataset['obsm.' + keys[0]] = True
+    elif name == owner.IMPUTE:
+        dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'count_values.X':False})
+    return ScientificContract(inputs=inputs, outputs={'dataset':dataset})
+
+
 def tool_specs():
     specs = []
     for name, operation in owner.OWNERS.items():
+        human_only = name in (owner.RDI, owner.QDM)
         training = name in owner.TRAINERS
         pub = operation.publication
         direct_choice = dict(scientific_parameter=True, conversational_choice=True)
         required = dict(input_path=arg((str,Path),'Selected cell-by-cCRE or cell-by-peak H5AD.',
                                         source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,)),
                         output_dir=arg((str,Path),'Managed scientific output directory.'),
-                        method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if name == owner.RDI else ('epiagent','epizoo'),**direct_choice),
-                        species=arg((str,),'Model feature space.',choices=('human',) if name == owner.RDI else ('human','mouse'),**direct_choice),
-                        assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if name == owner.RDI else ('hg38','mm10'),**direct_choice))
-        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if name == owner.RDI else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Installed representation resource identity when selecting a specific version.',
+                        method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if human_only else ('epiagent','epizoo'),**direct_choice),
+                        species=arg((str,),'Model feature space.',choices=('human',) if human_only else ('human','mouse'),**direct_choice),
+                        assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if human_only else ('hg38','mm10'),**direct_choice))
+        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Installed representation resource identity when selecting a specific version.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
                         device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
-        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path'}.get(name,'input_path')
+        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
         dataset_sources = [request(dataset_alias,rm('dataset',dataset_alias))]
         if dataset_alias != 'input_path':
             dataset_sources.append(request('input_path',rm('dataset','input_path')))
@@ -88,10 +106,16 @@ def tool_specs():
             outputs = ('model_path','model_sha256')
         else:
             for key in ('trained_model_path','trained_model_sha256'):
-                (required if name == owner.IMPUTE else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name == owner.IMPUTE,
+                (required if name in (owner.IMPUTE,owner.QDM) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM),
                                   request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
                                   accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
+            if name == owner.QDM:
+                optional.update(k=arg((int,), 'Number of reference neighbors per metric (default 20).', minimum=1, scientific_parameter=True),
+                    reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
+                    query_truth_label=arg((str,), 'Independent query label column for evaluation only.', observation_source='dataset',
+                                          scientific_parameter=True, conversational_exact_string=True),
+                    is_random=arg((bool,), 'Random token sampling. Inherits the RDI inference setting.', scientific_parameter=True))
             if name in (owner.PREDICT, owner.IMPUTE):
                 optional['embeddings'] = arg((bool,), 'Retain native cell embeddings.', scientific_parameter=True)
             if name == owner.PREDICT:
@@ -122,12 +146,10 @@ def tool_specs():
             source_request_aliases={'dataset':dataset_alias},
             source_encodings={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
-            scientific_contract=(lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},
-                outputs={'dataset':{'format':'h5ad', 'obsm.X_epiagent_rdi':True, 'representations':('X_epiagent_rdi','X_epiagent_zero_shot','X_epiagent_rdi_pca'), 'produced_representation':'X_epiagent_rdi'}})) if name == owner.RDI else (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}})) if training else embedding_contract if name == owner.EMBED else
-                (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},outputs={'dataset':{'format':'h5ad'}}))
-                if name == owner.PREDICT else (lambda _: ScientificContract(inputs={'dataset':{'format':'h5ad'}},
-                    outputs={'dataset':{'format':'h5ad','x':True,'measurement.X':'imputed_tfidf','count_values.X':False}})),
-            scientific_delivery=delivery_spec(operation,'scientific_native_result',figure=('umap.png','umap') if name == owner.RDI else None, h5ad_roles=('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
+            scientific_contract=partial(matrix_contract, name),
+            scientific_delivery=delivery_spec(operation, 'scientific_native_result',
+                figure={owner.RDI: ('umap.png','umap'), owner.QDM: ('qdm.png','umap')}.get(name),
+                h5ad_roles=('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
             durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,
@@ -135,7 +157,8 @@ def tool_specs():
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
+                {owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
+                 owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
                  owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
                  owner.EMBED:'Extract cell embeddings using pretrained or fine-tuned EpiAgent or EpiZoo.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',

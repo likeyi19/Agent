@@ -34,7 +34,7 @@ class ProjectionModel:
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
-        if value.get('focus')=='outcome' or 'grounding_review_version' in value:
+        if value.get('focus')=='outcome':
             from test_response_contracts import OutcomeModel
             return OutcomeModel('Please supply the requested input.').complete(prompt=prompt,response_schema=response_schema)
         if 'semantic_prompt_version' in value:

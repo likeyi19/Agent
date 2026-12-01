@@ -28,3 +28,9 @@ hg38 cCRE reference; the EpiAgent frequency array is distinct from EpiZoo's and
 must not be substituted. No resource is searched through the old research tree.
 
 Agent uses this backend for representation learning, supervised classification, continuous accessibility imputation and human reference data integration. See the [backend guide](../../docs/guides/backends.md) for installation and resource selection.
+
+The managed QDM utility validates input identities, K and embedding norms.
+Its optional `return_neighbor_details` attaches ordered reference IDs and the
+original FAISS indices, squared L2 distances and cosine similarities to
+`uns['epiagent_qdm_neighbors']`. Explicit `cell_type_key=None` retains the
+searches for unlabeled references.

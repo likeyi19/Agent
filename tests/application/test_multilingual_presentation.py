@@ -67,7 +67,7 @@ def test_completed_request_uses_language_context_and_saved_replay(tmp_path,utter
         assert view.response.text==text and 'inspect_scATAC' in view.response.text
         assert view.response.scientific['availability']=='generated'
         assert len(model.prose)==1
-        assert model.phases.count('grounding_review_version')==1
+        assert model.phases[-1]=='dialogue_schema_version'
     before=app._application.sessions.load('session');count=len(model.phases)
     reopened=read_only_boundary(app._application)
     assert reopened.turn('session','utterance')==view
@@ -108,7 +108,7 @@ def test_outcome_language_and_exact_scientific_identities(utterance,text,state_k
         assert prompt['question']==utterance and prompt['conversation']==[utterance]
         assert CONVERSATION_LANGUAGE in prompt['instructions']
         assert result.text.endswith('cellranger_graphclust GRCh38')
-        assert len(model.calls)==2
+        assert len(model.calls)==1
 
 
 def test_files_only_intent_is_explicit_and_cannot_hide_other_delivery():

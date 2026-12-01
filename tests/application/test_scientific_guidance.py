@@ -33,8 +33,6 @@ class Model:
         p = json.loads(prompt)
         if 'clarification' in p:
             return json.dumps(dict(text=p['request']))
-        if 'grounding_review_version' in p:
-            return json.dumps(dict(verdicts={row['id']: dict(verdict='entailed', independent=True) for row in p['paragraphs']}))
         self.requests.append((prompt, response_schema))
         if 'guidance_schema_version' in p:
             p['context'] = expand_context(p['context'])
@@ -76,8 +74,8 @@ def guard(app, monkeypatch):
     return app
 
 
-@pytest.mark.parametrize('failure', [None, 'uncited_finding', 'unsupported', 'changed_metadata'])
-def test_installed_model_conditions_reach_generation_and_review_without_science(app, monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize('failure', [None, 'uncited_finding', 'changed_metadata'])
+def test_installed_model_conditions_reach_generation_without_science(app, monkeypatch, tmp_path, failure):
     from agent.application.local_resources import LocalResourceAdmission
     resources = LocalResourceAdmission(tmp_path / 'resources', scientific_resource_root=tmp_path / 'library')
     # Contract fixture only: no weights, native execution or real qualification.
@@ -95,25 +93,18 @@ def test_installed_model_conditions_reach_generation_and_review_without_science(
                 assert self.metadata[0]['conditions'] == ['B_cell', 'CD4_T_cell']
                 assert '/private/model' not in prompt
                 assert not p['context']['evidence']['claims']
+                if failure == 'changed_metadata':
+                    entries[0]['resource']['conditions'] = ['Changed']
                 return json.dumps(dict(advice=dict(support='insufficient_evidence', paragraphs=[dict(
                     text='The installed DeepPBMC model conditions include B_cell, not MemoryBcells. '
                          'These labels do not establish biological or model equivalence.',
                     kind='finding' if failure == 'uncited_finding' else 'limitation', citations=[], comparisons=[])]), candidates=[]))
-            if 'grounding_review_version' in p:
-                self.reviewed = True
-                assert p['guidance']['advice']['sequence_models'] == self.metadata
-                if failure == 'changed_metadata':
-                    entries[0]['resource']['conditions'] = ['Changed']
-                return json.dumps(dict(verdicts={row['id']: dict(
-                    verdict='unsupported' if failure == 'unsupported' else 'entailed', independent=True)
-                    for row in p['paragraphs']}))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     model = Conditions(choice=decision(), direct=True)
     outcome = ask(app, model=model, utterance='Is MemoryBcells an exact DeepPBMC condition?',
                   reference_resources=resources)
     assert outcome.status == ('answered' if failure is None else 'unavailable'), outcome.text
-    assert getattr(model, 'reviewed', False) is (failure != 'uncited_finding')
     state = app.sessions.load('session')
     assert not state.revisions and not state.turns
 
@@ -122,14 +113,15 @@ def test_general_guidance_exact_references_and_no_science(app, monkeypatch):
     rid, path, _ = accepted(app, 'inspect_scATAC')
     original = path.read_bytes()
     app = guard(app, monkeypatch)
-    model = Model(tools=('cluster_cells', 'inspect_scATAC'))
+    model = Model(tools=('evaluate_cell_clustering', 'inspect_scATAC'))
     outcome = ask(app, model=model)
     assert outcome.status == 'answered', outcome.text
+    assert len(model.requests) == 2 and 'guidance_schema_version' in model.calls[-1]
     assert len(outcome.guidance.candidates) == 2
     assert outcome.text == ''  # Explanations are delivered once in structured cards.
     assert outcome.guidance.limitations == ()
     c = outcome.guidance.candidates[0]
-    assert c.reference['capability'] == 'cluster_cells'
+    assert c.reference['capability'] == 'evaluate_cell_clustering'
     assert c.reference['targets'][0]['revision_id'] == rid
     assert c.explanation.claims[0].source['output_locator']['run_id'] == 'initial:run'
     assert c.readiness['capability_registered'] is True

@@ -51,7 +51,7 @@ def test_each_selected_summary_keeps_essential_fields_beyond_the_old_global_clai
 
 
 @pytest.mark.parametrize('size',[200,12000])
-def test_valid_contexts_on_both_sides_of_the_old_byte_limit_reach_generation_and_review(app,monkeypatch,size):
+def test_valid_contexts_on_both_sides_of_the_old_byte_limit_reach_generation(app,monkeypatch,size):
     # Whole owner records stay bounded by the existing 16 KiB fact reader.
     extra={f'record_{i}':dict(description='x'*size,denominator=6) for i in range(4)}
     rid=accepted(app,'inspect_scATAC',extra_facts=extra)[0]
@@ -63,14 +63,14 @@ def test_valid_contexts_on_both_sides_of_the_old_byte_limit_reach_generation_and
     class Observed(Model):
         def complete(self,*,prompt,response_schema):
             payload=json.loads(prompt)
-            stages.append(next(k for k in ('turn_schema_version','dialogue_schema_version','grounding_review_version') if k in payload))
+            stages.append(next(k for k in ('turn_schema_version','dialogue_schema_version') if k in payload))
             return super().complete(prompt=prompt,response_schema=response_schema)
     model=Observed(question(),['n_cells'])
     result=ask(guarded,'answer','Explain this accepted result.',model)
     assert result.status=='answered' and result.scientific.support=='supported'
     assert len(result.scientific.claims)>0
     assert all(c.source['revision_id']==rid for c in result.scientific.claims)
-    assert stages==['turn_schema_version','dialogue_schema_version','grounding_review_version']
+    assert stages==['turn_schema_version','dialogue_schema_version']
     assert len(model.calls)==2 and files(guarded)!=before  # Only the saved Interaction/response is new.
     assert guarded.sessions.load('session').revisions==app.sessions.load('session').revisions
 
@@ -88,10 +88,10 @@ def test_whole_request_protection_counts_schema_and_existing_answer_allowance(mo
     prompt='full instructions and evidence';schema=dict(type='string',enum=['x'*100])
     full=len(prompt.encode())+len(json.dumps(schema,ensure_ascii=False).encode())+sd.MAX_ANSWER_BYTES
     monkeypatch.setattr(sd,'MAX_LANGUAGE_REQUEST_BYTES',full-1)
-    with pytest.raises(sd._AnswerFailure) as exc:sd._language_complete(model,prompt,schema,'provider')
+    with pytest.raises(sd._AnswerFailure) as exc:sd._language_complete(model,prompt,schema)
     assert exc.value.stage=='request_preparation' and exc.value.reason=='request_resource_limit' and calls==[]
     monkeypatch.setattr(sd,'MAX_LANGUAGE_REQUEST_BYTES',full)
-    assert sd._language_complete(model,prompt,schema,'provider')=='response' and len(calls)==1
+    assert sd._language_complete(model,prompt,schema)=='response' and len(calls)==1
 
 
 def test_actual_provider_context_rejection_is_not_called_an_evidence_binding_failure(app,monkeypatch):

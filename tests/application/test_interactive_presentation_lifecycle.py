@@ -77,8 +77,8 @@ def test_accepted_science_waits_for_immutable_response_without_historical_error(
     assert service.status('session', 'first') == completed
 
 
-@pytest.mark.parametrize('phase', ['dialogue_schema_version', 'grounding_review_version', 'publication'])
-def test_read_only_answer_generation_review_and_commit_remain_pending(app, tmp_path, monkeypatch, phase):
+@pytest.mark.parametrize('phase', ['dialogue_schema_version', 'publication'])
+def test_read_only_answer_generation_and_commit_remain_pending(app, tmp_path, monkeypatch, phase):
     accepted(app, 'inspect_scATAC')
     service, models = boundary(tmp_path, workspace=app.workspace_root, decision=question())
     before = app.sessions.load('session')
@@ -114,10 +114,10 @@ def test_read_only_answer_generation_review_and_commit_remain_pending(app, tmp_p
     assert len(models) == 1 and len(models[0].calls) == 2
 
 
-def test_figure_bytes_wait_for_committed_response_even_when_r5_withholds(tmp_path, monkeypatch):
+def test_figure_bytes_wait_for_committed_response_even_when_citation_binding_fails(tmp_path, monkeypatch):
     from test_interaction_figure_delivery import case, submit, unchanged_science, restarted
 
-    current = case(tmp_path, monkeypatch)
+    current = case(tmp_path, monkeypatch, invalid_citation=True)
     entered, release, _ = pause_publication(monkeypatch)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(submit, current)
@@ -127,12 +127,12 @@ def test_figure_bytes_wait_for_committed_response_even_when_r5_withholds(tmp_pat
             pending = current.facade.status('session', 'draw')
             assert pending.status == 'finalizing' and pending.error is None and pending.response is None
             assert current.facade.presentation_artifact_handles('session', 'draw') == ()
-            assert current.models[0].phases == ['interpretation', 'generation', 'review']
+            assert current.models[0].phases == ['interpretation', 'generation']
             unchanged_science(current)
         finally:
             release.set()
         completed = future.result(timeout=20)
-    assert completed.response.text == 'Response unavailable: UNSUPPORTED_STATEMENT'
+    assert completed.response.error.code == 'INVALID_REFERENCE'
     reference, = current.facade.presentation_artifact_handles('session', 'draw')
     content = current.facade.presentation_artifact_content('session', 'draw', reference.handle)
     restored = restarted(current)
@@ -337,7 +337,7 @@ def test_missing_accepted_run_is_not_masked_by_live_presentation_lease(tmp_path,
 def test_saved_figure_response_is_visible_while_publisher_still_holds_lease(tmp_path, monkeypatch):
     from test_interaction_figure_delivery import case, submit, unchanged_science
 
-    current = case(tmp_path, monkeypatch)
+    current = case(tmp_path, monkeypatch, invalid_citation=True)
     committed, release = Event(), Event()
     original = AnalysisSessions.store_presentation
 
@@ -359,12 +359,12 @@ def test_saved_figure_response_is_visible_while_publisher_still_holds_lease(tmp_
                          readers.submit(facade.turn, 'session', 'draw'), readers.submit(submit, current)]
                 views = [read.result(timeout=20) for read in reads]
             assert all(view == views[0] for view in views)
-            assert views[0].status == 'answered' and views[0].response is not None and views[0].error.code == 'UNSUPPORTED_STATEMENT'
+            assert views[0].status == 'answered' and views[0].response is not None and views[0].error.code == 'INVALID_REFERENCE'
             reference, = facade.presentation_artifact_handles('session', 'draw')
             delivered = facade.presentation_artifact_content('session', 'draw', reference.handle).data
             assert delivered.startswith(b'\x89PNG\r\n\x1a\n')
             assert facade.reopen_session('session').turns[-1] == views[0]
-            assert len(current.rendered) == 1 and current.models[0].phases == ['interpretation', 'generation', 'review']
+            assert len(current.rendered) == 1 and current.models[0].phases == ['interpretation', 'generation']
             unchanged_science(current)
         finally:
             release.set()

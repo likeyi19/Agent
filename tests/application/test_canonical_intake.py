@@ -35,11 +35,9 @@ def test_missing_source_exact_answer_reuses_candidate_under_original_task(tmp_pa
             if 'output_selection_schema_version' in value:
                 return json.dumps(dict(outputs=[dict(name='inspection',step_id='inspect',output_key='input_path')]))
             if 'dialogue_schema_version' in value:
-                return json.dumps(dict(support='supported', paragraphs=[dict(
+                return json.dumps(dict(**({'language': 'zh'} if 'language' in response_schema['properties'] else {}),
+                    support='supported', paragraphs=[dict(
                     text='科学执行尚未开始。请指定所需输入。',kind='limitation',citations=[],comparisons=[])]))
-            if 'grounding_review_version' in value:
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='entailed',independent=True)
-                    for row in value['paragraphs']}))
             raise AssertionError(list(value))
     registry=build_default_tool_registry(); executor=WithholdScience(registry)
     app=InteractiveAgentApplication(tmp_path/'workspace', registry=registry, executor=executor,
@@ -103,7 +101,7 @@ def test_scientific_declaration_intake_without_files_has_public_task_and_no_cand
         model_id = 'empty-scientific-intake'
         def complete(self, *, prompt, response_schema):
             value = json.loads(prompt); calls.append(value)
-            if value.get('focus')=='outcome' or 'grounding_review_version' in value:
+            if value.get('focus')=='outcome':
                 from test_response_contracts import OutcomeModel
                 return OutcomeModel('Please supply the scientific source.').complete(prompt=prompt,response_schema=response_schema)
             assert 'turn_schema_version' in value, list(value)
@@ -127,7 +125,7 @@ def test_scientific_declaration_intake_without_files_has_public_task_and_no_cand
     assert not state.turns and not state.revisions and not executor.plans
     assert sum('turn_schema_version' in c for c in calls) == 1
     assert sum('semantic_prompt_version' in c for c in calls) == 0
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == state
     resumed = app.submit_turn('session','recapture','', expected_generation=0,
         resume_task_id=first.preparation_task_id)
@@ -138,5 +136,5 @@ def test_scientific_declaration_intake_without_files_has_public_task_and_no_cand
     assert latest.interactions[:len(state.interactions)] == state.interactions
     assert sum('turn_schema_version' in c for c in calls) == 1
     assert sum('semantic_prompt_version' in c for c in calls) == 0
-    assert len(calls) == 3 and not executor.plans
+    assert len(calls) == 2 and not executor.plans
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == latest

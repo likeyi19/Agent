@@ -80,7 +80,6 @@ class RecordingModel:
         phase = next((name for key, name in (
             ('turn_schema_version', 'interpreter'),
             ('dialogue_schema_version', 'answer'),
-            ('grounding_review_version', 'grounding_review'),
             ('guidance_schema_version', 'guidance'),
             ('output_selection_schema_version', 'output_selection'),
         ) if key in payload), 'stage_b')

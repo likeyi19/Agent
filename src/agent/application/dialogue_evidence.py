@@ -45,6 +45,7 @@ EVIDENCE_SCOPE_LIMITATIONS = (
 # Reviewed scope explanations only, not new scores, biological interpretations,
 # or method implementations. Values and method parameters remain evidence facts.
 RESULT_LIMITATIONS = {
+    'map_query_data': 'Reference labels supply the neighbor votes. Agreement compares the two predictions. Accuracy, macro-F1 and kappa evaluate them against the selected original query annotation.',
     'inspect_scATAC_fragments': 'Structural observations cover only the inspected prefix unless reached_eof is true. Distinct barcode strings are not cells. Reference compatibility, processing history, index correspondence and QC readiness are not established.',
     'compute_scATAC_qc': 'QC describes observed barcodes; it does not select barcodes or statistically call cells.',
     'select_scATAC_cells': 'QC selection applies explicit thresholds. Selected barcodes are candidate cells, not a statistical cell-calling result. These historical Agent thresholds use the recorded custom QC method; they are not SnapATAC2 defaults, universal biological optima or ArchR-equivalent scores. An empty selection means no barcode met these criteria; thresholds are not automatically lowered.',
@@ -122,6 +123,9 @@ class DetailRequest:
                 raise ValueError('Select an exact categorical field.')
             if self.section == 'category_association' and self.other_field is None:
                 raise ValueError('Select both categorical fields.')
+        elif self.section == 'qdm_predictions':
+            if any(v is not None for v in (self.field, self.other_field, self.candidate, self.comparison)):
+                raise ValueError('QDM reads use the published prediction columns and optional exact cell ID.')
         elif self.field is not None or self.other_field is not None or self.offset or self.comparison is not None:
             raise ValueError('Unsupported detail operands.')
         if self.section != 'category_association' and (self.other_field is not None or self.comparison is not None):
@@ -655,7 +659,8 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
             read(sessions, state, run, step, detail)
             if categorical
             else _detail(sessions, step, detail)),
-            evidence_scope='accepted_summary_and_on_demand_facts' if categorical else 'accepted_summary_and_published_detail',
+            evidence_scope=('accepted_summary_and_on_demand_facts' if categorical or detail.section == 'qdm_predictions'
+                            else 'accepted_summary_and_published_detail'),
             limitations=tuple(x for x in result.limitations if x != 'Detailed sidecars and raw artifacts are not read.') + (
                 'Detail is a bounded owner-order subset, not a ranking; omissions are not scientific absence.',) + (
                 ('Categorical metadata and statistics are read after acceptance; derived statistics were not part of the original historical publication.',)
@@ -818,7 +823,8 @@ def completion_fields(view, run, values, method_fields):
 def detail_sections(tool):
     """One section inventory for application answering and interactive clients."""
     from .result_reading import CATEGORICAL_TOOLS
-    return ({'annotate_scATAC_cell_types': ('annotation_rationale',),
+    return ({'map_query_data': ('qdm_predictions',),
+             'annotate_scATAC_cell_types': ('annotation_rationale',),
              'compute_scATAC_qc': ('length_histogram',)}.get(tool, ())
             + (('categorical_fields', 'category_counts', 'category_association')
                if tool in CATEGORICAL_TOOLS else ()))
@@ -837,9 +843,67 @@ def detail_request(view, subject):
     return None
 
 
+def _qdm_predictions(result, request):
+    """Read the original observation axis and selected label columns from this publication."""
+    import h5py
+    import pandas as pd
+    from agent.tools._file_identity import checked_file, snapshots, unchanged
+    from agent.tools.analysis.categorical import selected_observations
+    from agent.tools.analysis.cell_representation import OWNERS, QDM
+
+    owner = OWNERS[QDM]
+    path, sha = result['manifest_path'], result['manifest_sha256']
+    manifest, _ = owner.load(path, sha)
+    publication = owner.result(manifest, path, sha)
+    query = publication['analysis_path']
+    pin = publication['analysis_sha256']
+    if (query, pin) != (result['analysis_path'], result['analysis_sha256']):
+        raise _Unavailable('detail_result_binding_mismatch')
+    provenance = manifest['provenance']
+    if provenance['transfer_status'] != 'performed':
+        raise _Unavailable('qdm_predictions_unavailable')
+    k = provenance['k']
+    left, right = f'predicted_label_L2_k{k}', f'predicted_label_cosine_k{k}'
+    truth = provenance['query_truth_label'] or None
+    if truth in (left, right):
+        raise _Unavailable('detail_result_binding_mismatch')
+    before = snapshots((path, query))
+    with h5py.File(checked_file(query, pin), 'r') as handle:
+        frame = selected_observations(handle, [left, right] + ([truth] if truth else []))
+    unchanged(before)
+    if (len(frame) != provenance['n_query'] or not frame.index.is_unique
+            or frame[[left, right]].isna().any().any()):
+        raise _Unavailable('invalid_detail_records')
+    # Different categorical dictionaries may encode the same exact label.
+    different = frame[left].astype(object) != frame[right].astype(object)
+    differing = int(different.sum())
+    selected = frame.loc[different] if request.subject is None else frame.loc[frame.index == request.subject]
+    page = selected.iloc[request.offset:request.offset + request.limit]
+    records = []
+    for cell, row in zip(page.index, page.itertuples(index=False, name=None)):
+        l2, cosine = row[:2]
+        observed = row[2] if truth else None
+        if pd.isna(observed) or isinstance(observed, str) and not observed.strip():
+            observed = None
+        records.append(dict(query_cell_id=cell, observed_query_label=observed,
+                            predicted_label_L2=l2, predicted_label_cosine=cosine,
+                            l2_matches_observed_label=None if observed is None else l2 == observed,
+                            cosine_matches_observed_label=None if observed is None else cosine == observed))
+    value = dict(n_query=len(frame), n_matching=len(frame) - differing, n_differing=differing,
+                 columns=dict(observed_query_label=truth, predicted_label_L2=left, predicted_label_cosine=right),
+                 requested_cell=request.subject, offset=request.offset, total_selected=len(selected),
+                 records=records, omitted_records=len(selected)-len(records))
+    if len(_bytes(value)) > MAX_FACT_BYTES:
+        raise _Unavailable('field_size_limit')
+    return (EvidenceFact('qdm_predictions', 'available', value, '/obs',
+                         artifact_name='query.h5ad', artifact_sha256=pin),)
+
+
 def _detail(sessions, step, request):
     if request.section not in detail_sections(step.tool_name):
         raise _Unsupported('unsupported_detail_section')
+    if request.section == 'qdm_predictions':
+        return _qdm_predictions(step.result, request)
     if request.section != 'annotation_rationale' and request.subject is not None:
         raise _Unsupported('unsupported_detail_subject')
     if (request.section != 'annotation_rationale' or request.subject is None) and request.candidate is not None:
@@ -1170,6 +1234,10 @@ def field_semantics(registry, tool, field, *, function=None):
             'qualified_historical_output records an exact accepted PriorOutputRef. '
             'This does not report cumulative scientific-owner call counts.')
         semantics['description_source'] = 'reviewed_clustering_input_projection'
+    if tool == 'map_query_data' and field == 'detail.qdm_predictions':
+        semantics.update(kind='on_demand_prediction_comparison', description_source='accepted_qdm_observations',
+            description='Original query annotation and two predictions from the same published obs row. '
+                        'Match flags use the selected annotation as evaluation reference; null means unavailable.')
     if field in ('detail.category_counts', 'detail.category_association'):
         semantics.update(kind='on_demand_descriptive_statistic',
             description='Read after acceptance from exact pinned observation fields. Denominators, missing values, unused categories and pagination are explicit. Source observations retain their publisher/source attribution and are not ground truth. No native scientific analysis was rerun.',
@@ -1264,6 +1332,7 @@ RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
     'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
+    'map_query_data': ('method','species','n_cells','embedding_dim','mapping_metrics'),
     'integrate_reference_data': ('method','species','n_cells','requested_iterations','executed_iterations','optimizer_updates','classifier_optimizer_updates','integration_metrics'),
     'train_imputation_model': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates','strategy'),
     'train_cell_type_classifier': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates'),

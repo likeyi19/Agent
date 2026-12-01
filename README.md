@@ -147,8 +147,8 @@ delivery limitation. The separate Researcher Pilot Readiness Review remains next
 is implemented and has passed bounded acceptance and final engineering review.
 The current interface projects
 accepted facts with reviewed field meanings, generates cited natural prose and
-checks exact references plus factual consistency before presentation. Guidance
-reviews its bounded candidate set in one shared call. Numeric and
+validates references, comparison operands and evidence freshness before delivery.
+Guidance generates its bounded candidate set in one call and binds it to the Registry. Numeric and
 category scanning, whole-claim assembly and evidence-only answer recovery are
 retired on this path. Historical displayed responses remain unchanged. Default
 v4 planning selects tools directly from the Registry in one semantic planning

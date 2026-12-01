@@ -152,10 +152,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "6ed92462d020d996be906e68b283792e5a34066b05f15717bddf96e6a818505a",
-      "vendored_bytes": 26310,
+      "vendored_sha256": "d7864a88e83c4833190c50e9838b0449a2db8801733dcd99fe1b1cf685298416",
+      "vendored_bytes": 27576,
       "byte_exact": false,
-      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved."
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence."
     }
   ],
   "excluded_content": [

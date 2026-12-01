@@ -1321,6 +1321,8 @@ class InteractiveAgentApplication:
                     definitions = {} if spec is None else spec.file_definitions(getattr(item, 'manifest', None))
                     if role in definitions:
                         content_type = definitions[role][1]
+                        if spec.figure and role == spec.figure[0]:
+                            metadata['figure_kind'] = spec.figure[1]
                         metadata.update(content_type=content_type, data_output=(role in spec.h5ad_roles
                             or content_type not in ('application/json', 'image/png')))
                     elif item.reference.artifact_type == 'scientific_sequence':
@@ -1328,12 +1330,22 @@ class InteractiveAgentApplication:
                         content_type = FILES[role][1]
                         metadata.update(content_type=content_type, data_output=content_type != 'image/png')
                     items[index] = replace(item, reference=replace(item.reference, source_step=metadata))
+            current_run = self._application.run_store.load(revision.run_id)
+            # The linked RDI bundle is an input to QDM. Its seven payloads are
+            # delivered by the RDI Revision, not republished as query downloads.
+            mapped_references = {
+                step.resolved_arguments.get('trained_model_sha256') for step in current_run.steps
+                if step.tool_name == 'map_query_data'
+            }
             for output in revision.outputs:
                 if turn_id is not None and (output.run_id != origin.run_id
                         or (output.name, output.step_id, output.output_key) not in selections):
                     continue
                 run = self._application.run_store.load(output.run_id)
                 step = next(s for s in run.steps if s.step_id == output.step_id)
+                if (output.run_id != revision.run_id and step.tool_name == 'integrate_reference_data'
+                        and step.result['manifest_sha256'] in mapped_references):
+                    continue
                 if (step.result or {}).get('execution_unit'):
                     continue
                 first_item = len(items)
@@ -1377,7 +1389,7 @@ class InteractiveAgentApplication:
             # The captured run-result digest includes its exact plan and every
             # accepted step. It establishes current-request membership without
             # turning historical input references into new result attachments.
-            run = self._application.run_store.load(revision.run_id)
+            run = current_run
             if (run.lifecycle_status.value != 'SUCCEEDED' or run.plan is None
                     or run.request.request_id != revision.request_id):
                 raise ValueError('Created result does not identify a successful execution.')

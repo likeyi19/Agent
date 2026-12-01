@@ -74,9 +74,12 @@ def test_generation_union_has_distinct_kinds_and_bounded_reference_enums(app):
         def complete(self,*,prompt,response_schema):
             p=json.loads(prompt)
             if 'dialogue_schema_version' in p:
-                fields=response_schema['properties']['paragraphs']['items']['properties']
-                assert fields['kind']['enum']==['finding','limitation','conditional']
-                assert fields['citations']['items']['enum']==[c['claim_id'] for c in p['evidence']['claims']]
+                finding, other = response_schema['properties']['paragraphs']['items']['anyOf']
+                assert finding['properties']['kind']['enum'] == ['finding']
+                assert finding['properties']['citations']['minItems'] == 1
+                assert other['properties']['kind']['enum'] == ['limitation', 'conditional']
+                for variant in (finding, other):
+                    assert variant['properties']['citations']['items']['enum'] == [c['claim_id'] for c in p['evidence']['claims']]
             return super().complete(prompt=prompt,response_schema=response_schema)
     assert ask(app,'schema','Explain cluster 7',Check(question(subject='7'),['label'])).status=='answered'
 

@@ -1,5 +1,9 @@
 # UA3.6.5-R5 — LLM–Agent interface and scientific interaction redesign
 
+This record documents the R5 milestone. FMI-3A2 supersedes its language-review
+protocol for current scientific answers and Guidance. See the
+[scientific results guide](../guides/scientific-results-and-evaluation.md).
+
 2026-10-20. **R5 final engineering review passed, including Option C simplifications, within the bounded acceptance below.**
 The user explicitly authorized a scoped commit and normal push after successful
 review. The closing review below supersedes earlier unstaged-review dispositions.

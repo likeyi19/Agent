@@ -1,4 +1,4 @@
-"""Prerequisite explanations use the existing R5 answer/review, with no option authority."""
+"""Prerequisite explanations use the existing scientific answer path, with no option authority."""
 from dataclasses import asdict, replace
 import json
 
@@ -15,19 +15,11 @@ from test_dialogue_evidence import app
 from test_scientific_guidance import Model, ask, decision, guard
 
 
-class AdviceModel(Model):
-    def complete(self, *, prompt, response_schema):
-        public = json.loads(prompt)
-        if 'grounding_review_version' in public:
-            self.review = public
-        return super().complete(prompt=prompt, response_schema=response_schema)
-
-
 @pytest.mark.parametrize('direct', [False, True])
 @pytest.mark.parametrize('paragraphs', [1, 2, 6])
 def test_guidance_uses_natural_bounded_paragraphs_without_template(app, monkeypatch, direct, paragraphs):
     app = guard(app, monkeypatch)
-    model = AdviceModel(decision(), direct=direct, paragraphs=paragraphs)
+    model = Model(decision(), direct=direct, paragraphs=paragraphs)
     response = ask(app, utterance='What could establish the missing scientific information?', model=model)
     assert response.status == 'answered', response.text
     state = app.sessions.load('session')
@@ -40,7 +32,8 @@ def test_guidance_uses_natural_bounded_paragraphs_without_template(app, monkeypa
     else:
         assert len(response.guidance.candidates) == 1
         assert len(response.guidance.candidates[0].explanation.explanation.split('\n\n')) == paragraphs
-    assert model.review['retention_policy'] == 'atomic_guidance'
+    assert len(model.calls) == 2
+    assert 'turn_schema_version' in model.calls[0] and 'guidance_schema_version' in model.calls[1]
     assert not state.turns and not state.revisions
     assert not list(app.run_store.root.glob('*.json'))
 
@@ -60,7 +53,7 @@ def test_first_result_unknown_advice_is_exactly_presented_without_candidates(tmp
 
     models = []
     def factory(profile):
-        model = AdviceModel(decision(), direct=True, paragraphs=2)
+        model = Model(decision(), direct=True, paragraphs=2)
         model.model_id = profile.model_id
         models.append(model)
         return model
@@ -84,15 +77,12 @@ def test_first_result_unknown_advice_is_exactly_presented_without_candidates(tmp
     assert len(models) == count and service._application.sessions.load('session').to_dict() == snapshot
 
 
-@pytest.mark.parametrize('attack', ['unsupported_review', 'invented_claim', 'fake_finding', 'candidate_mix', 'missing_advice'])
-def test_advice_rejects_empirical_fabrication_and_retains_whole_review(app, monkeypatch, attack):
-    class Attacking(AdviceModel):
+@pytest.mark.parametrize('attack', ['invented_claim', 'fake_finding', 'candidate_mix', 'missing_advice'])
+def test_invalid_advice_withholds_entire_response(app, monkeypatch, attack):
+    class Attacking(Model):
         def complete(self, *, prompt, response_schema):
             public = json.loads(prompt)
             result = json.loads(super().complete(prompt=prompt, response_schema=response_schema))
-            if 'grounding_review_version' in public and attack == 'unsupported_review':
-                first = next(iter(result['verdicts']))
-                result['verdicts'][first]['verdict'] = 'unsupported'
             if 'guidance_schema_version' in public:
                 if attack == 'invented_claim':
                     result['advice']['paragraphs'][0]['citations'] = ['unoffered']
@@ -112,8 +102,8 @@ def test_advice_rejects_empirical_fabrication_and_retains_whole_review(app, monk
 
 @pytest.mark.usefixtures('native_research_subprocess')
 @pytest.mark.parametrize('field', ['annotation', 'epizoo'])
-@pytest.mark.parametrize('review_fails', [False, True])
-def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, monkeypatch, field, review_fails):
+@pytest.mark.parametrize('invalid_citation', [False, True])
+def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, monkeypatch, field, invalid_citation):
     app = guard(app, monkeypatch)
     root = app.workspace_root / 'uploads'; root.mkdir()
     path = root / 'simulated-counts.h5ad'
@@ -132,7 +122,7 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
     assert first.status == 'clarification'
     before = app.sessions.load('session').interactions[-1]
 
-    class OwnerAdvice(AdviceModel):
+    class OwnerAdvice(Model):
         def complete(self, *, prompt, response_schema):
             public = json.loads(prompt)
             result = json.loads(super().complete(prompt=prompt, response_schema=response_schema))
@@ -142,15 +132,13 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
                 assert request['declarations']['matrix_semantics' if field == 'epizoo' else 'measurement'] is None
                 result['advice']['paragraphs'] = [dict(text='Before proceeding, establish the documented requirements: ' +
                     '; '.join(request['missing']), kind='limitation', citations=[], comparisons=[])]
-            elif 'grounding_review_version' in public:
-                assert public['guidance']['advice']['pending_prerequisite']['request']['field'] == field
-                if review_fails:
-                    for value in result['verdicts'].values(): value['verdict'] = 'unsupported'
+                if invalid_citation:
+                    result['advice']['paragraphs'][0]['citations'] = ['unknown']
             return json.dumps(result)
 
     advice = app.sessions.respond('session', 'advice', 'What evidence is still needed, and how could I establish it?',
         interpreter=OwnerAdvice(decision(), direct=True))
-    assert advice.status == ('unavailable' if review_fails else 'answered'), advice.text
+    assert advice.status == ('unavailable' if invalid_citation else 'answered'), advice.text
     kept = app.sessions.load('session').interactions[-1]
     assert kept.prerequisite == before.prerequisite
     assert app.sessions.load('session').interactions[0] == before
@@ -197,7 +185,7 @@ def test_parameter_owner_advice_and_restart_keep_exact_objective_and_source(app,
     assert initial.status == 'clarification'
     before = app.sessions.load('session').interactions[-1]
     assert before.prerequisite['field'] == 'parameters'
-    model = AdviceModel(decision(), direct=True, paragraphs=1)
+    model = Model(decision(), direct=True, paragraphs=1)
     advice = ask(app, 'advice', 'What is wrong with that requested threshold and what choice is needed?', model)
     assert advice.status == 'answered'
     pending = model.calls[-1]['context']['pending_prerequisite']['request']

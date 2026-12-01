@@ -77,7 +77,7 @@ Current architecture is owned by these records, in conjunction with README and A
 | Record | Responsibility |
 | --- | --- |
 | [R4](architecture/ua3.6.5-r4-unified-scientific-resource-library.md) | ScientificResourceLibrary, installation, discovery and explicit sharing |
-| [R5](architecture/ua3.6.5-r5-llm-agent-interface-scientific-interaction-redesign.md) | Registry planning, accepted facts, cited answers and semantic review |
+| [R5](architecture/ua3.6.5-r5-llm-agent-interface-scientific-interaction-redesign.md) | Registry planning, accepted facts and the historical R5 answer protocol |
 | [R6](architecture/ua3.6.5-r6-agent-scientific-tools-integration-redesign.md) | Scientific inputs, native execution and versioned result verification |
 | [R7](architecture/ua3.6.5-r7-agent-internal-state-lifecycle-simplification.md) | Session, Interaction, SessionTurn, RunStore and Revision lifecycle |
 

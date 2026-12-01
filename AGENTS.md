@@ -1,3 +1,11 @@
+# FMI-3A2 scientific answers and Guidance
+
+Scientific Dialogue and Guidance each generate the response once. The application
+validates schema, accepted citations, comparison operands and freshness. Guidance
+also binds Registry capabilities and application-owned readiness. Earlier accounts
+of paragraph review describe historical acceptance. See the
+[scientific results guide](docs/guides/scientific-results-and-evaluation.md).
+
 # Foundation model integration (FMI-1R)
 
 AI Research uses `extract_cell_embeddings` and `fine_tune_foundation_model` for
@@ -294,8 +302,8 @@ production `PlanningScope` remain maintained.
 is implemented and has passed bounded acceptance and final engineering review.
 The current interface projects
 accepted facts with reviewed field meanings, generates cited natural prose and
-checks exact references plus factual consistency before presentation. Guidance
-reviews its bounded candidate set in one shared call. Numeric and
+validates references, comparison operands and evidence freshness before delivery.
+Guidance generates its bounded candidate set in one call and binds it to the Registry. Numeric and
 category scanning, whole-claim assembly and evidence-only answer recovery are
 retired on this path. Historical displayed responses remain unchanged. Default
 v4 planning selects tools directly from the Registry in one semantic planning

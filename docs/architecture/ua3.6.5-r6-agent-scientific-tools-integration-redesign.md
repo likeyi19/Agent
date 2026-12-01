@@ -4,7 +4,7 @@ R6 implements a simpler scientific input, execution and continuation boundary.
 The LLM selects registered science and offered inputs; Agent binds identities,
 resources and execution state; scientific owners parse their inputs and compute;
 Agent presents accepted facts and downloadable results. R5 planning, cited
-answers and semantic review remain the accepted architecture.
+answers and semantic review described the R5 interface at R6 acceptance. FMI-3A2 supersedes its answer review protocol.
 
 The implementation and cross-tool follow-up have passed final engineering review.
 Annotation acceptance evidence is outside Git at `/home/likeyi/agent-ua365-r6-msezvdc1`.

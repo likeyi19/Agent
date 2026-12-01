@@ -23,8 +23,6 @@ class ScriptedModel:
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
-        if 'grounding_review_version' in value:
-            return json.dumps(dict(verdicts={row['id']: dict(verdict='entailed', independent=True) for row in value['paragraphs']}))
         self.calls.append(value)
         if value.get('focus') == 'outcome':
             return json.dumps(dict(support='supported', paragraphs=[dict(

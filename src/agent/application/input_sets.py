@@ -144,7 +144,7 @@ def captured_models(sessions, state):
                 if step_id in seen: continue
                 seen.add(step_id);step=steps[step_id]
                 pending.extend(planned[step_id].depends_on)
-                if step.tool_name in ('fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model'):
+                if step.tool_name in ('fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = dict(trained_model_path=step.result['manifest_path'],
                                   trained_model_sha256=step.result['manifest_sha256'])
@@ -166,7 +166,10 @@ def captured_models(sessions, state):
                 if identity in choices: continue
                 if 'trained_model_path' not in values:
                     values.update(captured_revision_id=revision.revision_id,captured_model_distance=distance)
-                choices[identity]=ScientificInputSet(identity,
-                    'Model from accepted result '+str(revision.revision_id[:12])+' ('+step.tool_name+')',values,h5ad_companion=True)
+                title = ('Model from accepted result '+str(revision.revision_id[:12])+' ('+step.tool_name+')')
+                if step.tool_name == 'integrate_reference_data':
+                    title = (f"RDI model and integrated reference · {step.result['n_cells']} cells · "
+                             f"publication {values['trained_model_sha256'][:12]}")
+                choices[identity]=ScientificInputSet(identity,title,values,h5ad_companion=True)
         revision=revisions.get(revision.parent_revision_id);distance+=1
     return tuple(choices.values())

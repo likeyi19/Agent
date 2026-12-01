@@ -333,3 +333,95 @@ def test_capture_conflicts_with_metadata_completion_without_generation_change(ap
     after = app.sessions.load('session')
     assert after.generation == before.generation and after.interactions == before.interactions
     assert not model.calls
+
+
+def test_active_analysis_focus_after_conversation_navigation_and_selection(app, monkeypatch):
+    first, _, _ = accepted(app, 'map_query_data', overrides={'n_cells': 64})
+    original = app.sessions.load('session')
+    guarded = forbid_work(app, monkeypatch)
+
+    def read(turn, expected, *, selected=()):
+        def decide(prompt):
+            dialogue = prompt['dialogue']
+            choice, = dialogue['result_referents']['@active_analysis']['targets']
+            group, = (g for g in dialogue['result_groups'] if g['handle'] == choice['group'])
+            assert group['is_active'] and group['evidence_status'] == 'available'
+            if selected:
+                chosen, = dialogue['selected_input_results']
+                assert chosen != group['handle']
+            else:
+                assert not dialogue.get('selected_input_results')
+            return question('@active_analysis')
+        out = ask(guarded, turn, 'Explain this result.', Model(decide, ['n_cells']),
+                  submission={'selected_results': selected} if selected else None)
+        assert out.status == 'answered', out
+        assert {c.source['revision_id'] for c in out.scientific.claims} == {expected}
+
+    read('read1', first)
+    ask(guarded, 'conversation', 'Please clarify.', Model(dict(kind='clarify', reason='ambiguous_subject')))
+    read('read2', first)
+    assert guarded.sessions.load('session').turns == original.turns
+    second, _, _ = accepted(app, 'inspect_scATAC', name='next')
+    read('read3', second)
+    output, = original.revisions[0].outputs
+    read('historical', first, selected=[dict(revision_id=first, output_name=output.name,
+                                               accepted_step_sha256=output.accepted_step_sha256)])
+    app.sessions.switch('session', 'return', first, expected_generation=2)
+    read('read4', first)
+    assert len(app.sessions.load('session').revisions) == 2
+
+
+def test_active_analysis_ambiguity_and_session_isolation(app, monkeypatch):
+    accepted(app, 'map_query_data', copies=2)
+    app.sessions.create('empty')
+    guarded = forbid_work(app, monkeypatch)
+    def ambiguous(prompt):
+        assert prompt['dialogue']['result_referents']['@active_analysis']['status'] == 'ambiguous'
+    out, _ = role_answer(guarded, 'choose', '@active_analysis', callback=ambiguous)
+    assert out.status == 'clarification' and out.clarification.reason == 'ambiguous_subject'
+
+    def empty(prompt):
+        assert prompt['dialogue']['result_referents']['@active_analysis']['targets'] == []
+        assert not prompt['dialogue'].get('selected_input_results')
+        return dict(kind='clarify', reason='ambiguous_subject')
+    assert guarded.sessions.respond('empty','ask','Which result?',interpreter=Model(empty)).status == 'clarification'
+    assert not guarded.sessions.load('empty').turns
+
+
+def test_active_analysis_does_not_substitute_for_damaged_evidence(app, monkeypatch):
+    _, path, _ = accepted(app, 'map_query_data')
+    path.write_bytes(path.read_bytes() + b' ')
+    guarded = forbid_work(app, monkeypatch)
+    def unavailable(prompt):
+        assert prompt['dialogue']['result_referents']['@active_analysis']['status'] == 'unavailable'
+    out, _ = role_answer(guarded, 'read', '@active_analysis', callback=unavailable)
+    assert out.status in ('failed','unavailable')
+    assert len(guarded.sessions.load('session').turns) == 1
+
+
+def test_active_analysis_is_read_only_at_scientific_preparation(app, monkeypatch):
+    from agent.application import turns
+
+    accepted(app, 'map_query_data')
+    accepted(app, 'inspect_scATAC', name='not-activated', activate=False)
+    guarded = forbid_work(app, monkeypatch)
+
+    def decide(prompt):
+        dialogue = prompt['dialogue']
+        target, = dialogue['result_referents']['@active_analysis']['targets']
+        group, = dialogue['result_groups']
+        assert target['group'] == group['handle'] and group['tool'] == 'map_query_data'
+        assert not dialogue.get('selected_input_results')
+        return dict(kind='execute_plan', target='inspect_scATAC', context='none')
+
+    class ReachedPreparation(Exception):
+        pass
+
+    def check_inputs(sessions, interaction, admitted):
+        assert admitted['inputs'] == {}
+        assert not admitted.get('input_results') and not admitted.get('references')
+        raise ReachedPreparation
+
+    monkeypatch.setattr(turns, '_prepare_research', check_inputs)
+    with pytest.raises(ReachedPreparation):
+        ask(guarded, 'new-objective', 'Inspect a new dataset.', Model(decide))

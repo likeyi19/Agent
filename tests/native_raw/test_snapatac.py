@@ -221,3 +221,26 @@ def test_native_peak_matrix_accepts_explicit_regions(native,inputs,source_kind):
     result=call(inputs,'pp.make_peak_matrix',input_path=path,kwargs=dict(use_rep=regions))
     assert result['n_features']==1
     assert result['measurement']=='paired_insertion_counts'
+
+
+def test_query_fragment_counts_use_native_in_memory_return(native, inputs, monkeypatch):
+    from agent.tools.data.model_ccre_matrix import measured_input
+    from agent.tools._file_identity import file_sha256
+    import numpy as np
+    source = Path(imported(inputs)['matrix_path'])
+    bed = inputs['peaks']
+    # Inspect the private native stage before the preparation owner removes it.
+    dispatch = SNAPATAC2.native
+
+    def inspect_stage(args, stage, matrix, **kwargs):
+        result = dispatch(args, stage, matrix, **kwargs)
+        assert not list(stage.parent.rglob('*.h5ad'))
+        return result
+
+    monkeypatch.setattr(SNAPATAC2, 'native', inspect_stage)
+    matrix, route, parent, pin = measured_input(source, file_sha256(source),
+        dict(path=str(bed),sha256=file_sha256(bed)), context=None,
+        assembly='hg38',reference_assembly='hg38',in_memory_counts=True)
+    assert route=='fragment_overlap_counts' and parent==str(source) and pin==file_sha256(source)
+    assert list(matrix.obs_names)==['A-1','B-1']
+    np.testing.assert_array_equal(matrix.X.toarray(), [[2,2,1,0],[1,1,1,0]])

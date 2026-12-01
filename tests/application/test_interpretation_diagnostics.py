@@ -29,12 +29,9 @@ class Model:
         if self.error is not None:
             raise self.error
         payload = json.loads(kwargs['prompt'])
-        if payload.get('focus') == 'outcome':
+        if 'dialogue_schema_version' in payload and payload.get('focus') == 'outcome':
             return json.dumps(dict(support='supported', paragraphs=[dict(kind='limitation',
                 text='Please clarify the requested analysis.', citations=[], comparisons=[])]))
-        if 'grounding_review_version' in payload:
-            return json.dumps(dict(verdicts={p['id']:dict(verdict='entailed', independent=True)
-                for p in payload['paragraphs']}))
         return self.raw
 
 
@@ -170,7 +167,7 @@ def test_interactive_failure_and_clarification_survive_retry_and_reopen_without_
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': forbidden}))
     assert reopened.status(SID, TID) == result
     assert reopened.submit_turn(SID, TID, 'Please inspect the supplied data.', **request) == result
-    assert len(factories) == 1 and len(model.calls) == (0 if case == 'application' else 3 if case == 'model_clarification' else 1)
+    assert len(factories) == 1 and len(model.calls) == (0 if case == 'application' else 2 if case == 'model_clarification' else 1)
     assert reopened._application.sessions.load(SID) == state
 
 
@@ -191,7 +188,7 @@ def test_successful_read_only_admission_preserves_result(tmp_path, caplog):
     result, state = invoke(tmp_path, model)
     assert result.kind == 'clarify' and result.status == 'clarification'
     assert state.interactions[0].status == 'clarification'
-    assert len(model.calls) == 3
+    assert len(model.calls) == 2
     assert next(r for r in records(caplog) if r['event'] == 'interpreter.parse_completed')['kind'] == 'Clarify'
     assert not any('exception_class' in r for r in records(caplog))
 

@@ -624,10 +624,11 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
   // PNG remains in the source-bound inventory below.
   for (const artifact of artifacts) {
     const card = document.createElement("figure");
-    const title = document.createElement("h4"); title.textContent = titles.get(artifact.handle);
+    const title = document.createElement("h4"); title.textContent = titles.get(artifact.handle) || artifact.title;
     const image = document.createElement("img"); image.className = "analysis-figure";
     image.loading = "lazy"; image.alt = title.textContent;
-    image.src = `/api/v1${artifactPath(state.session.session_id, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
+    const path = artifact.source_step?.figure_kind ? scientificArtifactPath : artifactPath;
+    image.src = `/api/v1${path(state.session.session_id, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
     const caption = document.createElement("figcaption"); caption.className = "small";
     caption.textContent = wording(captions[artifact.figure.kind] || "Published figure. See source details below.");
     if (artifact.figure.ambiguous_marker_count > 0) {
@@ -726,7 +727,15 @@ function renderResultSelection() {
   }
   const artifacts = distinctFigureArtifacts([...presentation.presentations, ...state.revision.artifacts]);
   const figureNames = figureTitles(artifacts, language);
-  const gallery = resultFigureGallery(resultFigureArtifacts(null, presentation), language, figureNames);
+  const figures = resultFigureArtifacts(null, presentation);
+  const shown = new Set(figures.map((a) => a.sha256));
+  for (const file of state.revision.scientific_artifacts || []) {
+    if (file.source_step?.figure_kind && file.source_step.run_id === state.revision.run_id && !shown.has(file.sha256)) {
+      figures.push({...file, figure: {kind: file.source_step.figure_kind}});
+      shown.add(file.sha256);
+    }
+  }
+  const gallery = resultFigureGallery(figures, language, figureNames);
   element("result-figures").replaceChildren(...(gallery ? [gallery] : []));
   for (const group of visible) {
     const section = document.createElement("section");
@@ -3377,7 +3386,7 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
     body.resource_id = element("resource-choice").value;
     if (selectedCompanion()) body.input_set_id = element("input-choice").value;
   }
-  else if (element("input-choice").value) body.input_set_id = element("input-choice").value;
+  else if (element("input-choice").value && !selectedCompanion()) body.input_set_id = element("input-choice").value;
   startSubmission(body);
 }
 

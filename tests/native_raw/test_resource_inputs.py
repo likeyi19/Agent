@@ -196,10 +196,8 @@ class TaskModel:
     def __init__(self,preference=None):self.calls=[];self.preference=preference;self.language_calls=[]
     def complete(self,*,prompt,response_schema):
         data=json.loads(prompt)
-        if data.get('focus')=='outcome' or 'grounding_review_version' in data:
+        if data.get('focus')=='outcome':
             self.language_calls.append(data)
-            if 'grounding_review_version' in data:
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='entailed',independent=True) for row in data['paragraphs']}))
             return json.dumps(dict(support='supported',paragraphs=[dict(text='Scientific execution has not started; supply the required inputs.',kind='limitation',citations=[],comparisons=[])]))
         if 'clarification' in data:
             self.language_calls.append(data)
@@ -854,10 +852,8 @@ def test_exact_component_answers_finish_preparation_and_restart_without_science(
                 return json.dumps(response)
             if 'output_selection_schema_version' in value:
                 return json.dumps(dict(outputs=[dict(name='dataset', step_id='tsse', output_key='matrix_path')]))
-            if 'dialogue_schema_version' in value or 'grounding_review_version' in value:
-                if 'dialogue_schema_version' in value:
-                    return json.dumps(dict(support='supported',paragraphs=[dict(text='The test executor withheld science.',kind='limitation',citations=[],comparisons=[])]))
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='entailed',independent=True) for row in value['paragraphs']}))
+            if 'dialogue_schema_version' in value:
+                return json.dumps(dict(support='supported',paragraphs=[dict(text='The test executor withheld science.',kind='limitation',citations=[],comparisons=[])]))
             return super().complete(prompt=prompt,response_schema=response_schema)
     registry=build_default_tool_registry();executor=WithholdScience(registry)
     planner_=Planner()

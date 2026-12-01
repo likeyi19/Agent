@@ -269,8 +269,6 @@ class Model:
     def __init__(self, *, finite=False, inspect=False): self.calls=[];self.finite=finite;self.inspect=inspect
     def complete(self, *, prompt,response_schema):
         value=json.loads(prompt);self.calls.append(value)
-        if 'grounding_review_version' in value:
-            return json.dumps(dict(verdicts={r['id']:dict(verdict='entailed',independent=True) for r in value['paragraphs']}))
         if value.get('focus')=='outcome':
             return json.dumps(dict(support='supported',paragraphs=[dict(text='请提供所需输入，科学执行尚未开始。',kind='limitation',citations=[],comparisons=[])]))
         if 'turn_schema_version' in value:

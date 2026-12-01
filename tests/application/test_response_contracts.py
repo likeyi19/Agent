@@ -1,4 +1,4 @@
-"""One reviewed response owner; deterministic controls and honest status fallback."""
+"""One generated response owner; deterministic controls and honest status fallback."""
 from dataclasses import replace
 from types import SimpleNamespace as N
 import json
@@ -42,10 +42,9 @@ class OutcomeModel:
     def complete(self, *, prompt, response_schema):
         data=json.loads(prompt);self.calls.append(data)
         if self.fail: raise PlanningModelError('private provider payload',code='PROVIDER_RATE_LIMITED')
-        if 'grounding_review_version' in data:
-            return json.dumps(dict(verdicts={p['id']:dict(verdict='entailed',independent=True) for p in data['paragraphs']}))
         assert data['focus']=='outcome' and CONVERSATION_LANGUAGE in data['instructions']
-        return json.dumps(dict(support='supported',paragraphs=[dict(text=self.text,kind='limitation',citations=[],comparisons=[])]))
+        return json.dumps(dict(**({'language': 'en' if self.text.isascii() else 'zh'} if 'language' in response_schema['properties'] else {}),
+            support='supported',paragraphs=[dict(text=self.text,kind='limitation',citations=[],comparisons=[])]))
 
 
 def outcome_session():
@@ -68,26 +67,25 @@ def test_durable_failure_presentation_is_reused_without_generation():
 
 @pytest.mark.parametrize('outcome', [TurnOutcome('clarify','clarification',Clarify('invalid_parameter_value',('run_snapatac2.kwargs',),True)),
     TurnOutcome('execute','failed',error=ClientError('NATIVE_FUNCTION_FAILED','Native failure'))])
-def test_clarification_and_failure_share_generation_and_review(outcome):
+def test_clarification_and_failure_share_generation(outcome):
     sessions,interaction=outcome_session();model=OutcomeModel()
     result=summarize(sessions,'s','q',outcome,model=model)
     assert result.text=='请提供所需参数。' and result.clarification==outcome.clarification and result.error==outcome.error
-    assert len(model.calls)==2 and model.calls[1]['grounding_review_version']==4
+    assert len(model.calls)==1 and model.calls[0]['focus']=='outcome'
     facts=model.calls[0]['evidence']['outcome']
     assert facts['science_started'] is False and facts['accepted_revision'] is None
     assert facts['requested_operation']=='run_snapatac2'
     assert facts['error']==(None if outcome.error is None else {'code':outcome.error.code,'message':outcome.error.message,'category':None})
-    assert model.calls[1]['evidence']['outcome']==facts
 
 
-def test_new_freeform_prerequisite_after_choice_uses_reviewed_question():
+def test_new_freeform_prerequisite_after_choice_uses_generated_question():
     sessions,interaction=outcome_session();model=OutcomeModel()
     interaction.submission={'clarification_choice':{'question_turn_id':'previous','handle':'annotation-umap:generate'}}
     interaction.admitted.update(tool='annotate_scATAC_cell_types',choices=['Specify the required native input.'])
     outcome=TurnOutcome('clarify','clarification',Clarify('missing_resources',('Specify the required native input.',),True))
     result=summarize(sessions,'s','q',outcome,model=model)
     assert result.text=='请提供所需参数。'
-    assert len(model.calls)==2 and model.calls[0]['focus']=='outcome'
+    assert len(model.calls)==1 and model.calls[0]['focus']=='outcome'
     assert all('turn_schema_version' not in call for call in model.calls)
 
 
@@ -104,10 +102,10 @@ def test_provider_failure_never_recurses_and_preserves_original_error():
     assert not model.calls and result.error==provider.error
 
 
-def test_reviewed_answer_and_exact_result_edit_do_not_generate_again():
+def test_generated_answer_and_exact_result_edit_do_not_generate_again():
     sessions,interaction=outcome_session();model=OutcomeModel()
-    reviewed=TurnOutcome('answer','answered',text='已有回答',scientific=object())
-    assert summarize(sessions,'s','q',reviewed,model=model) is reviewed
+    generated=TurnOutcome('answer','answered',text='已有回答',scientific=object())
+    assert summarize(sessions,'s','q',generated,model=model) is generated
     interaction.admitted={'result_edit':True}
     assert summarize(sessions,'s','q',TurnOutcome('execute','activated'),model=model).text==''
     assert not model.calls
@@ -164,17 +162,17 @@ def test_web_boundary_explains_recorded_failure_without_new_execution(tmp_path):
     language = OutcomeModel('本次执行失败，错误代码为 TEST_SCIENCE_WITHHELD；没有接受新的结果。')
     def complete(*,prompt,response_schema):
         data=json.loads(prompt)
-        if data.get('focus')=='outcome' or 'grounding_review_version' in data:
+        if data.get('focus')=='outcome':
             return language.complete(prompt=prompt,response_schema=response_schema)
         return normal(prompt=prompt,response_schema=response_schema)
     model.complete=complete
     result=app.submit_turn('session','failed','请分析这个数据。',expected_generation=0,execution_inputs=inputs)
     assert result.status=='failed' and result.error.code=='TEST_SCIENCE_WITHHELD'
     assert result.response.text==language.text and len(executor.plans)==1
-    assert len(language.calls)==2
+    assert len(language.calls)==1
     facts=language.calls[0]['evidence']['outcome']
     assert facts['error']['code']=='TEST_SCIENCE_WITHHELD' and facts['accepted_revision'] is None
     assert facts['science_started'] is False  # This fixture withholds native science.
     before=app._application.sessions.load('session')
     assert app.submit_turn('session','failed','请分析这个数据。',expected_generation=0,execution_inputs=inputs)==result
-    assert app._application.sessions.load('session')==before and len(language.calls)==2
+    assert app._application.sessions.load('session')==before and len(language.calls)==1

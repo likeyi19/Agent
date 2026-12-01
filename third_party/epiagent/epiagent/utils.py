@@ -383,7 +383,8 @@ def label_transfer_for_QDM(integrated_adata,
                            k=20, 
                            source_key='type', 
                            source_values=['reference data', 'query data'],
-                           cell_type_key='cell_type'):
+                           cell_type_key='cell_type',
+                           return_neighbor_details=False):
     """
     Transfers labels from reference data to query data using FAISS-based nearest neighbor search,
     for the task of query data mapping (QDM) in reference data integration.
@@ -404,59 +405,65 @@ def label_transfer_for_QDM(integrated_adata,
             respectively (default: ['reference data', 'query data']).
         cell_type_key (str): The key in `obs` where the true cell type labels are stored (default: 'cell_type').
     
+        return_neighbor_details (bool): Save ordered reference IDs, labels (if available),
+            zero-based indices and scores in uns['epiagent_qdm_neighbors']. Set cell_type_key=None
+            to perform both searches without transferring labels.
+
     Returns:
         query_data (AnnData): The query subset of the integrated data with two new columns in `obs`:
             - 'predicted_label_L2_k{k}': Predicted cell type label based on Euclidean (L2) nearest neighbors.
             - 'predicted_label_cosine_k{k}': Predicted cell type label based on cosine similarity nearest neighbors.
     """
-    # Split integrated_adata into reference and query based on the source_key and provided source_values.
-    reference_data = integrated_adata[integrated_adata.obs[source_key] == source_values[0]].copy()
-    query_data = integrated_adata[integrated_adata.obs[source_key] == source_values[1]].copy()
-    
-    # Extract embeddings from obsm using the provided embedding_key.
-    query_embedding = query_data.obsm[embedding_key].astype(np.float32)
-    reference_embedding = reference_data.obsm[embedding_key].astype(np.float32)
-    
-    # ---------------------------
-    # Euclidean (L2) Nearest Neighbor Label Transfer
-    # ---------------------------
+    if (source_key not in integrated_adata.obs or not isinstance(source_values, (tuple, list))
+            or len(source_values) != 2 or source_values[0] == source_values[1]):
+        raise ValueError('Select distinct reference and query source values and a source column')
+    source = integrated_adata.obs[source_key]
+    reference_data = integrated_adata[source == source_values[0]]
+    query_data = integrated_adata[source == source_values[1]].copy()
+    for subset in (reference_data, query_data):
+        if not subset.n_obs or not subset.obs_names.is_unique or not all(subset.obs_names):
+            raise ValueError('Reference and query each require nonempty, unique cell identities')
+    if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or not 1 <= k <= reference_data.n_obs:
+        raise ValueError(f'k must be an integer between 1 and {reference_data.n_obs}, inclusive')
+    if embedding_key not in integrated_adata.obsm:
+        raise ValueError('Selected embedding column is missing')
+    reference_embedding, query_embedding = (
+        np.array(subset.obsm[embedding_key], dtype=np.float32, order='C', copy=True)
+        for subset in (reference_data, query_data))
+    for embedding in (reference_embedding, query_embedding):
+        if embedding.ndim != 2 or not embedding.shape[1] or not np.isfinite(embedding).all():
+            raise ValueError('QDM requires finite two-dimensional embeddings')
+        norms = np.linalg.norm(embedding, axis=1)
+        if not np.isfinite(norms).all() or (norms == 0).any():
+            raise ValueError('Cosine search requires finite nonzero vector norms')
+    if cell_type_key is not None:
+        if cell_type_key not in reference_data.obs:
+            raise ValueError('Selected reference label column is missing')
+        labels = reference_data.obs[cell_type_key]
+        if labels.isna().any() or any(isinstance(v, str) and not v.strip() for v in labels):
+            raise ValueError('Reference labels are incomplete. Use cell_type_key=None for mapping only.')
+
     index_l2 = faiss.IndexFlatL2(reference_embedding.shape[1])
     index_l2.add(reference_embedding)
-    
-    # Perform KNN search using L2 distance.
-    distances_l2, indices_l2 = index_l2.search(query_embedding, k)
-    
-    predicted_labels_l2 = []
-    # For each query cell, determine the predicted cell type by majority vote among its k-nearest neighbors.
-    for neighbors in indices_l2:
-        neighbor_labels = reference_data.obs[cell_type_key].values[neighbors]
-        predicted_label = pd.Series(neighbor_labels).mode()[0]
-        predicted_labels_l2.append(predicted_label)
-    
-    # Add the L2-based predicted labels to query_data.obs.
-    query_data.obs[f'predicted_label_L2_k{k}'] = predicted_labels_l2
-    
-    # ---------------------------
-    # Cosine Similarity Nearest Neighbor Label Transfer
-    # ---------------------------
-    # Normalize embeddings to unit length for cosine similarity computation.
+    distances_l2, indices_l2 = index_l2.search(query_embedding, int(k))
     faiss.normalize_L2(reference_embedding)
     faiss.normalize_L2(query_embedding)
-    
     index_cosine = faiss.IndexFlatIP(reference_embedding.shape[1])
     index_cosine.add(reference_embedding)
-    
-    distances_cosine, indices_cosine = index_cosine.search(query_embedding, k)
-    
-    predicted_labels_cosine = []
-    # For each query cell, determine the predicted cell type by majority vote among its k-nearest neighbors.
-    for neighbors in indices_cosine:
-        neighbor_labels = reference_data.obs[cell_type_key].values[neighbors]
-        predicted_label = pd.Series(neighbor_labels).mode()[0]
-        predicted_labels_cosine.append(predicted_label)
-    
-    # Add the cosine-based predicted labels to query_data.obs.
-    query_data.obs[f'predicted_label_cosine_k{k}'] = predicted_labels_cosine
+    similarities, indices_cosine = index_cosine.search(query_embedding, int(k))
 
-    # Return the query_data AnnData object with transferred labels.
+    for metric, indices, scores in (('L2', indices_l2, distances_l2),
+                                    ('cosine', indices_cosine, similarities)):
+        if (indices < 0).any() or not np.isfinite(scores).all():
+            raise ValueError('FAISS returned invalid neighbors or scores')
+        if cell_type_key is not None:
+            query_data.obs[f'predicted_label_{metric}_k{k}'] = [
+                pd.Series(labels.values[neighbors]).mode()[0] for neighbors in indices]
+    if return_neighbor_details:
+        query_data.uns['epiagent_qdm_neighbors'] = dict(
+            reference_cell_ids=reference_data.obs_names.to_numpy(dtype=str),
+            indices_l2=indices_l2, squared_l2_distance=distances_l2,
+            indices_cosine=indices_cosine, cosine_similarity=similarities)
+        if cell_type_key is not None:
+            query_data.uns['epiagent_qdm_neighbors']['reference_labels'] = labels.to_numpy()
     return query_data

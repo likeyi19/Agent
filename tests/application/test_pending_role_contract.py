@@ -251,7 +251,7 @@ def candidate_transfer_harness(tmp_path):
             if 'turn_schema_version' in value:
                 self.calls.append(dict(value=value))
                 return wire(dict(kind='execute_plan',target='transfer_cell_labels',roles=[],arguments=[]))
-            if value.get('focus')=='outcome' or 'grounding_review_version' in value:
+            if value.get('focus')=='outcome':
                 return OutcomeModel('Please select the required input.').complete(prompt=prompt,response_schema=response_schema)
             result=json.loads(super().complete(prompt=prompt,response_schema=response_schema))
             if 'semantic_prompt_version' in value:

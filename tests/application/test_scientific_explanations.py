@@ -1,6 +1,5 @@
-"""R5 grounding contract; scripted reviewers establish software behavior only."""
+"""Scientific answer generation, source binding and freshness."""
 import json
-from dataclasses import replace
 
 import pytest
 
@@ -14,9 +13,9 @@ def paragraph(text, citations=(), comparisons=(), kind='finding'):
 
 
 class Model:
-    def __init__(self, author, *, verdict='entailed', choice=None, review_callback=None):
-        self.author, self.verdict, self.choice = author, verdict, choice or question()
-        self.review_callback = review_callback
+    def __init__(self, author, *, choice=None, callback=None):
+        self.author, self.choice = author, choice or question()
+        self.callback = callback
         self.calls = []
 
     def complete(self, *, prompt, response_schema):
@@ -24,10 +23,8 @@ class Model:
         self.calls.append(p)
         if 'turn_schema_version' in p:
             return json.dumps(dict(turn_schema_version=1, decision=self.choice))
-        if 'grounding_review_version' in p:
-            if self.review_callback:
-                self.review_callback()
-            return json.dumps(dict(verdicts={row['id']: dict(verdict=self.verdict, independent=True) for row in p['paragraphs']}))
+        if self.callback:
+            self.callback()
         return json.dumps(self.author(p['evidence']))
 
 
@@ -53,67 +50,17 @@ def test_annotation_semantics_natural_numbers_categories_and_exact_identity(app,
     assert outcome.status == 'answered'
     assert '1004' in outcome.text and 'inherited' in outcome.text
     assert all(c.source['revision_id'] == rid and c.source['evidence_sha256'] for c in outcome.scientific.claims)
-    assert len(model.calls) == 3  # interpretation, explanation, distinct semantic review
+    assert len(model.calls) == 2  # Interpretation and answer generation.
 
 
-@pytest.mark.parametrize('text', [
-    'The result has 999999 cells.',
-    'The parent version has 2 cells.',
-    'These are independently validated biological T cells.',
-    'This proves a statistically significant causal effect.',
-    'The independent populations have identical coordinates.',
-    'Omitted groups were unsuccessfully annotated.',
-])
-def test_negative_semantic_verdict_withholds_entire_unsupported_assertion(app, monkeypatch, text):
-    accepted(app, 'inspect_scATAC', overrides={'n_cells':2})
-    def author(e):
-        c = next(c for c in e['claims'] if c['field'] == 'n_cells')
-        return dict(support='supported', paragraphs=[paragraph(text, [c['claim_id']])])
-    model = Model(author, verdict='unsupported')
-    outcome = ask(forbid_work(app, monkeypatch), 'answer', 'Explain.', model)
-    assert outcome.status == 'unavailable' and outcome.scientific is None
-    assert text not in outcome.text
-    assert model.calls[-1]['paragraphs'][0]['text'] == text
-
-
-def test_review_failure_and_corruption_do_not_publish(app, monkeypatch):
+def test_evidence_changed_during_generation_withholds_answer(app, monkeypatch):
     _, path, _ = accepted(app, 'inspect_scATAC', overrides={'n_cells':2})
     def author(e):
         c = next(c for c in e['claims'] if c['field'] == 'n_cells')
         return dict(support='supported', paragraphs=[paragraph('There are 2 cells.', [c['claim_id']])])
-    model = Model(author, review_callback=lambda: path.write_bytes(path.read_bytes() + b' '))
+    model = Model(author, callback=lambda: path.write_bytes(path.read_bytes() + b' '))
     result = ask(forbid_work(app, monkeypatch), 'changed', 'Explain.', model)
     assert result.status == 'unavailable'
-
-
-@pytest.mark.parametrize('failure,stage', [
-    ('unsupported', 'semantic_review'), ('provider', 'semantic_review_provider'),
-    ('schema', 'semantic_review_schema'),
-])
-def test_answer_review_failure_preserves_results_and_identity(app, monkeypatch, caplog, failure, stage):
-    accepted(app, 'inspect_scATAC')
-    app = forbid_work(app, monkeypatch)
-    before = app.sessions.load('session')
-    files = {p: p.read_bytes() for p in app._workspace.runs.rglob('*') if p.is_file()}
-    class Rejected(Model):
-        def complete(self, *, prompt, response_schema):
-            if 'grounding_review_version' in json.loads(prompt):
-                if failure == 'provider': raise RuntimeError('PRIVATE_PROVIDER_DATA')
-                if failure == 'schema': return '{"verdicts":{}}'
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    model = Rejected(lambda e: dict(support='supported', paragraphs=[
-        paragraph('The accepted count is recorded.', [e['claims'][0]['claim_id']])]), verdict='unsupported')
-    outcome = ask(app, 'review-failure', 'Explain.', model)
-    assert outcome.status == 'unavailable' and outcome.scientific is None
-    after = app.sessions.load('session')
-    assert (after.session_id, after.generation, after.active_revision_id, after.revisions, after.turns) == (
-        before.session_id, before.generation, before.active_revision_id, before.revisions, before.turns)
-    assert {p: p.read_bytes() for p in app._workspace.runs.rglob('*') if p.is_file()} == files
-    assert 'remain available' in outcome.text
-    if failure == 'provider':
-        assert 'language provider' in outcome.text and 'valid evidence bindings' not in outcome.text
-    assert caplog.records[-1].scientific_answer_stage == stage
-    assert 'PRIVATE_PROVIDER_DATA' not in caplog.text + outcome.text
 
 
 @pytest.mark.parametrize('change', [
@@ -123,7 +70,7 @@ def test_answer_review_failure_preserves_results_and_identity(app, monkeypatch, 
     lambda p: p.update(value=999),
     lambda p: p.update(subject='another group'),
 ])
-def test_structural_forgery_rejected_before_review(app, monkeypatch, change):
+def test_structural_forgery_rejected(app, monkeypatch, change):
     accepted(app, 'inspect_scATAC')
     def author(e):
         p = paragraph('The accepted result contains 2 cells.', [e['claims'][0]['claim_id']])
@@ -132,7 +79,7 @@ def test_structural_forgery_rejected_before_review(app, monkeypatch, change):
     model = Model(author)
     outcome = ask(forbid_work(app, monkeypatch), 'bad', 'Explain.', model)
     assert outcome.status == 'unavailable'
-    assert not any('grounding_review_version' in call for call in model.calls)
+    assert len(model.calls) == 2
 
 
 def test_comparison_requires_both_exact_operands():
@@ -145,33 +92,6 @@ def test_comparison_requires_both_exact_operands():
         sd.render_response(value, public, claims)
     value['paragraphs'][0]['citations'].append('c1')
     assert sd.render_response(value, public, claims).claims == claims
-
-
-def test_guidance_uses_shared_review_and_does_not_publish_rejected_candidates(app, monkeypatch):
-    from test_scientific_guidance import Model as GuidanceModel, ask as guide, guard
-    accepted(app, 'inspect_scATAC')
-    seen = []
-    class Rejected(GuidanceModel):
-        def complete(self, *, prompt, response_schema):
-            p = json.loads(prompt)
-            if 'grounding_review_version' in p:
-                seen.append(p)
-                return json.dumps(dict(verdicts={row['id']: dict(verdict='unsupported', independent=True) for row in p['paragraphs']}))
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    result = guide(guard(app, monkeypatch), model=Rejected())
-    assert result.status == 'unavailable' and result.guidance is None
-    assert set(seen[0]['guidance']) == {'inspect_scATAC'}
-    assert seen[0]['guidance']['inspect_scATAC']['readiness']['request_scope'] == 'no_execution_inputs_bound'
-    assert app.sessions.load('session').interactions[-1].guidance_candidates is None
-
-
-@pytest.mark.parametrize('verdict', ['unknown', None, 1])
-def test_malformed_semantic_verdict_fails_closed(app, monkeypatch, verdict):
-    accepted(app, 'inspect_scATAC')
-    model = Model(lambda e: dict(support='supported', paragraphs=[
-        paragraph('The accepted count is recorded.', [e['claims'][0]['claim_id']])]), verdict=verdict)
-    outcome = ask(forbid_work(app, monkeypatch), 'answer', 'Explain.', model)
-    assert outcome.status == 'unavailable' and outcome.scientific is None
 
 
 def test_interpreter_receives_native_defaults_without_claiming_user_input():
@@ -232,87 +152,23 @@ def test_comparison_context_does_not_require_comparison_composition(mode, scope)
     assert len(result.claims) == {'partial': 1, 'independent': 2, 'insufficient': 0}[scope]
 
 
-@pytest.mark.parametrize('attack,expected_stage', [
-    ('none', None), ('unsupported', 'semantic_review'), ('provider', 'semantic_review_provider'),
-    ('missing', 'semantic_review_schema'), ('extra', 'semantic_review_schema'),
-    ('wrong_candidate', 'semantic_review_schema'), ('wrong_paragraph', 'semantic_review_schema'),
-    ('list', 'semantic_review_schema'), ('unknown', 'semantic_review_schema'),
-    ('duplicate_json_key', 'semantic_review_schema'),
-])
-def test_guidance_one_review_exact_mapping_and_failure_preservation(app, monkeypatch, caplog, attack, expected_stage):
+def test_invalid_later_guidance_candidate_withholds_candidate_set(app, monkeypatch):
     from test_scientific_guidance import Model as GuidanceModel, ask as guide, guard
     accepted(app, 'inspect_scATAC')
-    app = guard(app, monkeypatch)
-    before = app.sessions.load('session')
-    files = {p: p.read_bytes() for p in app._workspace.runs.rglob('*') if p.is_file()}
-    reviews = []
-    class Reviewed(GuidanceModel):
-        def complete(self, *, prompt, response_schema):
-            p = json.loads(prompt)
-            if 'grounding_review_version' not in p:
-                return super().complete(prompt=prompt, response_schema=response_schema)
-            reviews.append(p)
-            assert len(p['paragraphs']) == 6
-            assert set(p['guidance']) == {'inspect_scATAC', 'cluster_cells'}
-            for row in p['paragraphs']:
-                assert row['id'].startswith(row['candidate'] + ':')
-                assert row['candidate'] in p['guidance']
-            values = {row['id']: dict(verdict='entailed', independent=True)
-                      for row in reversed(p['paragraphs'])}
-            assert set(response_schema['properties']['verdicts']['required']) == set(values)
-            if attack == 'provider': raise RuntimeError('PRIVATE_PROVIDER_DATA')
-            if attack == 'unsupported': values['cluster_cells:2']['verdict'] = 'unsupported'
-            if attack == 'missing': values.pop('cluster_cells:2')
-            if attack == 'extra': values['unoffered:0'] = dict(verdict='entailed', independent=True)
-            if attack == 'wrong_candidate': values['other:2'] = values.pop('cluster_cells:2')
-            if attack == 'wrong_paragraph': values['cluster_cells:3'] = values.pop('cluster_cells:2')
-            if attack == 'unknown': values['cluster_cells:2']['verdict'] = 'probably'
-            if attack == 'list': values = list(values.values())
-            if attack == 'duplicate_json_key':
-                return '{"verdicts":{"cluster_cells:0":"entailed","cluster_cells:0":"unsupported"}}'
-            return json.dumps(dict(verdicts=values))
-    model = Reviewed(tools=('inspect_scATAC', 'cluster_cells'))
-    result = guide(app, model=model)
-    assert len(reviews) == 1
-    assert len(model.calls) == 2  # interpreter and generation, plus the one recorded review
-    state = app.sessions.load('session')
-    assert (state.session_id, state.generation, state.active_revision_id, state.revisions, state.turns) == (
-        before.session_id, before.generation, before.active_revision_id, before.revisions, before.turns)
-    assert {p: p.read_bytes() for p in app._workspace.runs.rglob('*') if p.is_file()} == files
-    assert 'PRIVATE_PROVIDER_DATA' not in caplog.text + result.text
-    if expected_stage:
-        assert result.status == 'unavailable' and result.guidance is None
-        assert state.interactions[-1].guidance_candidates is None
-        assert 'No new analysis was started.' in result.text
-        assert caplog.records[-1].scientific_answer_stage == expected_stage
-    else:
-        assert result.status == 'answered'
-        assert [c.reference['capability'] for c in result.guidance.candidates] == ['cluster_cells', 'inspect_scATAC']
-        refs = [dict(c.reference) for c in result.guidance.candidates]
-        assert [dict(r) for r in state.interactions[-1].guidance_candidates] == refs
-
-
-def test_invalid_later_guidance_candidate_prevents_any_review(app, monkeypatch):
-    from test_scientific_guidance import Model as GuidanceModel, ask as guide, guard
-    accepted(app, 'inspect_scATAC')
-    class Invalid(GuidanceModel):
-        def complete(self, *, prompt, response_schema):
-            assert 'grounding_review_version' not in json.loads(prompt)
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    result = guide(guard(app, monkeypatch), model=Invalid(tools=('inspect_scATAC', 'cluster_cells'),
+    result = guide(guard(app, monkeypatch), model=GuidanceModel(tools=('inspect_scATAC', 'evaluate_cell_clustering'),
         attack=lambda r:r['candidates'][1]['explanation']['paragraphs'][0].update(citations=['forged'])))
     assert result.status == 'unavailable'
 
 
-def test_guidance_freshness_after_shared_review(app, monkeypatch):
+def test_guidance_freshness_after_generation(app, monkeypatch):
     from test_scientific_guidance import Model as GuidanceModel, ask as guide, guard
     _, path, _ = accepted(app, 'inspect_scATAC')
     class Changed(GuidanceModel):
         def complete(self, *, prompt, response_schema):
-            if 'grounding_review_version' in json.loads(prompt):
+            if 'guidance_schema_version' in json.loads(prompt):
                 path.write_bytes(path.read_bytes() + b' ')
             return super().complete(prompt=prompt, response_schema=response_schema)
-    result = guide(guard(app, monkeypatch), model=Changed(tools=('inspect_scATAC', 'cluster_cells')))
+    result = guide(guard(app, monkeypatch), model=Changed(tools=('inspect_scATAC', 'evaluate_cell_clustering')))
     assert result.status == 'unavailable' and result.guidance is None
     assert app.sessions.load('session').interactions[-1].guidance_candidates is None
 
@@ -329,4 +185,56 @@ def test_existing_grounded_response_keeps_researcher_language(app,monkeypatch,ut
     model=Model(author)
     outcome=ask(forbid_work(app,monkeypatch),'language',utterance,model)
     assert outcome.status=='answered' and outcome.text==text
-    assert len(model.calls)==3
+    assert len(model.calls)==2
+
+
+def test_related_paragraphs_delivered_together_with_exact_citation(app, monkeypatch):
+    rid, _, _ = accepted(app, 'inspect_scATAC', overrides={'n_cells': 2})
+    texts = ('The accepted matrix contains two cells.',
+             'For those cells, the inspection did not establish biological identity.')
+    def author(evidence):
+        count = next(c for c in evidence['claims'] if c['field'] == 'n_cells')
+        return dict(support='insufficient_evidence', paragraphs=[
+            paragraph(texts[0], [count['claim_id']]), paragraph(texts[1], kind='limitation')])
+
+    model = Model(author)
+    guarded = forbid_work(app, monkeypatch)
+    before = guarded.sessions.load('session')
+    outcome = ask(guarded, 'parts', 'How many cells are there and what are their identities?', model)
+    assert outcome.status == 'answered' and outcome.text == '\n\n'.join(texts)
+    assert outcome.scientific.support == 'insufficient_evidence'
+    claim, = outcome.scientific.claims
+    assert claim.field == 'n_cells' and claim.value == 2 and claim.source['revision_id'] == rid
+    assert len(model.calls) == 2 and 'dialogue_schema_version' in model.calls[-1]
+    after = guarded.sessions.load('session')
+    assert (after.turns, after.revisions, after.generation) == (before.turns, before.revisions, before.generation)
+
+
+def test_visual_answer_delivers_composed_artifacts_with_original_turn(app, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    rid, _, _ = accepted(app, 'inspect_scATAC')
+    guarded = forbid_work(app, monkeypatch)
+    model = Model(lambda e: dict(support='supported', paragraphs=[
+        paragraph('The cell count is recorded.', [next(c['claim_id'] for c in e['claims'] if c['field'] == 'n_cells')])]))
+    ask(guarded, 'read', 'Explain this result.', model)
+    state = guarded.sessions.load('session')
+    original = state.interactions[-1]
+    interaction = replace(original, admitted=dict(original.admitted, visualization={'coordinates': 'selected'}))
+    # Exercise the language/delivery handoff separately from the figure renderer.
+    artifacts = ('pinned-figure',)
+    compose = Mock(return_value=(artifacts, ()))
+    monkeypatch.setattr(sd, '_compose_presentation', compose)
+    context = Mock(wraps=sd.context)
+    monkeypatch.setattr(sd, 'context', context)
+    model.calls.clear()
+    result = sd.answer(guarded.sessions, 'session', interaction, model)
+    compose.assert_called_once_with(guarded.sessions, 'session', interaction, model)
+    assert len(model.calls) == 1 and result.status == 'answered'
+    assert result.artifacts == artifacts and result.scientific.claims[0].source['revision_id'] == rid
+    assert context.call_count == 2
+    for call in context.call_args_list:
+        assert call.args[2]['presentation_turn_id'] == original.turn_id
+        assert tuple(call.args[2]['presentation_artifacts']) == artifacts
+    assert guarded.sessions.load('session') == state

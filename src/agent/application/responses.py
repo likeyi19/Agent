@@ -40,7 +40,7 @@ def conversation_language(interactions, *, through_turn=None):
 
 
 def summarize(sessions, session_id, turn_id, outcome, *, model=None):
-    """Do not rewrite reviewed answers, saved presentation or deterministic actions."""
+    """Reuse generated answers, saved presentation and deterministic actions."""
     if outcome.presentation is not None or outcome.scientific is not None or outcome.guidance is not None:
         return outcome
     from . import scientific_dialogue as dialogue

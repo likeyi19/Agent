@@ -40,7 +40,7 @@ def test_bam_human_gtf_genome_continuation_keeps_sources_and_proposal(tmp_path, 
                 return json.dumps(_proposal())
             if 'output_selection_schema_version' in value:
                 return json.dumps(dict(outputs=[dict(name='annotation',step_id='labels',output_key='annotated_h5ad_path')]))
-            if 'dialogue_schema_version' in value or 'grounding_review_version' in value:
+            if 'dialogue_schema_version' in value:
                 from test_response_contracts import OutcomeModel
                 return OutcomeModel('Scientific execution has not started; supply the required source inputs.').complete(prompt=prompt,response_schema=response_schema)
             raise AssertionError('Unexpected model phase: '+str(list(value)))

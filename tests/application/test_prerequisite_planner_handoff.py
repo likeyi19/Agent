@@ -71,9 +71,6 @@ class Witness:
             return json.dumps(dict(support='supported',paragraphs=[dict(
                 text='Planning was rejected; scientific execution has not started.',
                 kind='limitation',citations=[],comparisons=[])]))
-        if 'grounding_review_version' in value:
-            return json.dumps(dict(verdicts={row['id']:dict(verdict='entailed',independent=True)
-                for row in value['paragraphs']}))
         if 'selection_schema_version' in value:
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=[self.family])))

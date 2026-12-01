@@ -146,11 +146,9 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
         model_id = 'optional-umap'
         def complete(self, *, prompt, response_schema):
             value = json.loads(prompt); calls.append(value)
-            if 'grounding_review_version' in value:
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='entailed', independent=True)
-                                                 for row in value['paragraphs']}))
             if value.get('focus') == 'outcome':
-                return json.dumps(dict(support='supported', paragraphs=[dict(text='Generate UMAP? Choose Generate UMAP or Skip UMAP.',
+                return json.dumps(dict(**({'language': 'en'} if 'language' in response_schema['properties'] else {}),
+                    support='supported', paragraphs=[dict(text='Generate UMAP? Choose Generate UMAP or Skip UMAP.',
                     kind='limitation', citations=[], comparisons=[])]))
             if 'turn_schema_version' in value:
                 assert sum('turn_schema_version' in row for row in calls) == 1

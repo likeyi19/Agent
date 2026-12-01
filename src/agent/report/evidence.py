@@ -1142,6 +1142,12 @@ def _prepare_evidence(
                         flags = training['lora']
                         facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'
                                                      for key in ('embedding', 'transformer', 'decoder'))
+                elif step.tool_name == representation.QDM:
+                    from agent.tools.analysis.sequence_prediction import read
+                    pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
+                    scores = read(pin['path'], pin['sha256'])
+                    facts['mapping_metrics'] = {k:v for k,v in scores.items() if k not in ('provenance','versions')}
+                    facts['embedding_dim'] = 512
                 else:
                     import h5py
                     with h5py.File(step_result.result['analysis_path'], 'r') as handle:

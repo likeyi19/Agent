@@ -29,7 +29,7 @@ class CompletionModel(ScriptedModel):
     def complete(self, *, prompt, response_schema):
         payload = json.loads(prompt)
         phase = next((key for key in ('turn_schema_version', 'semantic_prompt_version',
-            'output_selection_schema_version', 'dialogue_schema_version', 'grounding_review_version')
+            'output_selection_schema_version', 'dialogue_schema_version')
                       if key in payload), 'unknown')
         self.phases.append(phase)
         if phase == 'output_selection_schema_version':
@@ -60,10 +60,6 @@ class CompletionModel(ScriptedModel):
             return json.dumps(dict(support='supported', paragraphs=[dict(
                 text=text,
                 kind='finding', citations=refs, comparisons=[])]))
-        if phase == 'grounding_review_version':
-            assert payload['evidence'] == self.evidence
-            if self.failure == 'review':
-                return json.dumps(dict(verdicts={p['id']: dict(verdict='unsupported', independent=True) for p in payload['paragraphs']}))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -86,7 +82,7 @@ def submit(facade, source):
         expected_generation=0, execution_inputs={'input_path': str(source)})
 
 
-@pytest.mark.parametrize('failure', [None, 'provider', 'binding', 'review'])
+@pytest.mark.parametrize('failure', [None, 'provider', 'binding'])
 def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, failure):
     facade, source, calls, models = service(tmp_path, failure=failure)
     view = submit(facade, source)
@@ -104,7 +100,6 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
         assert view.response.error.code in view.response.text
     assert calls == ['inspect_scATAC']
     assert models[0].phases.count('dialogue_schema_version') == 1
-    assert models[0].phases.count('grounding_review_version') == (failure not in ('provider', 'binding'))
     before = files(facade._application)
     restarted = read_only_boundary(facade._application)
     assert restarted.turn('session', 'first') == view
@@ -114,7 +109,7 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
     assert facade._application.run_store.load(view.run_id).lifecycle_status.value == 'SUCCEEDED'
     artifacts = restarted.revision('session', view.revision_id).artifacts
     assert artifacts
-    if failure == 'review':
+    if failure == 'binding':
         assert restarted.artifact_content('session', view.revision_id, artifacts[0].handle).data
 
 
@@ -122,7 +117,7 @@ def test_simple_completion_groups_aliases_and_exposes_exact_fields(tmp_path):
     facade, source, calls, models = service(tmp_path, explain=False)
     view = submit(facade, source)
     assert view.response.scientific['availability']=='generated' and 'two cells' in view.response.text
-    assert len(models[0].phases) == 5 and calls == ['inspect_scATAC']
+    assert len(models[0].phases) == 4 and calls == ['inspect_scATAC']
     revision = facade.revision('session', view.revision_id)
     assert len(revision.outputs) == 4 and len(revision.result_groups) == 1
     group = revision.result_groups[0]
@@ -365,10 +360,7 @@ def overlay_service(tmp_path, monkeypatch, *, failure=None, compare=False, expla
                     text = 'The requested comparison is unavailable. The separate category counts do not establish matched cells.'
                 assert '/secret' not in json.dumps(evidence)
                 return json.dumps(dict(support='supported', paragraphs=[dict(kind='finding',
-                    text=text, citations=[table['claim_id'] for table in tables], comparisons=[])]))
-            if 'grounding_review_version' in value:
-                return json.dumps(dict(verdicts={row['id']:dict(verdict='unsupported' if failure=='review' else 'entailed', independent=True)
-                    for row in value['paragraphs']}))
+                    text=text, citations=['unoffered'] if failure == 'invalid_citation' else [table['claim_id'] for table in tables], comparisons=[])]))
             raise AssertionError('Unexpected provider phase')
     def factory(profile):
         model=OverlayModel(profile); models.append(model); return model
@@ -470,15 +462,14 @@ def test_new_labels_on_exact_old_coordinates_use_normal_conversation_and_preserv
     assert files(app)==saved
 
 
-def test_review_withholding_keeps_independently_published_figure_pins(tmp_path,monkeypatch):
-    facade,coords,_,_,calls,models=overlay_service(tmp_path,monkeypatch,compare=True,explain=True,failure='review')
+def test_citation_failure_keeps_independently_published_figure_pins(tmp_path,monkeypatch):
+    facade,coords,_,_,calls,models=overlay_service(tmp_path,monkeypatch,compare=True,explain=True,failure='invalid_citation')
     view=overlay_submit(facade,coords)
     assert view.status=='succeeded' and calls==['scripted_cluster_owner']
     assert view.response.scientific is None and view.response.error is not None
     assert view.response.error.code in view.response.text
     assert view.response.version==3 and len(view.response.artifacts)==1
     assert sum('dialogue_schema_version' in c for c in models[0].calls)==1
-    assert sum('grounding_review_version' in c for c in models[0].calls)==1
     downloads=facade.scientific_artifact_handles('session',view.revision_id,turn_id='recolor')
     assert downloads and facade.scientific_artifacts_for_turn('session','recolor')==downloads
     figure=facade.presentation_artifact_handles('session','recolor')[0]
@@ -525,10 +516,9 @@ def test_precise_comparison_completes_with_existing_readers_and_same_figure_fact
     assert len(sources) == 2 and sources[0]['artifact_sha256'] != sources[1]['artifact_sha256']
     assert association[0]['source']['revision_id'] == old
     phases = [next((k for k in ('turn_schema_version', 'semantic_prompt_version',
-        'output_selection_schema_version', 'dialogue_schema_version', 'grounding_review_version') if k in c), '')
+        'output_selection_schema_version', 'dialogue_schema_version') if k in c), '')
         for c in models[0].calls]
     assert phases.count('dialogue_schema_version') == 1
-    assert phases.count('grounding_review_version') == 1
     before = files(facade._application)
     restarted = read_only_boundary(facade._application)
     assert restarted.turn('session', 'recolor') == view
@@ -630,16 +620,8 @@ def test_standalone_source_coloring_preserves_registration_meaning_and_figure_wh
         count=next(c for c in evidence['claims'] if c['field']=='n_cells')
         return dict(support='supported',paragraphs=[dict(kind='finding',
             text='The figure uses the supplied cohort observations on the accepted coordinates.',
-            citations=[count['claim_id']],comparisons=[])])
-    class PresentationModel(Model):
-        def complete(self,*,prompt,response_schema):
-            payload=json.loads(prompt)
-            if 'grounding_review_version' in payload:
-                self.calls.append(payload)
-                return json.dumps(dict(verdicts={r['id']:dict(verdict='unsupported' if withhold else 'entailed', independent=True)
-                    for r in payload['paragraphs']}))
-            return super().complete(prompt=prompt,response_schema=response_schema)
-    model=PresentationModel(decision,response=reply)
+            citations=[] if withhold else [count['claim_id']],comparisons=[])])
+    model=Model(decision,response=reply)
     model.model_id=PROFILES[0].model_id
     live=InteractiveAgentApplication(app.workspace_root,model_profiles=PROFILES,default_profile_id='alpha',
         registry=app.registry,planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda profile:model}))
@@ -650,7 +632,7 @@ def test_standalone_source_coloring_preserves_registration_meaning_and_figure_wh
     assert view.status=='answered' and view.response.version==3 and len(view.response.artifacts)==1
     assert after.turns==before.turns and after.revisions==before.revisions
     assert after.generation==before.generation==1 and after.active_revision_id==old and calls==[]
-    assert len(model.calls)==3  # Interpretation, generation and existing R5 review, no retry.
+    assert len(model.calls)==2  # Interpretation and generation.
     assert ('Response unavailable:' in view.response.text)==withhold
     assert (view.response.error is not None)==withhold
     assert len(view.response.artifacts) == 1

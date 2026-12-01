@@ -119,8 +119,6 @@ class ScriptedPlanningModel:
             return json.dumps(dict(outputs=[dict(name='map', step_id='umap', output_key='matrix_path')]))
         if 'dialogue_schema_version' in payload:
             return json.dumps(dict(support='supported',paragraphs=[dict(text='Preparation did not execute science.',kind='limitation',citations=[],comparisons=[])]))
-        if 'grounding_review_version' in payload:
-            return json.dumps(dict(verdicts={r['id']:dict(verdict='entailed',independent=True) for r in payload['paragraphs']}))
         pytest.fail('Unexpected extra model phase during planning qualification')
 
 

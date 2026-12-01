@@ -754,6 +754,8 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.DI: "Continuous reconstruction model",
     representation.IMPUTE: "Imputed accessibility",
     representation.EMBED: "Cell embeddings",
+    representation.OSP_TRAIN: "OSP stimulation model",
+    representation.OSP_PREDICT: "Predicted stimulated TF-IDF",
     representation.QDM: "Query mapped to the integrated RDI reference",
     representation.RDI: "Integrated reference and RDI model",
     representation.TRAIN: "Model training checkpoint",
@@ -794,6 +796,7 @@ _TOOL_TITLES: Mapping[str, str] = {
 }
 
 _FIELD_LABELS: Mapping[str, str] = {
+    "evaluation": "Evaluation method",
     "runtime_seconds": "Execution time (seconds)",
     "preparation": "Model input preparation",
     "requested_iterations": "Requested training iterations",
@@ -1053,6 +1056,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
 )
 
 _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
     **{tool: ('method','species') for tool in representation.OWNERS},
     **{p.TOOL: ("function_name", "measurement", "limitations") for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
@@ -1771,6 +1775,8 @@ def _render_summary(
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
         "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        representation.OSP_TRAIN: "Stimulation model and reference matches saved",
+        representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
         representation.QDM: "Ordered query mapping and neighbor evidence saved",
         representation.RDI: "Integrated reference and batch-correction model saved",
         representation.CLASSIFIER: "Supervised classifier saved",

@@ -88,7 +88,8 @@ class EpiAgent(nn.Module):
                 calculate_sr_loss=False, 
                 ex_cell_ccre_ids=None,
                 ex_cell_ccre_accessibility=None,
-                signals=None):
+                signals=None,
+                cls_condition=None):
         """
         Forward pass for the EpiAgent model. This method computes various losses (RLM, CCA, SR) and returns a dictionary 
         containing the computed outputs.
@@ -115,7 +116,10 @@ class EpiAgent(nn.Module):
         rank_embeddings = self.rank_embedding(rank_indices)
 
         # Transformer encoder pass
-        transformer_outputs = self.EpiAgent_transformer(ccre_embeddings + rank_embeddings, key_padding_mask=(input_ids != 0))
+        inputs = ccre_embeddings + rank_embeddings
+        if cls_condition is not None:
+            inputs[:, 0, :] = inputs[:, 0, :] + cls_condition
+        transformer_outputs = self.EpiAgent_transformer(inputs, key_padding_mask=(input_ids != 0))
         outputs['transformer_outputs'] = transformer_outputs if return_transformer_output else None
 
         # Compute RLM loss if required
@@ -415,6 +419,32 @@ class classifier_simple_1(nn.Module):
             loss = self.loss(predicted_label, target)
             return predicted_label, loss
         return predicted_label
+
+class EpiAgent_OSP(EpiAgent):
+    """One learnable stimulation embedding, added at CLS before encoding."""
+
+    def __init__(self, vocab_size=1355449, num_layers=18, embedding_dim=512,
+                 num_attention_heads=8, max_rank_embeddings=8192,
+                 MLP_hidden_for_RLM=64, MLP_hidden_for_CCA=128,
+                 pos_weight_for_RLM=False, pos_weight_for_CCA=False, use_flash_attn=True):
+        super().__init__(vocab_size, num_layers, embedding_dim, num_attention_heads,
+                         max_rank_embeddings, MLP_hidden_for_RLM, MLP_hidden_for_CCA,
+                         pos_weight_for_RLM, pos_weight_for_CCA, use_flash_attn=use_flash_attn)
+        self.criterion_SR = nn.MSELoss()
+        self.per_embedding = nn.Embedding(1, embedding_dim)
+        from flash_attn.modules.mha import FlashSelfAttention, FlashCrossAttention
+        for attention in self.EpiAgent_transformer.modules():
+            if isinstance(attention, (FlashSelfAttention, FlashCrossAttention)):
+                attention.deterministic = True
+
+    def forward(self, input_ids, *args, condition_mask=None, **kwargs):
+        condition = None
+        if condition_mask is not None:
+            if condition_mask.dtype != torch.bool or condition_mask.shape != (input_ids.shape[0],):
+                raise ValueError("OSP requires one boolean PER flag per cell")
+            condition = condition_mask[:, None] * self.per_embedding.weight
+        return super().forward(input_ids, *args, cls_condition=condition, **kwargs)
+
 
 class EpiAgent_BC(EpiAgent):
     """

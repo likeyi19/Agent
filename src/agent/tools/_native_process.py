@@ -66,6 +66,8 @@ def worker_environment():
     """Carry the operation's configured library across the process boundary."""
     from agent.application.shared_resources import current_scientific_library
     environment = dict(os.environ)
+    if "PYTORCH_ALLOC_CONF" not in environment:
+        environment.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     library = current_scientific_library()
     if library is not None:
         environment['AGENT_SCIENTIFIC_RESOURCE_ROOT'] = str(library.root)
@@ -102,7 +104,8 @@ def call(operation, arguments, local):
     cpus = native_cpu_count()
     context = current()
     from ._cancellation import _files
-    payload = dict(operation=operation, arguments=arguments, memory_bytes=memory,
+    from .training_progress import current as training_attempt
+    payload = dict(operation=operation, arguments=arguments, memory_bytes=memory, training_attempt=training_attempt(),
         context=snapshot_worker_context(context), environment=worker_environment(),
         cancellation_files=_files.get(),
         store_root=None if _STORE.get() is None else str(_STORE.get().root))

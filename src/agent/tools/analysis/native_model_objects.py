@@ -20,6 +20,11 @@ def training_dataset_dimensions():
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
                 architecture=None, classes=None, from_backbone=True):
     from agent.tools.models import epiagent, epizoo
+    if architecture == 'EpiAgent_OSP':
+        if package != 'epiagent':
+            raise ValueError('EpiAgent_OSP requires a human EpiAgent checkpoint')
+        from agent.tools.models.epiagent_osp import load_model
+        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
     if architecture == 'EpiAgent_BC' and package == 'epiagent':
         from agent.tools.models.epiagent_rdi import load_model
         if not config or 'batch_num' not in config:
@@ -72,12 +77,21 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
     return epizoo.load_trained_model(checkpoint, config, LoRAConfig(**lora), device)
 
 
-def build_loader(data, *, package, dataset, sentence_key, species=None, dataset_kwargs=None, batch_size=1, label_column=None, classes=None,
-                 shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key="predicted_cell_sentences"):
+def build_loader(data, *, package, dataset=None, sentence_key=None, species=None, dataset_kwargs=None, batch_size=1, label_column=None, classes=None,
+                 shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key=None, condition_column="condition"):
     from epiagent import dataset as human
     from epizoo.data import datasets as joint
+    if isinstance(data, (human.CellDatasetForOSP, human.TestCellDatasetForOSP)):
+        if package != 'epiagent':
+            raise ValueError('OSP datasets require the EpiAgent loader')
+        if dataset or dataset_kwargs or sentence_key:
+            raise ValueError('Accepted OSP Dataset already owns its sentences and configuration')
+        collate = human.collate_fn_for_OSP if isinstance(data, human.CellDatasetForOSP) else human.collate_fn_for_OSP_test
+        return DataLoader(data, batch_size=batch_size, shuffle=shuffle, drop_last=drop_last, collate_fn=collate)
     choices = {'epiagent': {'CellDataset': (human.CellDataset,human.collate_fn),
                             'CellDatasetForSCA': (human.CellDatasetForSCA,human.collate_fn_for_SCA),
+                            'TestCellDatasetForOSP': (human.TestCellDatasetForOSP,human.collate_fn_for_OSP_test),
+                            'CellDatasetForOSP': (human.CellDatasetForOSP,human.collate_fn_for_OSP),
                             'TestCellDatasetForRDI': (human.TestCellDatasetForRDI,human.collate_fn_for_RDI_test),
                             'CellDatasetForRDI': (human.CellDatasetForRDI,human.collate_fn_for_RDI),
                             'CellDatasetForDI': (human.CellDatasetForDI,human.collate_fn_for_DI),
@@ -88,10 +102,15 @@ def build_loader(data, *, package, dataset, sentence_key, species=None, dataset_
                           'CellDataset': (joint.CellDataset,joint.collate_fn)}}
     factory, collate = choices[package][dataset]
     args = dict(dataset_kwargs or {}, cell_sentences=data.obs[sentence_key].tolist())
+    if dataset == 'CellDatasetForOSP' or dataset == 'TestCellDatasetForOSP' and condition_column is not None:
+        args['condition'] = data.obs[condition_column].tolist()
+    if dataset == 'CellDatasetForOSP':
+        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_indices'].tolist(),
+                    label_for_classification=data.obs['label_for_classification'].tolist())
     if dataset in ('CellDatasetForRDI', 'TestCellDatasetForRDI') and batch_column:
         args['batch_ids'] = data.obs[batch_column].tolist()
     if dataset == 'CellDatasetForRDI':
-        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key].tolist())
+        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_sentences'].tolist())
     if label_column is not None:
         labels = data.obs[label_column].tolist()
         if classes is not None:
@@ -139,7 +158,7 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
 
 
 def descriptor(model, destination):
-    from epiagent.model import EpiAgent, EpiAgent_supervised, EpiAgent_BC, classifier
+    from epiagent.model import EpiAgent, EpiAgent_supervised, EpiAgent_BC, EpiAgent_OSP, classifier
     from epizoo.models.epizoo import EpiZoo
     from epizoo.models.epizoo_anno import EpiZooAnno
     from epizoo.models.epizoo_di import EpiZooDI
@@ -151,6 +170,8 @@ def descriptor(model, destination):
     if isinstance(model,EpiAgent) and isinstance(model.criterion_SR,torch.nn.MSELoss):
         architecture = 'EpiAgent_MSE'
     config = asdict(model.cfg) if joint else {}
+    if isinstance(model, EpiAgent_OSP):
+        architecture, config = 'EpiAgent_OSP', model._agent_osp_config
     if isinstance(model, EpiAgent_BC):
         architecture, config = 'EpiAgent_BC', model._agent_rdi_config
     if isinstance(model, classifier):

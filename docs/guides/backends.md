@@ -206,8 +206,7 @@ embedding space. The two predictions use independent pandas mode votes. The
 recorded reference label column supplies both votes when complete. Missing or
 incomplete reference labels retain all reference cells for mapping. Omitting
 `query_truth_label` still allows both predictions. When provided, this original
-query column is used only to evaluate the completed predictions. The figure
-footer labels these comparisons **Query labels (evaluation only)**.
+query column is used only to evaluate the completed predictions. The structured evaluation identifies the two query-label comparisons.
 
 For a read-only follow-up, AI Research offers the unique result of the active
 scientific Revision, including after conversational turns. An explicit result
@@ -215,8 +214,9 @@ selection takes precedence. Choose the intended result when several independent
 results could answer the question. New scientific requests use normal input
 preparation.
 
-One publication contains `query.h5ad`, `neighbors.tsv.gz`, `metrics.json` and
-`qdm.png`. The joint UMAP is descriptive. The compressed table preserves
+One publication contains `query.h5ad`, `neighbors.tsv.gz` and `metrics.json`.
+The source UMAP uses the joint coordinates. Successful transfer adds a composition
+comparison and, when coordinates are available, paired L2/cosine label maps. The compressed table preserves
 reference cell IDs, ranks and native scores for both searches, including when
 the reference has no usable labels.
 
@@ -225,3 +225,58 @@ bind a combined AnnData. Set `return_neighbor_details=True` to retain the
 ordered reference IDs, optional labels, indices and scores in
 `uns['epiagent_qdm_neighbors']`. Set `cell_type_key` to explicit null for
 mapping only. The return value is the query AnnData.
+
+## EpiAgent stimulation response
+
+Use `train_osp_model` with the installed original human hg38 EpiAgent backbone,
+one reference condition column and the exact resting and stimulated labels.
+Default OT matches each resting cell within its annotated type to a stimulated
+target. Additional stimulated cells remain reconstruction samples. Explicit
+`matching_mode=global` uses all stimulated targets and allows an unannotated
+reference. The OT table preserves input and target identities.
+
+Select the accepted OSP checkpoint for `predict_osp_response`. A Query can
+contain any mixture of cell types. Supply `query_population=resting_only` for
+a file identified as entirely resting. Mixed inputs use the selected or
+inherited condition column. Use `query_resting_label` and
+`query_stimulated_label` to identify local values with the **same trained
+experimental contrast**. Optional annotation describes known overlap with
+Reference. Missing annotations leave generalization unverified. Sequence length
+defaults to the training value and can be changed within the rank capacity
+(2–8192, including CLS and SEP).
+
+The primary H5AD stores continuous decoder outputs in X, including negative
+values, and trained-encoder CLS representations in `obsm/X_epiagent_osp`
+(with PER) and `obsm/X_epiagent_resting` (without PER). Joint UMAP coordinates,
+state labels and ordered source IDs are in `uns/osp_state_projection`. With
+truth, `uns/observed_stimulated_embeddings` contains the unconditioned truth
+vectors in that state's recorded order. The figure compares latent states and
+predicted TF-IDF changes. Available evaluation uses pooled Query groups and
+reports fitted mean R², directional DA accuracy and Euclidean Wasserstein
+distance. External native TF-IDF requires finite nonnegative values and the
+exact ordered cCRE axis. Supplied preprocessing identities are checked for
+conflicts. Missing declarations remain unverified. Raw measured inputs still
+use the installed preprocessing resources.
+
+Check `training.json` for optimizer updates and skipped AMP iterations, and
+`training_metrics.json` for per-iteration losses. A short budget can end before
+the first update. Model transfer, preprocessing, architecture and contrast are
+recorded in the training publication. Retain the manifest and its checksum for
+exact reuse. The native method and benchmark are described in the
+[EpiAgent paper](https://doi.org/10.1038/s41592-025-02822-z).
+
+### Foundation model result figures
+
+SCA publishes predicted counts and proportions, the distribution of the native
+maximum class probability, and a label map when compatible coordinates exist.
+Independent evaluation publishes the aligned confusion matrix. DI compares measured
+and decoded values for the delivered cells and cCREs in native TF-IDF space.
+Independent evaluation plots valid native Pearson values by sampling unit and
+reports undefined counts. UFE publishes its embeddings. A requested projection
+uses the existing representation visualization workflow.
+
+RDI shows the three representation-specific UMAPs by batch and, with suitable
+annotations, by cell type. Integration metrics remain in the structured results.
+OSP publishes separate signal, change and available joint state plots. Observed
+stimulated truth enables the mean-fit, direction and DA plots when their evidence
+exists. Each published PNG has its own preview and download in the result gallery.

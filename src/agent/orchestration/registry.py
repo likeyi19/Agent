@@ -677,7 +677,7 @@ class ScientificDeliverySpec:
     prepare: Callable
     projected_roles: tuple[str, ...] = ()
     h5ad_roles: tuple[str, ...] = ()
-    figure: tuple[str, str] | None = None
+    figures: tuple[tuple[str, str], ...] = ()
     produced_files: Callable | None = None
 
     def file_definitions(self, manifest=None):
@@ -694,8 +694,13 @@ class ScientificDeliverySpec:
             raise TypeError('Scientific delivery callbacks must be callable.')
         if self.produced_files is not None and not callable(self.produced_files):
             raise TypeError('Produced file descriptions must be publication-owned.')
-        if (set(self.h5ad_roles + self.projected_roles) - set(self.files)
-                or self.figure and self.figure[0] not in self.files):
+        if (not isinstance(self.figures, tuple) or any(not isinstance(pair, tuple) or len(pair) != 2
+                or not all(isinstance(item, str) and item for item in pair) for pair in self.figures)):
+            raise ValueError('Scientific figures require file and kind pairs.')
+        names = [name for name, _ in self.figures]
+        if len(names) != len(set(names)) or any(self.files.get(name, (None, None))[1] != 'image/png' for name in names):
+            raise ValueError('Scientific figures require distinct reviewed PNG members.')
+        if set(self.h5ad_roles + self.projected_roles) - set(self.files):
             raise ValueError('Scientific delivery roles must name reviewed files.')
         object.__setattr__(self, 'files', MappingProxyType(dict(self.files)))
 

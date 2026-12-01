@@ -1,5 +1,6 @@
 """Prepare supervised labels and publish ordered native classifier and decoder returns."""
 
+from pathlib import Path
 import anndata as ad
 import h5py
 import numpy as np
@@ -62,15 +63,19 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
         trainer = EpiZooAnnotationTrainer(model, loader, cfg=cfg, val_loader=val_loader)
         for group in trainer.optimizer.param_groups:
             group.update(fused=trainer.device.type == 'cuda', foreach=False)
-        updates = 0
+        trainer.optimizer_updates = 0
         def observed(*args):
-            nonlocal updates
-            updates += 1
+            trainer.optimizer_updates += 1
         trainer.optimizer.register_step_post_hook(observed)
+        from agent.tools.training_progress import observe_trainer
+        observe_trainer(trainer)
         model = trainer.train()
+        updates = trainer.optimizer_updates
         model.training_observations = dict(executed_iterations=trainer.global_step,
             optimizer_updates=updates, amp_skipped_updates=trainer.global_step-updates)
     model._agent_training_config = training_config
+    from agent.tools.training_progress import phase
+    phase('saving_checkpoint')
     torch.save(model.state_dict(), root/'model.pth')
     return model
 
@@ -170,3 +175,5 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                     ds = h.create_dataset(key, shape=(data.n_obs,value.shape[1]), dtype=value.dtype, chunks=True)
                     ds.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
                 h[key][start:end] = value
+        from .scientific_figures import imputation
+        imputation(data,indices,h['X'],Path(path).parent)

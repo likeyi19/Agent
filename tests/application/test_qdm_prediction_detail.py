@@ -25,16 +25,18 @@ def publication(root, left, right, observed, ids, *, truth='cell_type'):
         frame['cell_type'] = pd.Categorical(observed)
     ad.AnnData(obs=frame).write_h5ad(root / 'query.h5ad')
     pins = []
-    for name in owner.files:
+    provenance = dict(k=20, transfer_status='performed', query_truth_label=truth, n_query=len(ids),
+                      visualization=dict(method='Scanpy joint UMAP'))
+    manifest = dict(arguments=dict(output_dir=str(root)), profile=owner.profile, provenance=provenance)
+    for name in owner.files(manifest):
         path = root / name
         if not path.exists():
             path.write_bytes(b'fixture')
         pins.append(dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                          size_bytes=path.stat().st_size))
-    manifest = dict(arguments=dict(output_dir=str(root)), files=pins, profile=owner.profile,
+    manifest.update(files=pins,
         native_completion='succeeded', contract=owner.contract, result=dict(status='success',
-            method='epiagent', species='human', runtime_seconds=0.0, n_cells=len(ids)),
-        provenance=dict(k=20, transfer_status='performed', query_truth_label=truth, n_query=len(ids)))
+            method='epiagent', species='human', runtime_seconds=0.0, n_cells=len(ids)))
     path = root / 'manifest.json'
     return owner.result(manifest, str(path), write(path, manifest))
 

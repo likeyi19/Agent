@@ -21,9 +21,10 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 def functions(package):
     scientific = {
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
-                     'model': ('EpiAgent_BC','classifier'), 'utils': ('generate_adata_for_RDI', 'label_transfer_for_QDM'),
-                     'dataset': ('CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
-                     'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
+                     'model': ('EpiAgent_OSP','EpiAgent_BC','classifier'), 'utils': ('generate_adata_for_OSP','generate_adata_for_RDI', 'label_transfer_for_QDM'),
+                     'dataset': ('CellDatasetForOSP','TestCellDatasetForOSP','collate_fn_for_OSP','collate_fn_for_OSP_test',
+                                 'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
+                     'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
         'epizoo': {'data.processing': ('compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
@@ -172,9 +173,17 @@ def preserve(value, root, name, figures=None):
     result = dict(type=typename)
     if figures is None:
         figures = {}
-    if typename in ('epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+    if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
                     'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return model_objects().descriptor(value,root/(name+'.pth'))
+    if typename in ('epiagent.dataset.CellDatasetForOSP', 'epiagent.dataset.TestCellDatasetForOSP'):
+        fields = ('cell_sentences', 'condition', 'perturbation_labels', 'max_length', 'num_cCRE', 'is_random')
+        if hasattr(value, 'adata'):
+            fields += ('predicted_cell_sentences', 'label_for_classification', 'alpha_for_CCA')
+            result['adata'] = preserve(value.adata, root, name+'-signals')
+        path = root / (name+'-dataset.json')
+        path.write_text(json.dumps({k:getattr(value, k) for k in fields}))
+        return dict(result, encoding='osp_dataset', file=path.name)
     if typename in ('epiagent.dataset.CellDatasetForRDI', 'epiagent.dataset.TestCellDatasetForRDI'):
         fields = ('cell_sentences','batch_ids','max_length','is_random')
         if hasattr(value, 'adata'):
@@ -298,6 +307,12 @@ def restore(descriptor, root):
         for column in descriptor.get('json_list_columns',()):
             data.obs[column] = [json.loads(v) for v in data.obs[column]]
         return data
+    if encoding == 'osp_dataset':
+        from epiagent.dataset import CellDatasetForOSP, TestCellDatasetForOSP
+        options = json.loads(path.read_text())
+        if 'adata' in descriptor:
+            return CellDatasetForOSP(restore(descriptor['adata'], root), **options)
+        return TestCellDatasetForOSP(**options)
     if encoding == 'rdi_dataset':
         from epiagent.dataset import CellDatasetForRDI, TestCellDatasetForRDI
         options = json.loads(path.read_text())
@@ -415,7 +430,7 @@ def fingerprint(value, root, name):
         return id(value.dataset)
     if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer'):
         return value.global_step
-    if typename in ('epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
+    if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
                     'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
@@ -482,6 +497,16 @@ def invoke(request):
     root = Path(request['stage']); work = root / 'work'; work.mkdir()
     output = root / 'objects'; output.mkdir()
     parameters = dict(request['parameters'])
+    if package == 'epiagent' and name == 'train.fine_tune_epiagent_for_OSP' and parameters.get('seed') is not None:
+        # Seed the fresh PER embedding before constructing the selected model.
+        from epiagent.train import _seed_osp
+        _seed_osp(parameters['seed'])
+    attempt=request.get('training_attempt')
+    if attempt is not None:
+        model_objects()
+        from agent.tools import training_progress
+        with training_progress.scope(attempt):
+            training_progress.phase('loading_model')
     inputs = {key: construct(binding, work) for key, binding in request['inputs'].items()}
     if parameters.keys() & inputs.keys(): raise ValueError('An argument cannot be both a parameter and an input')
     signature = inspect.signature(function)
@@ -515,7 +540,15 @@ def invoke(request):
     before = {key: fingerprint(value, root, 'before-' + key) for key, value in inputs.items()}
     before_figures = set(open_figures())
     os.chdir(work)
+    if attempt is not None:
+        with training_progress.scope(attempt):
+            training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
     result = function(*bound.args, **bound.kwargs)
+    if attempt is not None:
+        with training_progress.scope(attempt):
+            training_progress.phase('saving_checkpoint')
+    if package == 'epiagent' and name == 'model.EpiAgent_OSP':
+        result._agent_osp_config = {k:v for k,v in bound.arguments.items() if not k.startswith('pos_weight')}
     if package == 'epiagent' and name == 'model.EpiAgent_BC':
         result._agent_rdi_config = {k:v for k,v in bound.arguments.items() if not k.startswith('pos_weight')}
     trainer = inputs.get('self')

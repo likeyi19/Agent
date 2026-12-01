@@ -1138,10 +1138,19 @@ def _prepare_evidence(
                     training = manifest['training']
                     facts.update(model_state=_checkpoint_training_state(training), requested_iterations=training['requested_iterations'] if step.tool_name == representation.RDI else arguments['steps'])
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
+                    if step.tool_name == representation.OSP_TRAIN:
+                        facts.update(matching=training['matching'], reference_cell_types=training['reference_cell_types'],
+                                     training_rows=training['training_rows'], resting_label=training['resting_label'],
+                                     stimulated_label=training['stimulated_label'], training_signal=training['training_signal'])
                     if 'lora' in training:
                         flags = training['lora']
                         facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'
                                                      for key in ('embedding', 'transformer', 'decoder'))
+                elif step.tool_name == representation.OSP_PREDICT:
+                    facts.update({k:manifest['provenance'][k] for k in ('predicted_cells', 'truth_cells',
+                                 'measurement', 'reference_type_relationship', 'evaluation_scope', 'representation',
+                                 'parent_optimizer_updates', 'query_population', 'query_resting_label', 'query_stimulated_label',
+                                 'resting_label', 'stimulated_label', 'evaluation', 'held_out_type') if k in manifest['provenance']})
                 elif step.tool_name == representation.QDM:
                     from agent.tools.analysis.sequence_prediction import read
                     pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')

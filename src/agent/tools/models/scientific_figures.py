@@ -1,0 +1,98 @@
+"""Plot published measurements without fitting models or projecting cells."""
+import numpy as np
+from matplotlib.figure import Figure
+
+
+def panels(n=1, *, height=4.1, width=5):
+    fig = Figure(figsize=(width*n, height), layout='constrained')
+    return fig, fig.subplots(1, n, squeeze=False)[0]
+
+
+def save(fig, root, name):
+    fig.savefig(root/name, dpi=180, bbox_inches='tight', facecolor='white')
+
+
+def composition(groups, root, name, title):
+    import pandas as pd
+    counts = pd.DataFrame({group: pd.Series(labels).value_counts() for group, labels in groups.items()}).fillna(0)
+    counts = counts.loc[counts.sum(axis=1).sort_values().index]
+    fig, (ax, fraction) = panels(2, height=max(3.7, .36*len(counts)+1.6), width=4.1)
+    for panel, values, label in [(ax, counts, 'Cells'), (fraction, counts/counts.sum(), 'Proportion of cells')]:
+        values.plot.barh(ax=panel, color=['#287a82', '#cb7036'][:len(groups)], legend=False, width=.8)
+        panel.set_xlabel(label)
+    if len(groups)>1:
+        ax.legend(fontsize=9)
+    fraction.tick_params(axis='y', labelleft=False)
+    fig.suptitle(title)
+    save(fig, root, name)
+
+
+def classification(data, method, root):
+    groups = {'Original':data.obs[method+'_predicted_cell_type']}
+    if method+'_filtered_cell_type' in data.obs:
+        groups['Rare-filtered'] = data.obs[method+'_filtered_cell_type']
+    composition(groups, root, 'composition.png', 'Predicted cell types')
+    fig, (ax,) = panels()
+    ax.hist(np.asarray(data.obsm[method+'_class_probabilities']).max(axis=1),
+            bins=np.linspace(0,1,41), color='#287a82')
+    ax.set(title='Maximum predicted class probability', xlabel='Model probability (uncalibrated)', ylabel='Cells')
+    save(fig, root, 'probability.png')
+    if 'X_umap' in data.obsm:
+        xy=np.asarray(data.obsm['X_umap'])
+        if xy.shape==(data.n_obs,2) and np.isfinite(xy).all():
+            from agent.report.annotation_visualization import label_umap
+            fig=Figure(figsize=(7,5))
+            labels=list(groups.values())[-1].tolist()
+            label_umap(fig,xy,labels,labels,'Predicted cell types on input UMAP')
+            save(fig,root,'classification-umap.png')
+
+
+def imputation(data, indices, output, root):
+    """Two bounded passes over the delivered columns; include every implicit zero."""
+    from scipy import sparse
+    def chunks():
+        # Bound the source row slice as well as the delivered decoder slice.
+        # An explicit one-cCRE request may still have a million-column input.
+        rows = max(1, 500_000 // max(data.X.shape[1], len(indices)))
+        for i in range(0, output.shape[0], rows):
+            block = data.X[i:i+rows][:, indices]
+            yield (block.toarray() if sparse.issparse(block) else np.asarray(block)), output[i:i+rows]
+    low, high = np.inf, -np.inf
+    for blocks in chunks():
+        low = min(low, *(float(b.min()) for b in blocks))
+        high = max(high, *(float(b.max()) for b in blocks))
+    bins = np.linspace(low-.5 if low==high else low, high+.5 if low==high else high, 81)
+    counts = np.zeros((2,80), dtype='int64')
+    for blocks in chunks():
+        for i, block in enumerate(blocks):
+            counts[i] += np.histogram(block,bins)[0]
+    fig, (ax,) = panels()
+    for row,label,color in zip(counts,['Measured','Reconstructed'],['#287a82','#ae542d']):
+        ax.stairs(row,bins,label=label,color=color,linewidth=1.8)
+    ax.set(yscale='symlog',title='Measured and reconstructed accessibility',
+           xlabel='Native TF-IDF', ylabel='Cell–cCRE observations (symlog)')
+    ax.legend()
+    save(fig,root,'signal-distributions.png')
+
+
+def confusion(truth, predictions, root):
+    from sklearn.metrics import confusion_matrix
+    labels=sorted(set(truth)|set(predictions))
+    size=max(4.8,.36*len(labels)+2)
+    fig,(ax,)=panels(width=size,height=size)
+    image=ax.imshow(confusion_matrix(truth,predictions,labels=labels),cmap='Blues',interpolation='nearest')
+    ax.set(xticks=range(len(labels)),yticks=range(len(labels)),xticklabels=labels,yticklabels=labels,
+           xlabel='Predicted label',ylabel='Reference label',title='Classification confusion matrix')
+    ax.tick_params(axis='x',labelrotation=90)
+    fig.colorbar(image,ax=ax,label='Cells',shrink=.75)
+    save(fig,root,'confusion.png')
+
+
+def correlations(metrics,root):
+    fig,axes=panels(len(metrics),width=3.7)
+    for ax,(unit,values) in zip(axes,metrics.items()):
+        valid=values[np.isfinite(values)]
+        ax.hist(valid,bins=np.linspace(-1,1,41),color='#287a82')
+        ax.set(xlabel='Pearson correlation',ylabel='Count',title=unit.replace('_corr','').replace('_',' ').title()
+               + f'\n{len(valid):,} valid · {values.size-len(valid):,} undefined')
+    save(fig,root,'correlations.png')

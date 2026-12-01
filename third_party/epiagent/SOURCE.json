@@ -84,10 +84,10 @@
       "git_blob": "8510e545c98006e0c54e3ce158eea7c39e042790",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "41a8adfa7bb5f6b712c36ce085552d99d3c579bb5877b9006d157f4639231230",
-      "vendored_bytes": 67237,
+      "vendored_sha256": "0911ba08d147f118ea8634540a18d8d123109e08bd96197bd91102abf668d31a",
+      "vendored_bytes": 68543,
       "byte_exact": false,
-      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy."
+      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy. OSP validates aligned continuous targets, class labels and vocabulary, preserves original CLS tokens, and collates explicit training and query PER flags. Query truncation defaults to deterministic native rank order. Explicitly resting Query sentences can be used without condition metadata."
     },
     {
       "path": "epiagent/inference.py",
@@ -96,9 +96,10 @@
       "git_blob": "e440d5cd44230e51cadc93196a9d73be34dbfc24",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "8f93a54014d08a9411cb715a8d958147329f8991228b9e9366fcd518fb46ad4f",
-      "vendored_bytes": 10288,
-      "byte_exact": true
+      "vendored_sha256": "a1d406897c0c20429cb44b2095a5eee941a54b864fe61e399a67daf0fc1d772f",
+      "vendored_bytes": 10462,
+      "byte_exact": false,
+      "amendment": "Shared reconstruction passes per-row PER flags when supplied, and supports the original unconditioned tensor input and optional CLS embeddings."
     },
     {
       "path": "epiagent/model.py",
@@ -107,9 +108,10 @@
       "git_blob": "f45445692369bb488a1181d279df631a0a3a5705",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "cd2bd931cc238afdbb97444b4e425b06a0d21d1d3ec6437b6ef616938181e591",
-      "vendored_bytes": 42215,
-      "byte_exact": true
+      "vendored_sha256": "ec76f715584bf941644f4fba1476b5556969ef0ead95e1fed035593b5db9b9d8",
+      "vendored_bytes": 43900,
+      "byte_exact": false,
+      "amendment": "OSP owns a trainable 512-dimensional embedding added to the original CLS plus rank input for flagged rows. It shares the transformer and decoder and uses MSE for continuous TF-IDF."
     },
     {
       "path": "epiagent/preprocessing.py",
@@ -140,10 +142,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "20dcebeb995d8241ca437d2b350e621b17646246e867eb0e3fe04bb5691827b8",
-      "vendored_bytes": 44379,
+      "vendored_sha256": "25c4e6aeac000aebccb3bf504baaabd116ecb3fce3bf328a6e5599aaf0d0b6b7",
+      "vendored_bytes": 47070,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files."
     },
     {
       "path": "epiagent/utils.py",
@@ -152,10 +154,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "d7864a88e83c4833190c50e9838b0449a2db8801733dcd99fe1b1cf685298416",
-      "vendored_bytes": 27576,
+      "vendored_sha256": "179bf42c477d45e1aedf8d9b0a86971a0d8cafcb8c78cdae732ce06657e6b3be",
+      "vendored_bytes": 21478,
       "byte_exact": false,
-      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence."
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only."
     }
   ],
   "excluded_content": [
@@ -167,5 +169,15 @@
     "reproducibility/",
     "caches or generated files"
   ],
-  "no_registry_tool_added": true
+  "osp_scientific_amendment": {
+    "operations": [
+      "train_osp_model",
+      "predict_osp_response"
+    ],
+    "sources": [
+      "https://doi.org/10.1038/s41592-025-02822-z",
+      "https://github.com/xy-chen16/EpiAgent/tree/9c4b7902537b14871bdb13d2fad43bff9974310a"
+    ]
+  },
+  "training_progress_amendment": "Optional observer reports existing native iteration and optimizer counts to the active training attempt."
 }

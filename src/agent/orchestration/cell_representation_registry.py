@@ -35,6 +35,8 @@ def matrix_contract(name, args):
                 if name == owner.RDI else ('X_epiagent_qdm',))
         dataset.update(representations=keys, produced_representation=keys[0])
         dataset['obsm.' + keys[0]] = True
+    elif name == owner.OSP_PREDICT:
+        dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp',), 'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True})
     elif name == owner.IMPUTE:
         dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'count_values.X':False})
     return ScientificContract(inputs=inputs, outputs={'dataset':dataset})
@@ -43,7 +45,7 @@ def matrix_contract(name, args):
 def tool_specs():
     specs = []
     for name, operation in owner.OWNERS.items():
-        human_only = name in (owner.RDI, owner.QDM)
+        human_only = name in owner.HUMAN_ONLY
         training = name in owner.TRAINERS
         pub = operation.publication
         direct_choice = dict(scientific_parameter=True, conversational_choice=True)
@@ -59,13 +61,26 @@ def tool_specs():
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
                         device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
-        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
+        dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.OSP_TRAIN:'reference_path',owner.OSP_PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
         dataset_sources = [request(dataset_alias,rm('dataset',dataset_alias))]
         if dataset_alias != 'input_path':
             dataset_sources.append(request('input_path',rm('dataset','input_path')))
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
             request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
+        if name in (owner.OSP_TRAIN, owner.OSP_PREDICT):
+            (required if training else optional)['condition_column'] = arg((str,), 'Observation column identifying resting and stimulated cells.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
+            optional['cell_type_column'] = arg((str,), 'Reference stratification column, or optional descriptive cell types.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
+        if name == owner.OSP_PREDICT:
+            optional['query_population'] = arg((str,), 'Select resting_only when the researcher identifies the entire dataset as resting. by_condition uses the specified or inherited column.', choices=('resting_only','by_condition'), **direct_choice)
+            for field, role in [('query_resting_label','resting'), ('query_stimulated_label','stimulated')]:
+                optional[field] = arg((str,), f'Exact Query label explicitly identified as equivalent to the trained {role} condition.', scientific_parameter=True, conversational_exact_string=True)
+        if name == owner.OSP_TRAIN:
+            for field in ('resting_label', 'stimulated_label'):
+                required[field] = arg((str,), 'Exact ' + field.replace('_', ' ') + ' for one experimental contrast.',
+                                      scientific_parameter=True, conversational_exact_string=True)
+            optional['matching_mode'] = arg((str,), 'Reference OT matching, cell_type by default or explicitly global.',
+                                            choices=('cell_type', 'global'), **direct_choice)
         if training:
             required['steps'] = arg((int,),'Requested training-loop iterations. AMP can skip an optimizer update.',minimum=1,scientific_parameter=True)
             optional.update(strategy=arg((str,),'EpiZoo embedding / MoE transformer / signal decoder. Default FFT/LoRA/LoRA.',
@@ -73,6 +88,8 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
+            if name == owner.OSP_TRAIN:
+                del optional['strategy']
             if name == owner.RDI:
                 optional['steps'] = required.pop('steps')
                 del optional['strategy']
@@ -106,8 +123,8 @@ def tool_specs():
             outputs = ('model_path','model_sha256')
         else:
             for key in ('trained_model_path','trained_model_sha256'):
-                (required if name in (owner.IMPUTE,owner.QDM) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM),
+                (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT),
                                   request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
                                   accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
             if name == owner.QDM:
@@ -148,7 +165,7 @@ def tool_specs():
             source_input_types={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
             scientific_contract=partial(matrix_contract, name),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
-                figure={owner.RDI: ('umap.png','umap'), owner.QDM: ('qdm.png','umap')}.get(name),
+                figures=operation.FIGURES,
                 h5ad_roles=('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
@@ -157,7 +174,9 @@ def tool_specs():
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
+                {owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
+                 owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Optional stimulated Query rows in the same H5AD supply independent evaluation only.',
+                 owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
                  owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
                  owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
                  owner.EMBED:'Extract cell embeddings using pretrained or fine-tuned EpiAgent or EpiZoo.',
@@ -193,7 +212,7 @@ def evaluation_spec():
         scientific_contract=lambda _:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}}),
         source_encodings={k:('h5ad',) for k in ('predictions','reference')},
         source_input_types={k:('h5ad',) for k in ('predictions','reference')},
-        scientific_delivery=delivery_spec(ev,'scientific_native_result'),
+        scientific_delivery=delivery_spec(ev,'scientific_native_result',figures=ev.FIGURES),
         result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,

@@ -293,6 +293,7 @@ class StepView(_JsonModel):
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
+    training_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.step_id, 'step_id')

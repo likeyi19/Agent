@@ -94,6 +94,9 @@ def fine_tune_epiagent_for_UFE(
 
     # Training variables
     skipped_updates = 0
+    observer = getattr(model, '_iteration_observer', None)
+    if observer is not None:
+        observer(0,num_steps,0)
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -151,6 +154,8 @@ def fine_tune_epiagent_for_UFE(
             scheduler.step()
 
             global_step += 1
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
 
             # Update loss tracking variables if logging is enabled
             if is_logging:
@@ -317,6 +322,9 @@ def fine_tune_epiagent_for_SCA(
     scaler = GradScaler()
 
     # Training variables
+    observer = getattr(model, '_iteration_observer', None)
+    if observer is not None:
+        observer(0,num_steps,0)
     global_step = 0
     skipped_updates = 0
     if num_steps and not len(train_dataloader):
@@ -362,6 +370,8 @@ def fine_tune_epiagent_for_SCA(
             scheduler.step()
 
             global_step += 1
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
 
             # Update loss tracking variables if logging is enabled
             if is_logging:
@@ -432,6 +442,13 @@ def _calculate_classification_metrics(true_labels, predicted_labels):
     return acc, kappa, macro_f1
     
 
+def _seed_osp(seed):
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.use_deterministic_algorithms(True)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
 def fine_tune_epiagent_for_OSP(
     model,
     classifier_model,
@@ -443,14 +460,17 @@ def fine_tune_epiagent_for_OSP(
     save_steps=20000,
     log_steps=500,
     warmup_steps=30000,
-    is_logging=True
+    is_logging=True,
+    optimizer_fused=None,
+    offload_optimizer_state=False,
+    seed=None
 ):
     """
     Fine-tunes a pre-trained EpiAgent model for the task of cellular response prediction under 
     Out-of-Sample Stimulated Perturbation (OSP). In addition to optimizing the Cell-cCRE Alignment (CCA)
     and Signal Reconstruction (SR) losses, a classifier model is employed to encourage the separation of
-    cell embeddings corresponding to pre-perturbation cells and those that have been mapped (using the [PER]
-    token) to the post-perturbation state. The classification loss is added (with a weight of 0.01) to the 
+    cell embeddings corresponding to pre-perturbation cells and those mapped to the post-perturbation state using additive PER
+    conditioning. The classification loss contributes with a weight of 0.01 to the
     overall loss to pull the mapped embeddings closer to the post-perturbation distribution while pushing 
     apart those of the pre-perturbation cells.
     
@@ -461,7 +481,7 @@ def fine_tune_epiagent_for_OSP(
         train_dataloader (DataLoader): DataLoader for the fine-tuning dataset. Each batch should return a tuple:
             (padded_cells_batch, signals_batch, classification_labels_batch, ex_cell_ccre_ids_for_CCA_batch, 
              ex_cell_ccre_accessibility_for_CCA_batch).
-        num_steps (int): Total number of training steps (default is 400000).
+        num_steps (int): Total number of training steps (default is 500000).
         save_dir (str): Directory to save model checkpoints (default is '../model/fine_tune/OSP/demo_dataset/').
         device (torch.device): Device to run training on (defaults to 'cuda' if available).
         learning_rate (float): Learning rate for the optimizer (default is 5e-5).
@@ -474,6 +494,8 @@ def fine_tune_epiagent_for_OSP(
         nn.Module: The fine-tuned EpiAgent model.
     """
 
+    if seed is not None:
+        _seed_osp(seed)
     # Ensure the save directory exists.
     os.makedirs(save_dir, exist_ok=True)
     print(f"Model directory created at: {save_dir}")
@@ -500,7 +522,8 @@ def fine_tune_epiagent_for_OSP(
         logging.getLogger('').addHandler(console)
 
     # Initialize the optimizer with parameters from both the main model and the classifier model.
-    optimizer = torch.optim.AdamW(list(model.parameters()) + list(classifier_model.parameters()), lr=learning_rate, weight_decay=0.01)
+    optimizer = _training_optimizer(torch.nn.ModuleList([model, classifier_model]), learning_rate,
+                                    optimizer_fused, offload_optimizer_state)
 
     # Define a Noam-style learning rate scheduler.
     def noam_scheduler(step):
@@ -511,6 +534,9 @@ def fine_tune_epiagent_for_OSP(
     scaler = GradScaler()
 
     # Training variables.
+    observer = getattr(model, '_iteration_observer', None)
+    if observer is not None:
+        observer(0,num_steps,0)
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -532,7 +558,11 @@ def fine_tune_epiagent_for_OSP(
         predicted_ccre_accessibility_list = []
 
     
-    num_epochs = int(num_steps/len(train_dataloader.dataset)*train_dataloader.batch_size)
+    if isinstance(num_steps, bool) or not isinstance(num_steps, (int, np.integer)) or num_steps < 1 or not steps_in_epoch:
+        raise ValueError("OSP training requires a positive step budget and a nonempty loader")
+    skipped_updates = 0
+    losses = []
+    num_epochs = (num_steps + steps_in_epoch - 1) // steps_in_epoch
     # Training loop
     for epoch in range(num_epochs):
         for step, batch in enumerate(train_dataloader):
@@ -557,6 +587,7 @@ def fine_tune_epiagent_for_OSP(
                     calculate_sr_loss=True,
                     ex_cell_ccre_ids=ex_cell_ccre_ids_for_CCA,
                     ex_cell_ccre_accessibility=ex_cell_ccre_accessibility_for_CCA,
+                    condition_mask=batch[5].to(device),
                     signals=signals
                 )
 
@@ -580,11 +611,16 @@ def fine_tune_epiagent_for_OSP(
 
             # Backpropagation using mixed precision.
             scaler.scale(loss).backward()
+            previous_scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            skipped_updates += int(scaler.get_scale() < previous_scale)
             scheduler.step()
+            losses.append(dict(cca=cca_loss.item(), sr=sr_loss.item(), classification=loss_classification.item(), total=loss.item()))
 
             global_step += 1
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
 
             # Update loss tracking variables if logging is enabled.
             if is_logging:
@@ -671,11 +707,14 @@ def fine_tune_epiagent_for_OSP(
                     classification_predicted_labels = []
 
             # Save a model checkpoint every 'save_steps' steps.
-            if (global_step % save_steps) == 0:
+            if (global_step % save_steps) == 0 and global_step < num_steps:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
                     logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
+
+            if global_step == num_steps:
+                break
 
         # End-of-epoch logging.
         if is_logging:
@@ -689,6 +728,18 @@ def fine_tune_epiagent_for_OSP(
             total_sr_loss = 0.0
             total_class_loss = 0.0
 
+    if global_step != num_steps:
+        raise ValueError("OSP dataloader did not yield the requested number of iterations")
+    import json
+    model.training_observations = dict(executed_iterations=global_step, optimizer_updates=global_step-skipped_updates,
+                                       amp_skipped_updates=skipped_updates)
+    saving = getattr(model, '_checkpoint_observer', None)
+    if saving is not None:
+        saving()
+    torch.save(model.state_dict(), os.path.join(save_dir, "model.pth"))
+    torch.save(classifier_model.state_dict(), os.path.join(save_dir, "classifier.pth"))
+    with open(os.path.join(save_dir, "training_metrics.json"), "w") as report:
+        json.dump(dict(losses=losses, **model.training_observations), report, allow_nan=False)
     return model
 
 
@@ -766,6 +817,9 @@ def fine_tune_epiagent_for_RDI(
     scaler = GradScaler()
 
     # Training variables
+    observer = getattr(model, '_iteration_observer', None)
+    if observer is not None:
+        observer(0,num_steps,0)
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -874,6 +928,8 @@ def fine_tune_epiagent_for_RDI(
             scheduler.step()
 
             global_step += 1
+            if observer is not None:
+                observer(global_step, num_steps, global_step-model_skips)
 
             # Update loss tracking variables if logging is enabled.
             if is_logging:

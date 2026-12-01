@@ -1418,7 +1418,7 @@ def verify_step(
             else:
                 checks.add('species_adaptation_owner', True, 'Exact owner proof, resources and lineage.',
                     'Species adaptation verification failed.', 'SPECIES_ADAPTATION_VERIFICATION_FAILED')
-        elif step.tool_name in ('map_query_data', 'integrate_reference_data', 'extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
+        elif step.tool_name in ('predict_osp_response', 'train_osp_model', 'map_query_data', 'integrate_reference_data', 'extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
             from agent.tools.analysis.native_matrix import PACKAGES
             from agent.tools.analysis.native_tables import PACKAGES as TABLES
             from agent.tools.analysis import cicero_cds, monalisa, archr, native_callable

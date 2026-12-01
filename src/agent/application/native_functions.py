@@ -150,8 +150,8 @@ def bind(app, session_id, payload):
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
             source = accepted_input(key,entry['source'])
-            if source['descriptor']['encoding'] != 'anndata':
-                raise ValueError('Select a tokenized AnnData result for the native Dataset')
+            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset'):
+                raise ValueError('Select a tokenized AnnData or an accepted OSP Dataset')
             return dict(adapter=adapter,package=package,source=source,options=entry['options'])
         if set(entry) != {'adapter','resource_id','options'}:
             raise ValueError('Select a tokenized H5AD and native dataset options')
@@ -227,6 +227,10 @@ def history(app, session_id):
                 row['status'] = 'awaiting_acceptance' if run.lifecycle_status.value == 'SUCCEEDED' else 'interrupted'
             elif run.lifecycle_status.value == 'SUCCEEDED':
                 row['status'] = 'finalizing'
+        if row['status']=='running':
+            from agent.tools.training_progress import view
+            progress=next((view(run,step) for step in run.steps if step.status.value=='RUNNING'),None)
+            if progress is not None: row['training_progress']=progress
         if run.lifecycle_status.value == 'FAILED':
             failure = app._application._workspace.run_paths(turn.run_id).scientific / 'native' / 'failure.json'
             if failure.is_file():

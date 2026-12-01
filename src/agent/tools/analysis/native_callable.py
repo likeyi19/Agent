@@ -141,6 +141,10 @@ def _execute(values, execution_identity):
         stage = Path(temp)
         request = dict(package=args['package'], function=args['function_name'], inputs=args['inputs'],
             parameters=args['parameters'], outputs=args.get('outputs', {}), stage=str(stage))
+        from agent.tools import training_progress
+        if training_progress.current() is not None:
+            request['training_attempt'] = training_progress.current()
+            training_progress.phase('preparing_data')
         if is_r:
             request['inputs'] = prepare_r_inputs(args['inputs'], stage)
         if args['package'] == 'MACS3': request['executable'] = str(exe)
@@ -170,6 +174,7 @@ def _execute(values, execution_identity):
         write(root / 'execution.json', receipt)
     if file_closure(p['path'] for p in sources) != sources or file_closure(p['path'] for p in implementation) != implementation:
         raise AuthorityError('Input or invocation implementation changed during native execution')
+    training_progress.phase('verifying_publication')
     with zipfile.ZipFile(root / 'outputs.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(root / 'result.json', 'result.json')
         for path in sorted((root / 'objects').iterdir()):

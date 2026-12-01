@@ -35,13 +35,17 @@ def infer_reconstructed_signals(model, device, dataloader, need_cell_embeddings=
         torch.cuda.empty_cache()
 
         # Move input batch to the specified device
+        conditions = {}
+        if isinstance(batch, (tuple, list)):
+            batch, mask = batch
+            conditions["condition_mask"] = mask.to(device)
         input_ids = batch.to(device)
 
         # Enable mixed precision for faster inference if supported
         with autocast():  # Enable mixed precision for faster inference
             with torch.no_grad():  # Disable gradient computation for inference
                 # Get model outputs: transformer outputs and predicted signals
-                output = model(input_ids, return_transformer_output=True, return_SD_output=True)
+                output = model(input_ids, return_transformer_output=True, return_SD_output=True, **conditions)
 
                 # Extract the transformer outputs (cell embeddings)
                 transformer_outputs = output['transformer_outputs'][:, 0, :]

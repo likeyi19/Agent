@@ -33,7 +33,8 @@ def main():
     store = FileRunStore(job['store_root']) if job.get('store_root') else None
     token = process._CONTROLLED.set(True)
     try:
-        with authority_operation(context), prior_output_store(store), cancellation_scope(None, files=job.get('cancellation_files', ())):
+        from agent.tools.training_progress import scope
+        with scope(job.get('training_attempt')), authority_operation(context), prior_output_store(store), cancellation_scope(None, files=job.get('cancellation_files', ())):
             result = dispatch(job['operation'], job['arguments'])
             response = dict(result=_serialize(result), context=snapshot_worker_context(context))
     except Exception as exc:

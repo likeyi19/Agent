@@ -14,11 +14,19 @@ KIND = 'cell_prediction_evaluation'
 CONTRACT = KIND+'.v1'
 VERIFIER = dict(id='agent.'+KIND, compatibility_version='1')
 DELIVERY_FILES = {'metrics.json': ('Evaluation metrics and coverage','application/json')}
+FIGURES = (('confusion.png','classification_confusion'),('correlations.png','imputation_correlations'))
+DELIVERY_FILES.update({'confusion.png':('Classification confusion matrix','image/png'),
+                       'correlations.png':('Pearson correlation distributions','image/png')})
+def evaluation_files(value):
+    if value['profile']==digest([KIND,1]):
+        return ('metrics.json',)
+    return ('metrics.json','confusion.png' if value['result']['evaluation']=='classification' else 'correlations.png')
+
 FACT_FIELDS = ('evaluation','n_cells')
 RESULT_FIELDS = dict(status=(str,), evaluation=(str,), n_cells=(int,), manifest_path=(str,), manifest_sha256=(str,),
                      metrics_path=(str,), metrics_sha256=(str,))
-publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND,1]),
-    verifier=VERIFIER, files=tuple(DELIVERY_FILES), arguments=_serialize,outputs={'metrics':'metrics.json'})
+publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND,2]), historical_profiles=(digest([KIND,1]),),
+    verifier=VERIFIER, files=evaluation_files, arguments=_serialize,outputs={'metrics':'metrics.json'})
 arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
 
 
@@ -33,7 +41,7 @@ def execute(values, execution_identity=None):
                 lambda: _execute(args,execution_identity))
 
 
-def evaluate(predicted, reference, args):
+def evaluate(predicted, reference, args, *, figure_dir=None):
     import numpy as np
     from epizoo.metrics.classification import compute_classification_metrics
     from epizoo.metrics.correlations import compute_imputation_correlations, get_matrix, rowwise_pearson
@@ -57,6 +65,9 @@ def evaluate(predicted, reference, args):
         predictions = predicted.obs[args['prediction_label']].tolist()
         if not all(isinstance(v,str) and v.strip() for v in (*truth,*predictions)):
             raise ValueError('Evaluation requires original cell type names for each cell')
+        if figure_dir is not None:
+            from agent.tools.models.scientific_figures import confusion
+            confusion(truth,predictions,figure_dir)
         scores = compute_classification_metrics(truth,predictions)
         return dict(coverage, **{k:float(v) if np.isfinite(v) else None for k,v in scores.items()})
     if args['evaluation'] != 'imputation':
@@ -83,6 +94,9 @@ def evaluate(predicted, reference, args):
     else:
         actual, estimated = get_matrix(reference), get_matrix(predicted)
         metrics = dict(cell_corr=rowwise_pearson(actual,estimated),feature_corr=rowwise_pearson(actual.T,estimated.T))
+    if figure_dir is not None:
+        from agent.tools.models.scientific_figures import correlations
+        correlations(metrics,figure_dir)
     def summary(values):
         defined = values[np.isfinite(values)]
         return dict(evaluated=int(values.size), defined=int(defined.size), undefined=int(values.size-defined.size),
@@ -102,10 +116,10 @@ def _execute(args, execution_identity):
     sources = file_closure(paths)
     predicted = ad.read_h5ad(args['input_path'])
     reference = ad.read_h5ad(args['reference_path'])
-    scores = evaluate(predicted,reference,args)
+    scores = evaluate(predicted,reference,args,figure_dir=root)
     write(root/'metrics.json',scores)
     output = dict(status='success',evaluation=args['evaluation'],n_cells=predicted.n_obs)
-    manifest = dict(arguments=args,result=output,sources=sources,files=file_closure([root/'metrics.json']),
+    manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
         contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
     unchanged(before)
     path = root/'manifest.json'

@@ -494,9 +494,9 @@ def test_feature_space_semantic_authority_covers_the_full_execution_interface() 
     assert {channel.producer_tool_name for channel in channels} == {
         'adopt_scATAC_cell_by_ccre','adopt_scATAC_cell_by_features','annotate_scATAC_cell_types',
         'run_episcanpy','run_snapatac2','run_scanpy','run_signac',
-        'impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data'}
+        'predict_osp_response','impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data'}
     assert all(channel.target_port=='input_path' and channel.source_port=='dataset' for channel in channels)
-    analysis_fields = dict.fromkeys(('impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data'), 'analysis_path')
+    analysis_fields = dict.fromkeys(('predict_osp_response','impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data'), 'analysis_path')
     analysis_fields['annotate_scATAC_cell_types'] = 'annotated_h5ad_path'
     assert all(tuple((member.output_key,member.argument_name) for member in channel.members)==
         ((analysis_fields.get(channel.producer_tool_name, 'matrix_path'),'input_path'),)

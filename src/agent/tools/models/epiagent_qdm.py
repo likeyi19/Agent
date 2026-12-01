@@ -63,46 +63,28 @@ def _neighbors(path, query_ids, details):
 
 
 def _figure(joint, reference, query, columns, metrics, root, seed):
-    import matplotlib.pyplot as plt
     import scanpy as sc
-
-    labeled = bool(columns)
-    fig, axes = plt.subplots(2 if labeled else 1, 2 if labeled else 1,
-                             figsize=(14, 10) if labeled else (7, 5), layout='constrained', squeeze=False)
+    from .scientific_figures import composition, panels, save
     neighbors = min(15, joint.n_obs - 1)
     if neighbors >= 2:
         sc.pp.neighbors(joint, n_neighbors=neighbors, use_rep=QUERY_KEY, random_state=seed)
         sc.tl.umap(joint, random_state=seed, init_pos='random' if joint.n_obs <= 3 else 'spectral')
-        sc.pl.umap(joint, color='source', ax=axes[0,0], title='A   Reference and query', show=False)
-    else:
-        axes[0,0].text(.1,.5,'Joint UMAP requires at least three cells.')
-        axes[0,0].set_axis_off()
-    if labeled:
-        populations = sorted(reference.unique())
-        colors = sc.pl.palettes.default_102
-        palette = {label: colors[i % len(colors)] for i,label in enumerate(populations)}
-        for ax, (metric, column), letter in zip((axes[0,1],axes[1,0]), columns.items(), ('B','C')):
-            if neighbors >= 2:
-                joint.obs[metric] = pd.Categorical([*reference, *query.obs[column]], categories=populations)
-                sc.pl.umap(joint, color=metric, palette=palette, ax=ax, title=f'{letter}   {metric} label transfer',
-                           legend_loc=None, show=False)
-            else:
-                ax.set_axis_off()
-        ax = axes[1,1]
-        bottoms = np.zeros(2)
-        for label in populations:
-            fractions = [metrics['prediction_counts'][metric].get(label, 0) / query.n_obs for metric in columns]
-            ax.bar(list(columns), fractions, bottom=bottoms, color=palette[label], label=label)
-            bottoms += fractions
-        ax.set(ylabel='Fraction of query cells', ylim=(0,1),
-               title=f"D   Query composition · {metrics['agreement']:.1%} agreement")
-        ax.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8)
-        if 'L2' in metrics['evaluation']:
-            scores = metrics['evaluation']
-            fig.supxlabel('Query labels (evaluation only)   ' + '     '.join(
-                f"{metric}: accuracy {values['acc']:.1%}" for metric,values in scores.items()))
-    fig.savefig(root/'qdm.png', dpi=200, bbox_inches='tight')
-    plt.close(fig)
+        fig,(ax,) = panels(width=6)
+        sc.pl.umap(joint,color='source',ax=ax,title='Joint reference and query UMAP',show=False)
+        save(fig, root, 'qdm-source.png')
+    if columns:
+        if neighbors >= 2:
+            populations=sorted(reference.unique())
+            palette=sc.pl.palettes.default_102
+            colors={label:palette[i % len(palette)] for i,label in enumerate(populations)}
+            fig,axes=panels(len(columns),width=5)
+            for i,(metric,column) in enumerate(columns.items()):
+                joint.obs[metric]=pd.Categorical([*reference,*query.obs[column]],categories=populations)
+                sc.pl.umap(joint,color=metric,palette=colors,ax=axes[i],title=metric+' label transfer',
+                           legend_loc='right margin' if i==len(columns)-1 else None,show=False)
+            save(fig,root,'qdm-transfer.png')
+        composition({metric:query.obs[col] for metric,col in columns.items()},root,
+                    'qdm-composition.png','Query label-transfer composition')
     return dict(method='Scanpy joint UMAP' if neighbors >= 2 else 'Unavailable: fewer than three cells',
                 representation='concatenated 512-dimensional reference and query embeddings',
                 n_neighbors=neighbors, seed=seed)

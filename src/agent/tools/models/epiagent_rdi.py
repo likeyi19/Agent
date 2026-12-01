@@ -128,6 +128,9 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     if zero.shape != (data.n_obs, 512):
         raise ValueError('Unexpected zero-shot embedding dimensions')
     tfidf.obsm[keys[0]] = zero
+    from agent.tools.training_progress import phase, observe_trainer
+    observe_trainer(model)
+    phase('preparing_ot')
     matched = generate_adata_for_RDI(tfidf, keys[0], batch)
     lineage = matched.obs[['source','original_cell_id','original_batch','matched_cell_id','batch_pair','matching_distance',batch]]
     lineage.to_csv(root/'matching.tsv', sep='\t', index_label='training_row')
@@ -142,8 +145,10 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     fine_tune_epiagent_for_RDI(model, batch_classifier, loader, device=device, save_dir=str(root),
                                **training)
     model.zero_grad(set_to_none=True)
+    phase('saving_checkpoint')
     torch.save(model.state_dict(), root/'model.pth')
     torch.save(batch_classifier.state_dict(), root/'classifier.pth')
+    phase('evaluating_reference')
     test = TestCellDatasetForRDI(sentences, max_length=common['max_length'], is_random=True, batch_ids=ids.tolist())
     inference_loader = DataLoader(test, batch_size=common['batch_size'], collate_fn=collate_fn_for_RDI_test)
     # Start the final inference from its recorded seed so it can be replayed independently.

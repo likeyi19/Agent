@@ -138,3 +138,38 @@ The implementation and bounded verification record is the
 The focused [output-completion report](../../../agent-data/acceptance/native-functions-output-2026-11-11/REPORT.md)
 records genuine native examples, object restoration, delivery checks and limits.
 Scientific methods and earlier conditional acceptance conclusions are unchanged.
+
+### EpiAgent OSP objects
+
+Select `epiagent` in Native Functions. `utils.generate_adata_for_OSP` takes a
+tokenized reference AnnData with original pretrained embeddings in the selected
+obsm slot. Its return carries source sentences, matched target sentences, target
+TF-IDF rows, condition labels and OT lineage. For global matching, supply
+explicit null for `cell_type_label`.
+
+For `train.fine_tune_epiagent_for_OSP`, construct the model from the installed
+original human checkpoint with architecture `EpiAgent_OSP`. Construct
+`model.classifier` with embedding dimension 512 and two classes, then bind its
+accepted return as `classifier_model`. Construct the training DataLoader from
+the matched AnnData with Dataset `CellDatasetForOSP`, the condition column, and
+the same two `perturbation_labels` in resting/stimulated order. The native
+trainer saves model, classifier and loss history. CUDA users can select the
+native fused optimizer and CPU staging of its moments.
+
+For `inference.infer_reconstructed_signals`, select the accepted trained model.
+Construct the DataLoader with `TestCellDatasetForOSP` and **resting Query cells**
+using the local resting label, `shuffle=false` and `dataset_kwargs.is_random=false`.
+Use `condition_column=null` for an explicitly resting-only DataLoader without
+condition metadata. The OSP test collator enables PER. A plain CellDataset and
+`infer_cell_embeddings` extract observed CLS states from the same checkpoint.
+Reconstruction can also return the conditioned CLS embedding. Global native OT
+accepts `cell_type_label=null`.
+Set `need_cell_embeddings=false` for just the continuous decoder output.
+An accepted OSP Dataset can also supply a DataLoader directly using the
+`cell_loader` object's accepted `source` and options such as `batch_size`.
+Direct calls execute the selected native function with the explicit objects.
+
+Direct EpiAgent and EpiZoo training calls show observed phases, elapsed time and
+completed iterations while running. When native optimizer counters are available,
+the step also shows successful and skipped updates. Verification and publication
+determine the final call status after the iteration budget has been reached.

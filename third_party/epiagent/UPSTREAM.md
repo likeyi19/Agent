@@ -34,3 +34,18 @@ Its optional `return_neighbor_details` attaches ordered reference IDs and the
 original FAISS indices, squared L2 distances and cosine similarities to
 `uns['epiagent_qdm_neighbors']`. Explicit `cell_type_key=None` retains the
 searches for unlabeled references.
+
+The OSP scientific amendment implements the paper's additive PER conditioning
+in the shared CLS input path. The OSP class initializes one vector with
+PyTorch's standard Embedding initialization, also used by the original cCRE
+and rank embeddings. The paper describes a learnable vector without specifying
+its initialization. OSP retains the original vocabulary and decoder width.
+The matched Dataset carries a per-row flag, preserves source and target cell
+identities and keeps its continuous target signal on the original feature axis.
+The trainer retains native AdamW, Noam, AMP, CCA, MSE and weighted focal loss,
+records exact iterations and losses, and saves both parameter sets. The native
+signal inference routine accepts conditioned batches. Query evaluation
+implements the fitted mean regression, direction and Euclidean transport
+comparisons in [Figure 3 and Methods](https://doi.org/10.1038/s41592-025-02822-z).
+
+OSP stratified OT requires a stimulated target for each resting type. Extra stimulated types remain reconstruction samples. The shared inference functions support both conditioned response decoding and observed unconditioned states.

@@ -126,6 +126,9 @@ class EpiZooFinetuneTrainer:
     def train(self):
         self.model.train()
 
+        observer = getattr(self, '_iteration_observer', None)
+        if observer is not None:
+            observer(self.global_step, self.cfg.max_steps, getattr(self,'optimizer_updates',None))
         while self.global_step < self.cfg.max_steps:
             epoch = self.global_step // max(1, len(self.train_loader))
             start_time = time.time()
@@ -137,6 +140,8 @@ class EpiZooFinetuneTrainer:
 
                 step_out = self.train_step(batch)
                 self.global_step += 1
+                if observer is not None:
+                    observer(self.global_step,self.cfg.max_steps,getattr(self,'optimizer_updates',None))
 
                 self._update_running(running, step_out)
 

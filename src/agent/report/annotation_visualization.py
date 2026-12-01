@@ -17,6 +17,7 @@ from agent.tools.analysis.hierarchical_annotation import presentation_data
 from . import visualization as v
 
 CAPTIONS = {
+    'classification_umap': 'Native classifier labels on compatible accepted UMAP coordinates with exact cell identity. No UMAP refit.',
     'annotation_composition': 'Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth. Display omissions are explicit.',
     'marker_activity_dot': 'Genuine per-cell Gene Activity: color is log1p(mean Gene Activity), size is fraction activity > 0 in each recorded group. Representative genes follow recorded directional marker order. Accessibility-derived activity is not measured RNA expression; markers are dependent annotation evidence.',
     'marker_activity_heatmap': 'log1p of mean accepted Gene Activity X per displayed branch and representative marker. Display transformation only; no normalization or new marker ranking. Accessibility-derived activity is not measured RNA expression.',
@@ -93,6 +94,9 @@ def projections(snapshot, *, marker_activity=True):
     artifacts = snapshot.payload['artifacts'];result=[]
     for step in snapshot.payload['steps']:
         tool, sid = step['tool_name'],step['step_id']
+        if tool == 'predict_cell_types':
+            result.extend(classifier_projections(snapshot, sid))
+            continue
         if tool != 'annotate_scATAC_cell_types':
             continue
         source=v._source_artifact(artifacts,step_id=sid,kind='scatac_cell_type_annotation_manifest_json',tool_name=tool)
@@ -303,14 +307,65 @@ def render(figure,data):
                 s=max(.5,min(12,20000/len(xy))),alpha=.8,linewidths=0)
             ax.set(title=value['genes'][j],xlabel='UMAP 1',ylabel='UMAP 2',xticks=[],yticks=[])
             figure.colorbar(dots,ax=ax,label='log1p(Gene Activity)',fraction=.05,pad=.03)
+    elif kind=='classification_umap':
+        label_umap(figure,np.asarray(value['coordinates']),value['labels'],value['labels'],'Predicted cell types')
     elif kind=='annotation_umap':
-        xy=np.asarray(value['coordinates']);palette=_palette(value.get('palette_labels', value['labels']))
-        ax=figure.add_axes((.08,.12,.6,.78));_scatter(ax,xy,value['labels'],palette,'Hierarchical cell types')
-        present=set(value['labels'])
-        legend=[(label,color) for label,color in palette.items() if label in present]
-        shown=legend[:30]
-        handles=[Line2D([],[],marker='o',linestyle='',color=c,label=l if l is not None else 'Missing / unassigned') for l,c in shown]
-        if len(legend)>30:
-            figure.text(.04,.96,f'Legend shows 30/{len(legend)} present categories; all labels remain in downloads.',fontsize=8)
-        figure.legend(handles=handles,loc='center left',bbox_to_anchor=(.7,.5),fontsize=7,frameon=False)
+        label_umap(figure,np.asarray(value['coordinates']),value['labels'],
+                   value.get('palette_labels',value['labels']),'Hierarchical cell types')
     else:raise ValueError('Unknown annotation figure kind')
+
+
+def label_umap(figure,xy,labels,palette_labels,title):
+    palette=_palette(palette_labels)
+    ax=figure.add_axes((.08,.12,.6,.78));_scatter(ax,xy,labels,palette,title)
+    present=set(labels)
+    legend=[(label,color) for label,color in palette.items() if label in present]
+    shown=legend[:30]
+    handles=[Line2D([],[],marker='o',linestyle='',color=c,label=l if l is not None else 'Missing / unassigned') for l,c in shown]
+    if len(legend)>30:
+        figure.text(.04,.96,f'Legend shows 30/{len(legend)} present categories; all labels remain in downloads.',fontsize=8)
+    figure.legend(handles=handles,loc='center left',bbox_to_anchor=(.7,.5),fontsize=7,frameon=False)
+
+def classifier_projections(snapshot, sid):
+    """Join a published classifier to compatible, already fitted native coordinates."""
+    import json
+    from dataclasses import replace
+    from agent.tools.analysis.categorical import coordinates
+
+    artifacts = snapshot.payload['artifacts']
+    candidates = [(item, snapshot.cell_results[item['producing_step_id']]) for item in artifacts
+                  if item['artifact_kind'] == 'native_matrix_h5ad'
+                  and snapshot.cell_results.get(item['producing_step_id'], {}).get('coordinates')]
+    if not candidates or sid not in snapshot.cell_results:
+        return []
+    def classifier_source(kind):
+        return v._source_artifact(artifacts, step_id=sid, kind=kind, tool_name='predict_cell_types')
+
+    source = classifier_source('supervised_cell_annotation')
+    manifest = classifier_source('supervised_cell_annotation_manifest')
+    publication = json.loads(_pin(manifest).read_text())
+    if 'composition.png' not in publication.get('output_files', ()):
+        return []  # Preserve historical figure inventories when re-reading an older publication.
+    origins = {_sha(source), publication['provenance']['source_sha256'], snapshot.cell_results[sid]['cell_source_sha256']}
+    method = publication['provenance']['method']
+    result = []
+    for coordinate, meta in candidates:
+        if meta['cell_source_sha256'] not in origins:
+            continue
+        ids, xy = coordinates(_pin(coordinate), _sha(coordinate), meta['coordinates'])
+        with h5py.File(_pin(source)) as handle:
+            obs = read_elem(handle['obs'])
+            if list(ids) != list(obs.index):
+                continue
+            if ('classification-umap.png' in publication['output_files'] and 'X_umap' in handle['obsm']
+                    and np.array_equal(handle['obsm/X_umap'][:], xy)):
+                continue
+            filtered = method + '_filtered_cell_type'
+            labels = obs[filtered if filtered in obs else method + '_predicted_cell_type'].tolist()
+        coordinate_step = coordinate['producing_step_id']
+        projection = _projection(sid, 'classification_umap', [manifest, source, coordinate],
+            dict(cell_ids=list(ids), coordinates=xy.tolist(), labels=labels),
+            dict(coordinate_reused=True, n_cells=len(ids)))
+        name = projection.figure_id + '-' + coordinate_step
+        result.append(replace(projection, figure_id=name, filename=name+'.png', source_step_ids=(sid, coordinate_step)))
+    return result

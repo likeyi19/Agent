@@ -168,7 +168,7 @@ def test_representative_payloads_keep_the_full_capability_overview(fixture, utte
 def test_budget_is_applied_to_projected_context_and_complete_request(app):
     from agent.application import scientific_dialogue as dialogue
     from test_scientific_guidance import Model, ask, decision
-    # Exercise a genuine registered catalog with the exact byte count of the
+    # Exercise a genuine registered catalog at least as large as the
     # previously rejected context. Only unrelated catalog metadata is padded.
     model = Model(decision(), direct=True)
     outcome = ask(app, utterance='从方法原理上讲，FAISS 的平方 L2 距离与余弦相似度有什么区别？', model=model)
@@ -183,8 +183,8 @@ def test_budget_is_applied_to_projected_context_and_complete_request(app):
     public = _serialize(public)
     public['catalog']['scientific_contracts']['inspect_scATAC']['fixture_note'] = ''
     size = lambda v: len(json.dumps(v, ensure_ascii=False).encode())
-    public['catalog']['scientific_contracts']['inspect_scATAC']['fixture_note'] = 'x' * (164289 - size(public))
-    assert size(public) == 164289
+    public['catalog']['scientific_contracts']['inspect_scATAC']['fixture_note'] = 'x' * max(0, 164289 - size(public))
+    assert size(public) >= 164289
     compact = guidance._model_context(public, detailed_tools=())
     assert size(compact) < 131072
     assert not compact['catalog']['details'] and not compact['readiness']['by_capability']

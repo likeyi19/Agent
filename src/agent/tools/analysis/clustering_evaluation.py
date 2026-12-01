@@ -685,8 +685,11 @@ def reference_integration_evaluation(reference, tfidf, keys, batch, label, root,
     sc.pp.pca(baseline, n_comps=dimensions, random_state=seed)
     reference.obsm[keys[2]] = baseline.obsm['X_pca']
     colors = [batch] if label is None else list(dict.fromkeys([batch, label]))
-    figure = plt.figure(figsize=(6 * len(colors), 15), layout='constrained')
-    grid = figure.add_gridspec(4, len(colors), height_ratios=(1, 1, 1, 0.3))
+    from agent.tools.models.scientific_figures import panels, save
+    comparison = [(batch,'rdi-batch.png')]
+    if label and reference.obs[label].notna().any():
+        comparison.append((label,'rdi-cell-types.png'))
+    figures = [panels(3,width=4.4) for _ in comparison]
     summary = dict(versions=dict(_software_versions(), scanpy=metadata.version('scanpy'),
                                  leidenalg=metadata.version('leidenalg')), seed=seed,
                    pca_features=len(selected), pca_dimensions=dimensions, leiden_scan=dict(min=0.05,max=8.,
@@ -699,21 +702,14 @@ def reference_integration_evaluation(reference, tfidf, keys, batch, label, root,
         sc.pp.neighbors(view, n_neighbors=neighbors, use_rep=key, random_state=seed)
         sc.tl.umap(view, random_state=seed)
         reference.obsm[key + '_umap'] = view.obsm['X_umap']
-        for j, color in enumerate(colors):
-            sc.pl.umap(view, color=color, title=f'{title} · {color}', ax=figure.add_subplot(grid[i,j]), show=False)
+        for (color,_),(fig,axes) in zip(comparison,figures):
+            sc.pl.umap(view, color=color, title=title, ax=axes[i],
+                       legend_loc='right margin' if i==2 else None, show=False)
         usable_label = label if label and view.obs[label].notna().all() else None
         result = summary['representations'][key] = dict(neighbors=neighbors)
         result.update(_reference_leiden(view, usable_label, seed))
         result['batch_metrics'] = _batch_scores(view, batch, usable_label, key)
-    rows = []
-    for result in summary['representations'].values():
-        scores = [result.get('nmi'), result.get('ari'),
-                  result['batch_metrics']['kBET'].get('value'), result['batch_metrics']['ilisi_graph'].get('value')]
-        rows.append([f'{score:.3f}' if score is not None else 'Unavailable' for score in scores])
-    table = figure.add_subplot(grid[3,:])
-    table.set_axis_off()
-    table.table(cellText=rows, rowLabels=['Zero-shot', 'Integrated', 'PCA'],
-                colLabels=['NMI','ARI','kBET','iLISI'], cellLoc='center', bbox=(0.15,0,0.85,1))
-    figure.savefig(root/'umap.png', dpi=150, bbox_inches='tight')
-    plt.close(figure)
+    for (color,name),(fig,_) in zip(comparison,figures):
+        fig.suptitle(f'Reference integration by {color} · independently fitted UMAPs')
+        save(fig,root,name)
     return summary

@@ -1010,6 +1010,7 @@ class InteractiveAgentApplication:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
                 from agent.tools.models.native_posttraining import training_notice
                 from agent.orchestration.annotation_runs import progress_view
+                from agent.tools.training_progress import view as training_view
                 executing = _executing_unit_steps(run) if status == 'running' and processing is not False else {}
                 steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
                     training_notice(s.resolved_arguments) if s.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model')
@@ -1018,6 +1019,7 @@ class InteractiveAgentApplication:
                     error_message=public_error_message(s.error) if s.error else None,
                     annotation_progress=progress_view(self._application.run_store,run,s.step_id)
                         if s.tool_name=='annotate_scATAC_cell_types' else None,
+                    training_progress=training_view(run,s) if processing is not False else None,
                     executing=executing.get(s.step_id)) for s in run.steps)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
@@ -1321,8 +1323,8 @@ class InteractiveAgentApplication:
                     definitions = {} if spec is None else spec.file_definitions(getattr(item, 'manifest', None))
                     if role in definitions:
                         content_type = definitions[role][1]
-                        if spec.figure and role == spec.figure[0]:
-                            metadata['figure_kind'] = spec.figure[1]
+                        if role in dict(spec.figures):
+                            metadata['figure_kind'] = dict(spec.figures)[role]
                         metadata.update(content_type=content_type, data_output=(role in spec.h5ad_roles
                             or content_type not in ('application/json', 'image/png')))
                     elif item.reference.artifact_type == 'scientific_sequence':
@@ -1331,11 +1333,10 @@ class InteractiveAgentApplication:
                         metadata.update(content_type=content_type, data_output=content_type != 'image/png')
                     items[index] = replace(item, reference=replace(item.reference, source_step=metadata))
             current_run = self._application.run_store.load(revision.run_id)
-            # The linked RDI bundle is an input to QDM. Its seven payloads are
-            # delivered by the RDI Revision, not republished as query downloads.
+            # Each reused reference model retains its original download Revision.
             mapped_references = {
                 step.resolved_arguments.get('trained_model_sha256') for step in current_run.steps
-                if step.tool_name == 'map_query_data'
+                if step.tool_name in ('map_query_data', 'predict_osp_response')
             }
             for output in revision.outputs:
                 if turn_id is not None and (output.run_id != origin.run_id
@@ -1343,7 +1344,7 @@ class InteractiveAgentApplication:
                     continue
                 run = self._application.run_store.load(output.run_id)
                 step = next(s for s in run.steps if s.step_id == output.step_id)
-                if (output.run_id != revision.run_id and step.tool_name == 'integrate_reference_data'
+                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data', 'train_osp_model')
                         and step.result['manifest_sha256'] in mapped_references):
                     continue
                 if (step.result or {}).get('execution_unit'):

@@ -1332,6 +1332,8 @@ RESULT_SUMMARY_FIELDS = {
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
     'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
+    'train_osp_model': ('method','species','model_state','requested_iterations','n_cells','reference_cell_types','matching','training_rows','executed_iterations','optimizer_updates','amp_skipped_updates','training_signal','resting_label','stimulated_label'),
+    'predict_osp_response': ('method','species','predicted_cells','truth_cells','measurement','reference_type_relationship','evaluation_scope','representation','query_population','parent_optimizer_updates','query_resting_label','query_stimulated_label','held_out_type','evaluation','resting_label','stimulated_label'),
     'map_query_data': ('method','species','n_cells','embedding_dim','mapping_metrics'),
     'integrate_reference_data': ('method','species','n_cells','requested_iterations','executed_iterations','optimizer_updates','classifier_optimizer_updates','integration_metrics'),
     'train_imputation_model': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates','strategy'),

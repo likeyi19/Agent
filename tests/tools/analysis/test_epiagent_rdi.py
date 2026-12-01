@@ -122,7 +122,7 @@ def test_unlabeled_reference_evaluation(tmp_path):
     for result in summary['representations'].values():
         assert 'nmi' not in result and 'ari' not in result
         assert 'unavailable' in result['batch_metrics']['kBET']
-    assert (tmp_path/'umap.png').is_file()
+    assert (tmp_path/'rdi-batch.png').is_file()
 
 
 def test_missing_default_batch_column_requests_the_source_field():

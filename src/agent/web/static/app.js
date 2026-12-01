@@ -581,6 +581,15 @@ function figureTitles(artifacts, language) {
   return names;
 }
 
+function loadScientificPreview(image, url) {
+  if (!image.isConnected) return;
+  return new Promise(resolve => {
+    image.addEventListener("load", resolve, {once: true});
+    image.addEventListener("error", resolve, {once: true});
+    image.src = url;
+  });
+}
+
 function resultFigureGallery(artifacts, language = null, titles = figureTitles(artifacts, language)) {
   if (!artifacts.length) return null;
   const wording = (text) => language ? preparationText(language, text) : text;
@@ -620,15 +629,20 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
     });
     label.append(select); section.append(label);
   }
-  // Bound image loading, not scientific availability. Every figure and full-size
-  // PNG remains in the source-bound inventory below.
+  // Serialize requests within this gallery. A pending request for a previous
+  // Revision must not delay the current gallery's first preview.
+  let nextPreview = Promise.resolve();
   for (const artifact of artifacts) {
     const card = document.createElement("figure");
     const title = document.createElement("h4"); title.textContent = titles.get(artifact.handle) || artifact.title;
     const image = document.createElement("img"); image.className = "analysis-figure";
     image.loading = "lazy"; image.alt = title.textContent;
     const path = artifact.source_step?.figure_kind ? scientificArtifactPath : artifactPath;
-    image.src = `/api/v1${path(state.session.session_id, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
+    const url = `/api/v1${path(state.session.session_id, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
+    if (artifact.source_step?.figure_kind) {
+      image.loading = "eager";
+      nextPreview = nextPreview.then(() => loadScientificPreview(image, url));
+    } else image.src = url;
     const caption = document.createElement("figcaption"); caption.className = "small";
     caption.textContent = wording(captions[artifact.figure.kind] || "Published figure. See source details below.");
     if (artifact.figure.ambiguous_marker_count > 0) {
@@ -728,11 +742,15 @@ function renderResultSelection() {
   const artifacts = distinctFigureArtifacts([...presentation.presentations, ...state.revision.artifacts]);
   const figureNames = figureTitles(artifacts, language);
   const figures = resultFigureArtifacts(null, presentation);
-  const shown = new Set(figures.map((a) => a.sha256));
+  const sourceKey = (run, step, name) => JSON.stringify([run, step, name]);
+  const shown = new Set(figures.flatMap(({figure}) => (figure?.sources || [])
+    .filter(source => source.role === "native_scientific_figure")
+    .map(source => sourceKey(source.output.run_id, source.output.step_id, figure.figure_id))));
   for (const file of state.revision.scientific_artifacts || []) {
-    if (file.source_step?.figure_kind && file.source_step.run_id === state.revision.run_id && !shown.has(file.sha256)) {
+    const key = sourceKey(file.source_step?.run_id, file.source_step?.step_id, file.filename);
+    if (file.source_step?.figure_kind && file.source_step.run_id === state.revision.run_id && !shown.has(key)) {
       figures.push({...file, figure: {kind: file.source_step.figure_kind}});
-      shown.add(file.sha256);
+      shown.add(key);
     }
   }
   const gallery = resultFigureGallery(figures, language, figureNames);
@@ -2113,6 +2131,35 @@ function stepLabel(step) {
   return step.function_name || readableLabel(step.tool_name);
 }
 
+function trainingProgressView(progress, language) {
+  const zh = language === "zh";
+  const phases = {
+    preparing_data: ["Preparing data", "准备数据"], loading_model: ["Loading model", "加载模型"],
+    iterations_complete: ["Iterations complete · finalizing training", "迭代已完成 · 正在完成训练"],
+    preparing_ot: ["Preparing optimal transport", "准备最优传输"], training: ["Training", "训练"],
+    saving_checkpoint: ["Saving checkpoint", "保存检查点"], evaluating_reference: ["Evaluating reference", "评估参考数据"],
+    verifying_publication: ["Verifying publication", "验证发布"]
+  };
+  const box = document.createElement("div");
+  box.className = "step-progress-summary";
+  const parts = [(phases[progress.phase] || ["Running", "执行中"])[zh ? 1 : 0]];
+  const {completed, total, updates, skipped} = progress;
+  const counted = Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(completed) && completed >= 0 && completed <= total;
+  if (counted) parts.push(zh ? `迭代 ${completed}/${total}` : `${completed}/${total} iterations`);
+  if (Number.isSafeInteger(updates)) parts.push(zh ? `更新 ${updates} 次` : `${updates} optimizer updates`);
+  if (Number.isSafeInteger(skipped)) parts.push(zh ? `跳过 ${skipped} 次` : `${skipped} skipped`);
+  parts.push(zh ? `已用 ${progress.elapsed_seconds} 秒` : `${progress.elapsed_seconds} s elapsed`);
+  box.textContent = parts.join(" · ");
+  if (counted) {
+    const bar = document.createElement("progress");
+    bar.className = "step-progress-bar";
+    bar.max = total; bar.value = completed;
+    bar.setAttribute("aria-label", zh ? "训练迭代" : "Training iterations");
+    box.append(bar);
+  }
+  return box;
+}
+
 function annotationProgressText(progress, status, language) {
   const wording = (text) => preparationText(language, text);
   const parts = [];
@@ -2183,6 +2230,7 @@ function stepProgress(steps, status, expanded, language) {
     const item = document.createElement("li"); item.textContent = text;
     if (step.training_notice) item.textContent += ` — ${step.training_notice}`;
     if (step.error_message) { const error = document.createElement("p"); error.className = "turn-error"; error.textContent = step.error_message; item.append(error); }
+    if (step.training_progress) section.append(trainingProgressView(step.training_progress, language));
     if (step.annotation_progress) {
       const progress = step.annotation_progress;
       const activity = document.createElement("p");
@@ -3673,9 +3721,10 @@ function nativeField(spec) {
     const fn = element('native-function').value;
     const annotationTrainer = fn.includes('AnnotationTrainer');
     const rdi = fn.endsWith('for_RDI');
+    const osp = fn.endsWith('for_OSP');
     const sca = annotationTrainer || fn.endsWith('for_SCA');
     if (constructing && !value.value && spec.name === 'model') {
-      value.value = JSON.stringify(rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
+      value.value = JSON.stringify(osp ? {architecture:'EpiAgent_OSP'} : rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
       value.title = 'Model construction options. Select EpiAgent_MSE or EpiZooDI for continuous reconstruction.';
     }
     if (constructing && !value.value && spec.name !== 'model') {
@@ -3684,6 +3733,10 @@ function nativeField(spec) {
       const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
         options:{dataset:joint ? (training ? 'CellDataset' : 'InferenceCellDataset') : (training ? 'CellDatasetForUFE' : 'CellDataset'),
           sentence_key:joint ? 'cell_indices' : 'cell_sentences', batch_size:1}};
+      if (osp) {
+        loader.options.dataset = 'CellDatasetForOSP';
+        loader.options.condition_column = 'condition';
+      }
       if (rdi) {
         loader.options.dataset = training ? 'CellDatasetForRDI' : 'TestCellDatasetForRDI';
         loader.options.batch_column = 'batch_ids';
@@ -3793,6 +3846,7 @@ async function nativePoll() {
     nativeView.session = await api(`/native/sessions/${nativeView.session.session_id}`); nativeRenderResults();
     const call = nativeView.session.calls.find(r => r.call_id === nativeView.active);
     element('native-status').textContent = call?.status || 'Submitted';
+    if (call?.training_progress) element('native-status').append(trainingProgressView(call.training_progress, nativeView.session.language));
     if (call && ['succeeded','failed','cancelled','interrupted','awaiting_acceptance'].includes(call.status)) {
       nativeView.active = null; element('native-run').disabled = !element('native-function').value; element('native-cancel').hidden = true; nativeRefreshSources(); return;
     }

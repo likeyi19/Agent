@@ -226,6 +226,43 @@ def test_gallery_preserves_all_distinct_figures_and_exact_group_association():
     assert result['views'] == []
 
 
+def test_pending_preview_is_scoped_to_its_gallery_and_error_advances_queue():
+    result = run_render('''
+      const scientificArtifactPath = artifactPath;
+      function cards(revision) {
+        const files = ['one', 'two'].map(handle => ({
+          handle, revision_id:revision, source_step:{figure_kind:'distribution'},
+          figure:{kind:'distribution',sources:[]}
+        }));
+        return resultFigureGallery(files).nodes.filter(n => n.tag === 'figure')
+          .map(card => card.nodes.find(n => n.tag === 'img'));
+      }
+      const old = cards('old');
+      for (const img of old) img.isConnected = true;
+      const observed = {};
+      (async () => {
+        await Promise.resolve();
+        observed.first = old.map(img => img.src || null);
+        for (const img of old) img.isConnected = false;
+        const next = cards('new');
+        for (const img of next) img.isConnected = true;
+        await Promise.resolve();
+        observed.switched = next.map(img => img.src || null);
+        if (!next[0].src) return;
+        next[0].events.error();
+        old[0].events.load();
+        // Let the pending image promises and their successors settle.
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        observed.next = next[1].src;
+        observed.detached = old[1].src || null;
+      })();
+      return observed;
+    ''')
+    assert result == dict(first=['/api/v1/session/old/one', None],
+                          switched=['/api/v1/session/new/one', None],
+                          next='/api/v1/session/new/two', detached=None)
+
+
 def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_evidence():
     values = functions('function evidenceValueNode', 'function renderEvidence')
     result = run_render(values + '''

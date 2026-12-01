@@ -144,11 +144,11 @@ def captured_models(sessions, state):
                 if step_id in seen: continue
                 seen.add(step_id);step=steps[step_id]
                 pending.extend(planned[step_id].depends_on)
-                if step.tool_name in ('fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data'):
+                if step.tool_name in ('fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data','train_osp_model'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = dict(trained_model_path=step.result['manifest_path'],
                                   trained_model_sha256=step.result['manifest_sha256'])
-                elif step.tool_name in ('extract_cell_embeddings','predict_cell_types','impute_accessibility') and step.resolved_arguments.get('trained_model_path'):
+                elif step.tool_name in ('extract_cell_embeddings','predict_cell_types','impute_accessibility','predict_osp_response') and step.resolved_arguments.get('trained_model_path'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = {k:step.resolved_arguments[k] for k in ('trained_model_path','trained_model_sha256')}
                 elif step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):

@@ -149,23 +149,14 @@ def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, tru
     monkeypatch.setattr(qdm.epiagent,'embed',lambda *a,**kw:np.ones((2,512)))
     result = dict(model_path='model.pth', model_sha256='model', manifest_sha256='rdi', analysis_sha256='ref')
     provenance = {'preparation':'ordered_native_tfidf'}
-    from matplotlib.figure import Figure
-    captions = []
-    original_caption = Figure.supxlabel
-    def capture_caption(figure, text, **kwargs):
-        captions.append(text)
-        return original_caption(figure, text, **kwargs)
-    monkeypatch.setattr(Figure, 'supxlabel', capture_caption)
     qdm.map_query(query,None,tmp_path,options,provenance,{'training':training},result)
-    if unavailable is None:
-        assert len(captions) == 1 and captions[0].startswith('Query labels (evaluation only)')
-    else:
-        assert not captions
     mapped = ad.read_h5ad(tmp_path/'query.h5ad')
     assert set(mapped.obsm)=={qdm.QUERY_KEY}
     assert set(mapped.uns)=={'epiagent_qdm'} and not query.uns and not query.obsm
     transferred = labels is not None and None not in labels
     pd.testing.assert_frame_equal(mapped.obs[query.obs.columns], query.obs)
+    assert (tmp_path/'qdm-transfer.png').is_file() == transferred
+    assert (tmp_path/'qdm-composition.png').is_file() == transferred
     predicted = ['predicted_label_L2_k2', 'predicted_label_cosine_k2']
     assert set(mapped.obs) - set(query.obs) == (set(predicted) if transferred else set())
     scores = mapped.uns['epiagent_qdm']['evaluation']
@@ -188,7 +179,7 @@ def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, tru
         assert (other.eq('other') if transferred else other.isna()).all()
     else:
         assert 'reference_label' not in table
-    assert (tmp_path/'qdm.png').stat().st_size > 0
+    assert (tmp_path/'qdm-source.png').stat().st_size > 0
     if transferred and truth_key is None:
         with pytest.raises(ValueError, match='Selected independent query truth column is missing'):
             qdm.map_query(query,None,tmp_path,dict(options,query_truth_label=predicted[0]),provenance,{'training':training},result)
@@ -208,7 +199,7 @@ def test_query_publication_requires_the_complete_closure(tmp_path, damage):
     for name in files:
         (tmp_path/name).write_bytes(name.encode())
     path = tmp_path/'manifest.json'
-    sha = write(path,dict(arguments=args, result={'status':'success'}, contract=pub.contract, profile=pub.profile,
+    sha = write(path,dict(arguments=args, result={'status':'success'}, contract=pub.contract, profile=next(iter(pub.historical_profiles)),
         files=file_closure(tmp_path/name for name in files), sources=[], native_completion='succeeded',
         execution_identity='execution', output_files=files))
     if damage=='edited_neighbor':

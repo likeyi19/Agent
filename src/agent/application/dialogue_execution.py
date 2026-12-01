@@ -95,7 +95,7 @@ def captured_input_group(interaction, preceding=()):
                 # A Candidate's external-input Requirements use the same exact
                 # registered-member append contract, without legacy role intake.
                 offered = source.snapshot.get('dialogue', {}).get('source_view')
-                if offered is None and not source.admitted.get('registered_input'):
+                if offered is None and (source.admitted.get('registered_input') or {}).get('composition') != 'scientific-role-selection.v1':
                     # A direct-source scalar question has no attachment catalog
                     # to merge. New captured files are offers, never replacements.
                     metadata = (current.submission or {}).get('registered_input', {})

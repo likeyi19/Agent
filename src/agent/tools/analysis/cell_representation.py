@@ -23,12 +23,15 @@ DI = 'train_imputation_model'
 IMPUTE = 'impute_accessibility'
 RDI = 'integrate_reference_data'
 QDM = 'map_query_data'
-TRAINERS = {TRAIN, CLASSIFIER, DI, RDI}
-MODEL_SOURCE = {QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
+OSP_TRAIN = 'train_osp_model'
+OSP_PREDICT = 'predict_osp_response'
+HUMAN_ONLY = (RDI, QDM, OSP_TRAIN, OSP_PREDICT)
+TRAINERS = {TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
+MODEL_SOURCE = {OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+KINDS = {OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -46,9 +49,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     method, species = arguments.get('method'), arguments.get('species')
-    if tool in (RDI, QDM) and (method not in (None, 'epiagent') or species not in (None, 'human') or
+    if tool in HUMAN_ONLY and (method not in (None, 'epiagent') or species not in (None, 'human') or
                         arguments.get('assembly') not in (None, 'hg38')):
-        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Reference integration and query mapping require human hg38 EpiAgent.')
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
     if not method or not species:
         return arguments
     from agent.tools._native_process import NativeExecutionError
@@ -78,6 +81,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                         if entry['resource'].get('official_classifier') == chosen)
         if matches:
             ids, chosen = matches, matches[0] if len(matches) == 1 else None
+    training = {}
     saved = arguments.get('trained_model_path')
     from agent.schemas import PriorOutputRef, StepOutputRef
     pin = arguments.get('trained_model_sha256')
@@ -130,6 +134,16 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                    'Required model or preprocessing files are unavailable or have changed.') from exc
     result = dict(arguments, model_resource_id=chosen)
+    if tool in (OSP_TRAIN, OSP_PREDICT) and 'max_length' in arguments:
+        from agent.tools.models.epiagent_osp import ARCHITECTURE
+        capacity = ARCHITECTURE['max_rank_embeddings']
+        if not 2 <= arguments['max_length'] <= capacity:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', f'OSP sequence length must be 2–{capacity}, including CLS and SEP.')
+    if tool == OSP_TRAIN and arguments.get('matching_mode', 'cell_type') == 'cell_type' and not arguments.get('cell_type_column'):
+        raise ScientificInputRequired(ScientificInputRequirement('cell_type_column','cell_type_column','scalar',
+            messages=('Select the reference observation column for cell-type-stratified OT.',)), bindings=result)
+    if tool == OSP_PREDICT:
+        _prepare_osp_query(result, training, context)
     if tool == CLASSIFIER:
         table = arguments.get('label_table_path')
         if table:
@@ -159,11 +173,52 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
             if 'matrix_semantics' in validated:
                 result['validation_matrix_semantics'] = validated['matrix_semantics']
-    return _prepare_measurement(arguments, context, result, rdi=tool == RDI, qdm=tool == QDM)
+    return _prepare_measurement(arguments, context, result, rdi=tool == RDI, native_tfidf=tool in (QDM, OSP_TRAIN, OSP_PREDICT))
 
 
-def _prepare_measurement(arguments, context, result, *, rdi=False, qdm=False):
-    measurements = (*MEASUREMENTS, "native_tfidf") if rdi or qdm else MEASUREMENTS
+def _prepare_osp_query(arguments, training, context):
+    from agent.orchestration.scientific_inputs import ScientificInputRequirement, ScientificInputRequired
+    source = arguments['input_path']
+    column = arguments.get('condition_column') or training.get('condition_column')
+    if not column:
+        return  # A planned training output can still supply its condition column.
+    field = 'obs.' + column
+    present = context.properties(source, (field,)).get(field)
+    population = arguments.get('query_population')
+    if present is False:
+        if population == 'resting_only' and not arguments.get('condition_column'):
+            return
+        if population == 'by_condition' or arguments.get('condition_column'):
+            raise ScientificInputRequired(ScientificInputRequirement('condition_column','condition_column','scalar',
+                messages=('Select the column distinguishing resting inputs and evaluation truth.',)), bindings=arguments)
+        raise ScientificInputRequired(ScientificInputRequirement('query_population','query_population','scalar',
+            choices=('resting_only','by_condition'), messages=('Is the whole file resting, or should a condition column select resting cells?',)), bindings=arguments)
+    observed = context.existing(source)
+    if not present or not observed or not training:
+        return
+    import h5py
+    from anndata.io import read_elem
+    from agent.tools._file_identity import checked_file
+    checked_file(observed.path, observed.sha256)
+    with h5py.File(observed.path) as handle:
+        values = set(read_elem(handle['obs'][column]))
+    checked_file(observed.path, observed.sha256)
+    roles = ('resting', 'stimulated')
+    labels = {role: arguments.get('query_'+role+'_label') or training[role+'_label'] for role in roles}
+    for role in roles:
+        if role == 'stimulated' and (population == 'resting_only' or values <= {labels['resting']}):
+            continue
+        if labels[role] not in values or (values - set(labels.values()) and not arguments.get('query_'+role+'_label') and population != 'resting_only'):
+            key = 'query_'+role+'_label'
+            other = labels['stimulated' if role == 'resting' else 'resting']
+            choices = tuple(sorted(v for v in values if isinstance(v, str) and v != other))
+            if choices:
+                raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar', choices=choices,
+                    messages=(f'Which Query value represents the trained {role} condition {training[role+"_label"]}?',)), bindings=arguments)
+
+
+def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False):
+    measurements = (*MEASUREMENTS, "native_tfidf") if rdi or native_tfidf else MEASUREMENTS
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     from agent.schemas import PriorOutputRef
     fields = ('measurement.X','fragment_storage')
@@ -208,6 +263,19 @@ def training_strategy(strategy):
                       use_decoder=decoder == 'LoRA')
 
 
+# Historical PNGs remain described for reading their accepted publications.
+FIGURE_TITLES = {
+    PREDICT: {'classification-umap.png':'Predicted cell types on input UMAP','composition.png':'Predicted cell type composition','probability.png':'Maximum predicted class probability'},
+    IMPUTE: {'signal-distributions.png':'Measured and reconstructed TF-IDF distributions'},
+    RDI: {'rdi-batch.png':'Reference integration by batch','rdi-cell-types.png':'Reference integration by cell type'},
+    QDM: {'qdm-source.png':'Joint reference and query UMAP','qdm-transfer.png':'L2 and cosine label transfer',
+          'qdm-composition.png':'Query predicted composition'},
+    OSP_PREDICT: {'osp-signal.png':'Predicted stimulation signal','osp-states.png':'Joint cell-state UMAP',
+                  'osp-change.png':'Predicted accessibility change','osp-fitting.png':'Predicted and observed mean signals',
+                  'osp-direction.png':'Up and down direction accuracy','osp-da-changes.png':'Changes at differential cCREs'}}
+HISTORICAL_FIGURES = {OSP_PREDICT: ('osp.png','osp'), RDI: ('umap.png','umap'), QDM: ('qdm.png','umap')}
+
+
 def _owner(tool):
     training = tool in TRAINERS
     kind = KINDS[tool]
@@ -215,6 +283,14 @@ def _owner(tool):
     files = ({'model.pth': ('Trained parameters', 'application/octet-stream'),
               'training.json': ('Model and preprocessing configuration', 'application/json')}
              if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
+    if tool == OSP_TRAIN:
+        files.update({'classifier.pth': ('OSP condition classifier weights', 'application/octet-stream'),
+                      'ot_matches.tsv.gz': ('Resting to stimulated reference cell matches', 'application/gzip'),
+                      'training_metrics.json': ('Native OSP loss history and update counts', 'application/json')})
+    if tool == OSP_PREDICT:
+        files.update({'osp.png': ('OSP cell states, predicted changes and available evaluation', 'image/png'),
+                      'metrics.json': ('Query stimulation evaluation', 'application/json'),
+                      'da_ccres.tsv.gz': ('Evaluated differential cCREs', 'application/gzip')})
     if tool == RDI:
         outputs['analysis'] = 'reference.h5ad'
         files.update({'reference.h5ad': ('Integrated reference cells', 'application/x-hdf5'),
@@ -227,9 +303,62 @@ def _owner(tool):
         files.update({'neighbors.tsv.gz': ('Ranked reference neighbors and FAISS scores', 'application/gzip'),
                       'metrics.json': ('Mapping and prediction metrics', 'application/json'),
                       'qdm.png': ('Query mapping in the reference embedding space', 'image/png')})
+    titles = FIGURE_TITLES.get(tool, {})
+    files.update({name:(title,'image/png') for name,title in titles.items()})
+    figures = tuple((name,Path(name).stem) for name in titles)
+    if tool in HISTORICAL_FIGURES:
+        figures += (HISTORICAL_FIGURES[tool],)
+    old_profile = digest([kind, 'upstream representation learning v1'])
+    profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
+    def publication_files(value):
+        if tool == OSP_TRAIN:
+            periodic = [name for name in value['output_files']
+                        if name.startswith('checkpoint_step_') and name.endswith('.pth')
+                        and name[16:-4].isdigit()]
+            return (*files, *periodic)
+        if tool == OSP_PREDICT:
+            required = ['predicted.h5ad']
+            if value['profile'] == old_profile:
+                required.append('osp.png')
+            else:
+                required.extend(['osp-signal.png','osp-change.png'])
+                if value['provenance']['state_projection'] == 'Joint UMAP':
+                    required.append('osp-states.png')
+                if value['provenance']['truth_cells']:
+                    required.append('osp-fitting.png')
+                    if 'da_ccres.tsv.gz' in value['output_files']:
+                        required.append('osp-da-changes.png')
+                    if any('up' in v or 'down' in v for v in value['provenance']['evaluation']['direction_accuracy'].values()):
+                        required.append('osp-direction.png')
+            if value['provenance']['truth_cells']:
+                required.append('metrics.json')
+                if 'da_ccres.tsv.gz' in value['output_files']:
+                    required.append('da_ccres.tsv.gz')
+            return required
+        if tool == QDM:
+            required = ['query.h5ad','metrics.json','neighbors.tsv.gz']
+            if value['profile'] == old_profile:
+                return required + ['qdm.png']
+            prov=value['provenance']
+            umap=prov['visualization']['method']=='Scanpy joint UMAP'
+            if umap: required.append('qdm-source.png')
+            if prov['transfer_status']=='performed':
+                required.append('qdm-composition.png')
+                if umap: required.append('qdm-transfer.png')
+            return required
+        if value['profile'] != old_profile and tool in (PREDICT,IMPUTE):
+            required = [DATA_FILES[tool],*titles]
+            if tool==PREDICT and 'classification-umap.png' not in value['output_files']:
+                required.remove('classification-umap.png')
+            return required
+        if value['profile'] != old_profile and tool == RDI:
+            required = {'rdi-batch.png','reference.h5ad','model.pth','classifier.pth','matching.tsv','metrics.json','training.json'}
+            return required.union(value['output_files'])
+        return value['output_files']
+
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
-        profile=digest([kind, 'upstream representation learning v1']),
-        verifier=dict(id='agent.'+kind, compatibility_version='1'), files=tuple(files) if tool == QDM else lambda v: v['output_files'],
+        profile=profile, historical_profiles=(old_profile,) if titles else (),
+        verifier=dict(id='agent.'+kind, compatibility_version='1'), files=publication_files,
         arguments=_serialize, outputs=outputs)
     result_fields = dict(status=(str,), method=(str,), species=(str,), n_cells=(int,), runtime_seconds=(float,),
                          manifest_path=(str,), manifest_sha256=(str,))
@@ -237,7 +366,7 @@ def _owner(tool):
         result_fields[prefix+'_path'] = (str,)
         result_fields[prefix+'_sha256'] = (str,)
     return SimpleNamespace(TOOL=tool, KIND=kind, RESULT_FIELDS=result_fields, publication=publication, CONTRACT=publication.contract,
-        VERIFIER=publication.verifier, DELIVERY_FILES=files, load=publication.load, result=publication.result,
+        VERIFIER=publication.verifier, FIGURES=figures, DELIVERY_FILES=files, load=publication.load, result=publication.result,
         verify_result=publication.verify_result, arguments=_serialize, execute=partial(execute,tool))
 
 
@@ -298,6 +427,21 @@ def map_query_data(input_path, output_dir, method, species, assembly, trained_mo
     return execute(QDM, locals())
 
 
+def train_osp_model(input_path, output_dir, method, species, assembly, steps, condition_column,
+                    resting_label, stimulated_label, cell_type_column=None, *, matching_mode='cell_type',
+                    model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
+                    device='cuda', seed=0, learning_rate=4e-5, warmup_steps=30000, log_steps=500):
+    return execute(OSP_TRAIN, locals())
+
+
+def predict_osp_response(input_path, output_dir, method, species, assembly, trained_model_path,
+                         trained_model_sha256, *, cell_type_column=None, condition_column=None,
+                         query_population=None, query_resting_label=None, query_stimulated_label=None,
+                         model_resource_id=None, matrix_semantics=None, batch_size=None, max_length=None,
+                         seed=None, device=None):
+    return execute(OSP_PREDICT, locals())
+
+
 def impute_accessibility(input_path, output_dir, method, species, assembly, trained_model_path,
                          trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
                          feature_mode='top', top_n=50000, features=None, embeddings=False,
@@ -307,6 +451,10 @@ def impute_accessibility(input_path, output_dir, method, species, assembly, trai
 
 def _execute(tool, args, execution_identity):
     import inspect
+    if tool in (OSP_TRAIN, OSP_PREDICT):
+        # Set before the isolated worker first creates a CUDA BLAS handle.
+        import os
+        os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
     import random
     import time
     import anndata as ad
@@ -316,6 +464,8 @@ def _execute(tool, args, execution_identity):
     from agent.tools.data.model_ccre_matrix import measured_input
     owner = OWNERS[tool]
     training = tool in TRAINERS
+    from agent.tools.training_progress import phase, observe_trainer
+    if training: phase('preparing_data')
     function = globals()[tool]
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
@@ -341,7 +491,7 @@ def _execute(tool, args, execution_identity):
             raise ValueError('Selected model method differs from the trained checkpoint')
         sources.update([str(path), *(r['path'] for r in manifest['files'])])
         if saved['species'] == species:
-            if tool == QDM and resource_id is None:
+            if tool in (QDM, OSP_PREDICT) and resource_id is None:
                 resource_id = saved['model_resource']
             if resource_id != saved['model_resource']:
                 raise ValueError('Selected preprocessing resource differs from the trained model')
@@ -368,39 +518,48 @@ def _execute(tool, args, execution_identity):
     before = snapshots(sources)
     source_pins = file_closure(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
-    if tool == QDM:
+    if tool in (QDM, OSP_PREDICT):
         if saved is None or (pins[str(path)] != options['trained_model_sha256']
                 or any(pins[row['path']] != row['sha256'] for row in manifest['files'])):
-            raise ValueError('Selected RDI publication or member changed before query mapping')
+            raise ValueError('Selected model publication or member differs from the accepted training output')
     input_sha = pins[args['input_path']]
-    if tool in (RDI, QDM) and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
-        raise ValueError('RDI requires human hg38 EpiAgent')
-    if tool in (RDI, QDM) and options['matrix_semantics'] == 'native_tfidf':
+    if tool in HUMAN_ONLY and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
+        raise ValueError('This operation requires human hg38 EpiAgent')
+    if tool in HUMAN_ONLY and options['matrix_semantics'] == 'native_tfidf':
         from agent.tools.models.epiagent_rdi import preprocessed_input
         data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), args['assembly'])
         route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
     else:
         data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
             assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
-            in_memory_counts=tool == QDM)
+            in_memory_counts=tool in (QDM, OSP_TRAIN, OSP_PREDICT))
     if measured_source not in sources:
         extra = file_closure([measured_source])[0]
         if extra['sha256'] != measured_sha:
             raise ValueError('Accepted fragment source changed')
         source_pins = sorted([*source_pins,extra],key=lambda pin:pin['path'])
-    if tool == QDM:
+    if tool in (QDM, OSP_PREDICT):
         if any(saved['resources'][name]['sha256'] != bindings[name]['sha256'] for name in ('vocabulary', 'frequency')):
-            raise ValueError('Query mapping requires the exact RDI model and preprocessing resources')
+            raise ValueError('Query requires the exact training preprocessing resources')
+    if tool == QDM:
         options['explicit_inference'] = {key:args[key] for key in ('max_length','batch_size','seed','is_random','device')
                                          if args.get(key) is not None}
         for field, recorded in (('batch_size', 'inference_batch_size'), ('max_length', 'max_length'),
                                 ('seed', 'seed'), ('is_random', 'is_random'), ('device', 'device')):
             if options[field] is None:
                 options[field] = saved[recorded]
+    if tool == OSP_PREDICT:
+        for key in ('max_length', 'seed', 'device', 'batch_size'):
+            if options[key] is None:
+                options[key] = saved[key]
     seed = options['seed']
     random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
+    if tool in (OSP_TRAIN, OSP_PREDICT):
+        from epiagent.train import _seed_osp
+        _seed_osp(seed)
+    else:
+        np.random.seed(seed)
+        torch.manual_seed(seed)
     device = options['device']
     start = time.monotonic()
     common = {key: options[key] for key in ('device', 'batch_size', 'max_length')}
@@ -425,7 +584,16 @@ def _execute(tool, args, execution_identity):
                 raise ValueError('Classifier vocabulary contains duplicate labels')
             if official:
                 classes = encoded_classes
-    if tool == RDI:
+    n_cells = data.n_obs
+    if training: phase('loading_model')
+    if tool in (OSP_TRAIN, OSP_PREDICT):
+        from agent.tools.models import epiagent_osp
+        provenance['input_measurement'] = options['matrix_semantics'] or route
+        if tool == OSP_TRAIN:
+            record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, bindings)
+        else:
+            n_cells = epiagent_osp.predict(data, checkpoint, frequency, root, options, provenance, bindings, saved)
+    elif tool == RDI:
         from agent.tools.models.epiagent_rdi import integrate
         record = integrate(data, checkpoint, frequency, root, options, provenance, bindings)
     elif tool == QDM:
@@ -459,7 +627,8 @@ def _execute(tool, args, execution_identity):
     if method == 'epizoo' and (classifier or tool == IMPUTE):
         sentences, counts = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
                                                      bindings, continuous=continuous)
-    if training and tool != RDI:
+    if training and tool not in (RDI, OSP_TRAIN):
+        if method=='epiagent': observe_trainer(model)
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
         kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps') if options[k] is not None}
@@ -527,9 +696,12 @@ def _execute(tool, args, execution_identity):
         if use_filter and not official:
             raise ValueError('Rare-class filtering requires an official classifier')
         provenance['classifier'] = resource.get('official_classifier') or ('trained' if saved else 'external_classifier')
-        prediction.annotation_result(original, model, sentences, classes, provenance,
+        classified = prediction.annotation_result(original, model, sentences, classes, provenance,
             embeddings=options['embeddings'], rare_threshold=options['rare_threshold'] if use_filter else None
-        ).write_h5ad(root/DATA_FILES[tool])
+        )
+        from agent.tools.models.scientific_figures import classification
+        classification(classified,method,root)
+        classified.write_h5ad(root/DATA_FILES[tool])
     elif tool == IMPUTE:
         prediction.reconstruct(root/DATA_FILES[tool], data, model, counts, sentences, provenance,
             mode=options['feature_mode'], top_n=options['top_n'], features=options['features'],
@@ -544,8 +716,9 @@ def _execute(tool, args, execution_identity):
             raise ValueError('Invalid ordered cell representation')
         ad.AnnData(obs=data.obs.copy(), obsm={'X_'+method:values},
                    uns={'representation':provenance}).write_h5ad(root/'embedding.h5ad')
-    result = dict(status='success', method=method, species=species, n_cells=data.n_obs,
+    result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
+    if training: phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_closure(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,

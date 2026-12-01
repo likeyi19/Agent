@@ -51,7 +51,7 @@ def count_measurement(measurement):
                        'binary_accessibility','native_binarized_supplied_measurement'):
         return True
     if (measurement in _TRANSFORM_MEASUREMENTS.values() or measurement.endswith('_library_size_normalized')
-            or measurement in ('imputed_tfidf','episcanpy_tfidf','chromVAR_bias_corrected_deviations')):
+            or measurement in ('osp_predicted_tfidf','imputed_tfidf','episcanpy_tfidf','chromVAR_bias_corrected_deviations')):
         return False
     return None
 

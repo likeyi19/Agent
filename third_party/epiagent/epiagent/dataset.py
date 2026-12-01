@@ -439,7 +439,7 @@ class CellDatasetForOSP(Dataset):
         max_length (int): Maximum length of the cell sentences, including special tokens [CLS] and [SEP] (default is 8192).
         alpha_for_CCA (int): Multiplier to determine the number of inaccessible cCREs sampled for the CCA task (default is 1).
         num_cCRE (int): Total number of candidate cis-regulatory elements (cCREs) (default is 1,355,445).
-        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is False).
+        is_random (bool): Whether to randomly sample indices if a cell sentence exceeds max_length-2 (default is True).
         label_for_classification (list): List of labels for classification corresponding to each cell.
         perturbation_labels (list of str): List of strings indicating perturbation states, default is ['resting', 'stimulated'].
 
@@ -458,15 +458,18 @@ class CellDatasetForOSP(Dataset):
                  num_cCRE=1355445, 
                  is_random=True):
 
-        self.condition = condition
+        self.condition = list(condition)
+        self.perturbation_labels = list(perturbation_labels)
+        if max_length < 2:
+            raise ValueError('OSP sequence length must include CLS and SEP')
         self.max_length = max_length
         self.is_random = is_random
         self.alpha_for_CCA = alpha_for_CCA
         self.num_cCRE = num_cCRE
         self.adata = adata
-        self.label_for_classification = label_for_classification
+        self.label_for_classification = list(label_for_classification)
         # Validate that perturbation_labels contains exactly two entries
-        if len(perturbation_labels) != 2:
+        if len(perturbation_labels) != 2 or len(set(perturbation_labels)) != 2:
             raise ValueError("perturbation_labels must contain exactly two strings, e.g., ['resting', 'stimulated'].")
         
         # Generate the mapping token for the perturbation
@@ -504,6 +507,16 @@ class CellDatasetForOSP(Dataset):
 
 
 
+        if not (len(self.cell_sentences) == len(self.predicted_cell_sentences) ==
+                len(self.condition) == len(self.label_for_classification) == adata.n_obs
+                and num_cCRE == adata.n_vars):
+            raise ValueError("OSP training inputs and targets must share cell and cCRE dimensions")
+        if self.label_for_classification != [int(v == perturbation_labels[0]) for v in self.condition]:
+            raise ValueError("Classifier targets must identify original resting cells")
+        if any(t < 4 or t >= num_cCRE + 4 for sentences in (self.cell_sentences, self.predicted_cell_sentences)
+               for sentence in sentences for t in sentence):
+            raise ValueError("OSP sentence contains an out-of-vocabulary cCRE")
+
     def __len__(self):
         """
         Returns the number of cell sentences in the dataset.
@@ -533,7 +546,8 @@ class CellDatasetForOSP(Dataset):
         predicted_cell = np.array(self.predicted_cell_sentences[idx], dtype=int)
 
         # Retrieve the signal data for the cell from `adata`
-        signals = self.adata[idx].X.toarray().reshape(-1)
+        row = self.adata.X[idx:idx+1]
+        signals = (row.toarray() if hasattr(row, "toarray") else np.asarray(row)).reshape(-1)
 
         # ---------------------------------------------
         # Prepare data for the Cell-cCRE Alignment (CCA) task
@@ -543,7 +557,6 @@ class CellDatasetForOSP(Dataset):
         predicted_inaccessible_indices = np.ones(self.num_cCRE, dtype=bool)
 
         # Adjust cCRE indices if they start from an offset (assuming 4 as per the original code)
-        adjusted_cell_indices = cell - 4  # Adjusting indices if necessary
         predicted_adjusted_cell_indices = predicted_cell - 4
 
         # Mark the accessible cCREs (those present in the cell) as False (i.e., not inaccessible)
@@ -599,10 +612,7 @@ class CellDatasetForOSP(Dataset):
                 cell = cell[:self.max_length - 2]
 
         # Add special tokens: [CLS] token ID is 1 at the beginning, [SEP] token ID is 2 at the end
-        if self.condition[idx] == self.mapping_token:
-            cell = [self.num_cCRE + 4] + cell.tolist() + [2]  # The special token for perturbation is num_cCRE + 4
-        else:
-            cell = [1] + cell.tolist() + [2]
+        cell = [1] + cell.tolist() + [2]
 
         # Convert to torch tensors
         cell_tensor = torch.tensor(cell, dtype=torch.long)
@@ -616,7 +626,8 @@ class CellDatasetForOSP(Dataset):
             signals_tensor,
             classification_labels_tensor,
             ex_cell_ccre_ids_for_CCA_tensor,
-            ex_cell_ccre_accessibility_for_CCA_tensor
+            ex_cell_ccre_accessibility_for_CCA_tensor,
+            self.condition[idx] == self.mapping_token
         )
 
 
@@ -644,7 +655,7 @@ def collate_fn_for_OSP(data):
             - ex_cell_ccre_accessibility_for_CCA_batch (torch.Tensor): Concatenated tensor for CCA task accessibility labels.
     """
     # Unzip the data into individual components
-    cells_list, signals_list, classification_labels_list, ex_cell_ccre_ids_for_CCA_list, ex_cell_ccre_accessibility_for_CCA_list = zip(*data)
+    cells_list, signals_list, classification_labels_list, ex_cell_ccre_ids_for_CCA_list, ex_cell_ccre_accessibility_for_CCA_list, per_mask = zip(*data)
 
     # Determine the maximum sequence length in the batch
     max_seq_length = max([cell.size(0) for cell in cells_list])
@@ -669,30 +680,35 @@ def collate_fn_for_OSP(data):
     # Concatenate ex_cell_ccre_accessibility_for_CCA into a single tensor
     ex_cell_ccre_accessibility_for_CCA_batch = torch.cat(ex_cell_ccre_accessibility_for_CCA_list)
 
-    return padded_cells_batch, signals_batch, classification_labels_batch, ex_cell_ccre_ids_for_CCA_batch, ex_cell_ccre_accessibility_for_CCA_batch
+    return padded_cells_batch, signals_batch, classification_labels_batch, ex_cell_ccre_ids_for_CCA_batch, ex_cell_ccre_accessibility_for_CCA_batch, torch.tensor(per_mask)
 
 class TestCellDatasetForOSP(Dataset):
     """
     A PyTorch Dataset class for handling cell sentences and related data during the inference phase of Out-of-Sample Stimulated Perturbation (OSP).
     This class processes input cell sentences and prepares them for downstream tasks, specifically for inferring cellular responses under perturbations.
     
-    The main difference between this class and `CellDatasetForOSP` is that it is designed to handle validation/inference datasets and does not involve perturbation-specific mapping.
+    Every input is a resting query cell and carries a true PER flag. By default
+    long query sentences retain their highest-ranked cCREs in order.
     """
-    def __init__(self, cell_sentences, condition, perturbation_labels=['resting', 'stimulated'], max_length=8192, num_cCRE=1355445, is_random=True):
+    def __init__(self, cell_sentences, condition=None, perturbation_labels=['resting', 'stimulated'], max_length=8192, num_cCRE=1355445, is_random=False):
 
-        self.condition = condition
+        self.perturbation_labels = list(perturbation_labels)
+        if max_length < 2:
+            raise ValueError('OSP sequence length must include CLS and SEP')
         self.max_length = max_length
         self.is_random = is_random
         self.num_cCRE = num_cCRE
         
         # Ensure perturbation_labels contains exactly two elements
-        if len(perturbation_labels) != 2:
+        if len(perturbation_labels) != 2 or len(set(perturbation_labels)) != 2:
             raise ValueError("perturbation_labels should contain exactly two elements.")
         
+        self.condition = ([perturbation_labels[0]] * len(cell_sentences)
+                          if condition is None else list(condition))
         self.new_condition = f"{perturbation_labels[0]}_mapping_to_{perturbation_labels[1]}"
         
         # Validate that condition only contains the specified labels and the new condition
-        valid_conditions = perturbation_labels + [self.new_condition]
+        valid_conditions = [perturbation_labels[0], self.new_condition]
         if not all(cond in valid_conditions for cond in self.condition):
             raise ValueError(f"Condition values must be one of {valid_conditions}.")
                 
@@ -709,6 +725,10 @@ class TestCellDatasetForOSP(Dataset):
         if not all(isinstance(sentence, list) and all(isinstance(i, int) for i in sentence) for sentence in self.cell_sentences):
             raise ValueError("Invalid format for cell_sentences. Each element must be a list of integers.")
 
+
+        if len(self.condition) != len(self.cell_sentences) or any(
+                t < 4 or t >= num_cCRE + 4 for sentence in self.cell_sentences for t in sentence):
+            raise ValueError("OSP inference needs aligned conditions and in-vocabulary sentences")
 
     def __len__(self):
         """
@@ -730,17 +750,14 @@ class TestCellDatasetForOSP(Dataset):
             else:
                 cell = cell[:self.max_length - 2]
 
-        # Add special tokens based on condition
-        if self.condition[idx] == self.new_condition:
-            cell = [self.num_cCRE + 4] + cell.tolist() + [2]
-        else:
-            cell = [1] + cell.tolist() + [2]
+        return torch.tensor([1] + cell.tolist() + [2], dtype=torch.long), True
 
-        # Convert to torch tensors
-        cell_tensor = torch.tensor(cell, dtype=torch.long)
 
-        return cell_tensor
-    
+def collate_fn_for_OSP_test(data):
+    cells, conditions = zip(*data)
+    return collate_fn(cells), torch.tensor(conditions, dtype=torch.bool)
+
+
 class CellDatasetForDI(Dataset):
     """
     A PyTorch Dataset class for Data Imputation (DI) fine-tuning. This class processes input cell sentences

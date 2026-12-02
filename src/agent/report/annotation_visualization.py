@@ -193,9 +193,9 @@ def _status_color(status):
             'insufficient_evidence':'#afb7be', 'unassigned':'#bdbdbd'}.get(status, '#4477aa')
 
 
-def _scatter(ax,xy,labels,palette,title):
+def _scatter(ax,xy,labels,palette,title,point_size=None):
     # Missing data are a structural category, never an invented biological label.
-    ax.scatter(xy[:,0],xy[:,1],c=[palette[x] for x in labels],s=max(.5,min(12,20000/len(xy))),alpha=.8,linewidths=0)
+    ax.scatter(xy[:,0],xy[:,1],c=[palette[x] for x in labels],s=point_size or max(.5,min(12,20000/len(xy))),alpha=.8,linewidths=0)
     ax.set_title(title);ax.set_xlabel('UMAP 1');ax.set_ylabel('UMAP 2');ax.set_xticks([]);ax.set_yticks([])
 
 
@@ -315,16 +315,23 @@ def render(figure,data):
     else:raise ValueError('Unknown annotation figure kind')
 
 
-def label_umap(figure,xy,labels,palette_labels,title):
-    palette=_palette(palette_labels)
-    ax=figure.add_axes((.08,.12,.6,.78));_scatter(ax,xy,labels,palette,title)
+def label_umap(figure,xy,labels,palette_labels,title, *, adjacent=None, palette=None, point_size=None):
+    palette = _palette(palette_labels) if palette is None else palette
+    if adjacent is None:
+        _scatter(figure.add_axes((.08,.12,.6,.78)),xy,labels,palette,title,point_size)
+        legend_x = .7
+    else:
+        other_xy, other_title = adjacent
+        for left, coords, caption in ((.05,xy,title),(.41,other_xy,other_title)):
+            _scatter(figure.add_axes((left,.13,.31,.73)),coords,labels,palette,caption,point_size)
+        legend_x = .74
     present=set(labels)
     legend=[(label,color) for label,color in palette.items() if label in present]
     shown=legend[:30]
     handles=[Line2D([],[],marker='o',linestyle='',color=c,label=l if l is not None else 'Missing / unassigned') for l,c in shown]
     if len(legend)>30:
         figure.text(.04,.96,f'Legend shows 30/{len(legend)} present categories; all labels remain in downloads.',fontsize=8)
-    figure.legend(handles=handles,loc='center left',bbox_to_anchor=(.7,.5),fontsize=7,frameon=False)
+    figure.legend(handles=handles,loc='center left',bbox_to_anchor=(legend_x,.5),fontsize=7,frameon=False)
 
 def classifier_projections(snapshot, sid):
     """Join a published classifier to compatible, already fitted native coordinates."""

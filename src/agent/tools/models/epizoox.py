@@ -68,8 +68,7 @@ def sequence_embeddings(names, genome, seam_checkpoint, config, device, batch_si
     return values
 
 
-def map_vocabulary(root, names, reference, chain, species):
-    from epizoo.data.ccre import parse_region, build_ccre_map
+def retained_vocabulary(reference, species):
     from agent.tools.data.model_ccre_matrix import _vocabulary
     # These are the ordered retained rows distributed with the pretrained branches.
     retained_filters = {'human': '994d9c3e87208074e695c4c418b28d9587dd8991ad033cf33e62f96ceebc7875',
@@ -82,11 +81,27 @@ def map_vocabulary(root, names, reference, chain, species):
             or not retained.idx.is_monotonic_increasing or retained.idx.min() < 0
             or not np.array_equal(original.take(retained.idx), retained.cCRE)):
         raise ValueError('Reference BED and retained pretrained vocabulary disagree.')
+    return pd.Index(retained.cCRE), retained.idx.to_numpy()
+
+
+def write_regions(path, regions):
+    from epizoo.data.ccre import parse_region
+    with path.open('w') as stream:
+        for region in regions:
+            print(*parse_region(region), sep='\t', file=stream)
+
+
+def map_vocabulary(root, names, reference, chain, species):
+    regions, _ = retained_vocabulary(reference, species)
     with TemporaryDirectory() as temp:
         bed = Path(temp)/'retained.bed'
-        with bed.open('w') as out:
-            for region in retained.cCRE:
-                print(*parse_region(region), sep='\t', file=out)
+        write_regions(bed, regions)
+        return map_regions(root, names, regions, bed, chain)
+
+
+def map_regions(root, names, regions, bed, chain, *, joint_species=None):
+    from epizoo.data.ccre import build_ccre_map
+    with TemporaryDirectory() as temp:
         def observe(mapping, target_count, reference_count, lifted, overlaps):
             import json
             selected_bp = {}
@@ -106,14 +121,42 @@ def map_vocabulary(root, names, reference, chain, species):
             (root/'mapping-overlap.json').write_text(json.dumps(evidence))
         from agent.tools.data.liftover_chain import native_chain_path
         mapping = build_ccre_map(str(root/'vocabulary.bed'), str(bed), native_chain_path(chain, temp), evidence_callback=observe)
-    rows = [(i, names[i], j, retained.cCRE.iloc[j]) for i,j in sorted(mapping.items())]
+    rows = [(i, names[i], j, regions[j]) for i,j in sorted(mapping.items())]
     pd.DataFrame(rows, columns=['target_index','target_region','reference_index','reference_region']).to_csv(
         root/'mapping.tsv', sep='\t', index=False)
+    if joint_species:
+        import json
+        overlap = json.loads((root/'mapping-overlap.json').read_text())
+        joint_mapping_figure(root, len(regions), overlap, len(set(mapping.values())), *joint_species)
+        return mapping
     fig, (ax,) = panels()
     ax.bar(['Mapped', 'Unmapped'], [len(rows), len(names)-len(rows)])
     ax.set_ylabel('Target intervals')
     save(fig, root, 'mapping.png')
     return mapping
+
+
+def joint_mapping_figure(root, anchor_total, overlap, shared, anchor_name, partner_name):
+    total = overlap['target_features']
+    mapped = overlap['mapped_targets']
+    fig, (coverage, vocabulary) = panels(2, width=4.3, height=3.5)
+    fig.suptitle(f'{partner_name} → {anchor_name}  ·  joint vocabulary')
+    coverage.set_title(f'Partner mapping  ·  {mapped/total:.1%} mapped')
+    vocabulary.set_title(f'{anchor_total+total-mapped:,} unique joint tokens')
+    for ax, names, counts, colors in (
+        (coverage, ('Input', 'Lifted', 'Mapped'), (total, overlap['lifted_targets'], mapped),
+         ('#576977','#6b9ab0','#277d83')),
+        (vocabulary, ('Shared', 'Anchor only', 'Partner only'), (shared, anchor_total-shared, total-mapped),
+         ('#277d83','#50669a','#c87b39'))):
+        bars = ax.barh(names, counts, color=colors)
+        ax.invert_yaxis()
+        ax.bar_label(bars, labels=[f'{v:,}' for v in counts], padding=4, fontsize=9)
+        ax.margins(x=.35)
+        ax.spines[['top','right']].set_visible(False)
+    coverage.set_xlabel('Partner cCREs')
+    vocabulary.set_xlabel('Joint tokens')
+    vocabulary.ticklabel_format(style='plain', axis='x')
+    save(fig, root, 'mapping.png')
 
 
 def initialize(checkpoint, sequences, strategy, mapping, reference_species):
@@ -145,17 +188,20 @@ def reload(checkpoint, config):
     return model
 
 
-def sentences(data, df=None, corpus_cells=None):
+def sentences(data, df=None, corpus_cells=None, *, retained_indices=None):
     from epizoo.data.processing import compute_document_frequency, compute_tfidf, generate_cell_sentences
     if df is None:
         df = compute_document_frequency(data.X)
         corpus_cells = data.n_obs
     prepared = compute_tfidf(data, df=df, cell_number=corpus_cells, verbose=False)
+    if retained_indices is not None:
+        from epizoo.data.processing import filter_cCREs
+        prepared = filter_cCREs(prepared, retained_indices, species=None, verbose=False)
     ranked = generate_cell_sentences(prepared)
     return ranked.obs['cell_indices'].tolist(), df, corpus_cells
 
 
-def embed(model, ranked, *, mapped_indices, device, max_length, batch_size):
+def embed(model, ranked, *, mapped_indices, device, max_length, batch_size, joint=None):
     from epizoo.data.datasets import InferenceCellDatasetX, inference_collate_fn_x
     from epizoo.inference.embeddings import extract_cell_embeddings
     if mapped_indices is not None:
@@ -164,7 +210,12 @@ def embed(model, ranked, *, mapped_indices, device, max_length, batch_size):
         tokens = {int(i) + 4 for i in mapped_indices}
         ranked = [[token for token in row if token in tokens] for row in ranked]
     sizes = np.array([len(row) for row in ranked])
-    loader = DataLoader(InferenceCellDatasetX(ranked, max_length=max_length), batch_size=batch_size,
+    if joint is None:
+        dataset = InferenceCellDatasetX(ranked, max_length=max_length)
+    else:
+        from epizoo.data.datasets import InferenceCellDatasetJoint
+        dataset = InferenceCellDatasetJoint(ranked, max_length=max_length, **joint)
+    loader = DataLoader(dataset, batch_size=batch_size,
                         collate_fn=inference_collate_fn_x, shuffle=False)
     values = extract_cell_embeddings(model, loader, device=device, show_progress=False)
     if values.shape != (len(ranked), model.cfg.emb_dim) or not np.isfinite(values).all():
@@ -172,11 +223,15 @@ def embed(model, ranked, *, mapped_indices, device, max_length, batch_size):
     return values, sizes
 
 
-def train(model, ranked, root, options):
+def train(model, ranked, root, options, *, joint=None):
     from epizoo.data.datasets import CellDatasetX, collate_fn_x
     from epizoo.train.posttrain import EpiZooXPostTrainer, EpiZooXPostTrainConfig
-    dataset = CellDatasetX(ranked, num_ccres=model.cfg.signal_vocab_size,
-                           max_length=options['max_length'], cca_alpha=options['cca_alpha'])
+    settings = dict(max_length=options['max_length'], cca_alpha=options['cca_alpha'])
+    if joint is None:
+        dataset = CellDatasetX(ranked, num_ccres=model.cfg.signal_vocab_size, **settings)
+    else:
+        from epizoo.data.datasets import CellDatasetJoint
+        dataset = CellDatasetJoint(ranked, **joint, **settings)
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_x)
     steps = options['steps']
     warmup = options['warmup_steps']
@@ -188,12 +243,49 @@ def train(model, ranked, root, options):
     trainer.train()
     phase('saving_checkpoint')
     history = pd.read_csv(root/'loss.csv')
-    fig, (ax,) = panels()
-    for key in ('loss','sr_loss','cca_loss'):
-        ax.plot(history.global_step, history[key], marker='.' if steps<20 else None, label=key)
-    ax.set(xlabel='Completed iterations', ylabel='Native training loss')
-    ax.legend()
-    save(fig, root, 'training.png')
+    training_figure(root, history, trainer.optimizer_updates, trainer.global_step)
     return dict(native_config=asdict(config), requested_iterations=steps, executed_iterations=trainer.global_step,
                 optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates,
                 batch_size=options['batch_size'], max_length=options['max_length'], cca_alpha=options['cca_alpha'])
+
+
+def training_figure(root, history, updates, iterations):
+    from matplotlib.ticker import MaxNLocator
+    fig, (ax,) = panels()
+    for key,label,color in (('loss','Total','#243746'),('sr_loss','Signal reconstruction','#cb7036'),
+                            ('cca_loss','CCA','#287a82')):
+        ax.plot(history.global_step, history[key], marker='o' if iterations<20 else None,
+                markersize=4, label=label, color=color)
+    ax.set(title=f'EpiZooX post-training  ·  {updates:,}/{iterations:,} updates applied',
+           xlabel='Completed training iteration', ylabel='Native loss')
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.legend(frameon=False)
+    save(fig, root, 'training.png')
+
+
+def initialize_joint(root, anchor_regions, partner_regions, mapping, checkpoint, sequences, branch, architecture):
+    from epizoo.data.ccre import build_joint_ccre_maps, get_joint_ccre_count
+    from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
+    from epizoo.models.transfer import transfer_epizoox_joint_state_dict
+    anchors, partners = build_joint_ccre_maps(len(anchor_regions), len(partner_regions), mapping)
+    count = get_joint_ccre_count(anchors, partners)
+    shared = {partners[i] for i in mapping}
+    members = []
+    for role, regions, tokens in [('anchor', anchor_regions, anchors), ('partner', partner_regions, partners)]:
+        members.append(pd.DataFrame(dict(role=role, original_index=np.arange(len(regions)), region=regions,
+            joint_token=[tokens[i] for i in range(len(regions))])))
+    table = pd.concat(members, ignore_index=True).sort_values('joint_token', kind='stable')
+    table['category'] = np.where(table.joint_token.isin(shared), 'shared', table.role + '_specific')
+    table.to_csv(root/'joint-members.tsv.gz', sep='\t', index=False)
+    source = torch.load(checkpoint, mmap=True, weights_only=True, map_location='cpu')
+    if branch:
+        _validate_checkpoint_state_dict(source)
+    config = {k:v for k,v in architecture.items() if k in EpiZooXConfig.__dataclass_fields__}
+    config['vocab_size'] = count + 4
+    cfg = EpiZooXConfig(**config)
+    state = transfer_epizoox_joint_state_dict(source, sequences, anchors, partners, source_species=branch)
+    _add_fixed_loss_buffers(state, cfg)
+    with torch.device('meta'):
+        model = EpiZooX(cfg)
+    model.load_state_dict(state, strict=True, assign=True)
+    return model.float()

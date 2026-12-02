@@ -75,17 +75,38 @@ def imputation(data, indices, output, root):
     save(fig,root,'signal-distributions.png')
 
 
-def confusion(truth, predictions, root):
+def confusion(truth, predictions, root, *, name='confusion.png', transfer_title=None, effective_k=None):
     from sklearn.metrics import confusion_matrix
     labels=sorted(set(truth)|set(predictions))
     size=max(4.8,.36*len(labels)+2)
     fig,(ax,)=panels(width=size,height=size)
-    image=ax.imshow(confusion_matrix(truth,predictions,labels=labels),cmap='Blues',interpolation='nearest')
-    ax.set(xticks=range(len(labels)),yticks=range(len(labels)),xticklabels=labels,yticklabels=labels,
-           xlabel='Predicted label',ylabel='Reference label',title='Classification confusion matrix')
+    counts = confusion_matrix(truth, predictions, labels=labels)
+    if transfer_title:
+        actual, inferred = sorted(set(truth)), sorted(set(predictions))
+        positions = {label: i for i, label in enumerate(labels)}
+        counts = counts[np.ix_([positions[v] for v in actual], [positions[v] for v in inferred])]
+        image = ax.imshow(counts, cmap='Blues', interpolation='nearest', vmin=0, aspect='auto')
+        if counts.size <= 200:
+            for i,j in zip(*np.nonzero(counts)):
+                ax.text(j,i,str(counts[i,j]),ha='center',va='center',
+                        color='white' if counts[i,j] > counts.max()/2 else '#17324a')
+        accuracy = np.mean(np.asarray(truth) == np.asarray(predictions))
+        ax.set_title(f'{transfer_title}\n{len(truth):,} evaluated cells  ·  K = {effective_k}  ·  accuracy {accuracy:.1%}')
+        ylabel = 'Observed query annotation'
+    else:
+        image = ax.imshow(counts, cmap='Blues', interpolation='nearest')
+        actual = inferred = labels
+        ax.set_title('Classification confusion matrix')
+        ylabel = 'Reference label'
+    ax.set(xticks=range(len(inferred)),yticks=range(len(actual)),xticklabels=inferred,yticklabels=actual,
+           xlabel='Predicted label',ylabel=ylabel)
     ax.tick_params(axis='x',labelrotation=90)
-    fig.colorbar(image,ax=ax,label='Cells',shrink=.75)
-    save(fig,root,'confusion.png')
+    bar = fig.colorbar(image,ax=ax,label='Cells',shrink=.75)
+    if transfer_title:
+        from matplotlib.ticker import MaxNLocator
+        bar.locator = MaxNLocator(integer=True)
+        bar.update_ticks()
+    save(fig,root,name)
 
 
 def correlations(metrics,root):

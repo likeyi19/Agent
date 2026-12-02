@@ -352,3 +352,18 @@ def test_downstream_annotation_exposes_the_same_umap_declaration(registry,field,
     decision=proposal(field,None,'run_chromap' if field=='fastq' else 'run_snapatac2')['decision']
     decision['annotation']=asdict(empty('annotation'))|dict(generate_umap=value)
     assert joint(offered(registry),decision).annotation.generate_umap is value
+
+
+def test_joint_embedding_columns_and_numeric_budget_offer_their_registered_forms(registry):
+    public = offered(registry)
+    utterance = 'Train for 4 iterations and use field_0_0 as the label.'
+    schema = decision_schema(public, utterance=utterance)
+    forms = schema['$defs']['declaration']
+    field = dict(tool='transfer_cross_species_cell_labels', argument='anchor_label',
+                 literal='field_0_0', evidence='use field_0_0 as the label')
+    budget = dict(tool='posttrain_epizoo_model', argument='steps', native_function=None,
+                  literal='4', evidence='4 iterations')
+    assert accepts(forms, dict(field, native_function=None), schema)
+    assert not accepts(forms, dict(field, source='source.0', mode='offered', value='field_0_0'), schema)
+    assert accepts(forms, budget, schema)
+    assert not accepts(forms, dict(budget, value='both'), schema)

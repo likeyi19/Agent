@@ -616,11 +616,15 @@ def _validate_argument_record(interaction):
         from .turn_decisions import _validate_arguments
         _validate_arguments(declarations)
         values = _serialize(admitted['inputs'])
-        expected = _bind_arguments(registry, interaction.utterance,
-            _with_retained(registry, values, admitted.get('retained_parameters', ())), declarations,
-            field_choices=_argument_fields(registry, interaction, declarations=declarations))
-        if expected != values:
-            raise ValueError('Arguments differ from admitted values.')
+        # A completed flat binding can hold only the final value of a repeated
+        # source-scoped parameter. Replay ordinary submissions from their original
+        # captured inputs below, before applying either declaration.
+        if interaction.submission is None or 'continuation' in admitted or 'parameter_continuation' in admitted:
+            expected = _bind_arguments(registry, interaction.utterance,
+                _with_retained(registry, values, admitted.get('retained_parameters', ())), declarations,
+                field_choices=_argument_fields(registry, interaction, declarations=declarations))
+            if expected != values:
+                raise ValueError('Arguments differ from admitted values.')
         if 'continuation' not in admitted and 'parameter_continuation' not in admitted:
             if interaction.submission is not None:
                 received = _serialize(interaction.submission)['execution_inputs']

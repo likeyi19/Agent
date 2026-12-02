@@ -17,7 +17,7 @@ from .registry import ToolRegistry
 SCOPE_VERSION = "planning-scope-v1"
 # Descriptions only. Membership and scientific contracts belong to ToolRegistry.
 CAPABILITY_DESCRIPTIONS = MappingProxyType({
-    "species_adaptation": "Initialize target EpiZooX from ordered features and a selected genome, post-train on target accessibility, and extract mapped-only or post-trained cell embeddings.",
+    "species_adaptation": "Initialize single-species EpiZooX or two-species joint-vocabulary EpiZoo-Evo, post-train the selected model, and extract its cell embeddings.",
     "processed_inspection": "Inspect supplied processed scATAC H5AD datasets.",
     "embedding_analysis": (
         "Native scATAC preprocessing, reduction, neighbors, clustering and visualization through supported Scanpy, epiScanpy, SnapATAC2 and other package APIs, without package priority. EpiZoo is a separate model-based embedding capability. Compose actual prerequisites and reuse exact accepted compatible representations and graphs."

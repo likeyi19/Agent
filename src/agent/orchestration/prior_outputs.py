@@ -240,15 +240,22 @@ def import_plan_sources(plan, context, store):
     validate()
 
 
+def _publication_ports(semantic, output_key):
+    if semantic is None:
+        return []
+    return [port for port in semantic.producer_ports
+            if port.publication_output_field == output_key or any(
+                member.field_name == output_key and (port.name != 'dataset' or member.name != 'sha256')
+                for member in port.members)]
+
+
 def binding_for_locator(locator, store, registry):
     from .verification_authority import _accepted_step
     step, _, _ = _accepted_step(store, locator.run_id, locator.step_id)
     if accepted_step_digest(step) != locator.accepted_step_sha256:
         raise AuthorityError('Active locator accepted-step anchor changed.')
     semantic = registry.get(step.tool_name).semantic_planning
-    ports = [] if semantic is None else [p for p in semantic.producer_ports
-        if locator.output_key in {m.field_name for m in p.members}
-             and not (p.name=='dataset' and any(m.name=='sha256' and m.field_name==locator.output_key for m in p.members))]
+    ports = _publication_ports(semantic, locator.output_key)
     if len(ports) != 1:
         raise AuthorityError('Active locator does not identify a unique semantic artifact.')
     return bind_output(store, registry, locator.run_id, locator.step_id, ports[0].name)
@@ -275,9 +282,7 @@ def _optional_member_binding(run_id, step_id, output_key, anchor, store, registr
     if stored.verification.artifact_authority is not None or step_id in qualified:
         _, authority, _, _ = _accepted(store, run_id, step_id)
     semantic = registry.get(stored.tool_name).semantic_planning
-    ports = [] if semantic is None else [port for port in semantic.producer_ports
-        if output_key in {member.field_name for member in port.members}
-        and not (port.name=='dataset' and any(m.name=='sha256' and m.field_name==output_key for m in port.members))]
+    ports = _publication_ports(semantic, output_key)
     if ports and any(stored.result.get(member.field_name) is None for member in ports[0].members):
         return None
     if len(ports) > 1:

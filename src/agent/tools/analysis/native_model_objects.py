@@ -90,6 +90,11 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
                  shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key=None, condition_column="condition"):
     from epiagent import dataset as human
     from epizoo.data import datasets as joint
+    if isinstance(data,(joint.CellDatasetJoint,joint.InferenceCellDatasetJoint)):
+        if package != 'epizoo' or dataset or dataset_kwargs or sentence_key:
+            raise ValueError('Select the accepted EpiZoo joint dataset with its bound maps and sentences.')
+        collate = joint.collate_fn_x if isinstance(data,joint.CellDatasetJoint) else joint.inference_collate_fn_x
+        return DataLoader(data,batch_size=batch_size,shuffle=shuffle,drop_last=drop_last,collate_fn=collate)
     if isinstance(data, (human.CellDatasetForOSP, human.TestCellDatasetForOSP)):
         if package != 'epiagent':
             raise ValueError('OSP datasets require the EpiAgent loader')
@@ -113,7 +118,9 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
                             'CellDatasetForRDI': (human.CellDatasetForRDI,human.collate_fn_for_RDI),
                             'CellDatasetForDI': (human.CellDatasetForDI,human.collate_fn_for_DI),
                             'CellDatasetForUFE': (human.CellDatasetForUFE,human.collate_fn_for_UFE)},
-               'epizoo': {'InferenceCellDatasetX':(joint.InferenceCellDatasetX,joint.inference_collate_fn_x),
+               'epizoo': {'InferenceCellDatasetJoint':(joint.InferenceCellDatasetJoint,joint.inference_collate_fn_x),
+                          'CellDatasetJoint':(joint.CellDatasetJoint,joint.collate_fn_x),
+                          'InferenceCellDatasetX':(joint.InferenceCellDatasetX,joint.inference_collate_fn_x),
                           'CellDatasetX':(joint.CellDatasetX,joint.collate_fn_x),
                           'InferenceCellDataset': (joint.InferenceCellDataset,joint.inference_collate_fn),
                           'CellDatasetAnno': (joint.CellDatasetAnno,joint.collate_fn_anno),

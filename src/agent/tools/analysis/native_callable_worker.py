@@ -25,9 +25,10 @@ def functions(package):
                      'dataset': ('CellDatasetForOSP','TestCellDatasetForOSP','collate_fn_for_OSP','collate_fn_for_OSP_test',
                                  'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
                      'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
-        'epizoo': {'data.ccre': ('extract_dna_sequences','build_ccre_map'),
+        'epizoo': {'data.ccre': ('extract_dna_sequences','build_ccre_map','build_joint_ccre_maps','get_joint_ccre_count'),
+                   'data.datasets': ('CellDatasetJoint','InferenceCellDatasetJoint'),
                    'models.epizoo_x': ('EpiZooXConfig','EpiZooX'),
-                   'models.transfer': ('transfer_epizoox_state_dict','transfer_epizoox_state_dict_with_map'),
+                   'models.transfer': ('transfer_epizoox_state_dict','transfer_epizoox_state_dict_with_map','transfer_epizoox_joint_state_dict'),
                    'data.processing': ('compute_document_frequency','compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
@@ -206,12 +207,24 @@ def preserve(value, root, name, figures=None):
         path = root / (name+'-dataset.json')
         path.write_text(json.dumps(options))
         return dict(result, encoding='rdi_dataset', file=path.name)
+    if typename in ('epizoo.data.datasets.CellDatasetJoint','epizoo.data.datasets.InferenceCellDatasetJoint'):
+        options = {k:getattr(value,k) for k in ('cell_sentences','species','max_length','random_sample')}
+        if hasattr(value,'cca_alpha'):
+            options['cca_alpha'] = value.cca_alpha
+        path = root/(name+'-sentences.json')
+        path.write_text(json.dumps(options))
+        maps = {k:preserve(getattr(value,k),root,name+'-'+k) for k in ('ref_to_joint','new_to_joint')}
+        return dict(result,encoding='joint_dataset',file=path.name,maps=maps)
     if typename == 'epizoo.models.epizoo_x.EpiZooXConfig':
         from dataclasses import asdict
         return dict(result, encoding='epizoox_config', value=asdict(value))
     if typename == 'torch.nn.modules.module._IncompatibleKeys':
         return dict(result, encoding='state_load_result', missing_keys=list(value.missing_keys),
                     unexpected_keys=list(value.unexpected_keys))
+    if isinstance(value, dict) and len(value) > 1024 and all(type(k) is int and type(v) is int for k,v in value.items()):
+        path = root/(name+'-indices.npy')
+        np.save(path, np.asarray(list(value.items()), dtype=np.int64))
+        return dict(result, encoding='index_map', file=path.name, length=len(value))
     if isinstance(value, dict) and value and all(type(k) is str and type(v).__module__ == 'torch' for k,v in value.items()):
         import torch
         path = root/(name+'.pth')
@@ -330,6 +343,11 @@ def restore(descriptor, root):
         for column in descriptor.get('json_list_columns',()):
             data.obs[column] = [json.loads(v) for v in data.obs[column]]
         return data
+    if encoding == 'joint_dataset':
+        from epizoo.data.datasets import CellDatasetJoint, InferenceCellDatasetJoint
+        kind = CellDatasetJoint if descriptor['type'].endswith('.CellDatasetJoint') else InferenceCellDatasetJoint
+        maps = {k:restore(v,root) for k,v in descriptor['maps'].items()}
+        return kind(**json.loads(path.read_text()),**maps)
     if encoding == 'osp_dataset':
         from epiagent.dataset import CellDatasetForOSP, TestCellDatasetForOSP
         options = json.loads(path.read_text())
@@ -357,6 +375,8 @@ def restore(descriptor, root):
         model.training_observations = descriptor.get('training_observations')
         model._agent_native_lora = descriptor['lora']
         return model.train(descriptor['training'])
+    if encoding == 'index_map':
+        return dict(np.load(path,allow_pickle=False).tolist())
     if encoding == 'tensor':
         import torch
         return torch.load(path,map_location='cpu',weights_only=True)
@@ -563,6 +583,10 @@ def invoke(request):
             raise ValueError('Output paths must be relative to the managed execution directory')
         target.parent.mkdir(parents=True, exist_ok=True)
         supplied[key] = str(target)
+    if package == 'epizoo' and name in ('data.ccre.build_joint_ccre_maps','data.ccre.get_joint_ccre_count','models.transfer.transfer_epizoox_joint_state_dict'):
+        for key in ('ccre_map','ref_to_joint','new_to_joint'):
+            if key in supplied:
+                supplied[key] = {int(i):v for i,v in supplied[key].items()}
     positional = []
     for parameter in signature.parameters.values():
         if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:

@@ -733,6 +733,9 @@ _TOOL_TITLES: Mapping[str, str] = {
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
     "evaluate_cell_predictions": "Cell prediction evaluation",
+    representation.species_models.JOINT: "Initialized two-species EpiZooX model",
+    representation.cross.COMPARE: "Cross-species cell embedding comparison",
+    representation.cross.TRANSFER: "Cross-species cell label transfer",
     representation.species_models.INITIALIZE: "Initialized target-species EpiZooX model",
     representation.species_models.POSTTRAIN: "Target-species EpiZooX post-training result",
     representation.CLASSIFIER: "Supervised classifier checkpoint",
@@ -1126,7 +1129,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
         fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
             'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
@@ -1745,6 +1748,9 @@ def _render_summary(
         representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
         representation.QDM: "Ordered query mapping and neighbor evidence saved",
         representation.RDI: "Integrated reference and batch-correction model saved",
+        representation.species_models.JOINT: "Joint vocabulary and initialized EpiZooX checkpoint saved",
+        representation.cross.COMPARE: "Cross-species cell embedding comparison saved",
+        representation.cross.TRANSFER: "Predicted cell labels and neighbor votes saved",
         representation.species_models.INITIALIZE: "Target species model initialized with zero optimizer updates",
         representation.species_models.POSTTRAIN: "Native post-training completed",
         representation.CLASSIFIER: "Supervised classifier saved",

@@ -63,6 +63,9 @@ RESULT_LIMITATIONS = {
     'annotate_scATAC_cell_types': 'Cell-type assignments are computational predictions, not independently validated biological identities or calibrated confidence.',
     'build_scATAC_cell_by_ccre': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
     'build_scATAC_cell_by_features': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
+    'initialize_epizoo_joint_model': 'The complete anchor vocabulary and all partner memberships are retained. Multiple partner cCREs may share one joint token. Initialization performs zero optimizer updates.',
+    'compare_cross_species_cells': 'Harmony uses species as the batch covariate. UMAP is descriptive. Alignment alone does not establish conserved cell identities.',
+    'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Accuracy and macro-F1 use the selected query truth labels.',
     'initialize_epizoo_species_model': 'Mapping coverage measures target intervals inheriting retained reference identity and decoder rows. Initialization records zero optimizer updates.',
     'posttrain_epizoo_model': 'Post-training warm-starts the selected EpiZooX checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
 
@@ -1230,7 +1233,7 @@ def field_semantics(registry, tool, field, *, function=None):
         semantics.update(kind='recorded_method_configuration',
             description_source='accepted_method_record',
             description='Recorded method, configuration or output representation of this exact accepted step. Compare settings descriptively with attribution; this does not establish common cells, comparable biological measurements or equivalence. Omitted historical values remain unknown; current installed defaults are not evidence.')
-    if tool in ('initialize_epizoo_species_model', 'posttrain_epizoo_model') and field in (
+    if tool in ('initialize_epizoo_joint_model','initialize_epizoo_species_model', 'posttrain_epizoo_model') and field in (
             'model_state', 'strategy', 'mapped_features', 'mapped_fraction', 'unique_reference_features', 'lifted_targets', 'selected_overlap_bp_median'):
         semantics.update(kind='scientific_method', description_source='reviewed_model_lifecycle',
             description='Accepted native model lifecycle evidence. Initialization has zero target optimizer updates; post-training warm-starts its selected initialized or post-trained parent. strategy is the method actually selected. mapped_fraction records measured retained-vocabulary correspondence; its coverage denominator is all target features. Unavailable assessment is not measured zero coverage. Neither mapping coverage nor finite training establishes biological superiority or convergence.')
@@ -1349,6 +1352,9 @@ def public_citation_source(source):
 # Researcher-facing selection of existing facts, not a second fact projection.
 # Unlisted tools continue to use their existing reviewed report fields.
 RESULT_SUMMARY_FIELDS = {
+    'initialize_epizoo_joint_model': ('model_species','n_features','mapped_features','unique_reference_features','mapped_fraction','optimizer_updates'),
+    'compare_cross_species_cells': ('species','n_cells','representations'),
+    'transfer_cross_species_cell_labels': ('species','n_cells','transfer_results'),
     'initialize_epizoo_species_model': ('species','assembly','strategy','n_features','mapped_features','mapped_fraction','lifted_targets','selected_overlap_bp_median','optimizer_updates'),
     'posttrain_epizoo_model': ('species','model_state','n_cells','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates','df_corpus_cells'),
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),

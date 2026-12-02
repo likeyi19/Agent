@@ -1076,11 +1076,20 @@ def _prepare_evidence(
                 step_result.result['manifest_path'], step_result.result['manifest_sha256'])
             if manifest.get('species_model_evidence_version') == 1:
                 measured = {**manifest.get('training', {}), **manifest['provenance']}
-                if step.tool_name == representation.species_models.INITIALIZE:
+                if measured.get('vocabulary_kind') == 'joint' and 'anchor' in measured:
+                    facts['model_species'] = {r:{k:measured[r][k] for k in ('species','assembly','n_features','df_corpus_cells') if k in measured[r]} for r in ('anchor','partner')}
+                if step.tool_name in representation.species_models.INITIALIZERS:
                     overlap = measured.get('mapping_overlap') or {}
                     facts.update({k: overlap[k] for k in ('lifted_targets','selected_overlap_bp_median')
                                   if overlap.get(k) is not None})
                 facts.update({k: measured[k] for k in ('assembly','model_state','strategy','n_features','embedding_dim','mapped_features','mapped_fraction','unique_reference_features','vocabulary_origin','requested_iterations','optimizer_updates','executed_iterations','amp_skipped_updates','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens','preparation') if measured.get(k) is not None})
+            if step.tool_name in representation.cross.KINDS:
+                info = manifest['provenance']
+                if step.tool_name == representation.cross.COMPARE:
+                    facts['representations'] = info['representations']
+                else:
+                    facts['transfer_results'] = {d:{k:v for k,v in row.items() if k != 'per_class'}
+                                                 for d,row in info['directions'].items()}
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
                 assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments['assembly']

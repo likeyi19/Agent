@@ -11,7 +11,7 @@ from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS
 from agent.tools.data.authority_context import current
-from . import knockout_study as ko, species_model as species_models
+from . import cross_species_cells as cross, knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -31,11 +31,11 @@ PT_PREDICT = 'predict_pt_response'
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
 MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {**species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
+KINDS = {**cross.KINDS, **species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {**ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {**dict.fromkeys(cross.KINDS, 'cells.h5ad'), **ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -374,7 +374,7 @@ def _prepare_osp_query(arguments, training, context):
 
 
 def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False,
-                         input_key='input_path', measurement_key='matrix_semantics'):
+                         input_key='input_path', measurement_key='matrix_semantics', shared_declaration=False):
     measurements = (*MEASUREMENTS, "native_tfidf") if rdi or native_tfidf else MEASUREMENTS
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     from agent.schemas import PriorOutputRef
@@ -401,12 +401,13 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         if observed == 'unspecified_retained_measurement':
             observed = None
         declared = arguments.get(measurement_key)
-        if observed and (observed not in measurements or declared and observed != declared):
+        if observed and (observed not in measurements or not shared_declaration and declared and observed != declared):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model preprocessing requires measured accessibility. The selected matrix has measurement ' + observed)
         if not observed and not declared:
             raise ScientificInputRequired(ScientificInputRequirement(measurement_key,measurement_key,'scalar',
                 choices=measurements, messages=('Select the measurement represented by the input matrix.',)), bindings=result)
-        result[measurement_key] = observed or declared
+        if not shared_declaration:
+            result[measurement_key] = observed or declared
     return result
 
 
@@ -421,7 +422,7 @@ def training_strategy(strategy):
 
 
 # Historical PNGs remain described for reading their accepted publications.
-FIGURE_TITLES = {**ko.TITLES, species_models.INITIALIZE:{'mapping.png':'Target feature correspondence'},
+FIGURE_TITLES = {**cross.FIGURES, species_models.JOINT:{'mapping.png':'Partner to anchor feature correspondence'}, **ko.TITLES, species_models.INITIALIZE:{'mapping.png':'Target feature correspondence'},
                  species_models.POSTTRAIN:{'training.png':'Native post-training losses'},
     PREDICT: {'classification-umap.png':'Predicted cell types on input UMAP','composition.png':'Predicted cell type composition','probability.png':'Maximum predicted class probability'},
     IMPUTE: {'signal-distributions.png':'Measured and reconstructed TF-IDF distributions'},
@@ -444,7 +445,7 @@ def _owner(tool):
               'training.json': ('Model and preprocessing configuration', 'application/json')}
              if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
     if tool in species_models.MODELS:
-        if tool == species_models.INITIALIZE:
+        if tool in species_models.INITIALIZERS:
             files['mapping-overlap.json'] = ('Observed native mapping overlap', 'application/json')
             files['model.pth'] = ('Initialized EpiZooX parameters', 'application/octet-stream')
         files.update({'vocabulary.bed': ('Ordered target features','text/plain'),
@@ -453,6 +454,15 @@ def _owner(tool):
             files['model.pth'] = ('EpiZooX parameters after the training run', 'application/octet-stream')
             files.update({'loss.csv': ('Native post-training losses','text/csv'),
                           'df.npy': ('Training corpus document frequency','application/octet-stream')})
+    if tool in (species_models.JOINT, species_models.POSTTRAIN):
+        files.update({'anchor.bed': ('Complete anchor vocabulary','text/plain'),
+            'anchor-input.bed': ('Official preprocessing feature axis','text/plain'),
+            'anchor-filter.npy': ('Retained anchor feature indices','application/octet-stream'),
+            'joint-members.tsv.gz': ('Ordered joint tokens and original genomic membership','application/gzip'),
+            'anchor-df.npy': ('Anchor document frequency','application/octet-stream'),
+            'mapping-overlap.json': ('Observed native mapping overlap','application/json')})
+        if tool == species_models.POSTTRAIN:
+            files['partner-df.npy'] = ('Partner document frequency','application/octet-stream')
     if tool == PT_TRAIN:
         files.update({'ot_matches.tsv.gz': ('Per-gene control to measured cell matches','application/gzip'),
                       'decoder.tsv.gz': ('Frozen ordered cCRE decoder axis','application/gzip')})
@@ -478,6 +488,10 @@ def _owner(tool):
         files.update({'neighbors.tsv.gz': ('Ranked reference neighbors and FAISS scores', 'application/gzip'),
                       'metrics.json': ('Mapping and prediction metrics', 'application/json'),
                       'qdm.png': ('Query mapping in the reference embedding space', 'image/png')})
+    if tool in cross.KINDS:
+        files['metrics.json'] = ('Cross-species analysis evidence','application/json')
+        if tool == cross.TRANSFER:
+            files['neighbors.tsv.gz'] = ('Ranked reference neighbors and cosine similarities','application/gzip')
     if tool in ko.TOOLS:
         files.update(ko.files(tool))
     titles = FIGURE_TITLES.get(tool, {})
@@ -488,8 +502,28 @@ def _owner(tool):
     old_profile = digest([kind, 'upstream representation learning v1'])
     profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
     def publication_files(value):
+        if tool in cross.KINDS:
+            info = value['provenance']
+            required = {'cells.h5ad','metrics.json'}
+            if tool == cross.TRANSFER:
+                required.add('neighbors.tsv.gz')
+                for direction,row in info['directions'].items():
+                    if 'evaluation' in row:
+                        required.add(direction.split('_to_')[1]+'-confusion.png')
+            elif info['umap']:
+                if info.get('paired_umap'):
+                    required.update('raw-harmony-'+color+'.png' for color in info['colorings'])
+                required.update(rep+'-'+color+'.png' for rep in info['representations'] for color in info['colorings'])
+            return required
         if tool in species_models.MODELS:
             required = set(files)
+            if value['training'].get('vocabulary_kind') == 'joint':
+                required.discard('df.npy')
+                if not value['training']['anchor'].get('official_branch'):
+                    required.difference_update({'anchor-input.bed','anchor-filter.npy'})
+                return required
+            required.difference_update({'anchor.bed','anchor-input.bed','anchor-filter.npy','joint-members.tsv.gz',
+                                        'anchor-df.npy','partner-df.npy'})
             if 'mapping_overlap' not in value['training'] or tool != species_models.INITIALIZE:
                 required.discard('mapping-overlap.json')
             if value['training']['strategy'] == 'de_novo':
@@ -577,15 +611,33 @@ def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, 
     return execute(species_models.INITIALIZE, locals())
 
 
+def compare_cross_species_cells(anchor_path, partner_path, output_dir, *, anchor_label=None, partner_label=None,
+                                representation='both', seed=0):
+    return execute(cross.COMPARE, locals())
+
+
+def transfer_cross_species_cell_labels(anchor_path, partner_path, output_dir, *, direction='anchor_to_partner',
+                                       anchor_label=None, partner_label=None, k=20, label_correspondence=None):
+    return execute(cross.TRANSFER, locals())
+
+
+def initialize_epizoo_joint_model(output_dir, *, species=None, assembly=None, input_path=None,
+        vocabulary_path=None, reference_species=None, trained_model_path=None, trained_model_sha256=None,
+        genome_resource_id=None, seam_resource_id=None, model_resource_id=None, chain_resource_id=None,
+        batch_size=128, device='cuda', seed=0):
+    return execute(species_models.JOINT, locals())
+
+
 def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_model_sha256, *,
         method='epizoo', species=None, assembly=None, steps=1000, warmup_steps=None, learning_rate=5e-5,
         cca_alpha=1, max_length=8192, batch_size=1, seed=0, device='cuda', recompute_df=False,
-        additional_input_path=None, matrix_semantics=None, additional_matrix_semantics=None):
+        additional_input_path=None, matrix_semantics=None, additional_matrix_semantics=None,
+        partner_input_path=None, partner_matrix_semantics=None):
     return execute(species_models.POSTTRAIN, locals())
 
 
 def extract_cell_embeddings(input_path, output_dir, method=None, species=None, assembly=None, *, trained_model_path=None,
-                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0):
+                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0, dataset_role=None):
     return execute(EMBED, locals())
 
 
@@ -697,6 +749,8 @@ def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha25
 
 def _execute(tool, args, execution_identity):
     import inspect
+    if tool in cross.KINDS:
+        return cross.execute(tool, args, execution_identity)
     if tool in species_models.MODELS or tool == EMBED and args.get('method') in (None,'epizoo') and species_models.parent_operation(
             args.get('trained_model_path'), args.get('trained_model_sha256')):
         return species_models.execute(tool, args, execution_identity)

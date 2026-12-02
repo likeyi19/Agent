@@ -1,5 +1,5 @@
 """Prepare model resources and execute EpiZooX in the shared representation worker."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import inspect
 import shutil
@@ -12,8 +12,10 @@ from .sequence_prediction import library, read, write
 
 INITIALIZE = 'initialize_epizoo_species_model'
 POSTTRAIN = 'posttrain_epizoo_model'
-MODELS = (INITIALIZE, POSTTRAIN)
-KINDS = {INITIALIZE:'initialized_species_model', POSTTRAIN:'posttrained_species_model'}
+JOINT = 'initialize_epizoo_joint_model'
+INITIALIZERS = (INITIALIZE, JOINT)
+MODELS = (*INITIALIZERS, POSTTRAIN)
+KINDS = {JOINT:'initialized_joint_model', INITIALIZE:'initialized_species_model', POSTTRAIN:'posttrained_species_model'}
 
 
 def parent_operation(path, checksum):
@@ -46,11 +48,34 @@ def prepare(tool, args, context):
         if args.get(key) not in ids:
             question(key,'Select '+title,ids)
         return entries[ids.index(args[key])]
-    if tool == INITIALIZE:
+    parent = args.get('trained_model_path')
+    pin = args.get('trained_model_sha256')
+    while isinstance(parent, StepOutputRef):
+        producer = context.selected.get(parent.step_id)
+        if not producer or producer[0] not in MODELS:
+            if tool == POSTTRAIN:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select an initialized or post-trained EpiZooX publication.')
+            return None
+        if producer[0] in INITIALIZERS:
+            inherited = dict(producer[1], vocabulary_kind='joint' if producer[0] == JOINT else 'single')
+            break
+        parent = producer[1].get('trained_model_path')
+        pin = producer[1].get('trained_model_sha256')
+    else:
+        if isinstance(parent, PriorOutputRef):
+            result = context.existing(parent)
+            parent, pin = result.path, result.sha256
+        owner = parent_operation(parent, pin)
+        inherited = owner.load(parent, pin)[0]['training'] if owner else None
+    if tool in INITIALIZERS:
         from agent.tools.models.epizoox import OFFICIAL_CHECKPOINT
         for answer in context.answers.values():
             args.update(answer.get('parameter_change', {}))
         entries = library().entries()
+        if tool == JOINT and args.get('input_path') and not args.get('assembly'):
+            observed = context.coordinate_context(args['input_path'])
+            if observed.get('assembly'):
+                args['assembly'] = observed['assembly']
         genomes = [e for e in entries if e['kind']=='genome' and
                    args.get('assembly') in (None,e['resource']['assembly']) and
                    (not args.get('species') or args['species'] in genome_species_names(e['resource']['species']))]
@@ -69,59 +94,109 @@ def prepare(tool, args, context):
         genome = select('genome_resource_id',genomes,'target genome FASTA')['resource']
         args.update(species=genome['species']['scientific_name'], assembly=genome['assembly'])
         select('seam_resource_id',[e for e in entries if e['kind']=='seam'],'pretrained SEAM checkpoint')
-        if not args.get('strategy'):
+        adapted = tool == JOINT and args.get('trained_model_path') is not None
+        if adapted and (not inherited or inherited.get('vocabulary_kind') == 'joint' or
+                        inherited.get('model_state', 'posttrained') != 'posttrained'):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a post-trained single-species EpiZooX anchor.')
+        mapped = tool == JOINT or args.get('strategy') == 'mapped'
+        if tool == INITIALIZE and not args.get('strategy'):
             question('strategy','Select the parameter transfer strategy.',('mapped','de_novo'))
-        if args['strategy']=='mapped' and not args.get('reference_species'):
+        if mapped and not adapted and not args.get('reference_species'):
             question('reference_species','Select the reference branch.',('human','mouse'))
-        if args['strategy'] == 'de_novo':
+        if args.get('strategy') == 'de_novo':
             args.pop('reference_species', None)
             args.pop('chain_resource_id', None)
         branch = args.get('reference_species')
         candidates = [e for e in entries if e['kind']=='representation_model' and
              e['resource']['method']=='epizoo' and (not branch or e['resource']['species']==branch) and
              e['resource']['files']['checkpoint']['sha256']==OFFICIAL_CHECKPOINT]
-        if args['strategy']=='de_novo' and not args.get('model_resource_id') and candidates:
+        if args.get('strategy')=='de_novo' and not args.get('model_resource_id') and candidates:
             # Both branch resources contain the same official checkpoint. No branch rows are read.
             candidates = sorted(candidates, key=lambda e:e['id'])[:1]
-        ref = select('model_resource_id',candidates,'official pretrained EpiZoo')
-        if args['strategy']=='mapped':
+        if adapted:
+            destination = inherited['assembly']
+            destination_species = inherited['species']
+            if branch or args.get('model_resource_id'):
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'The adapted anchor supplies its model and preprocessing.')
+        else:
+            ref = select('model_resource_id',candidates,'official pretrained EpiZoo')
+            destination = ref['resource']['assembly']
+            destination_species = branch
+        if mapped:
+            anchor_genome = (inherited.get('genome_resource') or inherited.get('genome_resource_id')) if adapted else None
+            anchor_fai = library().get(anchor_genome)['resource']['genome']['fai']['sha256'] if anchor_genome else None
             chains = [e for e in entries if e['kind']=='liftover_chain' and
                       e['resource']['input_assembly']==args['assembly'] and
                       e['resource']['input_fai']['sha256']==genome['genome']['fai']['sha256'] and
-                      e['resource']['destination_assembly']==ref['resource']['assembly']]
+                      e['resource']['destination_assembly']==destination and
+                      (not anchor_fai or e['resource']['destination_fai']['sha256'] == anchor_fai) and
+                      destination_species in genome_species_names(e['resource']['destination_species'])]
             if not chains:
                 request_reference('chain_resource_id', 'Upload a reusable liftOver chain from '
-                    + args['assembly'] + ' to ' + ref['resource']['assembly'] + ' for mapped transfer.',
-                    alternative=(dict(handle='strategy.de_novo', label='Switch to de novo transfer',
+                    + args['assembly'] + ' to ' + destination + ' for mapped transfer.',
+                    alternative=() if tool == JOINT else (dict(handle='strategy.de_novo', label='Switch to de novo transfer',
                         parameter_change={'strategy': 'de_novo', 'reference_species': None, 'chain_resource_id': None}),),
                     kind='liftover_chain', species=args['species'], assembly=args['assembly'],
-                    input_genome=args['genome_resource_id'], destination_species=branch,
-                    destination_assembly=ref['resource']['assembly'])
+                    input_genome=args['genome_resource_id'], destination_species=destination_species,
+                    destination_assembly=destination)
             select('chain_resource_id', chains, 'target-to-reference chain')
         return args
-    parent = args.get('trained_model_path')
-    pin = args.get('trained_model_sha256')
-    while isinstance(parent, StepOutputRef):
-        producer = context.selected.get(parent.step_id)
-        if not producer or producer[0] not in MODELS:
-            if tool == POSTTRAIN:
-                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select an initialized or post-trained EpiZooX publication.')
-            return None
-        if producer[0] == INITIALIZE:
-            inherited = producer[1]
-            break
-        parent = producer[1].get('trained_model_path')
-        pin = producer[1].get('trained_model_sha256')
-    else:
-        if isinstance(parent, PriorOutputRef):
-            result = context.existing(parent)
-            parent, pin = result.path, result.sha256
-        owner = parent_operation(parent, pin)
-        inherited = owner.load(parent, pin)[0]['training'] if owner else None
     if inherited is None:
         if tool == POSTTRAIN and parent:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED','Select an initialized or post-trained EpiZooX publication.')
         return None
+    if inherited.get('vocabulary_kind') == 'joint':
+        args['method'] = 'epizoo'
+        direct_parent = args.get('trained_model_path')
+        initialized = (context.selected[direct_parent.step_id][0] == JOINT
+                       if isinstance(direct_parent, StepOutputRef) else inherited.get('model_state') == 'initialized')
+        if tool != POSTTRAIN and initialized:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Post-train the joint EpiZooX before extracting cell embeddings.')
+        if tool == POSTTRAIN and not args.get('partner_input_path'):
+            from agent.orchestration.scientific_inputs import parameter_requirements
+            requirement, = parameter_requirements(context.tool, ('partner_input_path',))
+            raise ScientificInputRequired(requirement, bindings=args)
+        from .joint_cells import compatible_roles, dataset_scope
+        roles = inherited if 'anchor' in inherited else {
+            'anchor': {'species':inherited.get('reference_species')},
+            'partner': {key:inherited.get(key) for key in ('species','assembly')}}
+        for field, measurement, role in (
+                ('input_path', 'matrix_semantics', 'anchor' if tool == POSTTRAIN else args.get('dataset_role')),
+                ('additional_input_path', 'additional_matrix_semantics', 'anchor'),
+                ('partner_input_path', 'partner_matrix_semantics', 'partner')):
+            group = args.get(field)
+            if group is None:
+                continue
+            for source in group if isinstance(group, (list, tuple)) else (group,):
+                existing = context.existing(source)
+                try:
+                    scope = dataset_scope(existing.path, existing.sha256) if existing else {}
+                    primary = field == 'input_path'
+                    declared = args if primary else {}
+                    # Step-wide declarations may describe the anchor. For other datasets
+                    # only their own producer/accepted lineage can supply coordinates.
+                    if primary and tool != POSTTRAIN:
+                        coordinates = context.coordinate_context(source, observe=not existing or isinstance(source, PriorOutputRef))
+                    elif isinstance(source, (PriorOutputRef, StepOutputRef)):
+                        coordinates = replace(context, admitted={}).coordinate_context(source)
+                    else:
+                        coordinates = {}
+                    choices = compatible_roles(roles, role, scope, coordinates, declared)
+                    scope = coordinates | scope
+                except ValueError as exc:
+                    raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
+                if primary and tool != POSTTRAIN and not role:
+                    if len(choices) == 1:
+                        args['dataset_role'] = choices[0]
+                    elif 'anchor' in inherited or not any(row.get(key) for row in (args, scope) for key in ('species','assembly')):
+                        question('dataset_role', 'Which joint model species supplies the selected cells?', ('anchor','partner'))
+                    else:
+                        for key in ('assembly','species'):
+                            if scope.get(key) and not args.get(key):
+                                args[key] = scope[key]['scientific_name'] if isinstance(scope[key], dict) else str(scope[key])
+                _prepare_measurement({**args, field:source}, context, args, input_key=field,
+                                     measurement_key=measurement, shared_declaration=not primary)
+        return args
     bound_resource = inherited.get('model_resource') or inherited.get('model_resource_id')
     if args.get('model_resource_id') and args['model_resource_id'] != bound_resource:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected resource conflicts with the inherited model.')
@@ -148,6 +223,7 @@ def prepare(tool, args, context):
 
 
 def execute(tool, args, identity):
+    from .sequence_reference import genome_species_names
     import random
     import torch
     import numpy as np
@@ -182,13 +258,35 @@ def execute(tool, args, identity):
         return value
     if opts.get('input_path'):
         sources.add(str(opts['input_path']))
-    if tool == INITIALIZE:
-        ref = resource('model_resource_id','representation_model')
+    if tool in INITIALIZERS:
+        adapted = tool == JOINT and opts.get('trained_model_path') is not None
         genome = resource('genome_resource_id','genome')
         seam = resource('seam_resource_id','seam')
-        files = ref['files']
-        if files['checkpoint']['sha256']!=native.OFFICIAL_CHECKPOINT or ref['method']!='epizoo':
-            raise ValueError('Only the official pretrained EpiZoo checkpoint can initialize a species model.')
+        if adapted:
+            parent, pin = opts['trained_model_path'], opts['trained_model_sha256']
+            selected = parent_operation(parent, pin)
+            if not selected or selected.TOOL != POSTTRAIN or opts.get('model_resource_id') or opts.get('reference_species'):
+                raise ValueError('Select one accepted post-trained single-species anchor.')
+            selected.publication.verify_publication(parent, expected_sha256=pin)
+            manifest = selected.load(parent, pin)[0]
+            inherited = manifest['training']
+            if inherited['model_state'] != 'posttrained' or inherited.get('vocabulary_kind') == 'joint':
+                raise ValueError('The adapted anchor requires a post-trained single-species model.')
+            pins = {Path(f['path']).name:f for f in manifest['files']}
+            bound_digests.update((f['path'], f['sha256']) for f in pins.values())
+            bound_digests[str(parent)] = pin
+            sources.update(bound_digests)
+            anchor_species, destination = inherited['species'], inherited['assembly']
+            checkpoint = pins['model.pth']
+            branch = None
+        else:
+            ref = resource('model_resource_id','representation_model')
+            files = ref['files']
+            checkpoint = files['checkpoint']
+            branch = ref['species']
+            anchor_species, destination = branch, ref['assembly']
+            if checkpoint['sha256']!=native.OFFICIAL_CHECKPOINT or ref['method']!='epizoo':
+                raise ValueError('Select the official pretrained EpiZoo checkpoint.')
         if (genome['assembly'],genome['species']['scientific_name']) != (opts['assembly'],opts['species']):
             raise ValueError('Selected target genome differs from the declared species or assembly.')
         if opts.get('vocabulary_path'):
@@ -196,17 +294,42 @@ def execute(tool, args, identity):
         config = Path(native.__file__).resolve().parents[4]/'third_party/epizoo/config/SEAM_config'
         sources.update(str(p) for p in config.iterdir() if p.is_file())
         chain = None
-        if opts['strategy']=='mapped':
+        if tool == JOINT or opts['strategy']=='mapped':
             chain = resource('chain_resource_id','liftover_chain')
-            if (chain['destination_assembly']!=ref['assembly'] or chain['input_assembly']!=genome['assembly']
+            if adapted:
+                anchor_genome = library().get(inherited['genome_resource'])['resource']
+                if chain['destination_fai']['sha256'] != anchor_genome['genome']['fai']['sha256']:
+                    raise ValueError('The destination chromosome sizes differ from the adapted anchor genome.')
+            if (chain['destination_assembly']!=destination or chain['input_assembly']!=genome['assembly']
                     or chain['input_fai']['sha256']!=genome['genome']['fai']['sha256']
-                    or chain['input_species']!=genome['species'] or ref['species']!=opts['reference_species']):
+                    or chain['input_species']!=genome['species'] or branch!=opts['reference_species']
+                    or anchor_species not in genome_species_names(chain['destination_species'])):
                 raise ValueError('Reference branch or chain direction differs from the selected assemblies.')
         elif opts['strategy']!='de_novo' or opts['chain_resource_id'] or opts['reference_species']:
             raise ValueError('Select a compatible transfer strategy.')
         before = snapshots(sources)
         names = native.target_vocabulary(root/'vocabulary.bed', bed=opts['vocabulary_path'], matrix=opts['input_path'], assembly=opts['assembly'])
-        mapping = (native.map_vocabulary(root,names,files,chain['chain']['path'],ref['species']) if chain else None)
+        if tool == JOINT:
+            if genome['species'] == chain['destination_species']:
+                raise ValueError('Joint modeling requires two distinct species.')
+            if adapted:
+                from agent.tools.data.model_ccre_matrix import _vocabulary
+                _, anchors = _vocabulary(pins['vocabulary.bed']['path'])
+                shutil.copyfile(pins['vocabulary.bed']['path'], root/'anchor.bed')
+                shutil.copyfile(pins['df.npy']['path'], root/'anchor-df.npy')
+                corpus = inherited['df_corpus_cells']
+            else:
+                from agent.tools.models.epizoo import HUMAN_CONFIG, MOUSE_CONFIG
+                anchors, retained = native.retained_vocabulary(files, branch)
+                native.write_regions(root/'anchor.bed', anchors)
+                np.save(root/'anchor-filter.npy', retained)
+                shutil.copyfile(files['frequency']['path'], root/'anchor-df.npy')
+                shutil.copyfile(files['vocabulary']['path'], root/'anchor-input.bed')
+                corpus = (HUMAN_CONFIG if branch == 'human' else MOUSE_CONFIG).cell_number
+            mapping = native.map_regions(root, names, anchors, root/'anchor.bed', chain['chain']['path'],
+                                         joint_species=(chain['destination_species']['scientific_name'], opts['species']))
+        else:
+            mapping = native.map_vocabulary(root,names,files,chain['chain']['path'],branch) if chain else None
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as temp:
             fasta = Path(temp)/'genome.fa'
@@ -214,16 +337,28 @@ def execute(tool, args, identity):
             shutil.copyfile(genome['genome']['fai']['path'], str(fasta)+'.fai')
             seq = native.sequence_embeddings(names,str(fasta),seam['checkpoint']['path'],
                                              config,opts['device'],opts['batch_size'])
-        model = native.initialize(files['checkpoint']['path'],seq,opts['strategy'],mapping,ref['species'])
+        if tool == JOINT:
+            architecture = inherited['architecture'] if adapted else native.MODEL_CONFIG
+            model = native.initialize_joint(root, anchors, names, mapping, checkpoint['path'], seq, branch, architecture)
+        else:
+            model = native.initialize(checkpoint['path'],seq,opts['strategy'],mapping,branch)
         n_cells = 0
         record = dict(architecture=asdict(model.cfg), model_state='initialized',method='epizoo',species=opts['species'],
-            assembly=opts['assembly'],strategy=opts['strategy'],seed=seed,source_checkpoint=files['checkpoint']['sha256'],
+            assembly=opts['assembly'],strategy=opts.get('strategy','joint'),seed=seed,source_checkpoint=checkpoint['sha256'],
             reference_species=opts['reference_species'],model_resource=opts['model_resource_id'],seam_resource=opts['seam_resource_id'],
             genome_resource=opts['genome_resource_id'],chain_resource=opts['chain_resource_id'],
             n_features=len(names),vocabulary_origin='supplied_bed' if opts['vocabulary_path'] else 'matrix_features',
             mapped_features=None if mapping is None else len(mapping),unique_reference_features=None if mapping is None else len(set(mapping.values())),
             mapped_fraction=None if mapping is None else len(mapping)/len(names),optimizer_updates=0,executed_iterations=0,
             amp_skipped_updates=0,requested_iterations=0)
+        if tool == JOINT:
+            record.pop('assembly')
+            record.update(species=', '.join((chain['destination_species']['scientific_name'], opts['species'])),
+                vocabulary_kind='joint', n_features=model.cfg.signal_vocab_size,
+                anchor=dict(identity=chain['destination_species'], species=chain['destination_species']['scientific_name'], assembly=destination,
+                    n_features=len(anchors), df_corpus_cells=corpus, official_branch=branch),
+                partner=dict(identity=genome['species'], species=opts['species'], assembly=opts['assembly'], n_features=len(names)),
+                anchor_manifest_sha256=opts.get('trained_model_sha256'), token_offset=4)
         provenance = dict(preparation=record['vocabulary_origin'])
         if mapping is not None:
             import json
@@ -237,7 +372,7 @@ def execute(tool, args, identity):
         selected.publication.verify_publication(parent,expected_sha256=pin)
         manifest,_ = selected.load(parent,pin)
         record = dict(manifest['training'])
-        for key in ('method','species','assembly'):
+        for key in (() if record.get('vocabulary_kind') == 'joint' else ('method','species','assembly')):
             if opts.get(key) not in (None,record[key]):
                 raise ValueError('Selected model and dataset '+key+' differ.')
         if opts.get('model_resource_id') and opts['model_resource_id'] != record['model_resource']:
@@ -246,75 +381,84 @@ def execute(tool, args, identity):
         bound_digests[str(parent)] = pin
         bound_digests.update((f['path'], f['sha256']) for f in pins.values())
         sources.update(bound_digests)
-        paths = [str(opts['input_path'])]
-        additional = opts.get('additional_input_path') or ()
-        if isinstance(additional, (str, Path)):
-            additional = (additional,)
-        paths.extend(map(str, additional))
-        if len(paths)!=len(set(paths)):
-            raise ValueError('Training population contains repeated input datasets.')
-        sources.update(paths)
-        before = snapshots(sources)
-        datasets, routes, measurements = [], [], []
-        for path in paths:
-            checksum = file_closure([path])[0]['sha256']
-            bound_digests[path] = checksum
-            from .peak_h5ad import scientific_properties
-            observed = scientific_properties(path, ('measurement.X',)).get('measurement.X')
-            if observed == 'unspecified_retained_measurement':
-                observed = None
-            declared = opts['matrix_semantics'] if path == paths[0] else (observed or opts.get('additional_matrix_semantics'))
-            data, route, origin, origin_sha = measured_input(path,checksum,pins['vocabulary.bed'],context=current(),
-                assembly=record['assembly'],reference_assembly=record['assembly'],declared_measurement=declared)
-            if origin not in sources:
-                if file_closure([origin])[0]['sha256']!=origin_sha: raise ValueError('Fragment ancestry changed.')
-                sources.add(origin)
-                before.update(snapshots([origin]))
-            datasets.append(data)
-            routes.append(route)
-            measurements.append(dict(source_sha256=checksum, measurement='fragment_counts' if route=='fragment_overlap_counts'
-                else observed or declared, preparation=route, measurement_source_sha256=origin_sha, cells=data.n_obs))
-        data = ad.concat(datasets,join='inner') if len(datasets)>1 else datasets[0]
-        if not data.n_obs or data.n_vars!=record['n_features']:
-            raise ValueError('Empty corpus or incompatible prepared feature axis.')
-        inherited_df='df.npy' in pins and not opts.get('recompute_df')
-        ranked, df, corpus = native.sentences(data,np.load(pins['df.npy']['path']) if inherited_df else None,
-                                              record.get('df_corpus_cells') if inherited_df else None)
-        phase('loading_model')
-        model = native.reload(pins['model.pth']['path'],record['architecture'])
-        provenance = dict(source_sha256=bound_digests[paths[0]], preparation=routes[0] if len(routes)==1 else routes,matrix_semantics=opts['matrix_semantics'],
-                          df_source='inherited_training' if inherited_df else 'current_data', df_corpus_cells=corpus,
-                          parent_manifest_sha256=pin)
-        n_cells = data.n_obs
-        if tool == POSTTRAIN:
-            provenance['datasets'] = measurements
-            record.update(native.train(model,ranked,root,opts))
-            record.update(model_state='posttrained' if record['optimizer_updates'] else manifest['training']['model_state'],
-                          seed=seed,df_corpus_cells=corpus,parent_manifest_sha256=pin)
-            shutil.copyfile(pins['vocabulary.bed']['path'],root/'vocabulary.bed')
-            if 'mapping.tsv' in pins:
-                shutil.copyfile(pins['mapping.tsv']['path'], root/'mapping.tsv')
-            np.save(root/'df.npy',df)
+        if record.get('vocabulary_kind') == 'joint':
+            from .joint_cells import apply_model
+            model, n_cells, provenance, before = apply_model(tool, root, record, pins, opts, sources, bound_digests)
         else:
-            indices=None
-            if record['model_state']=='initialized':
-                if record['strategy']!='mapped' or not record['mapped_features']:
-                    raise ValueError('Post-train this model before embedding cells. No target identity rows inherited reference parameters.')
-                indices=pd.read_csv(pins['mapping.tsv']['path'],sep='\t').target_index
-            values,sizes=native.embed(model,ranked,mapped_indices=indices,device=opts['device'],
-                                      batch_size=opts['batch_size'],max_length=opts['max_length'])
-            obs=data.obs.copy()
-            if indices is not None:
-                obs['epizoo_mapped_accessible_features']=sizes
-            provenance.update(embedding_dim=values.shape[1], n_features=record['n_features'], token_selection='mapped_only' if indices is not None else 'full_vocabulary',
-                cells_without_informative_tokens=int((sizes==0).sum()),model_state=record['model_state'])
-            ad.AnnData(obs=obs,obsm={'X_epizoo':values},uns={'representation':provenance}).write_h5ad(root/'embedding.h5ad')
-    provenance.update(species=record['species'],assembly=record['assembly'],method='epizoo')
+            if opts.get('partner_input_path') or opts.get('dataset_role'):
+                raise ValueError('Select a joint EpiZooX model for species-specific inputs.')
+            paths = [str(opts['input_path'])]
+            additional = opts.get('additional_input_path') or ()
+            if isinstance(additional, (str, Path)):
+                additional = (additional,)
+            paths.extend(map(str, additional))
+            if len(paths)!=len(set(paths)):
+                raise ValueError('Training population contains repeated input datasets.')
+            sources.update(paths)
+            before = snapshots(sources)
+            datasets, routes, measurements = [], [], []
+            for path in paths:
+                checksum = file_closure([path])[0]['sha256']
+                bound_digests[path] = checksum
+                from .peak_h5ad import scientific_properties
+                observed = scientific_properties(path, ('measurement.X',)).get('measurement.X')
+                if observed == 'unspecified_retained_measurement':
+                    observed = None
+                declared = opts['matrix_semantics'] if path == paths[0] else (observed or opts.get('additional_matrix_semantics'))
+                data, route, origin, origin_sha = measured_input(path,checksum,pins['vocabulary.bed'],context=current(),
+                    assembly=record['assembly'],reference_assembly=record['assembly'],declared_measurement=declared)
+                if origin not in sources:
+                    if file_closure([origin])[0]['sha256']!=origin_sha: raise ValueError('Fragment ancestry changed.')
+                    sources.add(origin)
+                    before.update(snapshots([origin]))
+                datasets.append(data)
+                routes.append(route)
+                measurements.append(dict(source_sha256=checksum, measurement='fragment_counts' if route=='fragment_overlap_counts'
+                    else observed or declared, preparation=route, measurement_source_sha256=origin_sha, cells=data.n_obs))
+            data = ad.concat(datasets,join='inner') if len(datasets)>1 else datasets[0]
+            if not data.n_obs or data.n_vars!=record['n_features']:
+                raise ValueError('Empty corpus or incompatible prepared feature axis.')
+            inherited_df='df.npy' in pins and not opts.get('recompute_df')
+            ranked, df, corpus = native.sentences(data,np.load(pins['df.npy']['path']) if inherited_df else None,
+                                                  record.get('df_corpus_cells') if inherited_df else None)
+            phase('loading_model')
+            model = native.reload(pins['model.pth']['path'],record['architecture'])
+            provenance = dict(source_sha256=bound_digests[paths[0]], preparation=routes[0] if len(routes)==1 else routes,matrix_semantics=opts['matrix_semantics'],
+                              df_source='inherited_training' if inherited_df else 'current_data', df_corpus_cells=corpus,
+                              parent_manifest_sha256=pin)
+            n_cells = data.n_obs
+            if tool == POSTTRAIN:
+                provenance['datasets'] = measurements
+                record.update(native.train(model,ranked,root,opts))
+                record.update(model_state='posttrained' if record['optimizer_updates'] else manifest['training']['model_state'],
+                              seed=seed,df_corpus_cells=corpus,parent_manifest_sha256=pin)
+                shutil.copyfile(pins['vocabulary.bed']['path'],root/'vocabulary.bed')
+                if 'mapping.tsv' in pins:
+                    shutil.copyfile(pins['mapping.tsv']['path'], root/'mapping.tsv')
+                np.save(root/'df.npy',df)
+            else:
+                indices=None
+                if record['model_state']=='initialized':
+                    if record['strategy']!='mapped' or not record['mapped_features']:
+                        raise ValueError('Post-train this model before embedding cells. No target identity rows inherited reference parameters.')
+                    indices=pd.read_csv(pins['mapping.tsv']['path'],sep='\t').target_index
+                values,sizes=native.embed(model,ranked,mapped_indices=indices,device=opts['device'],
+                                          batch_size=opts['batch_size'],max_length=opts['max_length'])
+                obs=data.obs.copy()
+                if indices is not None:
+                    obs['epizoo_mapped_accessible_features']=sizes
+                provenance.update(embedding_dim=values.shape[1], n_features=record['n_features'], token_selection='mapped_only' if indices is not None else 'full_vocabulary',
+                    cells_without_informative_tokens=int((sizes==0).sum()),model_state=record['model_state'])
+                ad.AnnData(obs=obs,obsm={'X_epizoo':values},uns={'representation':provenance}).write_h5ad(root/'embedding.h5ad')
+    provenance.setdefault('species', record['species'])
+    if record.get('vocabulary_kind') != 'joint':
+        provenance.update(assembly=record['assembly'])
+    provenance['method'] = 'epizoo'
     if tool in MODELS:
         torch.save(model.state_dict(),root/'model.pth')
         write(root/'training.json',record)
     outputs = sorted(p.name for p in root.iterdir() if p.is_file())
-    manifest=dict(arguments=args,result=dict(status='success',method='epizoo',species=record['species'],
+    manifest=dict(arguments=args,result=dict(status='success',method='epizoo',species=provenance['species'],
         n_cells=n_cells,runtime_seconds=time.monotonic()-start),sources=file_closure(sources),
         files=file_closure(root/p for p in outputs),contract=owner.CONTRACT,profile=owner.publication.profile,
         output_files=outputs,execution_identity=identity,native_completion='succeeded',provenance=provenance,

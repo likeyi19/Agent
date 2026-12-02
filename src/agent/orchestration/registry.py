@@ -409,6 +409,7 @@ class SemanticProducerPortSpec:
     accepted_file_sha256_field: str | None = None
     identity_from_port: str | None = None
     observation_sha256_field: str | None = None
+    publication_output_field: str | None = None
 
     def __post_init__(self) -> None:
         _planning_text(self.name, "producer port name", 128)
@@ -907,7 +908,7 @@ class ToolSpec:
             member = ports[0].members[0]
             dataset = required.get(member.field_name, optional.get(member.field_name))
             if (dataset is None or dataset.planning is None
-                    or ArtifactSemanticKind.RAW_SCATAC not in dataset.planning.accepted_artifact_kinds
+                    or not {ArtifactSemanticKind.RAW_SCATAC, ArtifactSemanticKind.CELL_EMBEDDING}.intersection(dataset.planning.accepted_artifact_kinds)
                     or not set(dataset.accepted_types) <= {str, Path}):
                 raise ValueError(f"Tool {self.name!r} observation source {source!r} is not a dataset path.")
         if self.scientific_authority is not None:
@@ -1022,6 +1023,8 @@ def _validate_semantic_tool_spec(spec: ToolSpec) -> None:
                 and spec.result_contract.required_fields.get(port.members[0].field_name)==digest_types)
             if len(port.members)!=1 or digest_types!=(str,) and not conditional:
                 raise ValueError('Observable publication files require one result member and its exact digest.')
+        if port.publication_output_field is not None and port.publication_output_field not in spec.result_contract.required_fields:
+            raise ValueError('Selected publication output must be a registered result field.')
         if port.accepted_file_sha256_field is not None:
             field = port.members[0].field_name
             metadata = spec.result_contract.planning_fields.get(field)

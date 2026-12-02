@@ -117,16 +117,28 @@ def scoped_source_admission(admitted, intake_owner, captured_source, paths):
     return scoped, applies
 
 
-def source_field_path(tool, argument, arguments, selected, registry=None, *, store=None):
+def _field_object(tool, port, arguments, selected, registry, store):
+    from agent.schemas import StepOutputRef
     from .source_observations import existing_object
+    source = arguments.get(port.members[0].field_name)
+    # Joint embedding extraction preserves the source observation table in order.
+    # Project its fields for selection without granting the input file embedding identity.
+    if tool.name in ('compare_cross_species_cells','transfer_cross_species_cell_labels') and isinstance(source,StepOutputRef):
+        producer, values = selected.get(source.step_id,(None,{}))
+        if producer == 'extract_cell_embeddings' and source.output_key == 'analysis_path':
+            source = values.get('input_path')
+    return existing_object(source, selected, registry, store=store)
+
+
+def source_field_path(tool, argument, arguments, selected, registry=None, *, store=None):
     spec = tool.required_arguments.get(argument, tool.optional_arguments.get(argument))
     if spec is None or spec.planning is None or spec.planning.observation_source is None:
         return None
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
     # Existing object resolution retains accepted publication authority. Future
     # outputs remain symbolic except the registered byte-transparent adapter.
-    value = existing_object(arguments.get(port.members[0].field_name), selected,
-        registry or __import__('agent.orchestration.registry', fromlist=['build_default_tool_registry']).build_default_tool_registry(), store=store)
+    value = _field_object(tool, port, arguments, selected,
+        registry or __import__('agent.orchestration.registry', fromlist=['build_default_tool_registry']).build_default_tool_registry(), store)
     return None if value is None else value.path
 
 
@@ -145,7 +157,7 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
     path = source_field_path(tool, argument, arguments, selected, registry, store=store)
     offers = []
-    for index, member in enumerate(() if binding is None else binding.members):
+    for index, member in enumerate(() if binding is None or not port.request_sources else binding.members):
         if member['source_path'] != path:
             continue
         role = dict(tool=tool.name, port=port.name, source='source.' + str(index))
@@ -159,8 +171,7 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
                 label=identity['axis'] + '.' + name, argument=argument, value=name, source_field=identity,
                 component=dict(path=member['source_path'], sha256=member['source_sha256'])))
     if not offers:
-        from .source_observations import existing_object
-        observed = existing_object(arguments.get(port.members[0].field_name), selected, registry, store=store)
+        observed = _field_object(tool, port, arguments, selected, registry, store)
         if observed is not None:
             identity = dict(tool=tool.name, argument=argument, port=port.name,
                 axis=spec.planning.observation_axis, **observed.identity())

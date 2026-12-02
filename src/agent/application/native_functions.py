@@ -155,8 +155,8 @@ def bind(app, session_id, payload):
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
             source = accepted_input(key,entry['source'])
-            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset', 'list'):
-                raise ValueError('Select a tokenized AnnData or an accepted OSP Dataset')
+            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset', 'joint_dataset', 'list'):
+                raise ValueError('Select a tokenized AnnData or an accepted native Dataset')
             return dict(adapter=adapter,package=package,source=source,options=entry['options'])
         if set(entry) != {'adapter','resource_id','options'}:
             raise ValueError('Select a tokenized H5AD and native dataset options')

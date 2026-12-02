@@ -144,7 +144,7 @@ def captured_models(sessions, state):
                 if step_id in seen: continue
                 seen.add(step_id);step=steps[step_id]
                 pending.extend(planned[step_id].depends_on)
-                if step.tool_name in ('initialize_epizoo_species_model', 'posttrain_epizoo_model', 'fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data','train_osp_model', 'train_pt_model'):
+                if step.tool_name in ('initialize_epizoo_joint_model','initialize_epizoo_species_model', 'posttrain_epizoo_model', 'fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data','train_osp_model', 'train_pt_model'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = dict(trained_model_path=step.result['manifest_path'],
                                   trained_model_sha256=step.result['manifest_sha256'])

@@ -224,12 +224,11 @@ def _prepare_inputs(
     state_dict: Mapping[str, torch.Tensor],
     seq_embeddings: ArrayLike,
     num_ccres: Optional[int],
-    clone_replaced_tables: bool = False,
 ):
     source = {
         # Rows from these tables are copied into new species-specific tensors.
         # The returned backbone stays independent of the caller's state_dict.
-        key: (value.detach().cpu() if not clone_replaced_tables and (
+        key: (value.detach().cpu() if (
             key in ("ccre_emb.weight", "seq_emb.weight") or key.startswith("signal_decoder.")
         ) else value.detach().cpu().clone())
         for key, value in state_dict.items()
@@ -438,7 +437,6 @@ def transfer_epizoox_joint_state_dict(
         state_dict=state_dict,
         seq_embeddings=new_seq_embeddings,
         num_ccres=None,
-        clone_replaced_tables=True,
     )
 
     _check_embedding_keys(source)
@@ -603,11 +601,17 @@ def _copy_reference_params_to_joint(
         upper=source["ccre_emb.weight"].shape[0],
     )
 
-    ccre_weight[joint_token_ids] = source["ccre_emb.weight"][source_token_ids]
-    seq_weight[joint_token_ids] = source["seq_emb.weight"][source_token_ids]
-
-    decoder_state["signal_decoder.weight"][joint_signal_idx] = source[decoder_weight_key][ref_idx]
-    decoder_state["signal_decoder.bias"][joint_signal_idx] = source[decoder_bias_key][ref_idx]
+    # Advanced indexing requires identical dtypes. Official checkpoint rows
+    # are fp16 and the native initialized destination is fp32.
+    for offset in range(0, len(ref_idx), 8192):
+        rows = slice(offset, offset + 8192)
+        for target, positions, source_key, original in (
+            (ccre_weight, joint_token_ids, "ccre_emb.weight", source_token_ids),
+            (seq_weight, joint_token_ids, "seq_emb.weight", source_token_ids),
+            (decoder_state["signal_decoder.weight"], joint_signal_idx, decoder_weight_key, ref_idx),
+            (decoder_state["signal_decoder.bias"], joint_signal_idx, decoder_bias_key, ref_idx),
+        ):
+            target[positions[rows]] = source[source_key][original[rows]].to(target.dtype)
 
 
 def _copy_new_seq_embeddings_to_joint(

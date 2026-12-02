@@ -41,6 +41,7 @@ class ShareReference(BaseModel):
 
 
 class QualifyReference(BaseModel):
+    taxonomy_id: int | None = Field(default=None, gt=0)
     model_config = ConfigDict(extra='forbid', strict=True)
     resource_id: str = Field(min_length=1, max_length=80)
     expected_generation: int = Field(ge=0)

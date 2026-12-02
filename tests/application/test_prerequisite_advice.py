@@ -8,7 +8,6 @@ import pytest
 from scipy import sparse
 
 from agent.application import LocalResourceAdmission, ResearchAgentApplication
-from agent.application.epizoo_handoff import EpiZooDeclaration
 from agent.application.raw_handoff import AnnotationDeclaration
 from agent.application.session_state import SessionError
 from test_dialogue_evidence import app
@@ -101,7 +100,7 @@ def test_invalid_advice_withholds_entire_response(app, monkeypatch, attack):
 
 
 @pytest.mark.usefixtures('native_research_subprocess')
-@pytest.mark.parametrize('field', ['annotation', 'epizoo'])
+@pytest.mark.parametrize('field', ['annotation'])
 @pytest.mark.parametrize('invalid_citation', [False, True])
 def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, monkeypatch, field, invalid_citation):
     app = guard(app, monkeypatch)
@@ -114,8 +113,8 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
     owner = LocalResourceAdmission(app._workspace, approved_source_roots=(root,), registry=app.registry)
     source = owner.register('source', path, label='Simulated count source', attribution='Software fixture only.', session_id='session')
     binding = owner.compose_group((source.resource_id,), attachment_candidates=True)
-    declared = EpiZooDeclaration(operation='inference', source='source.0') if field == 'epizoo' else AnnotationDeclaration(source='source.0')
-    target = 'epizoo_embed_cells' if field == 'epizoo' else 'annotate_scATAC_cell_types'
+    declared = AnnotationDeclaration(source='source.0')
+    target = 'annotate_scATAC_cell_types'
     initial = dict(kind='request_roles', target=target, required_roles=[], roles=[], arguments=[], **{field:asdict(declared)})
     first = app.sessions.respond('session', 'first', 'Analyze these cells; the preparation history has not been documented.',
         interpreter=Model(initial), submission=dict(execution_inputs={}, registered_input=binding.attribution()))
@@ -129,7 +128,7 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
             if 'guidance_schema_version' in public:
                 request = public['context']['pending_prerequisite']['request']
                 assert request['objective'] == before.utterance and request['missing']
-                assert request['declarations']['matrix_semantics' if field == 'epizoo' else 'measurement'] is None
+                assert request['declarations']['measurement'] is None
                 result['advice']['paragraphs'] = [dict(text='Before proceeding, establish the documented requirements: ' +
                     '; '.join(request['missing']), kind='limitation', citations=[], comparisons=[])]
                 if invalid_citation:
@@ -143,15 +142,15 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
     assert kept.prerequisite == before.prerequisite
     assert app.sessions.load('session').interactions[0] == before
     reopened = ResearchAgentApplication(app.workspace_root, registry=app.registry)
-    correction = EpiZooDeclaration(matrix_semantics='binary_accessibility') if field == 'epizoo' else AnnotationDeclaration(context='reported study context')
+    correction = AnnotationDeclaration(context='reported study context')
     reply = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], **{field:asdict(correction)})
     result = reopened.sessions.respond('session', 'reply', 'I can now supply this documented declaration.', interpreter=Model(reply))
     assert result.status == 'clarification'
     state = reopened.sessions.load('session')
     assert state.interactions[-1].preparation['task_origin'] == 'first'
     assert state.interactions[-1].admitted[field]['source'] == 'source.0'
-    assert state.interactions[-1].admitted[field]['matrix_semantics' if field == 'epizoo' else 'context'] == (
-        'binary_accessibility' if field == 'epizoo' else 'reported study context')
+    assert state.interactions[-1].admitted[field]['context'] == (
+        'reported study context')
     assert not state.turns and not state.revisions and not list(app.run_store.root.glob('*.json'))
     assert path.read_bytes() == original_bytes
 

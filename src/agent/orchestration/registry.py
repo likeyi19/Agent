@@ -16,7 +16,6 @@ from typing import Callable, Mapping
 from agent.schemas import AgentError, ErrorCategory, StepOutputRef
 from agent.tools import (
     build_replicate_pseudobulk,
-    epizoo_embed_cells,
     evaluate_cell_clustering,
     inspect_scATAC,
     run_replicate_differential_accessibility,
@@ -27,9 +26,6 @@ from agent.tools.analysis.replicate_pseudobulk import M81ScientificError
 from agent.tools.analysis import clustering_evaluation as evaluation_owner, label_transfer as transfer_owner
 from agent.tools.analysis.differential_accessibility_backend import scientific_contract as da_scientific_contract
 from agent.tools.data.scatac import scientific_contract as inspection_scientific_contract
-from agent.tools.analysis.epizoo_embedding import (
-    scientific_contract as epizoo_scientific_contract,
-)
 from agent.tools.analysis.differential_accessibility import M82ScientificError
 from agent.tools.analysis.differential_accessibility_backend import (
     DA_ARTIFACT_SCHEMA_VERSION,
@@ -107,7 +103,6 @@ class ArtifactSemanticKind(str, Enum):
     SCATAC_BARCODE_QC = "scatac_barcode_qc"
     SCATAC_CELL_SELECTION = "scatac_cell_selection"
     SCATAC_CELL_BY_FEATURES = "scatac_cell_by_features"
-    EPIZOO_TARGET_MODEL = "epizoo_target_model"
     SCATAC_CELL_BY_CCRE = "scatac_cell_by_ccre"
     SCATAC_CELL_TYPE_ANNOTATION = "scatac_cell_type_annotation"
     SCATAC_LIBRARY_CONTEXT = "scatac_library_context"
@@ -166,6 +161,7 @@ class ArgumentPlanningSemantics:
     conversational_members: tuple[tuple[str, str], ...] = ()
     observation_source: str | None = None
     observation_axis: str = 'obs'
+    clarification_terms: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.observation_axis not in ('obs', 'var', 'uns', 'obsm') or self.observation_source is None and self.observation_axis != 'obs':
@@ -1376,17 +1372,6 @@ def _validate_inspection_result(result: Mapping[str, object]) -> None:
         )
 
 
-def _validate_embedding_result(result: Mapping[str, object]) -> None:
-    if result["status"] != "success":
-        raise ToolResultContractError(
-            "epizoo_embed_cells field 'status' must equal 'success'."
-        )
-    if "embeddings" in result:
-        raise ToolResultContractError(
-            "epizoo_embed_cells must not return an embedding array in its result."
-        )
-
-
 def _validate_evaluation_result(result: Mapping[str, object]) -> None:
     if result["status"] != "success":
         raise ToolResultContractError(
@@ -1706,6 +1691,7 @@ def _planning_argument(
     provenance: PlanningProvenanceRole | None = None,
     conditional_note: str | None = None,
     minimum: int | float | None = None,
+    clarification_terms: tuple[str, ...] = (),
 ) -> ArgumentSpec:
     return ArgumentSpec(
         accepted_types,
@@ -1713,6 +1699,7 @@ def _planning_argument(
         minimum=minimum,
         planning=ArgumentPlanningSemantics(
             description=description,
+            clarification_terms=clarification_terms,
             source_eligibility=source,
             accepted_artifact_kinds=artifacts,
             scientific_parameter=scientific_parameter,
@@ -1883,183 +1870,6 @@ def build_default_tool_registry() -> ToolRegistry:
                     "raw_scatac_dataset.v1",
                     (_semantic_member("dataset", "input_path"),),
                     lineage_from_port="dataset", identity_from_port="dataset",
-                ),
-            ),
-        ),
-    )
-    embedding_spec = ToolSpec(
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
-        scientific_contract=epizoo_scientific_contract,
-        name="epizoo_embed_cells",
-        function=epizoo_embed_cells,
-        required_arguments={
-            "input_path": _planning_argument(
-                path_types,
-                "Raw scATAC dataset to embed.",
-                source=composable,
-                artifacts=(ArtifactSemanticKind.RAW_SCATAC,),
-                provenance=branch,
-            ),
-            "output_dir": _planning_argument(
-                path_types,
-                "Destination directory for embedding artifacts.",
-                source=direct,
-            ),
-            "species": _planning_argument((MappingABC,), "Scientific name and taxonomy ID of the qualified target model.", source=direct),
-            "target_model_manifest_path": _planning_argument(
-                path_types, "Qualified EpiZoo target model manifest; bind its exact SHA together.",
-                source=composable, artifacts=(ArtifactSemanticKind.EPIZOO_TARGET_MODEL,), provenance=branch),
-            "target_model_manifest_sha256": _planning_argument(
-                (str,), "Exact target model manifest SHA-256.", source=composable, provenance=branch),
-        },
-        optional_arguments={
-            "target_model_source_run_id": _planning_argument((str,),
-                "Operator-bound accepted target execution in the trusted source store.", source=direct),
-            "target_model_source_step_id": _planning_argument((str,),
-                "Exact accepted target step paired with its source run.", source=direct),
-            "assembly": _planning_argument((str,), "Exact target assembly declaration.",
-                source=direct, scientific_parameter=True, conversational_exact_string=True),
-            "matrix_semantics": _planning_argument((str,), "Exact target-model measurement semantics.",
-                choices=("fragment_counts", "binary_accessibility"), source=direct, scientific_parameter=True,
-                conversational_choice=True),
-            "device": _planning_argument(
-                (str,),
-                "Explicit model execution device.",
-                source=direct,
-                scientific_parameter=True,
-            ),
-            "overwrite": _planning_argument(
-                (bool,),
-                "Whether an existing identical output may be replaced.",
-                source=direct,
-            ),
-        },
-        result_contract=ResultContract(
-            name="EpiZooEmbeddingToolResult",
-            required_fields={
-                "target_model_provenance": (dict,),
-                "analysis_path": (str,), "analysis_sha256": (str,),
-                "status": (str,),
-                "input_path": (str,),
-                "embedding_path": (str,),
-                "cell_ids_path": (str,),
-                "n_cells": (int,),
-                "embedding_dim": (int,),
-                "embedding_dtype": (str,),
-                "finite": (bool,),
-                "cell_order_preserved": (bool,),
-                "backend": (str,),
-                "species": (str,),
-                "checkpoint_path": (str,),
-                "device": (str,),
-            },
-            validator=_validate_embedding_result,
-            planning_fields={
-                'analysis_path': _planning_result('Embedding-only AnnData with ordered cells and X_epizoo; no counts.',
-                    bindable=True, artifact=ArtifactSemanticKind.EPIZOO_EMBEDDING, provenance=branch),
-                'analysis_sha256': _planning_result('Exact compact embedding file identity.', bindable=True),
-                "input_path": _planning_result(
-                    "Raw scATAC source used for this embedding.",
-                    bindable=True,
-                    artifact=ArtifactSemanticKind.RAW_SCATAC,
-                    provenance=branch,
-                ),
-                "embedding_path": _planning_result(
-                    "Persisted EpiZoo cell-embedding matrix.",
-                    bindable=True,
-                    artifact=ArtifactSemanticKind.EPIZOO_EMBEDDING,
-                    provenance=branch,
-                ),
-                "cell_ids_path": _planning_result(
-                    "Ordered cell IDs aligned row-for-row with the embedding.",
-                    bindable=True,
-                    artifact=ArtifactSemanticKind.ORDERED_CELL_IDS,
-                    provenance=branch,
-                ),
-                "species": _planning_result(
-                    "Species provenance reported by the embedding operation.",
-                    bindable=True,
-                    provenance=branch,
-                ),
-                "checkpoint_path": _planning_result(
-                    "Checkpoint provenance reported by the embedding operation.",
-                    bindable=True,
-                    artifact=ArtifactSemanticKind.EPIZOO_CHECKPOINT,
-                    provenance=branch,
-                ),
-            },
-        ),
-        exception_classifier=_classify_embedding_exception,
-        recovery_policy_version="epizoo-embed-cells-v2",
-        planning=_tool_planning(
-            PlanningToolRole.OPERATION,
-            "Infer with an explicitly selected EpiZoo target-species adaptation model. Standard human and mouse models use extract_cell_embeddings.",
-            capability_ids=('embedding_analysis', 'reference_annotation', 'species_adaptation'),
-        ),
-        semantic_planning=SemanticToolSpec(
-            consumer_ports=(
-                SemanticConsumerPortSpec(
-                    "dataset",
-                    (_semantic_member("dataset", "input_path"),),
-                    True,
-                    request_sources=(
-                        _semantic_request(
-                            "input_path",
-                            _semantic_request_member("dataset", "input_path"),
-                        ),
-                        _semantic_request(
-                            "reference_input_path",
-                            _semantic_request_member(
-                                "dataset", "reference_input_path"
-                            ),
-                            lineage=SemanticLineage.REFERENCE,
-                        ),
-                        _semantic_request(
-                            "query_input_path",
-                            _semantic_request_member("dataset", "query_input_path"),
-                            lineage=SemanticLineage.QUERY,
-                        ),
-                    ),
-                    accepted_upstream_types=("raw_scatac_dataset.v1", "scatac_matrix_h5ad.v1", "hierarchical_annotation_h5ad.v1", "native_matrix_h5ad.v1"),
-                ),
-                _semantic_argument_port("output_dir", required=True),
-                _semantic_argument_port("species", required=True),
-                SemanticConsumerPortSpec("target_model", (
-                    _semantic_member("manifest_path", "target_model_manifest_path"),
-                    _semantic_member("manifest_sha256", "target_model_manifest_sha256")), True,
-                    request_sources=(_semantic_request("target_model_manifest_path",
-                        _semantic_request_member("manifest_path", "target_model_manifest_path"),
-                        _semantic_request_member("manifest_sha256", "target_model_manifest_sha256")),),
-                    accepted_upstream_types=("epizoo_target_model.v1",)),
-                SemanticConsumerPortSpec("target_model_source", (
-                    _semantic_member("run_id", "target_model_source_run_id"),
-                    _semantic_member("step_id", "target_model_source_step_id")), False,
-                    request_sources=(_semantic_request("target_model_source_run_id",
-                        _semantic_request_member("run_id", "target_model_source_run_id"),
-                        _semantic_request_member("step_id", "target_model_source_step_id")),)),
-                _semantic_argument_port("assembly", required=False),
-                _semantic_argument_port("matrix_semantics", required=False),
-                _semantic_argument_port("device", required=False),
-                _semantic_argument_port(
-                    "overwrite",
-                    required=False,
-                    input_name="embedding_overwrite",
-                ),
-            ),
-            producer_ports=(
-                SemanticProducerPortSpec('dataset', 'cell_embedding_h5ad.v1',
-                    (_semantic_member('dataset', 'analysis_path'),), lineage_from_port='dataset',
-                    accepted_file_sha256_field='analysis_sha256'),
-                SemanticProducerPortSpec(
-                    "embedding",
-                    "epizoo_embedding_bundle.v1",
-                    (
-                        _semantic_member("embedding", "embedding_path"),
-                        _semantic_member("cell_ids", "cell_ids_path"),
-                        _semantic_member("species"),
-                        _semantic_member("checkpoint", "checkpoint_path"),
-                    ),
-                    lineage_from_port="dataset",
                 ),
             ),
         ),
@@ -3045,7 +2855,7 @@ def build_default_tool_registry() -> ToolRegistry:
     )
     from .matrix_adoption_registry import matrix_adoption_tool_spec
     from .annotation_registry import annotation_tool_spec
-    from .species_adaptation_registry import tool_specs as species_tool_specs
+    from .matrix_adoption_registry import neutral_adoption_tool_spec
     from .fragment_inspection_registry import tool_spec as fragment_inspection_tool_spec
     from .macs3_registry import tool_spec as macs3_tool_spec
     from .chromvar_registry import tool_spec as chromvar_tool_spec
@@ -3074,7 +2884,6 @@ def build_default_tool_registry() -> ToolRegistry:
         monalisa_tool_spec(),
         archr_tool_spec(),
         macs3_tool_spec(),
-        embedding_spec,
         evaluation_spec,
         label_transfer_spec,
         feature_space_spec,
@@ -3083,7 +2892,7 @@ def build_default_tool_registry() -> ToolRegistry:
         fragment_inspection_tool_spec(),
         matrix_adoption_tool_spec(),
         annotation_tool_spec(),
-        *species_tool_specs(),
+        neutral_adoption_tool_spec(),
         *sequence_tool_specs(),
     )
     for spec in specs:

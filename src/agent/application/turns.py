@@ -80,7 +80,7 @@ def _terminal(sessions, interaction, clarification):
         choices = tuple(k for k in ('parent', 'previous_active') if k in captured['relations'])
     clarification = replace(clarification, choices=choices,
                             value_required=clarification.reason in {'missing_parameter_value', 'missing_species', 'ambiguous_species',
-                                                                   'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand', 'missing_input_roles', 'missing_resources', 'missing_fastq_declarations', 'missing_bam_declarations', 'missing_fragments_declarations', 'missing_annotation_declarations', 'missing_epizoo_declarations'})
+                                                                   'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand', 'missing_input_roles', 'missing_resources', 'missing_fastq_declarations', 'missing_bam_declarations', 'missing_fragments_declarations', 'missing_annotation_declarations'})
     admitted = dict(kind='clarify', **asdict(clarification))
     def change(state):
         # A clarification is an interaction, not an execution checkpoint.
@@ -414,7 +414,6 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 visible['dialogue']['bam_resources'] = raw_offers(input_sets, 'bam')
                 visible['dialogue']['fragments_resources'] = raw_offers(input_sets, 'fragments')
                 visible['dialogue']['annotation_resources'] = raw_offers(input_sets, 'annotation')
-                visible['dialogue']['epizoo_resources'] = raw_offers(input_sets, 'epizoo')
         from .annotation_groups import public_choices
         visible['dialogue']['annotation_group_results'] = public_choices(sessions, interaction)
         if 'preparation' in captured:
@@ -522,13 +521,13 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .dialogue_execution import execute as execute_request
             return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
         elif isinstance(decision, (RequestRoles, RoleAnswer)) and (
-                decision.fastq is not None or decision.bam is not None or decision.fragments is not None or decision.annotation is not None or decision.epizoo is not None or isinstance(decision, RoleAnswer) and captured_source_owner(interaction, state.interactions) in {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}):
+                decision.fastq is not None or decision.bam is not None or decision.fragments is not None or decision.annotation is not None or isinstance(decision, RoleAnswer) and captured_source_owner(interaction, state.interactions) in {'fastq', 'bam', 'fragments', 'annotation'}):
             from .scientific_preparation import source_admission, interpreted_source
             if isinstance(decision, RoleAnswer):
                 admitted, answer_record, needs, owner = interpreted_source(sessions, interaction, decision)
             else:
                 admitted, needs = source_admission(sessions, interaction, decision)
-                owner = next(field for field in ('fastq','bam','fragments','annotation','epizoo') if field in admitted)
+                owner = next(field for field in ('fastq','bam','fragments','annotation') if field in admitted)
                 answer_record = None
             admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted,
                 record=answer_record, intake_needs=needs, intake_owner=owner)

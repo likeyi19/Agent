@@ -106,7 +106,7 @@ def _v3_plan(case_id: str, request: AgentRequest, registry: ToolRegistry):
         inp = lambda k: dict(binding_type='input', input_name=k)
         ref = lambda sid,key: dict(binding_type='ref',ref_step_id=sid,ref_output_key=key)
         definitions = [('inspect_scATAC',dict(path=inp('input_path')),[]),
-            ('epizoo_embed_cells',dict(input_path=ref('provider-step-101','input_path'),species=inp('species'),
+            ('extract_cell_embeddings',dict(input_path=ref('provider-step-101','input_path'),species=inp('species'),
                 output_dir=inp('output_dir')),['provider-step-101'])]
         if 'embedding_overwrite' in request.inputs:
             definitions[1][1]['overwrite'] = inp('embedding_overwrite')
@@ -191,7 +191,7 @@ def _transfer_candidate(*, optional: bool = False) -> SemanticPlanCandidate:
             ),
             SemanticPlanStep(
                 "provider-step-102",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=tuple(reference_embedding_sources),
             ),
             SemanticPlanStep(
@@ -201,7 +201,7 @@ def _transfer_candidate(*, optional: bool = False) -> SemanticPlanCandidate:
             ),
             SemanticPlanStep(
                 "provider-step-104",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=tuple(query_embedding_sources),
             ),
             SemanticPlanStep(
@@ -219,7 +219,7 @@ def _downstream_candidate() -> SemanticPlanCandidate:
             SemanticPlanStep("provider-step-101", "inspect_scATAC", sources=(_input("dataset", "input_path"),)),
             SemanticPlanStep(
                 "provider-step-102",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=(_step("dataset", "provider-step-101"),),
             ),
             SemanticPlanStep(
@@ -459,7 +459,7 @@ def test_neighbors_uses_exact_compact_epizoo_dataset_channel(
             SemanticPlanStep("provider-step-101", "inspect_scATAC", sources=(_input("dataset", "input_path"),)),
             SemanticPlanStep(
                 "provider-step-102",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=(_step("dataset", "provider-step-101"),),
             ),
             SemanticPlanStep(
@@ -520,7 +520,7 @@ def test_clustering_evaluation_rejects_embedding_as_analysis(
             SemanticPlanStep("inspect", "inspect_scATAC"),
             SemanticPlanStep(
                 "embed",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=(_step("dataset", "inspect"),),
             ),
             SemanticPlanStep(
@@ -709,7 +709,7 @@ def test_direct_request_versus_selected_producer_cannot_be_inferred(
     candidate = SemanticPlanCandidate(
         (
             SemanticPlanStep("inspect", "inspect_scATAC"),
-            SemanticPlanStep("embed", "epizoo_embed_cells"),
+            SemanticPlanStep("embed", "extract_cell_embeddings"),
         )
     )
 
@@ -910,63 +910,20 @@ def test_missing_required_semantic_target_port_fails_closed(
     assert caught.value.code == "MISSING_REQUIRED_SOURCE"
 
 
-def test_duplicate_target_port_source_selection_fails_closed(
-    registry: ToolRegistry,
-) -> None:
-    candidate = _transfer_candidate()
-    transfer = candidate.steps[-1]
-
+@pytest.mark.parametrize('port,code', [('pseudobulk','DUPLICATE_TARGET_SOURCE'), ('invented','UNKNOWN_TARGET_PORT')])
+def test_invalid_target_port_fails_closed(registry, port, code):
+    candidate = _paired_candidate()
+    consumer = candidate.steps[-1]
+    invalid = replace(consumer, sources=(*consumer.sources, _step(port, candidate.steps[-2].step_id)))
     with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            _request(TRANSFER_CASE),
-            SemanticPlanCandidate(
-                (
-                    *candidate.steps[:-1],
-                    replace(
-                        transfer,
-                        sources=(
-                            *transfer.sources,
-                            _step("reference_dataset", "provider-step-101"),
-                        ),
-                    ),
-                )
-            ),
-            registry,
-        )
-
-    assert caught.value.code == "DUPLICATE_TARGET_SOURCE"
+        _compile(_request(PAIRED_CASE), SemanticPlanCandidate((*candidate.steps[:-1], invalid)), registry)
+    assert caught.value.code == code
 
 
-def test_unknown_target_port_fails_closed(registry: ToolRegistry) -> None:
-    candidate = _transfer_candidate()
-    transfer = replace(
-        candidate.steps[-1],
-        sources=(*candidate.steps[-1].sources, _step("invented", "provider-step-101")),
-    )
-
+def test_ambiguous_request_input_source_requires_explicit_selection(registry):
+    candidate = SemanticPlanCandidate((SemanticPlanStep('inspect', 'inspect_scATAC'),))
     with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            _request(TRANSFER_CASE),
-            SemanticPlanCandidate((*candidate.steps[:-1], transfer)),
-            registry,
-        )
-
-    assert caught.value.code == "UNKNOWN_TARGET_PORT"
-
-
-def test_ambiguous_request_input_source_requires_explicit_selection(
-    registry: ToolRegistry,
-) -> None:
-    candidate = _transfer_candidate()
-    incomplete = replace(candidate.steps[0], sources=())
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            _request(TRANSFER_CASE),
-            SemanticPlanCandidate((incomplete, *candidate.steps[1:])),
-            registry,
-        )
-
+        _compile(_request(TRANSFER_CASE), candidate, registry)
     assert caught.value.code == "AMBIGUOUS_REQUEST_INPUT"
 
 
@@ -1022,7 +979,7 @@ def test_optional_input_fanout_without_explicit_scope_fails_closed(
 def test_unconfigured_scientific_input_is_not_silently_dropped(
     registry: ToolRegistry,
 ) -> None:
-    embed = registry.get("epizoo_embed_cells")
+    embed = registry.get("extract_cell_embeddings")
     semantic = embed.semantic_planning
     assert semantic is not None
     incomplete_registry = ToolRegistry(
@@ -1130,34 +1087,19 @@ def test_multiple_valid_channel_mappings_fail_closed() -> None:
     assert caught.value.code == "MULTIPLE_VALID_CHANNELS"
 
 
-def test_incomplete_grouped_channel_authority_fails_before_plan(
-    registry: ToolRegistry,
-) -> None:
-    contract = build_semantic_compiler_contract(build_default_tool_registry())
+def test_incomplete_grouped_channel_authority_fails_before_plan(registry):
+    contract = build_semantic_compiler_contract(registry)
     channels = tuple(
-        replace(
-            channel,
-            members=tuple(
-                member
-                for member in channel.members
-                if member.argument_name != "reference_checkpoint_path"
-            ),
-        )
-        if channel.consumer_tool_name == "transfer_cell_labels"
-        and channel.target_port == "reference_embedding"
-        else channel
-        for channel in contract.step_output_channels
-    )
-
+        replace(channel, members=tuple(member for member in channel.members if member.argument_name != 'trained_model_sha256'))
+        if channel.consumer_tool_name == 'posttrain_epizoo_model' and channel.target_port == 'model' else channel
+        for channel in contract.step_output_channels)
+    request = AgentRequest('target', 'Initialize and train', {'input_path':'/cells.h5ad', 'output_dir':'/output'})
+    candidate = SemanticPlanCandidate((
+        SemanticPlanStep('init', 'initialize_epizoo_species_model', sources=(_input('dataset','input_path'),)),
+        SemanticPlanStep('train', 'posttrain_epizoo_model', sources=(_input('dataset','input_path'),_step('model','init')))))
     with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            _request(TRANSFER_CASE),
-            _transfer_candidate(),
-            registry,
-            replace(contract, step_output_channels=channels),
-        )
-
-    assert caught.value.code == "MISSING_REQUIRED_BINDING"
+        _compile(request, candidate, registry, replace(contract, step_output_channels=channels))
+    assert caught.value.code == 'MISSING_REQUIRED_BINDING'
 
 
 def test_overlapping_grouped_channel_members_fail_before_plan() -> None:
@@ -1251,7 +1193,7 @@ def test_descriptive_registry_metadata_does_not_grant_authority(
             SemanticPlanStep("inspect", "inspect_scATAC"),
             SemanticPlanStep(
                 "embed",
-                "epizoo_embed_cells",
+                "extract_cell_embeddings",
                 sources=(_step("dataset", "inspect"),),
             ),
         )

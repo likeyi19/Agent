@@ -1130,6 +1130,19 @@ def _analyze_candidate(
                     value = {**states[step_id].arguments.get(name, {}), **value}
                 states[step_id].arguments[name] = value
 
+    # Structured values override planner values, but the selected scoped request
+    # ports still identify the native function on this particular operation.
+    for step in canonical_candidate.steps:
+        functions = {row['native_function'] for row in settings if row.get('native_function')
+            and row['tool'] == step.tool_name and any(isinstance(source, SemanticRequestInputSource)
+                and source.input_name == row['input_name'] and source.target_port == row['argument']
+                for source in step.sources)}
+        if functions:
+            arguments = states[step.step_id].arguments
+            if len(functions) != 1 or arguments.get('function_name', next(iter(functions))) not in functions:
+                raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Selected sources name conflicting native functions.')
+            arguments.setdefault('function_name', next(iter(functions)))
+
     from .native_parameters import bind_structured_parameters
     try:
         selected, explicit_arguments, deferred_preparation = bind_structured_parameters(

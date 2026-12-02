@@ -131,7 +131,7 @@ def captured_models(sessions, state):
     if state.active_revision_id is None:
         return ()
     revisions={r.revision_id:r for r in state.revisions}
-    choices={};revision=revisions[state.active_revision_id];distance=0
+    choices={};revision=revisions[state.active_revision_id]
     while revision is not None:
         sessions._validate_revision(revision)
         for output in revision.outputs:
@@ -144,32 +144,20 @@ def captured_models(sessions, state):
                 if step_id in seen: continue
                 seen.add(step_id);step=steps[step_id]
                 pending.extend(planned[step_id].depends_on)
-                if step.tool_name in ('fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data','train_osp_model', 'train_pt_model'):
+                if step.tool_name in ('initialize_epizoo_species_model', 'posttrain_epizoo_model', 'fine_tune_foundation_model','train_cell_type_classifier','train_imputation_model','integrate_reference_data','train_osp_model', 'train_pt_model'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = dict(trained_model_path=step.result['manifest_path'],
                                   trained_model_sha256=step.result['manifest_sha256'])
                 elif step.tool_name in ('simulate_ccre_knockout','build_cell_state_reference','extract_cell_embeddings','predict_cell_types','impute_accessibility','predict_osp_response', 'predict_pt_response') and step.resolved_arguments.get('trained_model_path'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = {k:step.resolved_arguments[k] for k in ('trained_model_path','trained_model_sha256')}
-                elif step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):
-                    _accepted_step(sessions._application.run_store,output.run_id,step_id)
-                    values=dict(target_model_manifest_path=step.result['manifest_path'],
-                        target_model_manifest_sha256=step.result['manifest_sha256'],
-                        target_model_source_run_id=output.run_id,target_model_source_step_id=step_id)
-                elif step.tool_name=='epizoo_embed_cells' and all(step.resolved_arguments.get(k) for k in
-                        ('target_model_manifest_path','target_model_manifest_sha256','target_model_source_run_id','target_model_source_step_id')):
-                    _accepted_step(sessions._application.run_store,output.run_id,step_id)
-                    values={k:step.resolved_arguments[k] for k in ('target_model_manifest_path',
-                        'target_model_manifest_sha256','target_model_source_run_id','target_model_source_step_id')}
                 else: continue
                 identity='captured-model-'+digest(values)[:40]
                 if identity in choices: continue
-                if 'trained_model_path' not in values:
-                    values.update(captured_revision_id=revision.revision_id,captured_model_distance=distance)
                 title = ('Model from accepted result '+str(revision.revision_id[:12])+' ('+step.tool_name+')')
                 if step.tool_name == 'integrate_reference_data':
                     title = (f"RDI model and integrated reference · {step.result['n_cells']} cells · "
                              f"publication {values['trained_model_sha256'][:12]}")
                 choices[identity]=ScientificInputSet(identity,title,values,h5ad_companion=True)
-        revision=revisions.get(revision.parent_revision_id);distance+=1
+        revision=revisions.get(revision.parent_revision_id)
     return tuple(choices.values())

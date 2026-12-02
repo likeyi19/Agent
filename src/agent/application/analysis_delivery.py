@@ -38,8 +38,8 @@ def accepted_analysis(service, session_id, revision, origin, output, *, step_id=
     stored, planned, state = _accepted_step(service._application.run_store, run_id, step_id)
     result = stored.result
     anchor = accepted_step_digest(stored)
-    stages = {'epizoo_embed_cells': 'embedding'}
-    if (stored.tool_name not in stages or state.lifecycle_status.value != 'SUCCEEDED'
+    stages = {'extract_cell_embeddings': 'embedding'}
+    if (stored.tool_name not in stages or result.get('method') != 'epizoo' or state.lifecycle_status.value != 'SUCCEEDED'
             or output is not None and output.accepted_step_sha256 != anchor
             or 'analysis_sha256' not in result):
         raise ValueError('No accepted pinned compact analysis is available.')
@@ -75,19 +75,9 @@ def accepted_analysis(service, session_id, revision, origin, output, *, step_id=
         lineage.append(dict(run_id=source_run, step_id=producer.step_id, tool_name=producer.tool_name,
             accepted_step_sha256=accepted_step_digest(producer),
             **({'analysis_sha256': producer.result['analysis_sha256']} if 'analysis_sha256' in producer.result else {})))
-        key = 'embedding' if producer.tool_name == 'epizoo_embed_cells' else None
-        if key is not None and 'software_versions' in producer.result:
-            versions[key] = dict(producer.result['software_versions'])
-        if producer.tool_name == 'epizoo_embed_cells':
-            # Project the current inference owner's recorded arguments and resources.
-            execution['embedding'] = {k: producer.result[k] for k in
-                ('backend', 'species', 'device', 'embedding_dtype') if k in producer.result}
-            execution['embedding']['recorded_execution_arguments'] = {k: producer.resolved_arguments[k]
-                for k in ('device',)
-                if k in producer.resolved_arguments}
-            target = producer.result['target_model_provenance']
-            execution['embedding']['model_manifest_sha256'] = target['manifest_sha256']
-            execution['embedding']['parameters'] = dict(target['settings'])
+        if producer.tool_name == 'extract_cell_embeddings':
+            execution['embedding'] = {k: producer.resolved_arguments[k] for k in
+                ('device', 'species', 'assembly', 'max_length', 'trained_model_sha256') if k in producer.resolved_arguments}
     provenance['lineage'] = {str(index): item for index, item in enumerate(lineage)}
     return _ScientificMatrixArtifact(reference, path, root, sha, size, CONTRACT,
         dict(n_cells=result['n_cells'], stage=stage, provenance=provenance,
@@ -190,25 +180,6 @@ def export_descriptions(sessions, session_id, targets):
                 **{name:getattr(reference, name) for name in (
                     'handle', 'artifact_type', 'filename', 'title', 'purpose', 'description', 'size_bytes')},
                 payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
-            continue
-        if step.tool_name in ('adapt_epizoo_species', 'posttrain_epizoo_model'):
-            from .model_delivery import accepted_models
-            selected = output.output_key in ('manifest_path', 'manifest_sha256')
-            if not selected and output.run_id != origin.run_id:
-                continue
-            try:
-                models = accepted_models(sessions, session_id, revision, origin,
-                    output if selected else None, step_id=output.step_id)
-            except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                continue
-            for artifact in models:
-                reference = artifact.reference
-                descriptions.append(dict(target=index, status='available_for_preparation',
-                    **{name:getattr(reference, name) for name in (
-                        'handle', 'artifact_type', 'filename', 'title', 'purpose', 'description', 'size_bytes')},
-                    model_state=step.result['purpose'], optimizer_updates=step.result['optimizer_steps'],
-                    transfer_strategy=step.result['strategy'], payload_checks='performed_on_download',
-                    actual_download_status='NOT_RECORDED'))
             continue
         if step.tool_name in MATRIX_CONTRACTS:
             selected = selects_matrix_port(sessions._application.registry, step.tool_name, output.output_key)

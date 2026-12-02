@@ -4,7 +4,6 @@ from .clustering_evaluation import (
     CellClusteringEvaluationToolResult,
     evaluate_cell_clustering,
 )
-from .epizoo_embedding import EpiZooEmbeddingToolResult, epizoo_embed_cells
 from .label_transfer import CellLabelTransferToolResult, transfer_cell_labels
 from .replicate_pseudobulk import (
     ReplicatePseudobulkToolResult,
@@ -21,11 +20,9 @@ from .differential_accessibility_backend import (
 __all__ = [
     "CellClusteringEvaluationToolResult",
     "CellLabelTransferToolResult",
-    "EpiZooEmbeddingToolResult",
     "ReplicatePseudobulkToolResult",
     "ReplicateDifferentialAccessibilityToolResult",
     "ScATACFeatureSpaceToolResult",
-    "epizoo_embed_cells",
     "evaluate_cell_clustering",
     "transfer_cell_labels",
     "build_replicate_pseudobulk",

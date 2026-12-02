@@ -575,9 +575,6 @@ from .annotation import REPORT_FIELDS as _ANNOTATION_REPORT_FIELDS
 from .matrix_adoption import REPORT_FIELDS as _ADOPTED_MATRIX_REPORT_FIELDS
 from .external_fragments import REPORT_FIELDS as _EXTERNAL_FRAGMENT_REPORT_FIELDS
 
-from agent.tools.models.species_adaptation import FACT_FIELDS as _ADAPTATION_REPORT_FACTS
-_ADAPTATION_REPORT_FIELDS = (*_ADAPTATION_REPORT_FACTS, "completed_step", "purpose", "n_cells", "n_features", "checkpoint_sha256", "contract_version")
-
 from .fragment_features import REPORT_FIELDS as _FRAGMENT_FEATURE_REPORT_FIELDS
 
 _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
@@ -585,8 +582,6 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 
     "build_scATAC_cell_by_features": _FRAGMENT_FEATURE_REPORT_FIELDS,
     "adopt_scATAC_cell_by_features": _ADOPTED_MATRIX_REPORT_FIELDS,
-    "adapt_epizoo_species": _ADAPTATION_REPORT_FIELDS,
-    "posttrain_epizoo_model": tuple(k for k in _ADAPTATION_REPORT_FIELDS if k != "adaptation_spec_sha256") + ("parent_model_manifest_sha256",),
     "call_scATAC_peaks": _PEAK_FACTS,
     "run_motifmatchr": _MATCH_FACTS,
     "evaluate_cell_predictions": ("evaluation","n_cells","metrics"),
@@ -620,17 +615,6 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
         "x_dtype",
         "nnz",
         "density",
-    ),
-    "epizoo_embed_cells": (
-        "n_cells",
-        "embedding_dim",
-        "embedding_dtype",
-        "species",
-        "backend",
-        "checkpoint_path",
-        "device",
-        "finite",
-        "cell_order_preserved",
     ),
 
 
@@ -749,6 +733,8 @@ _TOOL_TITLES: Mapping[str, str] = {
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
     "evaluate_cell_predictions": "Cell prediction evaluation",
+    representation.species_models.INITIALIZE: "Initialized target-species EpiZooX model",
+    representation.species_models.POSTTRAIN: "Target-species EpiZooX post-training result",
     representation.CLASSIFIER: "Supervised classifier checkpoint",
     representation.PREDICT: "Supervised cell type predictions",
     representation.DI: "Continuous reconstruction model",
@@ -773,7 +759,6 @@ _TOOL_TITLES: Mapping[str, str] = {
     "optimize_regulatory_sequences": "Constrained PBMC accessibility sequence optimization",
     "predict_regulatory_sequences": "DNA sequence DNase predictions",
     "evaluate_regulatory_predictions": "Matched DNase prediction evaluation",
-    "posttrain_epizoo_model": "EpiZooX post-training",
     'inspect_scATAC_fragments': 'Bounded fragment structure inspection',
 
     "compute_scATAC_qc": "Observed-barcode scATAC QC",
@@ -781,14 +766,12 @@ _TOOL_TITLES: Mapping[str, str] = {
     "adopt_scATAC_cell_by_ccre": "External cell-by-cCRE adoption",
     "build_scATAC_cell_by_features": "Fragment-derived regulatory-feature matrix",
     "adopt_scATAC_cell_by_features": "Neutral regulatory-feature matrix adoption",
-    "adapt_epizoo_species": "EpiZoo species adaptation",
     "annotate_scATAC_cell_types": "Hierarchical cell-type annotation",
     "select_scATAC_cells": "Explicit QC selection",
     "import_scATAC_fragments": "External fragment adoption",
     "prepare_scATAC_bam_fragments": "BAM fragment preparation",
     "prepare_scATAC_fragments": "Canonical FASTQ fragments",
     "inspect_scATAC": "Dataset inspection",
-    "epizoo_embed_cells": "EpiZoo representation",
 
 
 
@@ -841,7 +824,6 @@ _FIELD_LABELS: Mapping[str, str] = {
     "completed_step": "Completed trainer attempts",
     "purpose": "Execution purpose",
     "mapping_identity_sha256": "Mapping resources identity",
-    "adaptation_spec_sha256": "Adaptation input specification SHA-256",
     **{k:k.replace("_", " ").capitalize() for k in _ANNOTATION_REPORT_FIELDS},
     **{k:k.replace("_", " ").capitalize() for k in _CELL_SELECTION_REPORT_FIELDS},
     **{k:k.replace("_", " ").capitalize() for k in (*_MATRIX_REPORT_FIELDS, *_ADOPTED_MATRIX_REPORT_FIELDS)},
@@ -1021,7 +1003,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("primary_cell_type_annotation", "Hierarchical cell-type annotation", frozenset({"annotate_scATAC_cell_types"})),
     ("bam_fragments", "BAM Fragment Preparation", frozenset({"prepare_scATAC_bam_fragments"})),
     ("cell_selection", "Explicit QC selection", frozenset({"select_scATAC_cells"})),
-    ("species_adaptation", "EpiZoo species adaptation", frozenset({"adopt_scATAC_cell_by_features", "adapt_epizoo_species", "posttrain_epizoo_model"})),
+    ("neutral_adoption", "External regulatory-feature matrix", frozenset({"adopt_scATAC_cell_by_features"})),
     ("external_cell_by_ccre", "External cell-by-cCRE adoption", frozenset({"adopt_scATAC_cell_by_ccre"})),
     ("cell_by_ccre", "Cell-by-cCRE matrix", frozenset({"build_scATAC_cell_by_ccre"})),
     ("barcode_qc", "Observed-barcode QC", frozenset({"compute_scATAC_qc"})),
@@ -1029,11 +1011,6 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("scatac_fragments", "Raw scATAC Preprocessing", frozenset({"prepare_scATAC_fragments"})),
     ('fragment_structure', 'Bounded fragment structure', frozenset({'inspect_scATAC_fragments'})),
     ("dataset", "Dataset", frozenset({"inspect_scATAC"})),
-    (
-        "epizoo_representation",
-        "EpiZoo Representation",
-        frozenset({"epizoo_embed_cells"}),
-    ),
     (
         "clustering_evaluation",
         "Clustering Evaluation",
@@ -1077,8 +1054,6 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     'inspect_scATAC_fragments': ('record_limit', 'reached_eof', 'index_status', 'limitations'),
 
     "annotate_scATAC_cell_types": ("maximum_levels",),
-    "adapt_epizoo_species": ("strategy", "profile_sha256", "source_model_identity_sha256", "seam_bundle_identity_sha256"),
-    "posttrain_epizoo_model": ("strategy", "profile_sha256", "parent_model_manifest_sha256", "source_model_identity_sha256", "seam_bundle_identity_sha256"),
     "adopt_scATAC_cell_by_features": ("matrix_semantics", "reference_identity_sha256"),
     "adopt_scATAC_cell_by_ccre": ("matrix_semantics","matrix_profile_id","matrix_profile_sha256","source_sha256","reference_identity_sha256"),
     "build_scATAC_cell_by_features": ("matrix_semantics","matrix_profile_id","matrix_profile_sha256","upstream_identities"),
@@ -1089,7 +1064,6 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     "import_scATAC_fragments": ("source_profile", "source_encoding", "source_selection", "transformation_policy", "contract_version"),
     "prepare_scATAC_fragments": ("input_kind", "backend_policy", "upstream_version", "upstream_commit", "contract_version"),
     "inspect_scATAC": ("x_storage_type", "x_is_sparse", "x_dtype"),
-    "epizoo_embed_cells": ("species", "backend", "checkpoint_path", "device"),
 
 
 
@@ -1152,7 +1126,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'study_metrics', 'strategy','n_features','n_classes') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
         fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
             'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
@@ -1164,17 +1138,6 @@ def report_fact_fields(tool_name, raw_facts):
         fields = (*fields, 'result_files')
     if tool_name == 'run_motifmatchr' and 'n_positions' in raw_facts:
         fields = (*fields, 'n_positions')
-    if tool_name in ('adapt_epizoo_species','posttrain_epizoo_model') and 'training_method' in raw_facts:
-        fields = (*fields, 'training_method', 'training_configuration', 'training_biological_performance')
-        if 'model_state' in raw_facts: fields=(*fields,'model_state','transfer_assessment','parent_initialized_manifest_sha256')
-    if tool_name == 'epizoo_embed_cells' and 'target_model_method' in raw_facts:
-        fields = (*fields, 'target_model_method', 'target_assembly', 'target_matrix_semantics',
-                  'target_training_purpose', 'target_training_steps', 'target_checkpoint_sha256',
-                  'target_feature_sha256', 'target_features_reordered', 'target_biological_performance')
-    if 'model_state' in raw_facts and tool_name in ('adapt_epizoo_species', 'posttrain_epizoo_model'):
-        priority = ('model_state', 'strategy', 'transfer_assessment', 'optimizer_steps',
-            'completed_step', 'n_cells', 'n_features', 'species', 'assembly', 'training_configuration')
-        fields = tuple(dict.fromkeys((*priority, *fields)))
     return fields
 
 
@@ -1602,14 +1565,6 @@ def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
             lines.append(f'- {label}: {rendered}')
         lines.extend(('', _fact_ids_line(step.facts), ''))
         return lines
-    if step.tool_name == 'epizoo_embed_cells' and any(f.field == 'target_model_method' for f in step.facts):
-        lines = [f'### EpiZoo target-species embeddings {occurrence}', '',
-            'Native EpiZooX inference used the qualified target vocabulary and training-corpus document frequency.', '']
-        for fact in step.facts:
-            lines.append(f'- {fact.field.replace("_", " ").capitalize()}: {_inline_code(fact.value)}')
-        lines.extend(('', 'Numerical execution does not establish post-training convergence, meaningful biological clusters, '
-            'cell-type correctness or cross-species generalization.', '', _fact_ids_line(step.facts), ''))
-        return lines
     if step.tool_name == 'build_scATAC_cell_by_features':
         selected = any(f.field == 'contract_version' and f.value == 'scatac-cell-by-features.qc-selected.v1'
                        for f in step.facts)
@@ -1625,16 +1580,13 @@ def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
             "A declared peak set is not a curated cCRE set. Matrix availability does not establish downstream model readiness.",
             "", _fact_ids_line(step.facts), ""))
         return lines
-    if step.tool_name in ('adopt_scATAC_cell_by_features','adapt_epizoo_species','posttrain_epizoo_model'):
-        adopting = step.tool_name == 'adopt_scATAC_cell_by_features'
-        lines=[f"### {'Neutral matrix adoption' if adopting else 'EpiZoo species adaptation'} {occurrence}", "",
-            "Exact external values and cell/feature order were conserved; value semantics are externally declared." if adopting else
-            "The qualified EpiZoo backend produced a target-model checkpoint with strict reload and finite forward compatibility.", ""]
+    if step.tool_name == 'adopt_scATAC_cell_by_features':
+        lines=[f"### Neutral matrix adoption {occurrence}", "",
+            "Exact external values and cell/feature order were conserved; value semantics are externally declared.", ""]
         for fact in step.facts:
             label = 'Artifact contract' if fact.field == 'contract_version' else _FIELD_LABELS.get(fact.field, fact.field.replace('_',' ').capitalize())
             lines.append(f"- {label}: {_inline_code(fact.value)}")
-        lines.extend(("", "No inferred raw/QC lineage, curated-cCRE designation or model readiness follows from adoption." if adopting else
-            "Trainer attempts and applied optimizer steps are distinct. Biological performance, convergence, cross-species accuracy and downstream embedding quality were not assessed.",
+        lines.extend(("", "No inferred raw/QC lineage, curated-cCRE designation or model readiness follows from adoption.",
             "", _fact_ids_line(step.facts), ""))
         return lines
     if step.tool_name == "annotate_scATAC_cell_types":
@@ -1778,8 +1730,6 @@ def _render_summary(
         "adopt_scATAC_cell_by_ccre": "External canonical matrix adopted with exact conservation",
         "build_scATAC_cell_by_features": "Fragment-derived neutral matrix independently verified",
         "adopt_scATAC_cell_by_features": "Neutral matrix adopted with exact conservation",
-        "adapt_epizoo_species": "Target EpiZoo model published; biological performance not assessed",
-        "posttrain_epizoo_model": "EpiZooX post-training completed; biological performance not assessed",
         "select_scATAC_cells": "Explicit QC selection succeeded; statistical cell calling was not assessed",
         "import_scATAC_fragments": "External fragment adoption succeeded; source contents and exact conservation were independently verified",
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
@@ -1795,13 +1745,14 @@ def _render_summary(
         representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
         representation.QDM: "Ordered query mapping and neighbor evidence saved",
         representation.RDI: "Integrated reference and batch-correction model saved",
+        representation.species_models.INITIALIZE: "Target species model initialized with zero optimizer updates",
+        representation.species_models.POSTTRAIN: "Native post-training completed",
         representation.CLASSIFIER: "Supervised classifier saved",
         representation.PREDICT: "Ordered cell type predictions published",
         representation.DI: "Continuous signal reconstruction model saved",
         representation.IMPUTE: "Reconstructed accessibility signals published",
         representation.EMBED: "Cell embeddings extracted",
         representation.TRAIN: "Training completed and the model checkpoint was saved",
-        "epizoo_embed_cells": "EpiZoo representation produced",
 
 
 

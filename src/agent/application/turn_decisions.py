@@ -482,7 +482,6 @@ class RequestRoles:
     bam: 'BamDeclaration | None' = None
     fragments: 'FragmentsDeclaration | None' = None
     annotation: 'AnnotationDeclaration | None' = None
-    epizoo: 'EpiZooDeclaration | None' = None
     input_results: tuple[str, ...] = field(default=(), kw_only=True)
     references: tuple[str, ...] = ()
     delivery: tuple[str, ...] = ()
@@ -494,17 +493,6 @@ class RequestRoles:
     def __post_init__(self):
         _normalize_research_intent(self)
         from .raw_handoff import target as declaration_target
-        if self.epizoo is not None:
-            from .epizoo_handoff import EpiZooDeclaration
-            from .raw_handoff import validate_arguments
-            if (type(self.epizoo) is not EpiZooDeclaration or self.epizoo.operation is None
-                    or any(v is not None for v in (self.fastq, self.bam, self.fragments, self.annotation))
-                    or self.target != declaration_target('epizoo', self.epizoo) or self.required_roles or self.roles
-                    or self.context != 'none'):
-                raise ValueError('Invalid EpiZoo task declaration.')
-            _validate_arguments(self.arguments)
-            validate_arguments(self.arguments, 'epizoo')
-            return
         raw_annotation = self.annotation is not None and any(v is not None for v in (self.fastq, self.bam, self.fragments))
         if raw_annotation:
             from .raw_handoff import validate_downstream_annotation
@@ -567,15 +555,14 @@ class RoleAnswer:
     bam: 'BamDeclaration | None' = None
     fragments: 'FragmentsDeclaration | None' = None
     annotation: 'AnnotationDeclaration | None' = None
-    epizoo: 'EpiZooDeclaration | None' = None
     unknown_fields: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (type(self.pending) is not str or not 0 < len(self.pending) <= 128
-                or not (self.roles or self.arguments or self.fastq is not None or self.bam is not None or self.fragments is not None or self.annotation is not None or self.epizoo is not None)):
+                or not (self.roles or self.arguments or self.fastq is not None or self.bam is not None or self.fragments is not None or self.annotation is not None)):
             raise ValueError('Invalid pending scientific role answer.')
         from .raw_handoff import scientific_metadata_fields
-        declarations = [v for v in (self.fastq, self.bam, self.fragments, self.annotation, self.epizoo)
+        declarations = [v for v in (self.fastq, self.bam, self.fragments, self.annotation)
                         if v is not None]
         if (type(self.unknown_fields) is not tuple or len(self.unknown_fields) > 16
                 or any(type(name) is not str for name in self.unknown_fields)
@@ -584,13 +571,6 @@ class RoleAnswer:
                     name not in scientific_metadata_fields(declarations[0])
                     or getattr(declarations[0], name) is not None for name in self.unknown_fields))):
             raise ValueError('Unknown fields require one pending scientific metadata declaration.')
-        if self.epizoo is not None:
-            from .epizoo_handoff import EpiZooDeclaration
-            from .raw_handoff import validate_arguments
-            if (type(self.epizoo) is not EpiZooDeclaration or self.roles
-                    or any(v is not None for v in (self.fastq, self.bam, self.fragments, self.annotation))):
-                raise ValueError('Invalid EpiZoo task answer.')
-            validate_arguments(self.arguments, 'epizoo')
         if self.annotation is not None:
             from .raw_handoff import AnnotationDeclaration, validate_arguments, validate_downstream_annotation
             if type(self.annotation) is not AnnotationDeclaration or self.roles:
@@ -1094,9 +1074,9 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
         pagination(value.get('detail'), exact_decision.get('detail'))
         if isinstance(value.get('comparison'), dict):
             pagination(value['comparison'].get('detail'), exact_decision['comparison'].get('detail'))
-        for field in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo'):
+        for field in ('fastq', 'bam', 'fragments', 'annotation'):
             declared = value.get(field)
-            key = 'taxonomy_id' if field == 'epizoo' else 'species'
+            key = 'species'
             if isinstance(declared, dict) and type(declared.get(key)) is float:
                 declared[key] = protocol_integer(declared[key], exact=exact_decision[field][key])
         if utterance is not None:
@@ -1173,12 +1153,12 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
             return ParameterAnswer(value['pending'], _scientific_arguments(value['arguments']))
         if kind == 'request_roles':
             _shape(value, ('kind', 'target', 'required_roles', 'roles') + tuple(
-                key for key in ('arguments', 'context', 'fastq', 'bam', 'fragments', 'annotation', 'epizoo',
+                key for key in ('arguments', 'context', 'fastq', 'bam', 'fragments', 'annotation',
                                 'input_results', 'references', 'delivery', 'unfulfilled', 'visualization', 'comparison', 'retain_parameters') if key in value))
             if any(type(value[k]) is not list for k in ('input_results', 'references', 'delivery', 'unfulfilled', 'retain_parameters') if k in value):
                 raise IntentError('invalid_decision')
             from .raw_handoff import declaration
-            return RequestRoles(value['target'], (() if (value.get('fastq') is not None or value.get('bam') is not None or value.get('fragments') is not None or value.get('annotation') is not None or value.get('epizoo') is not None) and value['required_roles'] == []
+            return RequestRoles(value['target'], (() if (value.get('fastq') is not None or value.get('bam') is not None or value.get('fragments') is not None or value.get('annotation') is not None) and value['required_roles'] == []
                                                     else _role_requirements(value['required_roles'])),
                                 _input_roles(value['roles']),
                                 _scientific_arguments(value.get('arguments', [])), value.get('context', 'none'),
@@ -1186,14 +1166,13 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                 declaration(value['bam'], 'bam') if 'bam' in value else None,
                                 declaration(value['fragments'], 'fragments') if 'fragments' in value else None,
                                 declaration(value['annotation'], 'annotation') if value.get('annotation') is not None else None,
-                                declaration(value['epizoo'], 'epizoo') if 'epizoo' in value else None,
                                 input_results=tuple(value.get('input_results', [])), references=tuple(value.get('references', [])), delivery=tuple(value.get('delivery', [])),
                                 unfulfilled=tuple(value.get('unfulfilled', [])), visualization=value.get('visualization'),
                                 comparison=value.get('comparison'),
                                 retain_parameters=tuple(RetainedParameter(**item) for item in value.get('retain_parameters', [])))
         if kind == 'answer_roles':
             _shape(value, ('kind', 'pending', 'roles') + tuple(
-                key for key in ('arguments', 'fastq', 'bam', 'fragments', 'annotation', 'epizoo', 'unknown_fields') if key in value))
+                key for key in ('arguments', 'fastq', 'bam', 'fragments', 'annotation', 'unknown_fields') if key in value))
             if 'unknown_fields' in value and type(value['unknown_fields']) is not list:
                 raise IntentError('invalid_decision')
             from .raw_handoff import declaration
@@ -1203,7 +1182,6 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                 declaration(value['bam'], 'bam') if 'bam' in value else None,
                                 declaration(value['fragments'], 'fragments') if 'fragments' in value else None,
                                 declaration(value['annotation'], 'annotation') if value.get('annotation') is not None else None,
-                                declaration(value['epizoo'], 'epizoo') if 'epizoo' in value else None,
                               unknown_fields=tuple(value.get('unknown_fields', ())))
         if kind == 'answer_guidance':
             _shape(value, ('kind', 'targets', 'candidate') + (('capability_details',) if 'capability_details' in value else ()))
@@ -1369,7 +1347,7 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
         _object(dict(kind=enum(('answer_parameters',)), pending=text(), arguments=array(ref('declaration'), MAX_SCIENTIFIC_ARGUMENTS, 1))),
     ]
     from .raw_handoff import schema as raw_schema, empty, scientific_metadata_fields
-    for field in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo'):
+    for field in ('fastq', 'bam', 'fragments', 'annotation'):
         definitions[field] = raw_schema(field)
         roles = array(ref('role'), 0)
         downstream = dict(annotation=optional(ref('annotation'))) if field in ('fastq', 'bam', 'fragments') else {}
@@ -1396,24 +1374,18 @@ def _specialized_declaration_targets(schema, tools=None):
     variants = []
     for variant in schema['properties']['decision']['anyOf']:
         props = variant['properties']
-        field = next((f for f in ('fastq', 'bam', 'fragments', 'epizoo', 'annotation')
+        field = next((f for f in ('fastq', 'bam', 'fragments', 'annotation')
                       if f in props and '$ref' in props[f]), None)
         if props['kind']['enum'] != ['request_roles'] or field is None:
             variants.append(variant)
             continue
         cases = [empty(field)]
-        if field == 'epizoo':
-            operations = next(v['enum'] for v in defs[field]['properties']['operation']['anyOf'] if 'enum' in v)
-            cases = [replace(empty(field), operation=op) for op in operations]
         for declared in cases:
             owned = target(field, declared)
             if tools is not None and owned not in tools:
                 continue
             specialized = deepcopy(variant)
             specialized['properties']['target'] = dict(type='string', enum=[owned])
-            if field == 'epizoo':
-                specialized['properties'][field] = deepcopy(defs[field])
-                specialized['properties'][field]['properties']['operation'] = dict(type='string', enum=[declared.operation])
             variants.append(specialized)
     schema['properties']['decision']['anyOf'] = variants
     return schema
@@ -1537,7 +1509,7 @@ def _offered_schema(schema, public, *, utterance=None):
             props['mode'] = dict(type='string', enum=['literal'])
         declaration_forms.append(form)
     defs['declaration']['anyOf'] = declaration_forms
-    for field in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo'):
+    for field in ('fastq', 'bam', 'fragments', 'annotation'):
         props = defs[field]['properties']
         for key in props:
             if key == 'source' or key.endswith('_source'):
@@ -1549,9 +1521,6 @@ def _offered_schema(schema, public, *, utterance=None):
         if 'groups_result' in props:
             props['groups_result'] = nullable(exact('offered_annotation_group',
                 [r['handle'] for r in d.get('annotation_group_results', ())]))
-        if 'genome_resource' in props:
-            props['genome_resource'] = nullable(exact('offered_genome_resource',
-                [r['handle'] for r in d.get('epizoo_resources', ()) if 'handle' in r]))
         if 'resource' in props:
             props['resource'] = nullable(exact('offered_' + field + '_resource',
                 [r['handle'] for r in d.get(field + '_resources', ()) if 'handle' in r]))
@@ -1649,7 +1618,7 @@ def _offered_schema(schema, public, *, utterance=None):
                 if not resources:
                     continue
                 p['choice'] = resource
-            elif kind == 'answer_roles' and source_field in ('fastq','bam','fragments','annotation','epizoo'):
+            elif kind == 'answer_roles' and source_field in ('fastq','bam','fragments','annotation'):
                 if source_field not in p or (source_field == 'annotation' and
                         any(field in p for field in ('fastq','bam','fragments'))):
                     continue

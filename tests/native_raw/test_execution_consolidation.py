@@ -188,16 +188,13 @@ def test_native_plan_edit_read_download_and_exact_upstream_reuse(tmp_path, monke
 @pytest.mark.parametrize('integrated', [False, True])
 def test_epizoo_export_preserves_values_and_checks_completed_size(tmp_path, integrated):
     from io import BytesIO
-    from agent.tools.analysis.epizoo_embedding import _publish_compact_embedding
     from agent.application.analysis_delivery import create_analysis_export, create_integrated_export, EXPORT_KEY
     from agent.tools.analysis.h5ad_delivery import H5ADExportLimitError
 
     values = np.random.default_rng(3).normal(size=(3,512)).astype('float32')
-    np.save(tmp_path/'embedding.npy',values)
-    (tmp_path/'cells.txt').write_text('c3\nc1\nc2\n')
-    result = _publish_compact_embedding(dict(embedding_path=str(tmp_path/'embedding.npy'),
-        cell_ids_path=str(tmp_path/'cells.txt')), overwrite=False)
-    source=Path(result['analysis_path']); before=source.read_bytes()
+    source = tmp_path/'embedding.h5ad'
+    ad.AnnData(obs=pd.DataFrame(index=['c3','c1','c2']), obsm={'X_epizoo':values}).write_h5ad(source)
+    before = source.read_bytes()
     manifest = dict(stage='embedding', n_cells=3)
     original = BytesIO()
     counts = np.array([[1, 0], [2, 4], [0, 3]], dtype=np.uint32)
@@ -216,10 +213,10 @@ def test_epizoo_export_preserves_values_and_checks_completed_size(tmp_path, inte
         with source.open('rb') as supplied:
             if integrated:
                 create_integrated_export(supplied, original, destination, manifest,
-                    source_sha256=result['analysis_sha256'], max_bytes=max_bytes)
+                    source_sha256=hashlib.sha256(before).hexdigest(), max_bytes=max_bytes)
             else:
                 create_analysis_export(supplied, destination, manifest,
-                    source_sha256=result['analysis_sha256'], source_size_bytes=len(before),
+                    source_sha256=hashlib.sha256(before).hexdigest(), source_size_bytes=len(before),
                     manifest_sha256=None, max_bytes=max_bytes)
 
     destination = BytesIO()
@@ -338,16 +335,3 @@ def _scanpy_runtime(monkeypatch):
         pytest.skip('Optional Scanpy/epiScanpy runtime unavailable')
     for package in ('SCANPY', 'EPISCANPY'):
         monkeypatch.setenv('AGENT_' + package + '_PYTHON', str(runtime))
-
-
-@pytest.mark.parametrize('tool', ['run_scanpy', 'run_episcanpy', 'run_snapatac2'])
-def test_epizoo_handoff_accepts_supported_native_downstream_arguments(tool):
-    from agent.application.raw_handoff import validate_arguments
-    from agent.application.turn_decisions import NativeChoiceArgument
-    # This is the actual handoff admission boundary, before normal Registry binding.
-    argument = NativeChoiceArgument(tool, 'function_name', 'tl.leiden', 0, 9,
-        'tl.leiden', native_function='tl.leiden')
-    validate_arguments((argument,), 'epizoo')
-    from types import SimpleNamespace
-    with pytest.raises(ValueError):
-        validate_arguments((SimpleNamespace(tool='unregistered_execution'),), 'epizoo')

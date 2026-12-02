@@ -11,8 +11,7 @@ of paragraph review describe historical acceptance. See the
 AI Research uses `extract_cell_embeddings` and `fine_tune_foundation_model` for
 human EpiAgent and human or mouse EpiZoo. Canonical Preparation binds the library
 resource and input measurement. Native Functions constructs explicitly selected native
-objects and uses shared execution and publication. The separate target-species
-adaptation, post-training and inference tools retain their EpiZooX contracts.
+objects and uses shared execution and publication. FMI-4A uses the same representation execution and publication owners for target-species initialization, post-training and unified embedding extraction. See the [target-species guide](docs/guides/epizoo-model-lifecycle.md).
 See the [backend guide](docs/guides/backends.md) and [FMI-1R review](../agent-data/acceptance/foundation-model-integration/fmi-1/closeout/REPORT.md).
 Earlier milestone descriptions below record their respective acceptance scopes.
 

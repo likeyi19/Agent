@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import pytest
 
 from agent.application.annotation_preparation import preparer
-from agent.application.epizoo_handoff import EpiZooDeclaration, _species_identity
 from agent.application.native_raw_handoff import _component, _source_inputs
 from agent.application.raw_handoff import AnnotationDeclaration, FragmentsDeclaration, declaration, declaration_dict
 from agent.orchestration import build_default_tool_registry
@@ -77,8 +76,6 @@ def test_normalized_taxonomy_ids_share_reference_and_parameter_decisions(
             annotation=declaration_dict(AnnotationDeclaration(species=value, tissue_scope='ALL'))))
         annotation = prepare(tool, dict(group_column='groups', activity_path=StepOutputRef('activity', 'matrix_path')), {})
         assert annotation['species'] == identity
-        epizoo = EpiZooDeclaration(scientific_name=name, taxonomy_id=value)
-        assert type(epizoo.taxonomy_id) is int and canonical_species(_species_identity(epizoo)) == identity
         outputs.append((original, coordinates, _source_inputs(raw, {}, {}), chosen, size, annotation))
     assert outputs[0] == outputs[1]
 
@@ -87,8 +84,6 @@ def test_normalized_taxonomy_ids_share_reference_and_parameter_decisions(
 def test_species_declaration_constructors_reject_invalid_numeric_ids(value):
     with pytest.raises(ValueError):
         FragmentsDeclaration(species=value)
-    with pytest.raises(ValueError):
-        EpiZooDeclaration(taxonomy_id=value)
 
 
 def test_textual_species_declarations_keep_their_original_spelling():

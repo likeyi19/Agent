@@ -13,8 +13,8 @@ from .shared_resources import scientific_resource_scope
 
 
 def catalog(library=None):
-    models = [] if library is None else [dict(id=e['id'],label=e['label'],package=e['resource']['method'])
-        for e in library.entries() if e['kind']=='representation_model']
+    models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] == 'seam' else e['resource']['method'])
+        for e in library.entries() if e['kind'] in ('representation_model', 'seam')]
     return dict(models=models, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name == 'MACS3' else 'Python') for name in owner.packages()])
 
 
@@ -121,13 +121,18 @@ def bind(app, session_id, payload):
             validation = entry.get('val_loader')
             if validation and (not annotation or validation.get('adapter') != 'cell_loader'):
                 raise ValueError('Select a validation DataLoader for the annotation trainer')
-            return dict(adapter=adapter, annotation=annotation,
+            return dict(adapter=adapter, annotation=annotation, posttraining=function == 'train.EpiZooXPostTrainer.train',
                         val_loader=model_object(validation,key) if validation else None, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         if adapter == 'model':
             if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num'}:
                 raise ValueError('Select an installed model resource')
             record = app.resources.library.get(entry['model_resource_id'])
+            if package == 'epizoo' and record['kind'] == 'seam':
+                resource = app.resources.library.check(record)
+                checkpoint = resource['checkpoint']
+                return dict(adapter=adapter,package=package,architecture='SEAM',path=checkpoint['path'],
+                            sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
             if record['kind'] != 'representation_model' or record['resource']['method'] != package:
                 raise ValueError('Selected checkpoint belongs to a different model family')
             resource = app.resources.library.check(record)
@@ -150,7 +155,7 @@ def bind(app, session_id, payload):
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
             source = accepted_input(key,entry['source'])
-            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset'):
+            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset', 'list'):
                 raise ValueError('Select a tokenized AnnData or an accepted OSP Dataset')
             return dict(adapter=adapter,package=package,source=source,options=entry['options'])
         if set(entry) != {'adapter','resource_id','options'}:
@@ -163,7 +168,15 @@ def bind(app, session_id, payload):
     bound = {}
     for key, entry in bindings.items():
         adapter = entry['adapter']
-        if adapter in ('model','cell_loader','trainer'):
+        if adapter == 'library_state_dict':
+            if package != 'epizoo' or key != 'state_dict' or set(entry) != {'adapter', 'model_resource_id'}:
+                raise ValueError('Select an installed EpiZoo checkpoint for state_dict.')
+            record = app.resources.library.get(entry['model_resource_id'])
+            if record['kind'] != 'representation_model' or record['resource']['method'] != package:
+                raise ValueError('Select an EpiZoo representation checkpoint.')
+            checkpoint = app.resources.library.check(record)['files']['checkpoint']
+            bound[key] = dict(adapter='state_dict', path=checkpoint['path'], sha256=checkpoint['sha256'])
+        elif adapter in ('model','cell_loader','trainer'):
             bound[key] = model_object(entry,key)
         elif adapter in ('value', 'array'):
             if file_parameter(key):
@@ -173,7 +186,7 @@ def bind(app, session_id, payload):
         elif adapter == 'accepted':
             bound[key] = accepted_input(key, entry)
         else:
-            if adapter not in ('anndata', 'dataframe', 'column', 'matrix', 'sparse', 'numpy', 'file', 'r_matrix'):
+            if adapter not in ('anndata', 'dataframe', 'column', 'matrix', 'sparse', 'numpy', 'file', 'state_dict', 'r_matrix'):
                 raise ValueError('No input adapter for ' + adapter)
             allowed = {'adapter', 'resource_id', 'separator', 'column', 'format', 'options', 'orientation'}
             if set(entry) - allowed: raise ValueError('Unknown input construction option')

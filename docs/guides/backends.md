@@ -94,12 +94,7 @@ a trained model on its training species binds the exact entry from its manifest.
 Select the model once. Cross-species EpiZoo embedding uses the target species'
 preprocessing entry and verifies that its base checkpoint matches the trained model.
 
-The existing adaptation owner validates the vendored source manifest before
-recording the EpiZoo upstream revision. It does not mistake Agent's Git HEAD for
-the backend revision. New source bundles bind their actual new paths and code;
-historical accepted bundles and outcomes are never rewritten or silently rebound.
-The opt-in real-weight qualification helper can use `--epizoo third_party/epizoo`.
-It is not invoked by installation and its native training is outside FS-3C.
+Target-species initialization, post-training and inference use the shared representation worker. See the [EpiZooX workflow](epizoo-model-lifecycle.md) for resource selection and model reuse.
 
 The UFE representation model uses the EpiAgent base checkpoint, its document-frequency
 array and the ordered human cCRE BED. EpiZoo uses separate frequency and filter files.

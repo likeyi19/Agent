@@ -12,7 +12,6 @@ import pytest
 pytestmark = pytest.mark.usefixtures('isolated_binding_catalog')
 
 
-from agent.application.epizoo_handoff import EpiZooDeclaration
 from agent.application.local_resources import LocalResourceAdmission
 from agent.application.raw_handoff import AnnotationDeclaration
 from agent.application.session_state import AnalysisSession
@@ -48,10 +47,9 @@ class ProjectionModel:
                     arguments=[offered.number(offered.OLD, '2')])
             else:
                 field = self.pending_field
-                declaration = (AnnotationDeclaration(source='source.0') if field == 'annotation'
-                               else EpiZooDeclaration(operation='inference', source='source.0'))
+                declaration = AnnotationDeclaration(source='source.0')
                 decision = dict(kind='request_roles', required_roles=[], roles=[], arguments=[],
-                    target='annotate_scATAC_cell_types' if field == 'annotation' else 'epizoo_embed_cells',
+                    target='annotate_scATAC_cell_types',
                     **{field: asdict(declaration)})
         elif self.continue_fixed:
             decision = dict(kind='answer_roles', pending='@roles', arguments=[],
@@ -68,7 +66,7 @@ def setup_case(tmp_path, monkeypatch, **options):
     return app, records, executor, calls, observations
 
 
-@pytest.mark.parametrize('pending_field', ['roles', 'annotation', 'epizoo'])
+@pytest.mark.parametrize('pending_field', ['roles', 'annotation'])
 def test_single_primary_after_pending_uses_one_source_order_for_every_offer(
         tmp_path, monkeypatch, pending_field):
     app, records, executor, calls, observations = setup_case(
@@ -88,7 +86,7 @@ def test_single_primary_after_pending_uses_one_source_order_for_every_offer(
     assert [row['source'] for row in public['source_fields']] == ['source.0', 'source.1']
     assert 'embedding_suitability' not in public
     assert 'annotation_sources' not in public
-    for field in ('annotation', 'epizoo'):
+    for field in ('annotation',):
         assert field + '_resources' in public
     state = app._application.sessions.load('session')
     current = state.interactions[-1]

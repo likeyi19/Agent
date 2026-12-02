@@ -161,7 +161,7 @@ def proof_metadata(kind, result, context, *, description=None, registry=None):
         return dict(contigs=result.contigs)
     if kind in ('bam_fragment_production', 'external_fragment_adoption'):
         return dict(contigs=result.fragments.contigs)
-    if kind in ('matrix', 'annotation', 'epizoo_adaptation'):
+    if kind in ('matrix', 'annotation'):
         return result
     return {}
 

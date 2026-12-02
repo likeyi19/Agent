@@ -11,7 +11,6 @@ import re
 
 from agent.schemas.orchestration import _serialize
 from .session_state import digest
-from .epizoo_handoff import EpiZooDeclaration
 
 MAX_CONTEXT_TEXT = 128
 MAX_FASTQ_NAMESPACE = 64
@@ -219,20 +218,14 @@ class AnnotationDeclaration:
 
 
 def target(field, declared=None):
-    if field == 'epizoo':
-        from .epizoo_handoff import target as epizoo_target
-        return epizoo_target(declared or EpiZooDeclaration())
     return {'annotation': 'annotate_scATAC_cell_types', 'fragments': 'run_snapatac2', 'bam': 'run_snapatac2', 'fastq': 'run_chromap'}[field]
 
 
 def empty(field):
-    return {'epizoo': EpiZooDeclaration, 'annotation': AnnotationDeclaration, 'fragments': FragmentsDeclaration, 'bam': BamDeclaration, 'fastq': FastqDeclaration}[field]()
+    return {'annotation': AnnotationDeclaration, 'fragments': FragmentsDeclaration, 'bam': BamDeclaration, 'fastq': FastqDeclaration}[field]()
 
 
 def source_handles(declared):
-    if isinstance(declared, EpiZooDeclaration):
-        from .epizoo_handoff import sources
-        return sources(declared)
     if isinstance(declared, AnnotationDeclaration):
         return [h for h in (declared.source, declared.groups_source) if h is not None]
     if isinstance(declared, FragmentsDeclaration):
@@ -244,7 +237,7 @@ def source_handles(declared):
 
 def _field(interaction):
     admitted = interaction.admitted or {}
-    return 'epizoo' if 'epizoo' in admitted else 'annotation' if 'annotation' in admitted else 'fragments' if 'fragments' in admitted else 'bam' if 'bam' in admitted else 'fastq' if 'fastq' in admitted else (interaction.snapshot.get('prerequisite') or {}).get('field', 'fastq')
+    return 'annotation' if 'annotation' in admitted else 'fragments' if 'fragments' in admitted else 'bam' if 'bam' in admitted else 'fastq' if 'fastq' in admitted else (interaction.snapshot.get('prerequisite') or {}).get('field', 'fastq')
 
 
 def validate_downstream_annotation(value):
@@ -260,18 +253,12 @@ def validate_arguments(arguments, field='fastq'):
     # an intake-specific tool list must not redefine the Registry inventory.
     if field in ('fastq', 'bam', 'fragments'):
         return
-    from .epizoo_handoff import TOOLS
-    allowed = {'epizoo':TOOLS, 'annotation':('annotate_scATAC_cell_types',)}[field]
+    allowed = {'annotation':('annotate_scATAC_cell_types',)}[field]
     if any(a.tool not in allowed for a in arguments):
         raise ValueError('Task arguments must belong to its registered scientific consumers.')
 
 
 def declaration(value, field='fastq'):
-    if field == 'epizoo':
-        optional={'chain_source','reference_species'}
-        if type(value) is not dict or set(value)-optional != set(EpiZooDeclaration.__dataclass_fields__)-optional:
-            raise ValueError('Invalid EpiZoo declaration shape.')
-        return EpiZooDeclaration(**value)
     if field == 'annotation':
         optional = {'groups_result', 'grouping_strategy', 'generate_umap', 'tissue_scope', 'context_result', 'activity_method'}
         if type(value) is not dict or set(value) - optional != set(AnnotationDeclaration.__dataclass_fields__) - optional:
@@ -297,7 +284,7 @@ def declaration(value, field='fastq'):
 def scientific_metadata_fields(declared):
     """Correctable pending declarations, excluding captured source identities."""
     if type(declared) not in (FastqDeclaration, BamDeclaration, FragmentsDeclaration,
-                             AnnotationDeclaration, EpiZooDeclaration):
+                             AnnotationDeclaration):
         raise ValueError('A typed scientific declaration is required.')
     fixed = {'source', 'members', 'namespace', 'operation', 'resource', 'generate_umap',
              'genome_resource', 'resource_preference', 'uploaded', 'groups_result', 'context_result'}
@@ -325,10 +312,6 @@ def merge(previous, additions, *, pending=False, unknown_fields=()):
         values[name] = None
     if isinstance(previous, AnnotationDeclaration) and ('context' in unknown_fields or additions.context is not None):
         values['context_result'] = additions.context_result
-    if isinstance(previous, EpiZooDeclaration) and additions.genome_source is not None:
-        # An explicit uploaded genome supersedes the resource role only. It
-        # never changes the original H5AD or another captured scientific input.
-        values['genome_resource'] = additions.genome_resource
     if isinstance(previous, AnnotationDeclaration):
         if pending and additions.groups_source is not None and previous.groups_result is not None:
             # A newly attached grouping can replace an unusable result choice;
@@ -348,7 +331,7 @@ def merge(previous, additions, *, pending=False, unknown_fields=()):
                         diagnostic_reason='captured_' + key + '_changed', operand='declaration')
                 raise ValueError('Captured scientific sources or declarations cannot be replaced.')
             values[key] = value
-    if isinstance(previous, (BamDeclaration, FragmentsDeclaration, AnnotationDeclaration, EpiZooDeclaration)):
+    if isinstance(previous, (BamDeclaration, FragmentsDeclaration, AnnotationDeclaration)):
         return type(previous)(**values)
     members = {m.source: m for m in previous.members}
     for member in additions.members:
@@ -368,9 +351,6 @@ def declaration_dict(value):
         result.pop('resource_preference', None)
     if isinstance(value, BamDeclaration) and value.feature_source is None:
         result.pop('feature_source')
-    if isinstance(value,EpiZooDeclaration):
-        for key in ('chain_source','reference_species'):
-            if result[key] is None: result.pop(key)
     if isinstance(value, AnnotationDeclaration) and value.groups_result is None:
         result.pop('groups_result')
     if isinstance(value, AnnotationDeclaration) and value.grouping_strategy is None:
@@ -382,9 +362,6 @@ def declaration_dict(value):
 
 def schema(field='fastq'):
     """Typed declarations; captured identities are resolved by admission."""
-    if field == 'epizoo':
-        from .epizoo_handoff import schema as epizoo_schema
-        return epizoo_schema()
     from .turn_decisions import _object
     from .resource_continuation import preference_schema
     from agent.tools.data._raw_fastq import FastqLayout, ReadRole
@@ -445,9 +422,6 @@ def schema(field='fastq'):
 
 
 def resources(input_sets, field='fastq'):
-    if field == 'epizoo':
-        from .epizoo_handoff import resources as epizoo_resources
-        return epizoo_resources(input_sets)
     if field == 'annotation':
         return ()  # Identity and native references are resolved by annotation_preparation.
     if field == 'fragments':
@@ -485,9 +459,6 @@ def resource_evidence(input_sets, field):
     Source freshness and full qualification remain with the consuming owners.
     Persisting the owner contract permits history replay without scientific IO.
     """
-    if field == 'epizoo':
-        from .epizoo_handoff import evidence
-        return evidence(input_sets)
     from agent.tools.data import scatac_reference as reference
     result = {}
     for choice in resources(input_sets, field):
@@ -589,7 +560,7 @@ def source_binding(origin, source, interaction, field=None):
 
 def attachment_binding(origin, source, interaction, field):
     """Existing exact captured-file association, including historical replay."""
-    if field in ('annotation', 'epizoo'):
+    if field == 'annotation':
         origin = _candidate_view(origin)
         interaction = _candidate_view(interaction)
     from .dialogue_execution import _role_binding
@@ -699,18 +670,18 @@ def _captured(interaction, preceding):
     admitted = interaction.admitted or {}
     from .preparation_state import source_context, captured_owner, intake_task
     if (interaction.preparation is not None and intake_task((*preceding, interaction), interaction.preparation)
-            in {'fastq','bam','fragments','annotation','epizoo'}):
+            in {'fastq','bam','fragments','annotation'}):
         return source_context(interaction, preceding)
-    if not admitted and captured_owner(interaction, preceding) in {'fastq','bam','fragments','annotation','epizoo'}:
+    if not admitted and captured_owner(interaction, preceding) in {'fastq','bam','fragments','annotation'}:
         return source_context(interaction, preceding)
     if ('source_view' in interaction.snapshot.get('dialogue', {})
             and 'continuation' not in admitted
-            and any(field in admitted for field in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo'))):
+            and any(field in admitted for field in ('fastq', 'bam', 'fragments', 'annotation'))):
         # A new typed request may use offered files while an older task is
         # pending. Only an explicit continuation selects that older objective.
         return interaction, None
     reference = interaction.snapshot.get('prerequisite')
-    if reference is not None and reference['field'] in {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}:
+    if reference is not None and reference['field'] in {'fastq', 'bam', 'fragments', 'annotation'}:
         return _role_source(reference, preceding)
     return interaction, None
 
@@ -779,7 +750,7 @@ def _completion(interaction, origin, source, addition, arguments, rows, registry
         if getattr(addition, name) is not None and getattr(previous, name) != getattr(addition, name):
             retained.pop(name, None)
     values = _bind_arguments(registry, interaction.utterance, retained, arguments,
-        replace_existing=field in ('annotation', 'epizoo'))
+        replace_existing=field == 'annotation')
     if (field == 'annotation' and source is not None and addition.grouping_provenance is None
             and 'group_column' in source.admitted[field + '_arguments']
             and values.get('group_column') != source.admitted[field + '_arguments'].get('group_column')):
@@ -789,10 +760,7 @@ def _completion(interaction, origin, source, addition, arguments, rows, registry
         raise ValueError('Resource preference no longer matches the user request')
     choices = tuple(ScientificInputSet(**_serialize(r)) for r in rows)
     pinned = None if source is None else source.admitted.get('raw_resource_choice')
-    if field == 'epizoo':
-        from .epizoo_handoff import requirements as epizoo_requirements
-        declared, missing, selected = epizoo_requirements(binding, declared, resources(choices, field), evidence, source_evidence, pinned)
-    elif field == 'annotation':
+    if field == 'annotation':
         raise ValueError('Annotation uses its current selected production preparation owner.')
     elif native and field in ('fastq', 'fragments', 'bam'):
         from .native_raw_handoff import requirements as native_requirements
@@ -818,14 +786,14 @@ def admit(sessions, interaction, decision, input_sets, *, reference_resources=No
     state = sessions.load(sessions._interaction_session_id)
     captured_field = (None if isinstance(decision, RequestRoles) else
                       captured_owner(interaction, state.interactions[:-1]))
-    field = ('epizoo' if decision.epizoo is not None else 'fragments' if decision.fragments is not None
+    field = ('fragments' if decision.fragments is not None
              else 'bam' if decision.bam is not None else 'fastq' if decision.fastq is not None
              else captured_field
              or ('annotation' if decision.annotation is not None else 'fastq'))
     if field == 'annotation':
         from .annotation_preparation import admit as admit_annotation
         return admit_annotation(sessions, interaction, decision, input_sets)
-    if field not in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo') or (decision.fastq is not None and field != 'fastq'):
+    if field not in ('fastq', 'bam', 'fragments', 'annotation') or (decision.fastq is not None and field != 'fastq'):
         raise IntentError('invalid_prerequisite')
     validate_arguments(decision.arguments, field)
     state = sessions.load(sessions._interaction_session_id)
@@ -862,29 +830,6 @@ def admit(sessions, interaction, decision, input_sets, *, reference_resources=No
         addition = replace(addition, resource_preference=preference)
     declared = merge(previous, addition, pending=True,
                      unknown_fields=() if initial else decision.unknown_fields)
-    if field == 'epizoo':
-        candidate = source_binding(origin, source, interaction, field)
-        declared_source = declared.source
-        if ((origin.submission or {}).get('candidate_input') is not None
-                and declared_source is not None):
-            selected = origin.submission['registered_input']
-            position = int(declared_source.split('.')[1])
-            if (position >= len(candidate.members)
-                    or candidate.members[position]['resource_id'] != selected['resource_id']
-                    or candidate.members[position]['record_sha256'] != selected['record_sha256']):
-                raise IntentError('invalid_prerequisite')
-        if declared_source is not None:
-            from agent.tools.models.epizoo_inputs import observe_source as observe
-            if int(declared_source.split('.')[1]) >= len(candidate.members):
-                raise ValueError('EpiZoo source is outside the captured attachments.')
-            member = candidate.members[int(declared_source.split('.')[1])]
-            owner = LocalResourceAdmission(sessions._application._workspace, registry=sessions._application.registry)
-            record = owner.load(member['resource_id'])
-            if record.session_id not in (None, state.session_id):
-                raise IntentError('invalid_prerequisite')
-            owner._verify_records([record])
-            source_evidence = observe(record.source_path, record.source_sha256)
-            source_evidence['interface_version'] = 2
     binding, declared, values, missing, selected = _completion(interaction, origin, source,
         addition, decision.arguments, rows, sessions._application.registry, field, evidence, source_evidence,
         unknown_fields=() if initial else decision.unknown_fields, declared=declared, native=native)
@@ -921,32 +866,18 @@ def admit(sessions, interaction, decision, input_sets, *, reference_resources=No
         admitted['raw_resource_choice'] = None if selected is None else 'resource.' + selected.input_set_id
     if initial:
         admitted.update(intent)
-    if field == 'epizoo':
-        admitted['epizoo_source_evidence'] = source_evidence
     if not initial:
         if decision.unknown_fields:
             admitted['unknown_fields'] = list(decision.unknown_fields)
     if missing:
         admitted.update(reason='missing_' + field + '_declarations')
     else:
-        if field == 'epizoo':
-            from .epizoo_handoff import prepare as prepare_epizoo, EpiZooResourcePrerequisite
-            from agent.orchestration.prior_outputs import prior_output_store
-            try:
-                with prior_output_store(sessions._application.run_store):
-                    binding, receipt = prepare_epizoo(owner, state.session_id, binding, declared, selected, values,
-                        input_sets=input_sets, resource_owner=reference_resources, origin_turn_id=origin.turn_id)
-            except EpiZooResourcePrerequisite as exc:
-                source_evidence['transfer_resource_problem']=str(exc)
-                admitted.update(kind='clarify',reason='missing_epizoo_declarations')
-                return admitted, declaration_need(field, admitted['tool'], [str(exc)])
-        else:
-            component_selections = (declared_components(selected, evidence) if native else None)
-            binding, receipt = prepare(owner, state.session_id, binding, declared, selected, values,
-                resource_evidence=evidence if native else None,
-                component_selections=component_selections,
-                accepted_contexts=tuple(i.admitted[field + '_context'] for i in state.interactions[:-1]
-                    if i.admitted and field + '_context' in i.admitted))
+        component_selections = (declared_components(selected, evidence) if native else None)
+        binding, receipt = prepare(owner, state.session_id, binding, declared, selected, values,
+            resource_evidence=evidence if native else None,
+            component_selections=component_selections,
+            accepted_contexts=tuple(i.admitted[field + '_context'] for i in state.interactions[:-1]
+                if i.admitted and field + '_context' in i.admitted))
         admitted.update(inputs=_serialize(binding.execution_inputs), registered_input=binding.attribution(),
             **{field + '_context': receipt}, operation='plan',
             request_id='turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id)))
@@ -1117,9 +1048,6 @@ def validate(interaction, preceding):
                     or admitted['inputs'] != values or admitted['registered_input'] != binding.attribution()
                     or _serialize(interaction.prerequisite) != (None if canonical else pending) or field + '_context' in admitted):
                 raise ValueError('FASTQ missing requirements changed.')
-        elif field == 'epizoo':
-            from .epizoo_handoff import validate_completion
-            validate_completion(admitted, binding, declared, selected, values)
         elif field == 'annotation':
             raise ValueError('Annotation uses its current selected production preparation owner.')
         elif (admitted.get(field + '_context') or {}).get('adapter') in ('native-files.v1', 'native-inputs.v1'):

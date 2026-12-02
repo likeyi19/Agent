@@ -14,7 +14,6 @@ import pytest
 pytestmark = pytest.mark.usefixtures('isolated_binding_catalog')
 
 
-from agent.application.epizoo_handoff import EpiZooDeclaration
 from agent.application.raw_handoff import AnnotationDeclaration
 from agent.web.app import create_app
 from test_uploaded_multiturn import body, submit, uploaded_backend
@@ -36,12 +35,11 @@ def model_for(field, decisions):
                     target='mock_embed_cells', required_roles=[dict(tool='mock_embed_cells', port='dataset')],
                     roles=[], arguments=[])))
             if source == 'answer_same':
-                declared = EpiZooDeclaration() if field == 'epizoo' else AnnotationDeclaration()
+                declared = AnnotationDeclaration()
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='answer_roles',
                     pending='@roles', roles=[], arguments=[], **{field: asdict(declared)})))
-            declared = (EpiZooDeclaration(operation='inference', source=source) if field == 'epizoo'
-                        else AnnotationDeclaration(source=source))
-            target = 'epizoo_embed_cells' if field == 'epizoo' else 'annotate_scATAC_cell_types'
+            declared = AnnotationDeclaration(source=source)
+            target = 'annotate_scATAC_cell_types'
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='request_roles',
                 target=target, required_roles=[], roles=[], arguments=[], **{field: asdict(declared)})))
 
@@ -49,12 +47,8 @@ def model_for(field, decisions):
 
 
 def source_observations(monkeypatch, field):
-    if field == 'epizoo':
-        from agent.tools.models import epizoo_inputs as owner
-        name = 'observe_source'
-    else:
-        from agent.tools.analysis import annotation_input as owner
-        name = 'observe'
+    from agent.tools.analysis import annotation_input as owner
+    name = 'observe'
     original, calls = getattr(owner, name), []
 
     def observed(path, sha):
@@ -91,7 +85,7 @@ def no_science(backend):
     return state
 
 
-@pytest.mark.parametrize('field', ['annotation', 'epizoo'])
+@pytest.mark.parametrize('field', ['annotation'])
 @pytest.mark.parametrize('pending_kind', ['none', 'generic', 'raw'])
 def test_ordinary_single_upload_cannot_redirect_raw_request_to_companion(
         tmp_path, monkeypatch, field, pending_kind):
@@ -132,7 +126,7 @@ def test_ordinary_single_upload_cannot_redirect_raw_request_to_companion(
             assert state.interactions[0] == previous
 
 
-@pytest.mark.parametrize('field', ['annotation', 'epizoo'])
+@pytest.mark.parametrize('field', ['annotation'])
 @pytest.mark.parametrize('pending_kind', ['generic', 'raw'])
 def test_new_single_upload_raw_request_uses_exact_current_primary_after_pending_source(
         tmp_path, monkeypatch, field, pending_kind):
@@ -172,7 +166,7 @@ def test_new_single_upload_raw_request_uses_exact_current_primary_after_pending_
         assert no_science(backend) == state
 
 
-@pytest.mark.parametrize('field', ['annotation', 'epizoo'])
+@pytest.mark.parametrize('field', ['annotation'])
 def test_same_single_primary_raw_reply_retains_exact_pending_source(tmp_path, monkeypatch, field):
     backend, uploads, _ = uploaded_backend(tmp_path,
         model_type=model_for(field, {'Begin with A.': 'source.0', 'Continue with the same selected file.': 'answer_same'}))

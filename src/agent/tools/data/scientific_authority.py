@@ -28,11 +28,8 @@ TOOLS = {
     'import_external_fragments': 'external_fragment_adoption',
     'prepare_neutral_bam_fragments': 'bam_fragment_production',
     'adopt_scATAC_cell_by_features': 'matrix',
-    'adapt_epizoo_species': 'epizoo_adaptation',
-    'posttrain_epizoo_model': 'epizoo_adaptation',
 }
 MODULES = {
-    'epizoo_adaptation': 'agent.tools.models.epizoo_adaptation.publication',
     'matrix': 'scatac_matrix_adoption',
 }
 
@@ -84,9 +81,6 @@ def _load(kind, path, sha):
     elif kind == 'selection':
         from ._cell_selection_contract import load_manifest
         value = load_manifest(path, actual).to_dict()
-    elif kind == 'epizoo_adaptation':
-        from agent.tools.models.epizoo_adaptation.publication import load_manifest
-        value = load_manifest(path, actual)
     elif kind == 'matrix':
         from .scatac_matrix_contract import load_manifest_bytes
         value = load_manifest_bytes(raw)
@@ -117,27 +111,7 @@ def describe(kind, path, sha, context):
         resources.extend(f['path'] for f in described['files'])
         sources.extend(described['historical_sources'])
 
-    if kind == 'epizoo_adaptation':
-        from agent.tools.models.epizoo_adaptation import contract as adaptation
-        args = value['arguments']
-        for index, binding in enumerate(args['matrices']):
-            dependency(str(index), 'matrix', binding['manifest_path'], binding['manifest_sha256'])
-        owned.extend(root / name for name in value['files'])
-        for key in ('source_bundle', 'seam_bundle'):
-            bundle = adaptation.read_json(args[key]['path'], args[key]['sha256'])
-            resources.append(args[key]['path'])
-            resources.extend(f['path'] for f in bundle['files'] + bundle['code']['files'])
-        mappings=args['mapping'] if isinstance(args['mapping'],list) else [args['mapping']] if args['mapping'] else []
-        for mapping in mappings:
-            resources.extend(_resource_paths(mapping))
-            ref=mapping['source_reference']
-            resources.extend(_reference(ref['path'],ref['sha256']))
-        if args.get('parent'):
-            parent=args['parent']
-            dependency('initialized_model','epizoo_adaptation',parent['manifest_path'],parent['manifest_sha256'])
-        profile = adaptation.profile_sha256(args['profile'])
-        verifier = dict(id='epizoo.species-adaptation-structural', compatibility_version='1')
-    elif kind in CONTRACTS or kind == 'generic_fragments':
+    if kind in CONTRACTS or kind == 'generic_fragments':
         kinds = {e['provenance']['kind'] for e in value['libraries']}
         if len(kinds) != 1 or not kinds <= CONTRACTS.keys():
             raise AuthorityError('No compatible producer qualification contract.')
@@ -302,17 +276,10 @@ def runtime_compatibility(kind, description, kwargs):
     from .raw_history import RETIRED_KINDS, accepted
     if kind in RETIRED_KINDS or kind == 'matrix' and not is_external(description['manifest']):
         accepted(kind, description['manifest_path'], description['manifest_sha256'])
-    elif kind == 'epizoo_adaptation':
-        from agent.tools.models.epizoo_adaptation.resources import runtime
-        if description['manifest']['runtime'] != runtime():
-            raise AuthorityError('EpiZoo runtime changed.')
 
 
 def reuse_result(kind, description, proof, kwargs):
     path = Path(description['manifest_path']); sha = description['manifest_sha256']
-    if kind == 'epizoo_adaptation':
-        from agent.tools.models.epizoo_adaptation.publication import _summary
-        return _summary(description['manifest'], path, sha)
     if kind == 'fastq_fragment_production':
         return deepcopy(description['manifest'])
     if kind in ('generic_fragments', 'bam_fragment_production', 'external_fragment_adoption'):
@@ -352,16 +319,12 @@ def _publication_record(context, tool_name, arguments, result, execution_identit
                         'adopt_cell_by_features': 'regulatory_matrix_adoption',
                         'adopt_scATAC_cell_by_features': 'neutral_matrix_tool'}
     module = _module(adoption_modules.get(tool_name, MODULES[kind]))
-    if tool_name == 'adapt_epizoo_species' and 'adaptation_spec_path' in arguments:
-        from agent.tools.models import species_adaptation as module
-    if tool_name == 'posttrain_epizoo_model':
-        from agent.tools.models import epizoo_posttraining as module
     publication = (module._recorded_publication(arguments, execution_identity,
         result['manifest_path'], result['manifest_sha256']) if kind == 'qc' else
         module._publication(arguments, execution_identity))
     destination, token = publication[:2] if kind == 'fastq_fragment_production' else publication[1:]
     normalized_arguments = arguments if kind == 'fastq_fragment_production' else publication[0]
-    directory = 'fragments' if kind in CONTRACTS else 'artifact' if kind in ('matrix', 'epizoo_adaptation') else ''
+    directory = 'fragments' if kind in CONTRACTS else 'artifact' if kind == 'matrix' else ''
     path = destination / directory / 'manifest.json'
     if str(path) != result['manifest_path']:
         raise AuthorityError('Publication belongs to a different execution.')

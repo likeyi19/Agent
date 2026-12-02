@@ -273,7 +273,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'representation_model', 'liftover_chain', 'epizoo_transfer', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -367,21 +367,11 @@ class ScientificResourceLibrary:
             from agent.tools.data.liftover_chain import qualify
             pins={resource[k]['path']:resource[k]['sha256'] for k in ('chain','input_fai','destination_fai')}
             qualifier=lambda: qualify(resource)
-        elif kind == 'epizoo_transfer':
-            from agent.tools.models.epizoo_adaptation import resources as owner, contract as c
-            c.checks.shape(resource,('source_bundle','seam_bundle','source_references','liftover','bedtools'))
-            pins={}
-            for key in ('source_bundle','seam_bundle'):
-                record=resource[key];bundle=c.read_json(record['path'],record['sha256'])
-                pins[record['path']]=record['sha256']
-                pins.update({r['path']:r['sha256'] for r in bundle['files']+bundle['code']['files']})
-            for record in [*resource['source_references'],resource['liftover'],resource['bedtools']]:
-                if record is not None: pins[record['path']]=record['sha256']
+        elif kind == 'seam':
+            pins = {resource['checkpoint']['path']:resource['checkpoint']['sha256']}
             def qualifier():
-                for key in ('source_bundle','seam_bundle'): owner.load_bundle(**resource[key])
-                from agent.tools.data.scatac_reference import load_scatac_reference_bundle,reinspect_scatac_reference_bundle_sources
-                for ref in resource['source_references']:
-                    reinspect_scatac_reference_bundle_sources(load_scatac_reference_bundle(ref['path'],expected_sha256=ref['sha256'])[1])
+                if set(resource) != {'checkpoint'}:
+                    _fail('Select the pretrained SEAM checkpoint.')
         elif kind == 'representation_model':
             def qualifier():
                 method = resource['method']
@@ -551,7 +541,27 @@ class ScientificResourceLibrary:
             return dict(qc_reference_manifest_path=output['path'], qc_reference_manifest_sha256=output['sha256'])
         _fail('Only genome, QC and chain references support library-owned copying.')
 
-    def install_genome(self, fasta_path, fai_path, *, species, assembly, label, version, provenance, usage):
+    def install_chain(self, chain_path, input_genome, destination_genome, **metadata):
+        from agent.tools._file_identity import file_closure
+        def selected(entry):
+            if entry['kind'] != 'genome' or self.get(entry['id']) != entry:
+                _fail('Select an installed genome for each end of the chain.')
+            return self.check(entry)
+        source, destination = map(selected, (input_genome, destination_genome))
+        chain, = file_closure([Path(chain_path).resolve()])
+        def fai(genome):
+            return file_closure([genome['genome']['fai']['path']])[0]
+        resource = dict(chain=chain, input_species=source['species'], input_assembly=source['assembly'],
+            destination_species=destination['species'], destination_assembly=destination['assembly'],
+            input_fai=fai(source), destination_fai=fai(destination), source=metadata['provenance'], usage=metadata['usage'])
+        return self.install('liftover_chain', resource, **metadata)
+
+    def install_seam(self, checkpoint, **metadata):
+        from agent.tools._file_identity import file_closure
+        pin, = file_closure([Path(checkpoint).resolve()])
+        return self.install('seam', {'checkpoint':pin}, **metadata)
+
+    def install_genome(self, fasta_path, fai_path, *, species, assembly, label, version, provenance, usage, own_files=False):
         """Install external FASTA/FAI directly, without an experimental dataset or Run."""
         from dataclasses import asdict
         from agent.tools.data import scatac_reference as r
@@ -562,7 +572,7 @@ class ScientificResourceLibrary:
         genome = r.GenomeReference(r.ResourceIdentity(str(fasta), fasta_sha, source),
             r.ResourceIdentity(str(fai), fai_sha, source), len(contigs), ordered)
         return self.install('genome', dict(species=species, assembly=assembly, genome=asdict(genome)),
-            label=label, version=version, provenance=provenance, usage=usage)
+            label=label, version=version, provenance=provenance, usage=usage, own_files=own_files)
 
     def input_set(self, entry):
         from .input_sets import ScientificInputSet
@@ -573,14 +583,13 @@ class ScientificResourceLibrary:
             port = 'peaks' if kind == 'regions' else 'gene_anno'
             inputs = dict(species=resource['species'], assembly=resource['assembly'],
                 **{port + '_path':resource['file']['path'], port + '_sha256':resource['file']['sha256']})
-        elif kind == 'epizoo_transfer': inputs = dict(library_epizoo_transfer=entry)
         else: _fail('Models use the existing native model selection interface.')
-        return ScientificInputSet('library-' + entry['id'], entry['label'], inputs, h5ad_companion=kind in ('genome','epizoo_transfer'))
+        return ScientificInputSet('library-' + entry['id'], entry['label'], inputs, h5ad_companion=kind == 'genome')
 
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
             result.append(self.input_set(row))
         return tuple(result)
 

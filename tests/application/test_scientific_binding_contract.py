@@ -225,8 +225,8 @@ def test_arbitrary_scientific_strings_and_query_operands_do_not_gain_declaration
 
 
 @pytest.mark.parametrize('tool,name', [
-    ('epizoo_embed_cells', 'target_model_manifest_path'),
-    ('epizoo_embed_cells', 'device'),
+    ('extract_cell_embeddings', 'trained_model_path'),
+    ('posttrain_epizoo_model', 'trained_model_sha256'),
     ('evaluate_cell_clustering', 'output_dir'),
     ('adopt_scATAC_cell_by_ccre', 'reference_manifest_sha256'),
     ('adopt_scATAC_cell_by_ccre', 'assembly'),

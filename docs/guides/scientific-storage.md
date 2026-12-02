@@ -128,13 +128,6 @@ is explicitly simulated and establishes relocation behavior only. No new model
 training, paid provider calls, biological evaluation or general UAT qualification
 is implied.
 
-The maintained M14.2 qualification capability now lives at
-[`tests/epizoo_adaptation/qualify_real_backend.py`](../../tests/epizoo_adaptation/qualify_real_backend.py).
-It takes an explicit `--epizoo` source directory (normally `third_party/epizoo`) and configured or explicit
-checkpoint/resource locations. Its artificial training fixture remains an opt-in
-native technical check. It uniquely checks the real pretrained EpiZoo/SEAM and
-full native CUDA model path; mocked adaptation tests do not establish that
-compatibility. FS-3B preserves the helper byte-for-byte without running training.
 FS-3 retires the historical M14.3/M14.7 utilities, six UA3.5 runner/fixture files
 and four obsolete two-stage experiment assets after preserving native and cold
 recovery evidence and resolving callers. Maintained tests cover the relevant

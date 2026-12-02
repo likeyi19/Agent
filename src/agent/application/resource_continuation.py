@@ -67,7 +67,7 @@ def pending_choices(reference, preceding):
             sources=[dict(resource_id=member['resource_id'], label=member['label'])
                      for member in metadata.get('members', ())])
             for role in reference['required_roles'] if (role['tool'], role['port']) not in assigned)
-    if reference['field'] not in ('resources', 'fastq', 'bam', 'fragments', 'annotation', 'epizoo'):
+    if reference['field'] not in ('resources', 'fastq', 'bam', 'fragments', 'annotation'):
         return ()
     source = next(i for i in preceding if i.turn_id == reference['binding_turn_id'])
     return tuple(_serialize((source.admitted or {}).get('resource_options', ())))
@@ -189,7 +189,7 @@ def _offered(submission, input_sets):
                 and set(s.execution_inputs) - set(captured)
                 and all(k not in captured or captured[k] == v for k, v in s.execution_inputs.items())]
     return [s for s in input_sets if family and getattr(s, family + '_companion')
-            and (family != 'h5ad' or {'trained_model_path','target_model_manifest_path'}.intersection(s.execution_inputs))]
+            and (family != 'h5ad' or 'trained_model_path' in s.execution_inputs)]
 
 
 def catalog(input_sets):
@@ -199,8 +199,8 @@ def catalog(input_sets):
         raise IntentError('invalid_prerequisite')
     return [s.definition()
             for s in input_sets if not s.h5ad_companion
-            or any(k in s.execution_inputs for k in ('trained_model_path','target_model_manifest_path','adaptation_spec_path',
-                'library_epizoo_transfer','library_genome','qualified_genome'))]
+            or any(k in s.execution_inputs for k in ('trained_model_path',
+                'library_genome','qualified_genome'))]
 
 
 def offers(submission, input_sets):

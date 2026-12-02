@@ -72,14 +72,16 @@ def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
 
 
 def original_source(store, run_id, step_id, *, cell_axis=False):
-    """Follow only exact accepted lineage; legacy EpiZoo has no input digest."""
+    """Follow only exact accepted source identities."""
     run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]
-    if stored.tool_name in ('predict_cell_types','impute_accessibility'):
+    if stored.tool_name in ('predict_cell_types','impute_accessibility','extract_cell_embeddings'):
         from agent.tools.analysis.cell_representation import OWNERS
         manifest, _ = OWNERS[stored.tool_name].load(stored.result['manifest_path'], stored.result['manifest_sha256'])
         if stored.tool_name == 'impute_accessibility' and not cell_axis:
             return None
-        return dict(path=manifest['arguments']['input_path'], sha256=manifest['provenance']['source_sha256'])
+        path = manifest['arguments']['input_path']
+        pin = next(f for f in manifest['sources'] if f['path'] == path)
+        return dict(path=path, sha256=pin['sha256'])
     if stored.tool_name == 'annotate_scATAC_cell_types':
         if stored.resolved_arguments.get('input_path'):
             return dict(path=stored.resolved_arguments['input_path'],

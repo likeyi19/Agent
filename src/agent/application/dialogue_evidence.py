@@ -63,8 +63,8 @@ RESULT_LIMITATIONS = {
     'annotate_scATAC_cell_types': 'Cell-type assignments are computational predictions, not independently validated biological identities or calibrated confidence.',
     'build_scATAC_cell_by_ccre': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
     'build_scATAC_cell_by_features': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
-    'adapt_epizoo_species': 'Model state and optimizer updates distinguish initialization from historical trained adaptation. Initialization performs native parameter transfer and zero target optimizer updates. Usable mapping fraction divides targets overlapping the exact retained reference vocabulary by all target features; liftOver success alone is insufficient. Automatic thresholds are operational preferences, not biological performance thresholds. An unavailable mapping assessment is not zero measured coverage.',
-    'posttrain_epizoo_model': 'Post-training warm-starts the exact initialized checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
+    'initialize_epizoo_species_model': 'Mapping coverage measures target intervals inheriting retained reference identity and decoder rows. Initialization records zero optimizer updates.',
+    'posttrain_epizoo_model': 'Post-training warm-starts the selected EpiZooX checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
 
 
     'inspect_scATAC': 'Inspection describes the stored matrix structure; it does not establish biological quality.',
@@ -457,7 +457,7 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 structured = structured or isinstance(declaration, ExplicitArgument)
                 if declaration.argument == 'function_name':
                     functions.append(_serialize(vars(declaration)))
-        from .structured_parameters import bound_records, matches, effective_value
+        from .structured_parameters import bound_records, matches, effective_value, preparation_parameter_values
         registry = sessions._application.registry
         consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions, interaction=interaction)
         rows = bound_records(admitted, state.interactions, registry, interaction=interaction)
@@ -469,6 +469,10 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
             from agent.tools.analysis.native_matrix import HANDOFF_ARGUMENTS
             resolved = {**{key: value for key, value in resolved.items() if key not in HANDOFF_ARGUMENTS},
                         **successors[-1]}
+        prepared = {row['argument']: row['value']
+                    for row in preparation_parameter_values(interaction, state.interactions, registry)
+                    if row['step_id'] == step.step_id and row['tool'] == step.tool_name
+                    and row['native_function'] == planned.arguments.get('function_name')}
         names = {}
         for row in rows + functions:
             name = row['argument']
@@ -477,6 +481,11 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 continue
             expected = row['value'] if name == 'function_name' else effective_value(row, rows, admitted['inputs'], registry)
             declared = row['value']
+            if name in prepared:
+                if name != 'kwargs':
+                    # The scoped answer owns the final value, including removal.
+                    continue
+                declared = {k: v for k, v in declared.items() if k not in prepared[name]}
             planned_value = planned.arguments.get(name)
             resolved_value = resolved.get(name)
             if step.tool_name == 'annotate_scATAC_cell_types' and name in ('species', 'tissue'):
@@ -494,23 +503,21 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                     elif _bytes(value) != _bytes(declared):
                         raise ValueError('Declaration differs from exact accepted execution.')
             names[name] = 'explicit_user_instruction'
-        if interaction.preparation is not None:
-            from .preparation_state import active_answers
-            for answer, requirement in active_answers(state.interactions, interaction.preparation):
-                if (answer['kind'] != 'scalar' or answer['step_id'] != step.step_id
-                        or requirement['tool_name'] != step.tool_name
-                        or requirement['native_function'] is not None
-                        and requirement['native_function'] != planned.arguments.get('function_name')):
-                    continue
-                name, member = answer['argument'], answer['member']
-                for arguments in (planned.arguments, resolved):
-                    value = arguments.get(name)
-                    if member is not None:
-                        value = value.get(member) if isinstance(value, Mapping) else None
-                    if _bytes(value) != _bytes(answer['value']):
-                        raise ValueError('Preparation answer differs from exact accepted execution.')
+        for name, expected in prepared.items():
+            for arguments in (planned.arguments, resolved):
+                value = arguments.get(name)
+                if name == 'kwargs' and isinstance(value, Mapping):
+                    value = {k: value[k] for k in expected if k in value}
+                if _bytes(value) != _bytes(expected):
+                    raise ValueError('Preparation answer differs from exact accepted execution.')
+            if expected is not None:
                 names[name] = 'explicit_user_instruction'
-                structured = structured or answer['provenance'] == 'exact_submission'
+        if prepared:
+            from .preparation_state import active_answers
+            structured = structured or any(
+                answer['step_id'] == step.step_id and answer['kind'] in ('scalar', 'resource')
+                and answer['provenance'] == 'exact_submission'
+                for answer, _ in active_answers(state.interactions, interaction.preparation))
     except (ValueError, TypeError, KeyError) as exc:
         raise _Unavailable('session_parameter_binding_mismatch') from exc
     if not names:
@@ -1189,7 +1196,7 @@ def annotation_field_semantics(field):
 # support descriptive comparison, never common cells or biological equivalence.
 METHOD_FIELDS = frozenset(('parameters', 'function_name', 'software_versions',
     'method', 'representation', 'embedding_dim', 'embedding_dtype', 'device',
-    'species', 'target_model_method', 'target_assembly', 'target_matrix_semantics',
+    'species', 'assembly', 'matrix_semantics',
     'n_neighbors', 'metric', 'neighbors_method', 'transformer', 'random_seed',
     'resolution', 'algorithm', 'clustering_parameters.resolution',
     'clustering_parameters.random_seed', 'clustering_resolution_origin',
@@ -1223,10 +1230,10 @@ def field_semantics(registry, tool, field, *, function=None):
         semantics.update(kind='recorded_method_configuration',
             description_source='accepted_method_record',
             description='Recorded method, configuration or output representation of this exact accepted step. Compare settings descriptively with attribution; this does not establish common cells, comparable biological measurements or equivalence. Omitted historical values remain unknown; current installed defaults are not evidence.')
-    if tool in ('adapt_epizoo_species', 'posttrain_epizoo_model') and field in (
-            'model_state', 'strategy', 'transfer_assessment', 'training_configuration'):
+    if tool in ('initialize_epizoo_species_model', 'posttrain_epizoo_model') and field in (
+            'model_state', 'strategy', 'mapped_features', 'mapped_fraction', 'unique_reference_features', 'lifted_targets', 'selected_overlap_bp_median'):
         semantics.update(kind='scientific_method', description_source='reviewed_model_lifecycle',
-            description='Accepted native model lifecycle evidence. Initialization has zero target optimizer updates; post-training warm-starts its exact initialized parent. strategy is the method actually selected. transfer_assessment records the requested preference, provisional policy and actual retained-vocabulary mapping statistics; its coverage denominator is all target features. Unavailable assessment is not measured zero coverage. Neither mapping coverage nor finite training establishes biological superiority or convergence.')
+            description='Accepted native model lifecycle evidence. Initialization has zero target optimizer updates; post-training warm-starts its selected initialized or post-trained parent. strategy is the method actually selected. mapped_fraction records measured retained-vocabulary correspondence; its coverage denominator is all target features. Unavailable assessment is not measured zero coverage. Neither mapping coverage nor finite training establishes biological superiority or convergence.')
     parameter_labels = {'clustering_parameters': 'Clustering parameters',
                         'selection_threshold_origins': 'Selection threshold origins',
                         'explicit_user_parameters': 'Explicit user parameters',
@@ -1342,6 +1349,8 @@ def public_citation_source(source):
 # Researcher-facing selection of existing facts, not a second fact projection.
 # Unlisted tools continue to use their existing reviewed report fields.
 RESULT_SUMMARY_FIELDS = {
+    'initialize_epizoo_species_model': ('species','assembly','strategy','n_features','mapped_features','mapped_fraction','lifted_targets','selected_overlap_bp_median','optimizer_updates'),
+    'posttrain_epizoo_model': ('species','model_state','n_cells','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates','df_corpus_cells'),
     'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
     'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
@@ -1360,7 +1369,6 @@ RESULT_SUMMARY_FIELDS = {
     'extract_cell_embeddings': ('method', 'species', 'model_state', 'n_cells', 'embedding_dim'),
     'fine_tune_foundation_model': ('method', 'species', 'n_cells', 'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy'),
 
-    'epizoo_embed_cells': ('n_cells', 'embedding_dim', 'species'),
 
 
 

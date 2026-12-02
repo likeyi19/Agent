@@ -1484,8 +1484,8 @@ function openAttachments(referenceQuestion = null) {
   if (referenceQuestion && state.upload?.inputType !== "fasta") clearPendingUpload();
   state.referenceQuestion = referenceQuestion;
   const language = referenceQuestion?.language || state.session?.language;
-  element("attachment-heading").textContent = preparationText(language, referenceQuestion ? "Add a reference genome" : "Attach data");
-  element("browse-chat-files").textContent = preparationText(language, referenceQuestion ? "Choose FASTA" : "Choose files");
+  element("attachment-heading").textContent = preparationText(language, referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "Add a reusable liftOver chain" : referenceQuestion ? "Add a reference genome" : "Attach data");
+  element("browse-chat-files").textContent = preparationText(language, referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "Choose chain" : referenceQuestion ? "Choose FASTA" : "Choose files");
   for (const id of ["advanced-uploads", "registered-input-controls", "shared-reference-controls"]) {
     element(id).hidden = Boolean(referenceQuestion);
   }
@@ -1499,21 +1499,21 @@ function browseAttachment(type) {
   state.attachmentPicker = type;
   const picker = element("chat-files");
   picker.multiple = type === "attachment";
-  picker.accept = {fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
+  picker.accept = {chain: ".chain,.gz", fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
     bam: ".bam", fastq: ".fastq,.fq,.fastq.gz,.fq.gz", groups: ".tsv", h5ad: ".h5ad"}[type] || "";
   picker.click();
 }
 
 element("attach-chat-files").addEventListener("click", () => openAttachments());
 element("close-attachments").addEventListener("click", () => element("attachment-dialog").close());
-element("browse-chat-files").addEventListener("click", () => browseAttachment(state.referenceQuestion ? "fasta" : "attachment"));
+element("browse-chat-files").addEventListener("click", () => browseAttachment(state.referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "chain" : state.referenceQuestion ? "fasta" : "attachment"));
 element("browse-declared-file").addEventListener("click", () => browseAttachment(element("upload-type").value));
 element("chat-files").addEventListener("change", () => {
   if (!state.session || element("attach-chat-files").disabled) return;
   const files = Array.from(element("chat-files").files);
   element("chat-files").value = "";
   if (state.attachmentPicker !== "attachment") {
-    prepareDeclaredUpload(files[0], state.attachmentPicker);
+    prepareDeclaredUpload(files[0], state.attachmentPicker === "chain" ? "attachment" : state.attachmentPicker);
     return;
   }
   element("attachment-dialog").close();
@@ -1527,12 +1527,13 @@ element("chat-files").addEventListener("change", () => {
   renderAttachments(); updateControls(); saveAttachments();
 });
 
-function recheckPreparation(turn) {
+function recheckPreparation(turn, referenceBinding = null) {
   if (state.posting || state.opening || !state.session || (state.activeTurn && !terminal(state.activeTurn))) return;
   const body = {turn_id: newTurnId(), expected_generation: state.session.generation,
     utterance: "", profile_id: element("model-choice").value, resume_task_id: turn.preparation_task_id};
   const uploaded = state.attachments.filter((a) => a.status === "uploaded").map((a) => a.resource.resource_id);
   if (uploaded.length) body.attachment_ids = uploaded;
+  if (referenceBinding) body.parameter_overrides = [referenceBinding];
   startSubmission(body);
 }
 
@@ -1947,7 +1948,7 @@ function renderHistory() {
         }
         if (referenceUpload) {
           const upload = document.createElement("button");
-          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording("Add reference FASTA");
+          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording(question.reference_kind === "liftover_chain" ? "Upload reusable liftOver chain" : question.reference_kind === "genome" ? "Upload reusable reference FASTA" : "Add reference FASTA");
           upload.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
           upload.addEventListener("click", () => openAttachments(turn));
           choices.append(upload);
@@ -2228,7 +2229,6 @@ function stepProgress(steps, status, expanded, language) {
     const label = displayStatus(step);
     const text = stepLabel(step) + " · " + wording(label);
     const item = document.createElement("li"); item.textContent = text;
-    if (step.training_notice) item.textContent += ` — ${step.training_notice}`;
     if (step.error_message) { const error = document.createElement("p"); error.className = "turn-error"; error.textContent = step.error_message; item.append(error); }
     if (step.training_progress) section.append(trainingProgressView(step.training_progress, language));
     if (step.annotation_progress) {
@@ -2691,9 +2691,10 @@ function clearPendingUpload(keepFile = false) {
 }
 
 function renderUploadType() {
-  const type = state.referenceQuestion ? "fasta" : element("upload-type").value;
+  element("reference-taxon-field").hidden = !state.referenceQuestion?.preparation_question.needs_taxonomy_id;
+  const type = state.referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "chain" : state.referenceQuestion ? "fasta" : element("upload-type").value;
   const fasta = type === "fasta", fragments = type === "external_fragments", fastq = type === "fastq";
-  element("declared-transfer").hidden = !(fasta || state.upload || element("advanced-uploads").open);
+  element("declared-transfer").hidden = !(fasta || type === "chain" || state.upload || element("advanced-uploads").open);
   element("upload-index-fields").hidden = !(fragments || fasta);
   document.querySelector('label[for="upload-index"]').textContent = fasta ? "FAI index (optional; generated if omitted)" : "Paired TBI index (optional)";
   element("upload-index").accept = fasta ? ".fai" : ".tbi";
@@ -2772,7 +2773,8 @@ function transferUpload(upload) {
     if (upload.fastq) {
       for (const [key, value] of Object.entries(upload.fastq)) query += `&${key}=${encodeURIComponent(value)}`;
     }
-    request.open("PUT", `/api/v1/uploads/${encodeURIComponent(upload.uploadId)}${query}`);
+    const uploadBase = "/api/v1" + (upload.inputType === "attachment" ? sessionPath(upload.referenceQuestion.session_id) : "");
+    request.open("PUT", `${uploadBase}/uploads/${encodeURIComponent(upload.uploadId)}${query}`);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.responseType = "json";
     request.upload.addEventListener("progress", (event) => {
@@ -2811,7 +2813,7 @@ async function uploadSelectedFile() {
   try {
     const sessionId = state.session && state.session.session_id;
     let referencePending = null;
-    if (upload.inputType === "fasta") {
+    if (upload.referenceQuestion) {
       const turn = upload.referenceQuestion;
       if (sessionId !== turn.session_id) throw new Error("Reopen the pending reference request.");
       referencePending = (await api(`${sessionPath(sessionId)}/reference-prerequisite`)).pending;
@@ -2821,18 +2823,18 @@ async function uploadSelectedFile() {
       }
     }
     const resource = await transferUpload(upload);
-    if (upload.inputType === "fasta") {
-      uploadStatus("Reference uploaded. Verifying the genome and feature coordinates…");
-      await api(`${sessionPath(sessionId)}/reference-prerequisite`, "POST", {
+    if (upload.referenceQuestion) {
+      uploadStatus("Reference uploaded. Verifying the selected scientific resource…");
+      const installed = await api(`${sessionPath(sessionId)}/reference-prerequisite`, "POST", {
         resource_id: resource.resource_id, expected_generation: referencePending.expected_generation,
-        origin_turn_id: referencePending.origin_turn_id });
+        origin_turn_id: referencePending.origin_turn_id, ...(referencePending.needs_taxonomy_id && element("reference-taxon").value ? {taxonomy_id: Number(element("reference-taxon").value)} : {}) });
       if (state.upload !== upload) return;
       state.upload = null;
       element("chat-files").value = "";
       element("upload-index").value = "";
       element("upload-progress").hidden = true;
       element("attachment-dialog").close();
-      recheckPreparation(upload.referenceQuestion);
+      recheckPreparation(upload.referenceQuestion, installed.binding);
       updateControls();
       return;
     }
@@ -3704,7 +3706,7 @@ function nativeField(spec) {
   const controls = document.createElement('div'); controls.hidden = !enabled.checked;
   enabled.addEventListener('change', () => { controls.hidden = !enabled.checked; });
   const mode = document.createElement('select'); mode.setAttribute('aria-label', `${spec.name} input type`);
-  for (const [value, name] of [['value', 'Parameter value'], ['null', 'Explicit null'], ['anndata', 'H5AD → AnnData'], ['r_matrix', 'H5AD → R matrix'], ['dataframe', 'CSV / TSV → DataFrame'], ['column', 'CSV / TSV column → list'], ['matrix', 'CSV / TSV → matrix'], ['array', 'Numeric array'], ['sparse', 'Sparse matrix'], ['numpy', 'NumPy array file'], ['file', 'Native file input'], ['accepted', 'Accepted result'], ['output', 'Managed output filename']]) mode.append(nativeOption(value, name));
+  for (const [value, name] of [['value', 'Parameter value'], ['null', 'Explicit null'], ['anndata', 'H5AD → AnnData'], ['r_matrix', 'H5AD → R matrix'], ['dataframe', 'CSV / TSV → DataFrame'], ['column', 'CSV / TSV column → list'], ['matrix', 'CSV / TSV → matrix'], ['array', 'Numeric array'], ['sparse', 'Sparse matrix'], ['numpy', 'NumPy array file'], ['file', 'Native file input'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','Uploaded checkpoint state dictionary'], ['library_state_dict','Library checkpoint state dictionary']] : []), ['accepted', 'Accepted result'], ['output', 'Managed output filename']]) mode.append(nativeOption(value, name));
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   const construction = {model:'Model from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
   if (modelPackage && construction[spec.name]) mode.append(nativeOption('construction', construction[spec.name]));
@@ -3739,7 +3741,7 @@ function nativeField(spec) {
     modelChoice.append(nativeOption(model.id, model.label));
   const update = () => {
     const constructing = mode.value === 'construction';
-    modelChoice.hidden = !constructing || spec.name !== 'model';
+    modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || spec.name !== 'model');
     const fn = element('native-function').value;
     const annotationTrainer = fn.includes('AnnotationTrainer');
     const rdi = fn.endsWith('for_RDI');
@@ -3769,7 +3771,10 @@ function nativeField(spec) {
         loader.options.classes = [];
       }
       if (joint && !sca) loader.options.species = 0;
-      if (joint && training && !sca) {
+      if (fn.includes('EpiZooXPostTrainer')) {
+        loader.options.dataset = 'CellDatasetX';
+        delete loader.options.species;
+      } else if (joint && training && !sca) {
         loader.options.dataset_kwargs = {...spec.model_dimensions};
         const defaults = spec.dataset_defaults;
         value.title = `CellDataset native defaults: human_num_ccres=${defaults.human_num_ccres}, mouse_num_ccres=${defaults.mouse_num_ccres}. The editable values use the pretrained model dimensions.`;
@@ -3777,7 +3782,7 @@ function nativeField(spec) {
       value.value = JSON.stringify(spec.name === 'self' ?
         {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
     }
-    const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file'].includes(mode.value);
+    const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file','state_dict'].includes(mode.value);
     const loaderFile = constructing && spec.name !== 'model';
     source.hidden = upload.hidden = !file && !loaderFile;
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
@@ -3845,6 +3850,7 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'value') body.parameters[key] = nativeValue(row);
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
+      else if (mode === 'library_state_dict') body.inputs[key] = {adapter:mode, model_resource_id:row.modelChoice.value};
       else if (mode === 'construction') body.inputs[key] = key === 'model'
         ? {...JSON.parse(row.value.value || '{}'),adapter:'model',model_resource_id:row.modelChoice.value} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};

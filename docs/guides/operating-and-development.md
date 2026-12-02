@@ -193,13 +193,6 @@ Agent-owned storage within a bounded scope for obsolete files, duplicate assets
 and misplaced outputs. These are development conventions, not runtime path
 restrictions on researchers' files.
 
-The opt-in [real EpiZoo/SEAM qualification helper](../../tests/epizoo_adaptation/qualify_real_backend.py)
-lives beside its maintained owner tests. It exercises supplied pretrained weights
-and native adaptation on an artificial four-cell/32-feature fixture. It is a
-technical compatibility check, not a biological performance test or ordinary UAT
-prerequisite. Native training requires the existing explicit scientific settings;
-the ordinary regression suite does not invoke it.
-
 The configured `workspace_root` owns Sessions, RunStore state, run artifacts,
 uploads and private registrations together. The configured
 `scientific_resource_root` owns the shared ScientificResourceLibrary.

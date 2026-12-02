@@ -206,3 +206,62 @@ def test_complete_structured_value_is_recovered_from_the_unique_original_object(
         literal='{"zero_center": true, "max_value": 9}',evidence='using {"zero_center": false, "max_value": 4}')])
     assert _bind_arguments(build_default_tool_registry(),text,{},parsed.arguments)=={
         'run_scanpy__pp_scale__kwargs':{'zero_center':False,'max_value':4}}
+
+
+def test_reference_recheck_binds_only_the_captured_upload_operand():
+    from types import SimpleNamespace
+    from agent.application.scientific_preparation import resume_admission
+    from agent.application.session_state import SessionConflictError
+
+    operand = dict(step_id='init', tool_name='initialize_epizoo_species_model', argument='genome_resource_id',
+                   applicability={'reference_upload': {'kind':'genome'}})
+    previous = SimpleNamespace(turn_id='question', base_generation=0, base_revision_id=None,
+        admitted={'preparation_result':dict(status='NEEDS_INPUT', requirements=[operand]),'inputs':{'species':'Danio rerio'}},
+        prerequisite=None)
+    setting = dict(step_id='init', tool='initialize_epizoo_species_model', argument='genome_resource_id',
+                   value='installed-genome')
+    interaction = SimpleNamespace(turn_id='answer',base_generation=0,base_revision_id=None,
+        submission=dict(parameter_overrides=[setting]),snapshot={})
+    record = dict(previous='question',task_id='task',candidate_origin='original')
+    result = resume_admission(interaction, [previous], record)
+    assert result['uploaded_reference_bindings'] == {'init':{'genome_resource_id':'installed-genome'}}
+    assert result['inputs'] == previous.admitted['inputs']
+    setting['argument'] = 'chain_resource_id'
+    with pytest.raises(SessionConflictError):
+        resume_admission(interaction, [previous], record)
+
+
+def test_scoped_request_port_binds_the_function_before_compound_parameter_matching(tmp_path):
+    app, executor, model, inputs = setup(tmp_path)
+    complete = model.complete
+    def qualified_request(**kwargs):
+        response = json.loads(complete(**kwargs))
+        if response.get('schema_version') == 4:
+            sources = response['decision']['steps'][0]['sources']
+            sources[0] = dict(target='kwargs', source=dict(kind='input', input='run_scanpy__pp_scale__kwargs'))
+        return json.dumps(response)
+    model.complete = qualified_request
+    turn = app.submit_turn('session','task','Scale, then compute log1p.',expected_generation=0,
+        execution_inputs=inputs,parameter_overrides=[setting('kwargs',{'max_value':4})])
+    assert turn.error.code == 'TEST_SCIENCE_WITHHELD',turn.to_dict()
+    scale, log = executor.plans[0].steps
+    assert scale.arguments['function_name'] == 'pp.scale' and scale.arguments['kwargs']['max_value'] == 4
+    assert log.arguments['function_name'] == 'pp.log1p' and 'max_value' not in log.arguments.get('kwargs',{})
+
+
+def test_model_operations_keep_different_explicit_batch_sizes():
+    from agent.application.structured_parameters import parameter_projection
+    registry = build_default_tool_registry()
+    text = 'Initialize with batch size 16 and post-train with batch size 1.'
+    declarations = [dict(tool=tool,argument='batch_size',literal=n,evidence=clause)
+        for tool,n,clause in [('initialize_epizoo_species_model','16','Initialize with batch size 16'),
+                              ('posttrain_epizoo_model','1','post-train with batch size 1')]]
+    chosen = decision(text, declarations)
+    inputs = _bind_arguments(registry,text,{},chosen.arguments)
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    admitted = dict(inputs=inputs,arguments=[asdict(d) for d in chosen.arguments])
+    source = SimpleNamespace(utterance=text,admitted=admitted,submission=None,preparation=None)
+    rows = parameter_projection(admitted, (), registry, interaction=source)
+    assert {r['tool']:r['value'] for r in rows} == {
+        'initialize_epizoo_species_model':16,'posttrain_epizoo_model':1}

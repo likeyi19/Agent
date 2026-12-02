@@ -11,7 +11,7 @@ from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS
 from agent.tools.data.authority_context import current
-from . import knockout_study as ko
+from . import knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -31,7 +31,7 @@ PT_PREDICT = 'predict_pt_response'
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
 MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
+KINDS = {**species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
@@ -64,6 +64,10 @@ def researcher_resource(arguments, field, context):
 
 def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
+    if tool in species_models.MODELS or tool == EMBED and arguments.get('method') in (None,'epizoo') and arguments.get('trained_model_path'):
+        prepared = species_models.prepare(tool, arguments, context)
+        if prepared is not None:
+            return prepared
     if tool == PREDICT and 'rare_threshold' in arguments:
         try:
             _validate_rare_threshold(arguments['rare_threshold'])
@@ -75,6 +79,10 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if tool in HUMAN_ONLY and (method not in (None, 'epiagent') or species not in (None, 'human') or
                         arguments.get('assembly') not in (None, 'hg38')):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
+    if tool == EMBED and (not method or not species):
+        field, choices = ('method', ('epiagent', 'epizoo')) if not method else ('species', ('human',) if method == 'epiagent' else ('human', 'mouse'))
+        raise ScientificInputRequired(ScientificInputRequirement(field, field, 'scalar', choices=choices,
+            messages=('Select the '+field+' for embedding extraction.',)), bindings=arguments)
     if not method or not species:
         return arguments
     from agent.tools._native_process import NativeExecutionError
@@ -192,6 +200,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                        'Required model or preprocessing files are unavailable or have changed.') from exc
         result['model_resource_id'] = chosen
+        if tool == EMBED and not result.get('assembly'):
+            result['assembly'] = applicable[chosen]['resource']['assembly']
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT) and 'max_length' in arguments:
         from agent.tools.models.epiagent_osp import ARCHITECTURE
         capacity = ARCHITECTURE['max_rank_embeddings']
@@ -411,7 +421,8 @@ def training_strategy(strategy):
 
 
 # Historical PNGs remain described for reading their accepted publications.
-FIGURE_TITLES = {**ko.TITLES,
+FIGURE_TITLES = {**ko.TITLES, species_models.INITIALIZE:{'mapping.png':'Target feature correspondence'},
+                 species_models.POSTTRAIN:{'training.png':'Native post-training losses'},
     PREDICT: {'classification-umap.png':'Predicted cell types on input UMAP','composition.png':'Predicted cell type composition','probability.png':'Maximum predicted class probability'},
     IMPUTE: {'signal-distributions.png':'Measured and reconstructed TF-IDF distributions'},
     RDI: {'rdi-batch.png':'Reference integration by batch','rdi-cell-types.png':'Reference integration by cell type'},
@@ -426,12 +437,22 @@ HISTORICAL_FIGURES = {OSP_PREDICT: ('osp.png','osp'), RDI: ('umap.png','umap'), 
 
 
 def _owner(tool):
-    training = tool in TRAINERS
+    training = tool in TRAINERS or tool in species_models.MODELS
     kind = KINDS[tool]
     outputs = {'model': 'model.pth'} if training else {'analysis': DATA_FILES[tool]}
     files = ({'model.pth': ('Trained parameters', 'application/octet-stream'),
               'training.json': ('Model and preprocessing configuration', 'application/json')}
              if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
+    if tool in species_models.MODELS:
+        if tool == species_models.INITIALIZE:
+            files['mapping-overlap.json'] = ('Observed native mapping overlap', 'application/json')
+            files['model.pth'] = ('Initialized EpiZooX parameters', 'application/octet-stream')
+        files.update({'vocabulary.bed': ('Ordered target features','text/plain'),
+                      'mapping.tsv': ('Target to retained reference mapping','text/tab-separated-values')})
+        if tool == species_models.POSTTRAIN:
+            files['model.pth'] = ('EpiZooX parameters after the training run', 'application/octet-stream')
+            files.update({'loss.csv': ('Native post-training losses','text/csv'),
+                          'df.npy': ('Training corpus document frequency','application/octet-stream')})
     if tool == PT_TRAIN:
         files.update({'ot_matches.tsv.gz': ('Per-gene control to measured cell matches','application/gzip'),
                       'decoder.tsv.gz': ('Frozen ordered cCRE decoder axis','application/gzip')})
@@ -467,6 +488,13 @@ def _owner(tool):
     old_profile = digest([kind, 'upstream representation learning v1'])
     profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
     def publication_files(value):
+        if tool in species_models.MODELS:
+            required = set(files)
+            if 'mapping_overlap' not in value['training'] or tool != species_models.INITIALIZE:
+                required.discard('mapping-overlap.json')
+            if value['training']['strategy'] == 'de_novo':
+                required.difference_update({'mapping.tsv', 'mapping.png'})
+            return required
         if tool in ko.TOOLS:
             # Optional panels depend on comparable populations and a usable reference projection.
             names = set(files) - {'distances.png','reference-displacement.png','reference.png'}
@@ -543,7 +571,20 @@ def execute(tool, values, execution_identity=None):
                 lambda: _execute(tool, args, execution_identity))
 
 
-def extract_cell_embeddings(input_path, output_dir, method, species, assembly, *, trained_model_path=None,
+def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, assembly=None, input_path=None,
+        vocabulary_path=None, reference_species=None, genome_resource_id=None, seam_resource_id=None,
+        model_resource_id=None, chain_resource_id=None, batch_size=128, device='cuda', seed=0):
+    return execute(species_models.INITIALIZE, locals())
+
+
+def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_model_sha256, *,
+        method='epizoo', species=None, assembly=None, steps=1000, warmup_steps=None, learning_rate=5e-5,
+        cca_alpha=1, max_length=8192, batch_size=1, seed=0, device='cuda', recompute_df=False,
+        additional_input_path=None, matrix_semantics=None, additional_matrix_semantics=None):
+    return execute(species_models.POSTTRAIN, locals())
+
+
+def extract_cell_embeddings(input_path, output_dir, method=None, species=None, assembly=None, *, trained_model_path=None,
                             trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0):
     return execute(EMBED, locals())
 
@@ -656,6 +697,9 @@ def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha25
 
 def _execute(tool, args, execution_identity):
     import inspect
+    if tool in species_models.MODELS or tool == EMBED and args.get('method') in (None,'epizoo') and species_models.parent_operation(
+            args.get('trained_model_path'), args.get('trained_model_sha256')):
+        return species_models.execute(tool, args, execution_identity)
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT):
         # Set before the isolated worker first creates a CUDA BLAS handle.
         import os

@@ -10,7 +10,7 @@ import time
 _scope = ContextVar('training_attempt', default=None)
 TRAINING_FUNCTIONS = {
     'epiagent': {'train.fine_tune_epiagent_for_' + task for task in ('UFE', 'SCA', 'RDI', 'OSP')},
-    'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train'},
+    'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train'},
 }
 _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
            'saving_checkpoint', 'evaluating_reference', 'verifying_publication'}
@@ -19,7 +19,7 @@ _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'itera
 def target(tool, args):
     if tool == 'invoke_native_function':
         return args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
-    return tool in ('fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
+    return tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
                     'integrate_reference_data', 'train_osp_model', 'train_pt_model')
 
 

@@ -101,7 +101,7 @@ def scoped_source_admission(admitted, intake_owner, captured_source, paths):
     """Bind source declarations only through the selected Registry lineage."""
     scoped = dict(admitted)
     applies = True
-    if intake_owner in {'fastq','bam','fragments','annotation','epizoo'}:
+    if intake_owner in {'fastq','bam','fragments','annotation'}:
         declared_paths = {member['source_path'] for member in
                           records.declaration_members(admitted, intake_owner, captured_source)}
         if not declared_paths and captured_source.get('source_path'):
@@ -349,6 +349,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 if answer['kind'] == 'resource' and 'source_field' in answer['value']}
             def resolve(tool, arguments, selected, *, step_id):
                 original = dict(arguments)
+                arguments.update(admitted.get('uploaded_reference_bindings', {}).get(step_id, {}))
                 scoped = dict(admitted)
                 selected_resources = scoped_resources.get(step_id, {})
                 paths = source_scopes[step_id]
@@ -440,6 +441,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         from .dialogue_execution import _parameter_input
         for index, requested in enumerate(admitted.get('requested_parameters', ())):
             row = dict(tool=admitted['tool'], argument=requested) if isinstance(requested, str) else requested
+            optional = app.registry.get(row['tool']).optional_arguments.get(row['argument'])
+            evidence = row.get('evidence')
+            if optional and optional.planning and optional.planning.clarification_terms and evidence:
+                if not any(term in evidence.casefold() for term in (row['argument'], *optional.planning.clarification_terms)):
+                    continue
             matches = [op for op in analysis.operations if op.tool_name == row['tool']
                 and (row.get('native_function') is None or op.arguments.get('function_name') == row['native_function'])
                 and (row.get('step_id') is None or op.step_id == row['step_id'])]
@@ -743,6 +749,20 @@ def resume_admission(interaction, preceding, record):
                 if k not in {'preparation_result','native_resource_bindings','choices','resource_options'}}
     admitted.update(revision_id=interaction.base_revision_id,
         request_id='turn-' + digest(dict(session=record['task_id'], turn=interaction.turn_id, action='resume')))
+    settings = (interaction.submission or {}).get('parameter_overrides', ())
+    if settings:
+        from .session_state import SessionConflictError
+        operand = records.current_requirement(records.observation(previous))
+        if (len(settings) != 1 or not operand or not operand.get('applicability', {}).get('reference_upload')
+                or interaction.base_generation != previous.base_generation
+                or interaction.base_revision_id != previous.base_revision_id):
+            raise SessionConflictError('A reference selection requires its current upload question.')
+        setting, = settings
+        if ((setting.get('step_id'), setting.get('tool'), setting.get('argument')) !=
+                (operand['step_id'], operand['tool_name'], operand['argument']) or
+                any(setting.get(k) is not None for k in ('native_function','port','source','resource_id'))):
+            raise SessionConflictError('Uploaded reference must bind to its requested scientific role.')
+        admitted.setdefault('uploaded_reference_bindings', {}).setdefault(operand['step_id'], {})[operand['argument']] = setting['value']
     captured = interaction.snapshot.get('preparation_resources')
     if captured is not None and 'resource_catalog' in admitted and not resume_resource_conflict(previous, captured):
         from .resource_continuation import catalog
@@ -767,7 +787,7 @@ def resume_admission(interaction, preceding, record):
         metadata = binding.attribution()
         metadata['roles'] = _serialize(previous.admitted['roles'])
         admitted['registered_input'] = metadata
-    elif record['candidate_origin'] is None and records.intake_task(preceding, record) in {'fastq','bam','fragments','annotation','epizoo'}:
+    elif record['candidate_origin'] is None and records.intake_task(preceding, record) in {'fastq','bam','fragments','annotation'}:
         from .raw_handoff import source_binding
         field = records.intake_task(preceding, record)
         original = next(i for i in preceding if i.turn_id == record['task_origin'])
@@ -849,7 +869,7 @@ def resume(sessions, interaction, task_id):
                         return invalid('PREPARATION_SOURCE_CHANGED',
                                        'The original input has no verifiable unchanged byte identity.')
         from .raw_handoff import declaration, source_handles
-        for field in ('fastq','bam','fragments','annotation','epizoo'):
+        for field in ('fastq','bam','fragments','annotation'):
             if field in admitted and admitted.get(field + '_sources'):
                 members = admitted[field + '_sources']['members']
                 handles = source_handles(declaration(_serialize(admitted[field]), field))
@@ -866,7 +886,7 @@ def resume(sessions, interaction, task_id):
     # answering the refreshed question owns first semantic acquisition.
     intake_needs = None
     if candidate is None and admitted.get('kind') not in {'request_roles', 'request_resources'}:
-        if records.intake_task(preceding, record) not in {'fastq','bam','fragments','annotation','epizoo'}:
+        if records.intake_task(preceding, record) not in {'fastq','bam','fragments','annotation'}:
             return invalid('PREPARATION_INTAKE_UNAVAILABLE', 'This task has no reusable canonical intake.')
         observation_turn = previous
         while not records.observation(observation_turn)['requirements'] and observation_turn.preparation['previous'] is not None:

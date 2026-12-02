@@ -559,128 +559,6 @@ def _verify_clustering_evaluation(
     )
 
 
-def _verify_embedding(
-    step: PlanStep,
-    resolved_arguments: Mapping[str, object],
-    result: Mapping[str, object],
-    dependency_results: Mapping[str, Mapping[str, object]],
-    checks: _VerificationChecks,
-) -> None:
-    _verify_analysis_digest(result, checks)
-    try:
-        import anndata as ad
-        import numpy as np
-        from agent.tools.analysis.embedding_analysis import _load_embeddings, _load_cell_ids
-        data = ad.read_h5ad(result['analysis_path'])
-        values = _load_embeddings(Path(result['embedding_path']))
-        ids = _load_cell_ids(Path(result['cell_ids_path']))
-        conserved = ('analysis_sha256' in result and data.X is None and data.n_vars == 0
-                     and tuple(data.obs_names) == ids
-                     and np.array_equal(data.obsm['X_epizoo'], values))
-    except (ValueError, TypeError, KeyError, OSError):
-        conserved = False
-    checks.add('embedding_export_conservation', conserved,
-               'Compact embedding preserves exact values and ordered cells.',
-               'Compact embedding differs from accepted arrays or cells.', 'RESULT_IDENTITY_MISMATCH')
-    try:
-        from agent.tools.models.epizoo_target_inference import verify_result
-        verify_result(resolved_arguments, result)
-    except (ValueError, TypeError, KeyError, OSError) as exc:
-        checks.add('target_model_binding', False, 'Verified target-model inference binding.',
-                   str(exc), 'EPIZOO_TARGET_IDENTITY_MISMATCH')
-    else:
-        checks.add('target_model_binding', True, 'Verified target-model inference binding.',
-                   '', 'EPIZOO_TARGET_IDENTITY_MISMATCH')
-    checks.add(
-        "backend_identity",
-        result.get("backend") == "EpiZoo",
-        "Embedding result identifies the registered EpiZoo backend.",
-        "Embedding result backend identity is not EpiZoo.",
-        "TOOL_IDENTITY_MISMATCH",
-    )
-    checks.add(
-        "success_status",
-        result.get("status") == "success",
-        "Embedding tool reports success.",
-        "Embedding result status must be 'success'.",
-        "RESULT_STATUS_INVALID",
-    )
-    checks.add(
-        "input_path_matches",
-        _path_corresponds(
-            result.get("input_path"), resolved_arguments.get("input_path")
-        ),
-        "Embedding result path matches the resolved input path.",
-        "Embedding result input_path does not match the resolved input_path argument.",
-        "RESULT_PATH_MISMATCH",
-    )
-    checks.add(
-        "positive_cell_count",
-        _positive_integer(result.get("n_cells")),
-        "Embedding result reports a positive cell count.",
-        "Embedding n_cells must be a positive integer.",
-        "RESULT_VALUE_INVALID",
-    )
-    checks.add(
-        "positive_embedding_dimension",
-        _positive_integer(result.get("embedding_dim")),
-        "Embedding dimension is positive.",
-        "Embedding dimension must be a positive integer.",
-        "RESULT_VALUE_INVALID",
-    )
-    checks.add(
-        "finite_embeddings",
-        result.get("finite") is True,
-        "Embedding result reports finite values.",
-        "Embedding result does not report finite values.",
-        "RESULT_VALUE_INVALID",
-    )
-    checks.add(
-        "cell_order_preserved",
-        result.get("cell_order_preserved") is True,
-        "Embedding result reports preserved cell order.",
-        "Embedding result does not report preserved cell order.",
-        "RESULT_VALUE_INVALID",
-    )
-    _artifact_checks(result, checks)
-
-    input_reference = step.arguments.get("input_path")
-    if (
-        isinstance(input_reference, StepOutputRef)
-        and input_reference.output_key == "input_path"
-        and input_reference.step_id in step.depends_on
-    ):
-        inspection_step_id = input_reference.step_id
-    elif "inspect" in step.depends_on:
-        inspection_step_id = "inspect"
-    else:
-        return
-    inspection = dependency_results.get(inspection_step_id)
-    checks.add(
-        "inspection_dependency_available",
-        isinstance(inspection, Mapping),
-        "Verified inspection dependency result is available.",
-        "Verified inspection dependency result is unavailable.",
-        "DEPENDENCY_RESULT_MISSING",
-    )
-    if not isinstance(inspection, Mapping):
-        return
-    checks.add(
-        "dependency_input_path_matches",
-        _path_corresponds(result.get("input_path"), inspection.get("input_path")),
-        "Embedding and inspection input paths match.",
-        "Embedding input_path does not match inspection input_path.",
-        "RESULT_PATH_MISMATCH",
-    )
-    checks.add(
-        "dependency_cell_count_matches",
-        result.get("n_cells") == inspection.get("n_cells"),
-        "Embedding and inspection cell counts match.",
-        "Embedding n_cells does not match inspection n_cells.",
-        "CELL_COUNT_MISMATCH",
-    )
-
-
 def _verify_label_transfer(
     resolved_arguments: Mapping[str, object],
     result: Mapping[str, object],
@@ -1400,25 +1278,20 @@ def verify_step(
     artifact_authority = None
     plain_result = _verify_common_step(step, result, registry, checks)
     if plain_result is not None:
-        if step.tool_name in ('adopt_scATAC_cell_by_features','adapt_epizoo_species','posttrain_epizoo_model'):
+        if step.tool_name == 'adopt_scATAC_cell_by_features':
             try:
-                if step.tool_name == 'adapt_epizoo_species':
-                    from agent.tools.models.species_adaptation import verify_public_result
-                elif step.tool_name == 'posttrain_epizoo_model':
-                    from agent.tools.models.epizoo_posttraining import verify_public_result
-                else:
-                    from agent.tools.data.neutral_matrix_tool import verify_public_result
+                from agent.tools.data.neutral_matrix_tool import verify_public_result
                 verify_public_result(resolved_arguments, plain_result)
                 for key, binding in step.arguments.items():
                     if isinstance(binding, StepOutputRef) and dependency_results[binding.step_id][binding.output_key] != resolved_arguments[key]:
                         raise ValueError('Dependency binding differs.')
             except Exception as exc:
-                checks.add('species_adaptation_owner', False, 'Exact owner proof, resources and lineage.',
-                    'Species adaptation verification failed.', getattr(exc,'code','SPECIES_ADAPTATION_VERIFICATION_FAILED'), ErrorCategory.VERIFICATION_ERROR)
+                checks.add('neutral_matrix_owner', False, 'Exact owner proof, resources and lineage.',
+                    'Neutral matrix verification failed.', getattr(exc,'code','MATRIX_ADOPTION_VERIFICATION_FAILED'), ErrorCategory.VERIFICATION_ERROR)
             else:
-                checks.add('species_adaptation_owner', True, 'Exact owner proof, resources and lineage.',
-                    'Species adaptation verification failed.', 'SPECIES_ADAPTATION_VERIFICATION_FAILED')
-        elif step.tool_name in ('simulate_ccre_knockout','build_cell_state_reference','analyze_knockout_state_shift','evaluate_ccre_knockout','predict_osp_response', 'predict_pt_response', 'train_osp_model', 'train_pt_model', 'map_query_data', 'integrate_reference_data', 'extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
+                checks.add('neutral_matrix_owner', True, 'Exact owner proof, resources and lineage.',
+                    'Neutral matrix verification failed.', 'MATRIX_ADOPTION_VERIFICATION_FAILED')
+        elif step.tool_name in ('initialize_epizoo_species_model','posttrain_epizoo_model','simulate_ccre_knockout','build_cell_state_reference','analyze_knockout_state_shift','evaluate_ccre_knockout','predict_osp_response', 'predict_pt_response', 'train_osp_model', 'train_pt_model', 'map_query_data', 'integrate_reference_data', 'extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
             from agent.tools.analysis.native_matrix import PACKAGES
             from agent.tools.analysis.native_tables import PACKAGES as TABLES
             from agent.tools.analysis import cicero_cds, monalisa, archr, native_callable
@@ -1507,14 +1380,6 @@ def verify_step(
                 'Fragment observation or source identity differs.', 'EXTERNAL_FRAGMENTS_INSPECTION_MISMATCH')
         elif step.tool_name == "inspect_scATAC":
             _verify_inspection(resolved_arguments, plain_result, checks)
-        elif step.tool_name == "epizoo_embed_cells":
-            _verify_embedding(
-                step,
-                resolved_arguments,
-                plain_result,
-                dependency_results,
-                checks,
-            )
         elif step.tool_name == "evaluate_cell_clustering":
             _verify_clustering_evaluation(
                 resolved_arguments, plain_result, checks

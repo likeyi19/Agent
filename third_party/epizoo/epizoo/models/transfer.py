@@ -224,9 +224,14 @@ def _prepare_inputs(
     state_dict: Mapping[str, torch.Tensor],
     seq_embeddings: ArrayLike,
     num_ccres: Optional[int],
+    clone_replaced_tables: bool = False,
 ):
     source = {
-        key: value.detach().cpu().clone()
+        # Rows from these tables are copied into new species-specific tensors.
+        # The returned backbone stays independent of the caller's state_dict.
+        key: (value.detach().cpu() if not clone_replaced_tables and (
+            key in ("ccre_emb.weight", "seq_emb.weight") or key.startswith("signal_decoder.")
+        ) else value.detach().cpu().clone())
         for key, value in state_dict.items()
     }
 
@@ -433,6 +438,7 @@ def transfer_epizoox_joint_state_dict(
         state_dict=state_dict,
         seq_embeddings=new_seq_embeddings,
         num_ccres=None,
+        clone_replaced_tables=True,
     )
 
     _check_embedding_keys(source)

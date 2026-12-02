@@ -20,6 +20,15 @@ def training_dataset_dimensions():
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
                 architecture=None, classes=None, from_backbone=True):
     from agent.tools.models import epiagent, epizoo
+    if package=='epizoo' and architecture=='EpiZooX':
+        from agent.tools.models.epizoox import reload
+        return reload(checkpoint,config).to(device)
+    if package=='epizoo' and architecture=='SEAM':
+        from epizoo.models.seam import SEAM, SEAMConfig
+        location = Path(__file__).resolve().parents[4]/'third_party/epizoo/config/SEAM_config'
+        model = SEAM(SEAMConfig(str(location)))
+        model.load_state_dict(torch.load(checkpoint,map_location='cpu',mmap=True,weights_only=True))
+        return model.to(device)
     if architecture == 'EpiAgent_OSP':
         if package != 'epiagent':
             raise ValueError('EpiAgent_OSP requires a human EpiAgent checkpoint')
@@ -88,6 +97,14 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
             raise ValueError('Accepted OSP Dataset already owns its sentences and configuration')
         collate = human.collate_fn_for_OSP if isinstance(data, human.CellDatasetForOSP) else human.collate_fn_for_OSP_test
         return DataLoader(data, batch_size=batch_size, shuffle=shuffle, drop_last=drop_last, collate_fn=collate)
+    if package=='epizoo' and dataset=='SEAMDataset':
+        options = dict(dataset_kwargs or {})
+        if set(options) - {'max_length'}:
+            raise ValueError('SEAM sequence loader supports the installed tokenizer and native maximum length.')
+        cfg_path = Path(__file__).resolve().parents[4]/'third_party/epizoo/config/SEAM_config'
+        sequences = data if isinstance(data,list) else data.obs[sentence_key].tolist()
+        return DataLoader(joint.SEAMDataset(sequences,str(cfg_path),**options),batch_size=batch_size,
+                          collate_fn=joint.collate_fn_seam,shuffle=shuffle,drop_last=drop_last)
     choices = {'epiagent': {'CellDataset': (human.CellDataset,human.collate_fn),
                             'CellDatasetForSCA': (human.CellDatasetForSCA,human.collate_fn_for_SCA),
                             'TestCellDatasetForOSP': (human.TestCellDatasetForOSP,human.collate_fn_for_OSP_test),
@@ -96,7 +113,9 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
                             'CellDatasetForRDI': (human.CellDatasetForRDI,human.collate_fn_for_RDI),
                             'CellDatasetForDI': (human.CellDatasetForDI,human.collate_fn_for_DI),
                             'CellDatasetForUFE': (human.CellDatasetForUFE,human.collate_fn_for_UFE)},
-               'epizoo': {'InferenceCellDataset': (joint.InferenceCellDataset,joint.inference_collate_fn),
+               'epizoo': {'InferenceCellDatasetX':(joint.InferenceCellDatasetX,joint.inference_collate_fn_x),
+                          'CellDatasetX':(joint.CellDatasetX,joint.collate_fn_x),
+                          'InferenceCellDataset': (joint.InferenceCellDataset,joint.inference_collate_fn),
                           'CellDatasetAnno': (joint.CellDatasetAnno,joint.collate_fn_anno),
                           'CellDatasetDI': (joint.CellDatasetDI,joint.collate_fn),
                           'CellDataset': (joint.CellDataset,joint.collate_fn)}}
@@ -123,24 +142,29 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
         args['adata'] = data
     if dataset == 'CellDatasetDI':
         args['species'] = species
-    elif package == 'epizoo' and dataset != 'CellDatasetAnno':
+    elif package == 'epizoo' and dataset not in ('CellDatasetAnno','CellDatasetX','InferenceCellDatasetX'):
         args['species'] = [species]*data.n_obs if isinstance(species,int) else species
     return DataLoader(factory(**args), batch_size=batch_size, shuffle=shuffle,
                       drop_last=drop_last, collate_fn=collate)
 
 
-def build_trainer(model, loader, config, lora, work, optimizer_options=None, annotation=False, val_loader=None):
+def build_trainer(model, loader, config, lora, work, optimizer_options=None, annotation=False, val_loader=None, posttraining=False):
     from agent.tools.models.epizoo import build_trainer as native_trainer
     from epizoo.train.finetune import FineTuneConfig, LoRAConfig
     from epizoo.train.annotation import AnnotationTrainConfig, EpiZooAnnotationTrainer
-    cfg = (AnnotationTrainConfig if annotation else FineTuneConfig)(**config)
+    from epizoo.train.posttrain import EpiZooXPostTrainConfig, EpiZooXPostTrainer
+    cfg = (EpiZooXPostTrainConfig if posttraining else AnnotationTrainConfig if annotation else FineTuneConfig)(**config)
     for key in ('output_dir','log_file'):
         path = Path(getattr(cfg,key))
         if path.is_absolute() or '..' in path.parts:
             raise ValueError('Trainer output paths must be relative to this invocation')
     cfg.output_dir = str(work / cfg.output_dir)
     adapter = LoRAConfig(**lora)
-    if annotation:
+    if posttraining:
+        if lora or val_loader:
+            raise ValueError('EpiZooX native post-training takes no LoRA adapter or validation loader.')
+        trainer = EpiZooXPostTrainer(model,loader,cfg)
+    elif annotation:
         if lora:
             raise ValueError('EpiZooAnno trainer has no LoRA configuration')
         trainer = EpiZooAnnotationTrainer(model, loader, val_loader=val_loader, cfg=cfg)
@@ -152,7 +176,7 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
         trainer = native_trainer(model,loader,cfg,adapter)
     for group in trainer.optimizer.param_groups:
         group.update(optimizer_options or {})
-    if not annotation:
+    if not annotation and not posttraining:
         trainer.model._agent_native_lora = asdict(adapter)
     return trainer
 
@@ -162,11 +186,13 @@ def descriptor(model, destination):
     from epizoo.models.epizoo import EpiZoo
     from epizoo.models.epizoo_anno import EpiZooAnno
     from epizoo.models.epizoo_di import EpiZooDI
-    if not isinstance(model,(EpiAgent,EpiAgent_supervised,EpiZoo,EpiZooAnno,classifier)):
+    from epizoo.models.epizoo_x import EpiZooX
+    from epizoo.models.seam import SEAM
+    if not isinstance(model,(EpiAgent,EpiAgent_supervised,EpiZoo,EpiZooAnno,EpiZooX,SEAM,classifier)):
         raise TypeError('Unsupported native model type')
     torch.save(model.state_dict(), destination)
-    joint = isinstance(model,(EpiZoo,EpiZooAnno))
-    architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI)) else None
+    joint = isinstance(model,(EpiZoo,EpiZooAnno,EpiZooX,SEAM))
+    architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI,EpiZooX,SEAM)) else None
     if isinstance(model,EpiAgent) and isinstance(model.criterion_SR,torch.nn.MSELoss):
         architecture = 'EpiAgent_MSE'
     config = asdict(model.cfg) if joint else {}

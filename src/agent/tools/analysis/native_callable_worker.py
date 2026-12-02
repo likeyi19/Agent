@@ -25,17 +25,24 @@ def functions(package):
                      'dataset': ('CellDatasetForOSP','TestCellDatasetForOSP','collate_fn_for_OSP','collate_fn_for_OSP_test',
                                  'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
                      'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
-        'epizoo': {'data.processing': ('compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
+        'epizoo': {'data.ccre': ('extract_dna_sequences','build_ccre_map'),
+                   'models.epizoo_x': ('EpiZooXConfig','EpiZooX'),
+                   'models.transfer': ('transfer_epizoox_state_dict','transfer_epizoox_state_dict_with_map'),
+                   'data.processing': ('compute_document_frequency','compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
                    'metrics.classification': ('compute_classification_metrics',),
                    'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson'),
-                   'inference.embeddings': ('extract_cell_embeddings',)},
+                   'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings')},
     }
     if package in scientific:
         selected = {namespace + '.' + name: getattr(importlib.import_module(package + '.' + namespace), name)
                 for namespace, names in scientific[package].items() for name in names}
         if package == 'epizoo':
+            from epizoo.train.posttrain import EpiZooXPostTrainer
+            from epizoo.models.epizoo_x import EpiZooX
+            selected['train.EpiZooXPostTrainer.train'] = EpiZooXPostTrainer.train
+            selected['models.EpiZooX.load_state_dict'] = EpiZooX.load_state_dict
             from epizoo.train.finetune import EpiZooFinetuneTrainer
             from epizoo.train.annotation import EpiZooAnnotationTrainer
             selected['train.EpiZooAnnotationTrainer.train'] = EpiZooAnnotationTrainer.train
@@ -120,6 +127,11 @@ def metadata(name, function):
             parameter_kind=p.kind.name, default_known=default is not inspect.Parameter.empty and json_default(default),
             default=default if default is not inspect.Parameter.empty and json_default(default) else None,
             default_label=str(default) if default is not inspect.Parameter.empty and json_default(default) else 'Native default'))
+    if name == 'data.ccre.build_ccre_map':
+        parameters = [p for p in parameters if p['name'] not in ('liftover_bin','bedtools_bin','tmp_dir','cancel_check','evidence_callback')]
+    for parameter in parameters:
+        if name.startswith('data.ccre.') and parameter['name'] in ('new_bed','ref_bed','chain_file','fasta_path'):
+            parameter['input_kind'] = 'file'
     if name == 'train.EpiZooFinetuneTrainer.train':
         parameters[0].update(model_objects().training_dataset_dimensions())
     return dict(name=name, signature=str(signature), parameters=parameters,
@@ -174,7 +186,7 @@ def preserve(value, root, name, figures=None):
     if figures is None:
         figures = {}
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
-                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM'):
         return model_objects().descriptor(value,root/(name+'.pth'))
     if typename in ('epiagent.dataset.CellDatasetForOSP', 'epiagent.dataset.TestCellDatasetForOSP'):
         fields = ('cell_sentences', 'condition', 'perturbation_labels', 'max_length', 'num_cCRE', 'is_random')
@@ -194,6 +206,17 @@ def preserve(value, root, name, figures=None):
         path = root / (name+'-dataset.json')
         path.write_text(json.dumps(options))
         return dict(result, encoding='rdi_dataset', file=path.name)
+    if typename == 'epizoo.models.epizoo_x.EpiZooXConfig':
+        from dataclasses import asdict
+        return dict(result, encoding='epizoox_config', value=asdict(value))
+    if typename == 'torch.nn.modules.module._IncompatibleKeys':
+        return dict(result, encoding='state_load_result', missing_keys=list(value.missing_keys),
+                    unexpected_keys=list(value.unexpected_keys))
+    if isinstance(value, dict) and value and all(type(k) is str and type(v).__module__ == 'torch' for k,v in value.items()):
+        import torch
+        path = root/(name+'.pth')
+        torch.save(value,path)
+        return dict(result, encoding='state_dict',file=path.name)
     if typename == 'torch.Tensor':
         import torch
         path = root/(name+'.pth')
@@ -319,6 +342,15 @@ def restore(descriptor, root):
         if 'adata' in descriptor:
             return CellDatasetForRDI(restore(descriptor['adata'], root), **options)
         return TestCellDatasetForRDI(**options)
+    if encoding == 'state_load_result':
+        from torch.nn.modules.module import _IncompatibleKeys
+        return _IncompatibleKeys(descriptor['missing_keys'], descriptor['unexpected_keys'])
+    if encoding == 'epizoox_config':
+        from epizoo.models.epizoo_x import EpiZooXConfig
+        return EpiZooXConfig(**descriptor['value'])
+    if encoding == 'state_dict':
+        import torch
+        return torch.load(path,map_location='cpu',weights_only=True,mmap=True)
     if encoding == 'model_state':
         model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'],
             architecture=descriptor.get('architecture'), classes=descriptor.get('classes'), from_backbone=False)
@@ -374,7 +406,7 @@ def construct(binding, work):
     if adapter == 'trainer':
         return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
                                              binding['config'],binding['lora'],work,binding.get('optimizer_options'),
-                annotation=binding.get('annotation',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
+                posttraining=binding.get('posttraining',False), annotation=binding.get('annotation',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
     if adapter == 'accepted':
         descriptor = selected_descriptor(binding)
         if descriptor['encoding'] == 'file':
@@ -386,6 +418,9 @@ def construct(binding, work):
         return model_objects().build_loader(construct(binding['source'],work),package=binding['package'],**binding['options'])
     path = Path(binding['path'])
     if sha(path) != binding['sha256']: raise ValueError('Bound input bytes changed')
+    if adapter == 'state_dict':
+        import torch
+        return torch.load(path,map_location='cpu',weights_only=True,mmap=True)
     if adapter == 'model':
         return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'),
             architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'), from_backbone=binding.get('from_backbone',True))
@@ -402,6 +437,10 @@ def construct(binding, work):
     if adapter == 'file':
         # Native readers/writers can only see a task-local copy via this port.
         destination = work / ('input-' + str(len(list(work.iterdir()))) + path.suffix)
+        if path.suffix == '.attachment':
+            with path.open('rb') as stream:
+                if stream.read(2) == b'\x1f\x8b':
+                    destination = destination.with_suffix('.gz')
         shutil.copyfile(path, destination)
         return str(destination)
     raise RepresentationError('Unsupported input object adapter: ' + adapter)
@@ -426,12 +465,14 @@ def selected_descriptor(binding):
 
 def fingerprint(value, root, name):
     typename = type(value).__module__ + '.' + type(value).__qualname__
+    if isinstance(value, dict) and value and all(type(v).__module__ == 'torch' for v in value.values()):
+        return tuple((key, v._version, str(v.device)) for key,v in value.items())
     if typename == 'torch.utils.data.dataloader.DataLoader':
         return id(value.dataset)
-    if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer'):
+    if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer','epizoo.train.posttrain.EpiZooXPostTrainer'):
         return value.global_step
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
-                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI'):
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
     directory.mkdir()
@@ -494,6 +535,10 @@ def preview(descriptor, root, depth=0):
 def invoke(request):
     package, name = request['package'], request['function']
     function = functions(package)[name]
+    if package == 'epizoo' and name == 'data.ccre.build_ccre_map':
+        public = {p['name'] for p in metadata(name,function)['parameters']}
+        if (request['parameters'].keys() | request['inputs'].keys() | request['outputs'].keys()) - public:
+            raise ValueError('Select native scientific mapping arguments and managed files.')
     root = Path(request['stage']); work = root / 'work'; work.mkdir()
     output = root / 'objects'; output.mkdir()
     parameters = dict(request['parameters'])
@@ -552,7 +597,7 @@ def invoke(request):
     if package == 'epiagent' and name == 'model.EpiAgent_BC':
         result._agent_rdi_config = {k:v for k,v in bound.arguments.items() if not k.startswith('pos_weight')}
     trainer = inputs.get('self')
-    if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train'):
+    if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train'):
         result.training_observations = dict(executed_iterations=trainer.global_step,
             optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
     receipt = dict(native_execution='succeeded', package=package, function=name,

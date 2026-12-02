@@ -2,7 +2,7 @@
 from pathlib import Path
 from functools import partial
 from agent.tools.analysis import cell_representation as owner
-from agent.tools.analysis import knockout_study as ko
+from agent.tools.analysis import knockout_study as ko, species_model as species_models
 from .native_delivery import delivery_spec
 from .native_callable_registry import classify
 from .registry import (ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
@@ -32,7 +32,10 @@ def matrix_contract(name, args):
         return ScientificContract(inputs={'dataset':{'format':'h5ad'}} if name != ko.SHIFT else {},
                                   parameters={'required_ports':required} if required else {})
     inputs = {'dataset': {'format':'h5ad'}}
-    if name in owner.TRAINERS and name != owner.RDI:
+    if name == species_models.INITIALIZE:
+        return ScientificContract(inputs=inputs, parameters={} if args.get('vocabulary_path') else {'required_ports':('dataset',)},
+                                  outputs={'model': {'architecture':'EpiZooX', 'model_state':'initialized'}})
+    if name == species_models.POSTTRAIN or name in owner.TRAINERS and name != owner.RDI:
         return ScientificContract(inputs=inputs)
     dataset = {'format':'h5ad'}
     if name in (owner.RDI, owner.QDM):
@@ -55,7 +58,7 @@ def tool_specs():
     specs = []
     for name, operation in owner.OWNERS.items():
         human_only = name in owner.HUMAN_ONLY
-        training = name in owner.TRAINERS
+        training = name in owner.TRAINERS or name in species_models.MODELS
         pub = operation.publication
         direct_choice = dict(scientific_parameter=True, conversational_choice=True)
         required = dict(input_path=arg((str,Path),'Selected cell-by-cCRE or cell-by-peak H5AD.',
@@ -67,7 +70,8 @@ def tool_specs():
         optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only and name not in ko.TOOLS else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
-                        max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
+                        max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True,
+                            clarification_terms=('length', 'longer', 'shorter', 'truncate', 'truncation', 'context window', '长度', '截断', '序列更长', '序列更短')),
                         device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
         dataset_alias = {owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.PT_TRAIN:'reference_path',owner.PT_PREDICT:'query_path',owner.OSP_TRAIN:'reference_path',owner.OSP_PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
@@ -77,6 +81,41 @@ def tool_specs():
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
             request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
+        if name in (*species_models.MODELS, owner.EMBED):
+            for key in ('method','species','assembly'):
+                optional[key] = required.pop(key)
+            for key in ('species','assembly'):
+                optional[key] = arg((str,), 'Exact dataset '+key+' or the value inherited from the selected species model.',
+                                    scientific_parameter=True, conversational_exact_string=True)
+        if name == species_models.INITIALIZE:
+            from dataclasses import replace
+            optional['input_path'] = required.pop('input_path')
+            ports[0] = replace(ports[0], required=False)
+            del optional['method'], optional['matrix_semantics'], optional['max_length']
+            optional['strategy'] = arg((str,), 'Choose native mapped or de novo parameter transfer.',choices=('mapped','de_novo'),**direct_choice)
+            optional['reference_species'] = arg((str,), 'Reference branch for mapped transfer.',choices=('human','mouse'),**direct_choice)
+            optional['vocabulary_path'] = arg((str,Path),'Ordered target peak BED.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.SCATAC_REGULATORY_REGIONS,))
+            ports.append(Consumer('vocabulary',(member('dataset','vocabulary_path'),),False,
+                request_sources=(request('vocabulary_path',rm('dataset','vocabulary_path')),)))
+            for key in ('genome_resource_id','seam_resource_id','chain_resource_id'):
+                optional[key] = arg((str,), 'Selected '+key.replace('_',' '),scientific_parameter=True,conversational_exact_string=True)
+        if name == species_models.POSTTRAIN:
+            del optional['model_resource_id']
+            optional['additional_matrix_semantics'] = arg((str,),
+                'Measurement of additional training inputs without recorded measurement metadata.',
+                choices=owner.MEASUREMENTS, **direct_choice)
+            optional['additional_input_path'] = arg((str,Path,list,tuple), 'Additional selected training H5AD inputs in the same target assembly.',
+                source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
+            ports.append(Consumer('additional_dataset',(member('dataset','additional_input_path'),),False,
+                request_sources=(request('additional_input_path',rm('dataset','additional_input_path')),),
+                accepted_upstream_types=ports[0].accepted_upstream_types))
+            for key in ('trained_model_path','trained_model_sha256'):
+                required[key] = arg((str,), 'Selected EpiZooX model publication.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),True,
+                request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+                accepted_upstream_types=tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS)))
+            optional['recompute_df'] = arg((bool,), 'Refit document frequencies to this corpus.',scientific_parameter=True)
+            optional['cca_alpha'] = arg((int,float),'Native CCA sampling ratio.',scientific_parameter=True,minimum=0)
         if name in ko.TOOLS:
             for field in ('method','species','assembly'):
                 optional[field] = required.pop(field)
@@ -171,6 +210,15 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
+            if name in species_models.MODELS:
+                del optional['log_steps']
+                if name == species_models.INITIALIZE:
+                    del required['steps'], optional['learning_rate'], optional['warmup_steps']
+                    optional['strategy'] = arg((str,), 'Target parameter transfer strategy.',choices=('mapped','de_novo'),**direct_choice)
+                else:
+                    del optional['strategy']
+                    optional['steps'] = required.pop('steps')
+                    optional['warmup_steps'] = arg((int,), 'Native warmup iterations.',scientific_parameter=True,minimum=0)
             if name in (owner.OSP_TRAIN, owner.PT_TRAIN):
                 del optional['strategy']
             if name == owner.RDI:
@@ -210,7 +258,7 @@ def tool_specs():
                     (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
                 ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT),
                                       request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
-                                      accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
+                                      accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT, *(tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS) if name == owner.EMBED else ()))))
             if name == owner.QDM:
                 optional.update(k=arg((int,), 'Number of reference neighbors per metric (default 20).', minimum=1, scientific_parameter=True),
                     reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
@@ -244,12 +292,12 @@ def tool_specs():
                 (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
             outputs += ('analysis_path', 'analysis_sha256')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
+                     if k not in ('additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id', 'matrix_semantics', 'state_b_matrix_semantics', *(('method','species','assembly') if name in ko.TOOLS else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
-            source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias},
-            source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
-            source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
+            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics', 'state_b_matrix_semantics', *(('method','species','assembly','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method','species','assembly') if name in ko.TOOLS else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
+            source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name==species_models.INITIALIZE else {})},
+            source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name==species_models.INITIALIZE else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
+            source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name==species_models.INITIALIZE else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
             scientific_contract=partial(matrix_contract, name),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
@@ -261,7 +309,9 @@ def tool_specs():
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {ko.SIMULATE:'Simulate selected cCRE knockout by paired deletion in human EpiAgent CLS inputs. Accept real Query or synthetic Query from a continuous reference. Optionally compose UFE training.',
+                {species_models.INITIALIZE:'Initialize a new target-species EpiZooX from an ordered peak BED or genomic features of a matrix, official EpiZoo and target genome SEAM embeddings. Apply selected mapped or de novo transfer without optimizer updates.',
+                 species_models.POSTTRAIN:'Post-train an initialized or previously post-trained EpiZooX on target cells using native sr_cca, starting a new optimizer.',
+                 ko.SIMULATE:'Simulate selected cCRE knockout by paired deletion in human EpiAgent CLS inputs. Accept real Query or synthetic Query from a continuous reference. Optionally compose UFE training.',
                  ko.REFERENCE:'Build a reusable continuous synthetic reference from two researcher-defined populations in measured human scATAC data.',
                  ko.SHIFT:'Score accepted knockout scenarios against a selected continuous reference and quantify paired shifts toward state A or B.',
                  ko.EVALUATE:'Compare an accepted knockout with measured perturbation populations by exact Euclidean Wasserstein distance.',
@@ -272,13 +322,13 @@ def tool_specs():
                  owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
                  owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
                  owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
-                 owner.EMBED:'Extract cell embeddings using pretrained or fine-tuned EpiAgent or EpiZoo.',
+                 owner.EMBED:'Extract cell embeddings using EpiAgent, EpiZoo or a selected EpiZooX species model. EpiZooX inherits its target species and assembly. Mapped initialization uses mapped accessible tokens only. Post-trained models use the full target vocabulary.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
                  owner.PREDICT:'Predict query cell types with a trained classifier or official EpiAgent-B (brain) or NT (other human tissue).',
                  owner.DI:'Train a continuous accessibility imputation model on observed native TF-IDF and CCA.',
                  owner.IMPUTE:'Reconstruct continuous TF-IDF accessibility with the selected trained imputation model.'}[name],
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
-                'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.'),
+                'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.', capability_ids=('species_adaptation',) if name in species_models.MODELS else ('embedding_analysis',) if name == owner.EMBED else ()),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))
     return (*specs, evaluation_spec())
 

@@ -253,6 +253,18 @@ def preparation_parameter_values(interaction, interactions, registry):
         if answer['kind'] not in ('resource','scalar'):continue
         if answer['kind']=='resource':
             offer=answer['value']
+            if isinstance(offer,Mapping) and 'parameter_change' in offer:
+                if offer not in requirement.get('offers', ()) or requirement['candidate_id'] != record['candidate_id']:
+                    raise IntentError('invalid_reference')
+                tool = registry.get(requirement['tool_name'])
+                for name, value in offer['parameter_change'].items():
+                    if name not in tool.optional_arguments or name not in tool.application_inputs:
+                        raise IntentError('invalid_reference')
+                    if value is not None:
+                        tool.optional_arguments[name].validate(name, value)
+                    key = (requirement['step_id'], tool.name, requirement['native_function'], name)
+                    values[key] = dict(step_id=key[0], tool=key[1], native_function=key[2], argument=name, value=value)
+                continue
             if not isinstance(offer,Mapping) or 'value' not in offer:continue
             if offer not in requirement.get('offers',()) or requirement.get('member') is not None:
                 raise IntentError('invalid_reference')

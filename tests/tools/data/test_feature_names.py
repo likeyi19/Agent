@@ -1,12 +1,10 @@
 """Vocabulary observation consumes only the exact stored feature index."""
-import hashlib
 
 import h5py
 import numpy as np
 import pytest
 
 from agent.tools.data.scatac import read_feature_names
-from agent.tools.models.epizoo_inputs import observe_source
 
 
 def fixture(path, version='0.2.0', names=('chr1:1-2', 'chr2:3-4')):
@@ -26,10 +24,6 @@ def fixture(path, version='0.2.0', names=('chr1:1-2', 'chr2:3-4')):
 def test_exact_order_and_identity_without_loading_matrix(tmp_path, version):
     path = fixture(tmp_path / 'source.h5ad', version)
     assert read_feature_names(path) == ['chr1:1-2', 'chr2:3-4']
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    assert observe_source(path, digest)['source_sha256'] == digest
-    with pytest.raises(ValueError, match='identity'):
-        observe_source(path, '0' * 64)
 
 
 @pytest.mark.parametrize('kind', ['external-axis', 'external-index', 'numeric', 'empty', 'duplicate', 'long'])

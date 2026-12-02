@@ -93,6 +93,8 @@ class EpiZooXPostTrainer:
         self.model.to(self.device)
 
         self.optimizer = self._build_optimizer()
+        self.optimizer_updates = 0
+        self.optimizer.register_step_post_hook(self._count_optimizer_update)
         self.scheduler = self._build_scheduler()
         self.scaler = amp.GradScaler(
             "cuda",
@@ -101,9 +103,15 @@ class EpiZooXPostTrainer:
 
         self._init_log_file()
 
+    def _count_optimizer_update(self, optimizer, args, kwargs):
+        self.optimizer_updates += 1
+
     def train(self):
         self.model.train()
 
+        observer = getattr(self, '_iteration_observer', None)
+        if observer is not None:
+            observer(self.global_step, self.cfg.max_steps, self.optimizer_updates)
         while self.global_step < self.cfg.max_steps:
             epoch = self.global_step // max(1, len(self.train_loader))
             running = self._empty_running()
@@ -114,6 +122,8 @@ class EpiZooXPostTrainer:
 
                 step_out = self.train_step(batch)
                 self.global_step += 1
+                if observer is not None:
+                    observer(self.global_step, self.cfg.max_steps, self.optimizer_updates)
 
                 self._update_running(running, step_out)
 

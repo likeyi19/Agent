@@ -288,7 +288,6 @@ class StepView(_JsonModel):
     tool_name: str
     status: str
     attempts: int
-    training_notice: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     function_name: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
@@ -307,10 +306,6 @@ class StepView(_JsonModel):
             _text(self.function_name, 'native function', 256)
         if self.error_message is not None:
             _text(self.error_message, 'step error', 2048)
-        if self.training_notice is not None:
-            if self.tool_name != 'adapt_epizoo_species' or self.status != 'RUNNING':
-                raise ValueError('Training notice requires a running adaptation step.')
-            _text(self.training_notice, 'training notice', 2048)
 
 
 @dataclass(frozen=True)

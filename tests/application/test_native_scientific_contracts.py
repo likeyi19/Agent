@@ -208,7 +208,7 @@ def test_actual_transmitted_catalog_has_owner_condition_and_storage_contracts():
     assert functions['pp.add_tile_matrix']['outputs']['dataset']['x'] is True
     assert contracts['inspect_scATAC']['inputs']['dataset']=={'x':True}
     assert contracts['call_scATAC_peaks']['inputs']['dataset']['paired_fragments'] is True
-    assert contracts['epizoo_embed_cells']['outputs']['dataset']['x'] is False
+    assert contracts['extract_cell_embeddings']['outputs']['dataset']['x'] is False
     assert '/hidden/source.bam' not in json.dumps(payload)
 
 
@@ -231,7 +231,7 @@ def test_all_ai_scientific_selections_project_owner_facts_on_registered_ports():
 
 
 def test_compact_epizoo_can_feed_representation_consumer_without_x():
-    selected={'embedding':('epizoo_embed_cells',{}),'graph':('run_scanpy',dict(function_name='pp.neighbors',
+    selected={'embedding':('extract_cell_embeddings',{'method':'epizoo'}),'graph':('run_scanpy',dict(function_name='pp.neighbors',
         input_path=StepOutputRef('embedding','analysis_path'),kwargs={'use_rep':'X_epizoo'}))}
     args=dict(function_name='pp.neighbors',input_path=StepOutputRef('embedding','analysis_path'),kwargs={'use_rep':'X_epizoo'})
     ctx=context(selected,'run_scanpy',observe=False)
@@ -465,7 +465,7 @@ def test_scanpy_neighborhood_defaults_and_named_x_are_distinct(tmp_path):
     record=graph_record(data,'scanpy','pp.neighbors',{'use_rep':'X'})
     assert record['representation_slot']=='obsm.X'
     assert record['representation_sha256']==array_sha(data.obsm['X'])
-    compact=context({'embed':('epizoo_embed_cells',{})},'run_scanpy',observe=False)
+    compact=context({'embed':('extract_cell_embeddings',{'method':'epizoo'})},'run_scanpy',observe=False)
     with pytest.raises(ScientificDiagnostic,match='scanpy_auto_rep'):
         validate_input_properties(dict(args,input_path=StepOutputRef('embed','analysis_path')),compact)
 
@@ -474,7 +474,7 @@ def test_scanpy_neighborhood_defaults_and_named_x_are_distinct(tmp_path):
     ('pp.log1p',{'layer':'counts'}),('pp.highly_variable_genes',{'layer':'counts'}),('pp.calculate_qc_metrics',{'use_raw':True})])
 def test_matrix_selectors_preserve_native_non_x_targets(function,kwargs):
     args=dict(function_name=function,input_path=StepOutputRef('embedding','analysis_path'),kwargs=kwargs)
-    validate_input_properties(args,context({'embedding':('epizoo_embed_cells',{})},'run_scanpy',observe=False))
+    validate_input_properties(args,context({'embedding':('extract_cell_embeddings',{'method':'epizoo'})},'run_scanpy',observe=False))
 
 
 def test_selected_layer_becomes_native_x_for_downstream_inspection(tmp_path):

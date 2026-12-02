@@ -56,7 +56,7 @@ _NATIVE_COMPOSITION = 'native-science.v1'
 # These consumers may receive user parameters; only the planner binds matrix outputs.
 def h5ad_companion_tools(registry):
     return tuple(name for name in registry.names() if any('h5ad' in types
-        for types in registry.get(name).source_input_types.values()) or name in ('adapt_epizoo_species','posttrain_epizoo_model'))
+        for types in registry.get(name).source_input_types.values()))
 _H5AD_SOURCE_ARGUMENTS = {'input_path', 'path', 'output_dir', 'embedding_path',
                           'cell_ids_path', 'analysis_path', 'source_path', 'source_sha256',
                           'matrix_manifest_path', 'matrix_manifest_sha256'}
@@ -607,7 +607,7 @@ def _group_declarations(registry):
     declarations = {}
     # Adaptation consumes the explicitly adopted matrix and its qualified model
     # specification; it contributes companion parameters, not another file role.
-    for tool in sorted({tool for tool, _ in source_ports(registry)} | {'adapt_epizoo_species','posttrain_epizoo_model'}):
+    for tool in sorted({tool for tool, _ in source_ports(registry)}):
         spec = registry.get(tool)
         arguments = dict(spec.required_arguments) | dict(spec.optional_arguments)
         for port in spec.semantic_planning.consumer_ports:
@@ -1793,24 +1793,6 @@ class LocalResourceAdmission:
                        for member in sources[0].members):
                     raise _fail('LOCAL_RESOURCE_CONSUMPTION_MISMATCH')
 
-    @staticmethod
-    def _new_target_binding(step, steps, *, resolved=False):
-        """Exact paired model output; this never chooses a model by species/order."""
-        from agent.schemas import StepOutputRef
-        args = step.resolved_arguments if resolved else step.arguments
-        path, sha = (args.get('target_model_manifest_' + key) for key in ('path', 'sha256'))
-        if resolved:
-            from agent.schemas import StepStatus
-            if not isinstance(path, str) or not isinstance(sha, str): return False
-            matches = [s for s in steps if s.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model')
-                       and s.status == StepStatus.SUCCEEDED and s.result and s.verification and s.verification.passed
-                       and s.result.get('manifest_path') == path and s.result.get('manifest_sha256') == sha]
-            return len(matches) == 1
-        return (isinstance(path, StepOutputRef) and isinstance(sha, StepOutputRef)
-            and path.step_id == sha.step_id and path.output_key == 'manifest_path'
-            and sha.output_key == 'manifest_sha256' and path.step_id in step.depends_on
-            and any(s.step_id == path.step_id and s.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model') for s in steps))
-
     def _validate_neutral_h5ad(self, binding, steps, *, resolved=False):
         if type(binding) is not RegisteredInput or binding.composition != _H5AD_COMPOSITION:
             return
@@ -1849,9 +1831,9 @@ class LocalResourceAdmission:
         source_path = values['input_path']
         channels = None
         for step in plan.steps:
-            if step.tool_name not in ('inspect_scATAC', 'epizoo_embed_cells'):
+            if step.tool_name != 'inspect_scATAC':
                 continue
-            argument = 'path' if step.tool_name == 'inspect_scATAC' else 'input_path'
+            argument = 'path'
             source = step.arguments.get(argument)
             if isinstance(source, StepOutputRef):
                 producer = by_id.get(source.step_id)
@@ -1869,22 +1851,6 @@ class LocalResourceAdmission:
                     raise _fail('H5AD_SOURCE_MISMATCH')
             elif source != source_path:
                 raise _fail('H5AD_SOURCE_MISMATCH')
-            if step.tool_name == 'epizoo_embed_cells':
-                if 'species' not in values:
-                    raise _fail('H5AD_SPECIES_REQUIRED')
-                new_target = ('target_model_manifest_path' not in values
-                              and self._new_target_binding(step, plan.steps))
-                if 'target_model_manifest_path' not in values and not new_target:
-                    raise _fail('EPIZOO_RESOURCE_REQUIRED')
-                keys = (('species', 'assembly', 'matrix_semantics') if new_target else
-                        ('species', 'target_model_manifest_path', 'target_model_manifest_sha256',
-                         'assembly', 'matrix_semantics', 'target_model_source_run_id',
-                         'target_model_source_step_id'))
-                for key in keys:
-                    if step.arguments.get(key) != values.get(key):
-                        raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')
-                if 'device' in values and step.arguments.get('device') != values['device']:
-                    raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')
 
     def validate_result(self, submission, steps, *, plan=None):
         """First acceptance only: bind inspections and FASTQ provenance to sources.
@@ -1908,23 +1874,11 @@ class LocalResourceAdmission:
             self._validate_group_consumption(binding, steps, resolved=True, plan=plan)
             return
         values = self.validate_binding(binding)
-        h5ad_steps = [step for step in steps if step.tool_name in {'inspect_scATAC','epizoo_embed_cells'}] if binding.tool_name == 'inspect_scATAC' else []
+        h5ad_steps = [step for step in steps if step.tool_name == 'inspect_scATAC'] if binding.tool_name == 'inspect_scATAC' else []
         if h5ad_steps:
             values = _serialize(binding.execution_inputs)
             for step in h5ad_steps:
-                argument = 'path' if step.tool_name == 'inspect_scATAC' else 'input_path'
+                argument = 'path'
                 if (step.resolved_arguments.get(argument) != values['input_path']
                         or step.result.get('input_path') != values['input_path']):
                     raise _fail('H5AD_SOURCE_MISMATCH')
-                if step.tool_name == 'epizoo_embed_cells':
-                    new_target = ('target_model_manifest_path' not in values
-                                  and self._new_target_binding(step, steps, resolved=True))
-                    if 'target_model_manifest_path' not in values and not new_target:
-                        raise _fail('EPIZOO_RESOURCE_REQUIRED')
-                    keys = (('species', 'assembly', 'matrix_semantics') if new_target else
-                            ('species', 'target_model_manifest_path', 'target_model_manifest_sha256',
-                             'assembly', 'matrix_semantics', 'target_model_source_run_id',
-                             'target_model_source_step_id'))
-                    for key in keys:
-                        if step.resolved_arguments.get(key) != values.get(key):
-                            raise _fail('EPIZOO_RESOURCE_CONSUMPTION_MISMATCH')

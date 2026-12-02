@@ -1430,7 +1430,7 @@ def _completion_task_context(state, admitted, labels):
     interactions = {i.turn_id: i for i in state.interactions}
     current = interactions[admitted['presentation_turn_id']]
     origin = _received_origin(current, state.interactions)
-    declarations, bindings = [], []
+    declarations, bindings, choices = [], [], []
     selected = {(item['identity']['run_id'], item['identity']['step_id']) for item in labels}
     selected_runs = {run_id for run_id, _ in selected}
     for turn in state.turns:
@@ -1447,6 +1447,15 @@ def _completion_task_context(state, admitted, labels):
             if values:
                 declarations.append(dict(run_id=turn.run_id, turn_id=source.turn_id,
                                          input_role=role, values=values))
+        if interaction.preparation is not None:
+            from .preparation_state import active_answers
+            for answer, requirement in active_answers(state.interactions, interaction.preparation):
+                offer = answer['value']
+                if (answer['kind'] == 'resource' and answer['provenance'] == 'exact_submission'
+                        and (turn.run_id, answer['step_id']) in selected and 'parameter_change' in offer
+                        and offer in requirement['offers'] and not _unsafe_fact_value(offer['label'])):
+                    choices.append(dict(run_id=turn.run_id, step_id=answer['step_id'],
+                        turn_id=answer['answering_interaction'], selected_option=offer['label']))
         for row in (interaction.admitted or {}).get('native_resource_bindings', ()):
             if (turn.run_id, row.get('step_id')) in selected and row.get('resource'):
                 bindings.append(dict(run_id=turn.run_id, **{
@@ -1454,6 +1463,9 @@ def _completion_task_context(state, admitted, labels):
                     if key in row}))
     return dict(researcher_request=dict(turn_id=origin.turn_id, text=origin.utterance),
         researcher_declarations=declarations, bound_resources=bindings,
+        **({'subsequent_researcher_choices': choices,
+            'choice_meaning': 'These later explicit choices amend the original request for the identified steps. '
+                              'Explain the accepted result in light of the amended request.'} if choices else {}),
         meaning='Use the researcher request and captured declarations for attributed sample context only. '
                 'They are supplied context, not computed observations. Bound resources describe execution '
                 'choices and do not establish the identity of the biological specimen. Preserve differences '

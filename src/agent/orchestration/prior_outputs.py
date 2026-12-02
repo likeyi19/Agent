@@ -411,18 +411,8 @@ def validate_active_outputs(locators, store, registry):
         identity = (authority.record['publication_path'], binding.manifest_sha256)
         active.setdefault(kind, set()).add(identity)
         selected.append((kind, *identity))
-    model_parents = {}
-    for path, sha in active.get('epizoo_adaptation', ()):
-        description, _ = context.describe('epizoo_adaptation', Path(path), sha)
-        parent = description['upstream'].get('initialized_model')
-        if parent is not None and parent['kind'] == 'epizoo_adaptation':
-            model_parents[(path, sha)] = (parent['manifest_path'], parent['manifest_sha256'])
-    for kind, identities in active.items():
-        if len(identities) <= 1 or kind in independent:
-            continue
-        if (kind != 'epizoo_adaptation' or len(identities) != 2
-                or not any({child, parent} == identities for child, parent in model_parents.items())):
-            raise AuthorityError('Multiple active publications require explicit distinct scientific roles.')
+    if any(len(values) > 1 and kind not in independent for kind, values in active.items()):
+        raise AuthorityError('Multiple active publications require explicit distinct scientific roles.')
     visited = set()
     def check(kind, path, sha):
         key = (kind, path, sha)
@@ -430,8 +420,6 @@ def validate_active_outputs(locators, store, registry):
             return
         visited.add(key)
         allowed = active.get(kind)
-        if kind == 'epizoo_adaptation' and allowed is not None:
-            allowed = allowed | set(model_parents.values())
         # Independent owner publications do not claim that every displayed result
         # shares the same upstream instance. A scalar cooutput still follows its
         # exact accepted references, including a historical native-object parent.

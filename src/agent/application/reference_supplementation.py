@@ -189,6 +189,14 @@ def pending(service, session_id, expected_generation=None, origin_turn_id=None):
     if not state.interactions:
         _fail('First request the scientific analysis that needs this reference.')
     from .preparation_state import intake_task, observation, capture_intake
+    last = state.interactions[-1]
+    from .preparation_state import current_requirement
+    requirement = current_requirement(observation(last))
+    upload = (requirement or {}).get('applicability', {}).get('reference_upload')
+    if upload and last.status == 'clarification' and last.base_generation == state.generation and last.base_revision_id == state.active_revision_id:
+        if expected_generation not in (None, state.generation) or origin_turn_id not in (None, last.turn_id):
+            _fail('The reference request changed.')
+        return state, last, _serialize(upload)
     captured = capture_intake(state.interactions, state.generation, state.active_revision_id, {})
     last = (None if captured is None else next(i for i in state.interactions
             if i.turn_id == captured['binding_turn_id']))
@@ -215,6 +223,8 @@ def public_pending(service, session_id):
         state, origin, required = pending(service, session_id)
     except ReferenceSupplementError:
         return None
+    if required.get('kind'):
+        return dict(expected_generation=state.generation, origin_turn_id=origin.turn_id, **required)
     return dict(expected_generation=state.generation, origin_turn_id=origin.turn_id,
         species=required['species']['scientific_name'], assembly=required['assembly'],
         choices=[dict(handle='resource.' + input_set(r).input_set_id, label=input_set(r).label)
@@ -236,13 +246,73 @@ def _write_bed(path, names):
             stream.write(f'{chrom}\t{start}\t{end}\n')
 
 
-def qualify(service, uploads, session_id, *, resource_id, expected_generation, origin_turn_id):
+def qualify(service, uploads, session_id, *, resource_id, expected_generation, origin_turn_id, taxonomy_id=None):
     """Explicit supplementary FASTA, bound to the captured task, never new science intent."""
     from agent.tools.data import regulatory_feature_reference as owner
     from agent.tools.data import scatac_reference, chromap_reference_index
     from agent.tools.data.authority_context import VerificationContext
     state, origin, required = pending(service, session_id, expected_generation, origin_turn_id)
     resources = service.resources
+    if required.get('kind'):
+        library = resources.library
+        if library is None:
+            _fail('Shared scientific resources are unavailable.')
+        upload = uploads._owned(resources.load(resource_id))
+        if upload.session_id not in (None, session_id):
+            _fail('Upload does not belong to this Session.')
+        if resources._source(upload.source_path)[1:] != (upload.source_sha256, upload.size_bytes):
+            _fail('Uploaded reference bytes changed.')
+        metadata = dict(label=required['species'] + ' ' + required['assembly'], version='1',
+            provenance='Researcher-supplied reusable reference', usage='Research', own_files=True)
+        from agent.tools.analysis.sequence_reference import genome_species_names
+        if required['kind'] == 'genome':
+            if upload.input_type != 'fasta':
+                _fail('Upload the requested FASTA.')
+            from agent.tools.data.scatac_reference import canonical_species, standardized_scope_mappings
+            known = canonical_species(required['species'])
+            if known:
+                known_id = int(known.split(':')[-1])
+                if taxonomy_id not in (None, known_id):
+                    _fail('Taxonomy ID conflicts with the declared species.')
+                taxonomy_id = known_id
+            scientific_name = standardized_scope_mappings()['species'].get(known, required['species'])
+            species = dict(scientific_name=scientific_name, taxonomy_id=taxonomy_id)
+            for entry in library.entries():
+                identity = entry['resource'].get('species')
+                if isinstance(identity, dict) and 'taxonomy_id' in identity and required['species'] in genome_species_names(identity):
+                    if taxonomy_id not in (None, identity['taxonomy_id']):
+                        _fail('Taxonomy ID conflicts with the selected species.')
+                    species = identity
+                    break
+            if not species['taxonomy_id']:
+                _fail('A new library genome needs the NCBI taxonomy ID for its declared species.')
+            with tempfile.TemporaryDirectory(dir=uploads.root) as directory:
+                index = prepare_fai(resources, upload, Path(directory))
+                entry = library.install_genome(upload.source_path, index, species=species,
+                    assembly=required['assembly'], **metadata)
+        else:
+            if upload.input_type != 'attachment':
+                _fail('Upload the requested liftOver chain.')
+            source = library.get(required['input_genome'])
+            targets = [entry for entry in library.entries() if entry['kind'] == 'genome'
+                and entry['resource']['assembly'] == required['destination_assembly']
+                and required['destination_species'] in genome_species_names(entry['resource']['species'])]
+            metadata['label'] = required['assembly'] + ' to ' + required['destination_assembly']
+            for target in targets:
+                try:
+                    entry = library.install_chain(upload.source_path, source, target, **metadata)
+                except ValueError as exc:
+                    if 'contig lengths' not in str(exc):
+                        raise
+                else:
+                    break
+            else:
+                _fail('Chain direction and chromosome sizes require a compatible installed destination genome.')
+        from .preparation_state import current_requirement, observation
+        operand = current_requirement(observation(origin))
+        binding = dict(tool=operand['tool_name'], step_id=operand['step_id'],
+                       argument=operand['argument'], value=entry['id'])
+        return dict(resource_id=entry['id'], qualification='qualified', sharing_scope='shared', binding=binding)
     binding = resources._submission_binding(origin.submission)
     resources.validate_binding(binding)
     source = resources.load(binding.resource_id)

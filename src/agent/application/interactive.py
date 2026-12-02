@@ -756,7 +756,7 @@ class InteractiveAgentApplication:
             raise _fail('INTERACTIVE_INPUT_INVALID') from exc
         if resume_task_id is not None:
             _identifier(resume_task_id)
-            if utterance or settings or candidate_selection or clarification_choice or selected_results or rerun_revision_id or inputs:
+            if utterance or candidate_selection or clarification_choice or selected_results or rerun_revision_id or inputs:
                 raise _fail('INTERACTIVE_INPUT_INVALID')
             submission['resume_task_id'] = resume_task_id
         if rerun_revision_id is not None:
@@ -1008,13 +1008,10 @@ class InteractiveAgentApplication:
                 raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
             if run is not None:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
-                from agent.tools.models.native_posttraining import training_notice
                 from agent.orchestration.annotation_runs import progress_view
                 from agent.tools.training_progress import view as training_view
                 executing = _executing_unit_steps(run) if status == 'running' and processing is not False else {}
                 steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
-                    training_notice(s.resolved_arguments) if s.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model')
-                        and s.status.value == 'RUNNING' and s.resolved_arguments else None,
                     function_name=_step_function(s, run),
                     error_message=public_error_message(s.error) if s.error else None,
                     annotation_progress=progress_view(self._application.run_store,run,s.step_id)
@@ -1069,8 +1066,8 @@ class InteractiveAgentApplication:
         submitted_attachment_ids = tuple(a['resource_id'] for a in captured_attachments)
         metadata = {} if interaction is None else ((interaction.admitted or {}).get('registered_input') or {})
         raw = {} if interaction is None else (interaction.admitted or {})
-        if any(f + '_sources' in raw for f in ('fastq', 'bam', 'fragments', 'annotation', 'epizoo')):
-            field = 'epizoo' if 'epizoo_sources' in raw else 'annotation' if 'annotation_sources' in raw else 'fragments' if 'fragments_sources' in raw else 'bam' if 'bam_sources' in raw else 'fastq'
+        if any(f + '_sources' in raw for f in ('fastq', 'bam', 'fragments', 'annotation')):
+            field = 'annotation' if 'annotation_sources' in raw else 'fragments' if 'fragments_sources' in raw else 'bam' if 'bam_sources' in raw else 'fastq'
             metadata = raw[field + '_sources']
             from .raw_handoff import declaration, source_handles
             offered = set(source_handles(declaration(_serialize(raw[field]), field)))
@@ -1119,6 +1116,10 @@ class InteractiveAgentApplication:
                     choices = tuple(preparation.displayed_choice(c, current, language)
                                     for c in preparation.choices(interaction))
                     origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
+                    upload = current.get('applicability', {}).get('reference_upload')
+                    if upload:
+                        question.update(reference_upload=interaction.turn_id, reference_kind=upload['kind'],
+                                        needs_taxonomy_id=upload.get('needs_taxonomy_id', False))
                     if current['kind'] == 'input_resource' and (origin.admitted or {}).get('reference_requirement'):
                         question['reference_upload'] = origin.turn_id
             if (recheck and status=='answered' and interaction.base_generation==state.generation
@@ -1363,10 +1364,6 @@ class InteractiveAgentApplication:
                         continue
                     items.append(accepted_statistical_result(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):
-                    from .model_delivery import accepted_models
-                    items.extend(accepted_models(self, session_id, revision, origin,
-                        None if output.run_id == origin.run_id else output, step_id=output.step_id))
                 elif self._application.registry.get(step.tool_name).scientific_delivery is not None:
                     from .native_delivery import accepted_artifacts
                     items.extend(accepted_artifacts(self, session_id, revision, origin,
@@ -1379,12 +1376,6 @@ class InteractiveAgentApplication:
                     from .annotation_delivery import accepted_annotations
                     items.extend(accepted_annotations(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                if step.tool_name == 'epizoo_embed_cells':
-                    from .analysis_delivery import accepted_analysis
-                    try:
-                        items.append(accepted_analysis(self, session_id, revision, origin, output))
-                    except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                        pass
                 describe_new(first_item, run, step)
                 represented.add((output.run_id, output.step_id))
             # The captured run-result digest includes its exact plan and every
@@ -1406,10 +1397,6 @@ class InteractiveAgentApplication:
                 elif planned.tool_name in STATISTICAL_TOOLS:
                     items.append(accepted_statistical_result(self, session_id, revision, origin, None,
                         step_id=planned.step_id))
-                elif planned.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):
-                    from .model_delivery import accepted_models
-                    items.extend(accepted_models(self, session_id, revision, origin, None,
-                        step_id=planned.step_id))
                 elif self._application.registry.get(planned.tool_name).scientific_delivery is not None:
                     from .native_delivery import accepted_artifacts
                     items.extend(accepted_artifacts(self, session_id, revision, origin, None, step_id=planned.step_id))
@@ -1420,13 +1407,6 @@ class InteractiveAgentApplication:
                     from .annotation_delivery import accepted_annotations
                     items.extend(accepted_annotations(self, session_id, revision, origin, None,
                         step_id=planned.step_id))
-                elif planned.tool_name == 'epizoo_embed_cells':
-                    from .analysis_delivery import accepted_analysis
-                    try:
-                        items.append(accepted_analysis(self, session_id, revision, origin, None,
-                            step_id=planned.step_id))
-                    except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                        pass
                 describe_new(first_item, run, step)
             self._application.sessions._validate_revision(revision)
             unique = {}

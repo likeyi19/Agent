@@ -651,7 +651,7 @@ class MatrixDownloadPreparer:
         """Pin accepted bytes and apply the closed role's reviewed delivery policy."""
         matrix = artifact.contract in _CREATED_CONTRACTS | _ADOPTED_CONTRACTS
         from agent.tools.analysis import h5ad_delivery
-        from . import analysis_delivery, model_delivery, statistical_delivery
+        from . import analysis_delivery, statistical_delivery
         from . import sequence_delivery, native_delivery
         native = native_delivery.for_artifact(artifact)
         native_h5ad = native is not None and artifact.role in native.h5ad_roles
@@ -660,8 +660,6 @@ class MatrixDownloadPreparer:
         sequence = artifact.contract in sequence_delivery.CONTRACTS and getattr(artifact, 'role', None) in sequence_delivery.FILES
         statistical = artifact.contract == statistical_delivery.CONTRACT and getattr(artifact, 'role', None) == statistical_delivery.ROLE
         model_role = getattr(artifact, 'role', None)
-        model = artifact.contract == model_delivery.CONTRACT and model_role in model_delivery.FILES
-        model_metadata = model and model_role == model_delivery.METADATA
         compact = (artifact.contract == analysis_delivery.CONTRACT
                    and getattr(artifact, 'role', None) == analysis_delivery.ROLE)
         integrated = (artifact.contract == analysis_delivery.CONTRACT
@@ -679,9 +677,6 @@ class MatrixDownloadPreparer:
                 artifact.role, native.file_definitions(artifact.manifest)[artifact.role])
         elif sequence:
             filename, content_type = artifact.role, sequence_delivery.FILES[artifact.role][1]
-        elif model:
-            filename = model_delivery.FILES[model_role][0]
-            content_type = 'application/json' if model_metadata else 'application/octet-stream'
         elif export:
             filename = (artifact.reference.filename if integrated or composed or statistical else
                         analysis_delivery.FILENAMES.get(artifact.manifest.get('stage', 'umap'))
@@ -704,20 +699,15 @@ class MatrixDownloadPreparer:
         if type(size) is not int or size < 1:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
         from agent.tools.analysis import native_callable
-        checkpoint = (model and model_role == model_delivery.CHECKPOINT or
-                      artifact.contract in ('epiagent_rdi_reference.v1','trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
+        checkpoint = (artifact.contract in ('initialized_species_model.v1','posttrained_species_model.v1','epiagent_rdi_reference.v1','trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
         if artifact.contract == native_callable.CONTRACT:
             preview = artifact.manifest['result']['preview']
             checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role
                              for item in (preview['return_value'], *preview['modified_inputs'].values()))
         limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
-        if model_metadata:
-            limit = model_delivery.MAX_METADATA_BYTES
-        if size > limit and model and not model_metadata:
-            raise MatrixDeliveryError('MODEL_DOWNLOAD_LIMIT')
         if size > limit:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
-        if not checkpoint and not model and not export and not sequence and not native_projection and size > self.policy.delivered_bytes:
+        if not checkpoint and not export and not sequence and not native_projection and size > self.policy.delivered_bytes:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
         if type(artifact.sha256) is not str or re.fullmatch('[0-9a-f]{64}', artifact.sha256) is None:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
@@ -757,7 +747,7 @@ class MatrixDownloadPreparer:
                 raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
         # A derivative temporarily owns both source and destination snapshots.
         # Reserve both under the same transfer slot and disk admission policy.
-        reservation = size + (model_delivery.MAX_METADATA_BYTES if model_metadata else delivered_limit) if export or model_metadata else size
+        reservation = size + delivered_limit if export else size
         reservation += original_size + extra_size + (size if sequence else 0)
         reserved, snapshot, derivative, original_snapshot = False, None, None, None
         extra_snapshots = []
@@ -770,17 +760,6 @@ class MatrixDownloadPreparer:
             _snapshot_source(artifact.path, artifact.managed_root, size, artifact.sha256, snapshot)
             if matrix:
                 validate_matrix_h5ad(snapshot, artifact.contract, artifact.manifest)
-            elif model_metadata:
-                _, manifest = model_delivery.read_json(snapshot)
-                if manifest != artifact.manifest:
-                    raise ValueError('Changed model metadata.')
-                data = model_delivery.metadata(manifest, artifact.manifest_sha256, root=artifact.path.parent)
-                if len(data) > model_delivery.MAX_METADATA_BYTES:
-                    raise ValueError('Model metadata projection exceeds the bound.')
-                snapshot.seek(0); snapshot.truncate(); snapshot.write(data); snapshot.flush()
-                delivered_size = len(data); checksum = hashlib.sha256(data)
-            elif model:
-                pass  # Exact accepted state-dict bytes; never deserialize weights for delivery.
             elif export or native_text:
                 derivative = tempfile.TemporaryFile(mode='w+b')
                 if native_text:
@@ -850,8 +829,8 @@ class MatrixDownloadPreparer:
                 validate_scientific_table(snapshot, artifact.contract, artifact.role, artifact.manifest)
             snapshot.seek(0)
             resource = VerifiedMatrixSnapshot(snapshot,
-                size_bytes=delivered_size if export or model_metadata or sequence or native_projection else size,
-                sha256=checksum.hexdigest() if export or model_metadata or sequence or native_projection else artifact.sha256,
+                size_bytes=delivered_size if export or sequence or native_projection else size,
+                sha256=checksum.hexdigest() if export or sequence or native_projection else artifact.sha256,
                 source_sha256=artifact.sha256, release=lambda: self._release(reservation),
                 filename=filename, content_type=content_type)
             snapshot, reserved = None, False

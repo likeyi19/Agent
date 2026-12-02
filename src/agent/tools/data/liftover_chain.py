@@ -7,13 +7,32 @@ from pathlib import Path
 import gzip
 import hashlib
 import re
-from agent.tools.models.epizoo_adaptation import contract as c
+from agent.schemas.verification_authority import canonical, digest
+from agent.tools._file_identity import file_closure, read_json
+from .scatac_matrix_contract import shape
+
+
+def check_file(record):
+    if file_closure([record["path"]]) != [record]:
+        raise ValueError("Chain resource identity changed.")
+
+
+def native_chain_path(path, work):
+    """liftOver selects gzip decoding by filename, including for opaque uploaded files."""
+    path = Path(path)
+    with path.open('rb') as stream:
+        compressed = stream.read(2) == b'\x1f\x8b'
+    if compressed and not path.name.endswith('.gz'):
+        alias = Path(work) / 'input.chain.gz'
+        alias.symlink_to(path.resolve())
+        return str(alias)
+    return str(path)
 
 
 def qualify(resource):
-    c.checks.shape(resource,('input_species','input_assembly','destination_species','destination_assembly',
+    shape(resource,('input_species','input_assembly','destination_species','destination_assembly',
         'input_fai','destination_fai','chain','source','usage'))
-    for key in ('input_fai','destination_fai','chain'): c.check_file(resource[key])
+    for key in ('input_fai','destination_fai','chain'): check_file(resource[key])
     from .regulatory_feature_reference import validate_species
     validate_species(resource['input_species']);validate_species(resource['destination_species'])
     for k in ('input_assembly','destination_assembly','source','usage'):
@@ -58,7 +77,7 @@ def qualify(resource):
                     if active[:2]!=active[2:]: raise ValueError('Chain block totals differ from header bounds.')
                     active=None
     if active is not None or not count: raise ValueError('Empty/incomplete chain.')
-    return dict(chain_count=count,direction='input-to-destination',format='UCSC-chain',identity=c.digest(resource))
+    return dict(chain_count=count,direction='input-to-destination',format='UCSC-chain',identity=digest(resource))
 
 
 def acquire_ucsc(input_assembly,destination_assembly,root, *, max_bytes=250*1024**2):
@@ -99,7 +118,7 @@ def acquire_ucsc(input_assembly,destination_assembly,root, *, max_bytes=250*1024
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
     path=root/expected;metadata=root/(expected+'.acquisition.json')
     if path.exists():
-        value=c.read_json(metadata);c.check_file(value['file']);return value
+        value=read_json(metadata);check_file(value['file']);return value
     if shutil.disk_usage(root).free<max_bytes+64*1024**2: raise ValueError('Insufficient download storage.')
     md5=None
     if 'md5sum.txt' in parser.links:
@@ -118,9 +137,9 @@ def acquire_ucsc(input_assembly,destination_assembly,root, *, max_bytes=250*1024
         if md5 is not None and h.hexdigest()!=md5: raise ValueError('Published chain MD5 mismatch.')
         temporary.rename(path)
         value=dict(url=matches[0],publisher='UCSC Genome Browser',release=input_assembly+' to '+destination_assembly,
-            acquired_at=datetime.now(timezone.utc).isoformat(),file=c.file_record(path),published_md5=md5,
+            acquired_at=datetime.now(timezone.utc).isoformat(),file=file_closure([path])[0],published_md5=md5,
             input_assembly=input_assembly,destination_assembly=destination_assembly,
             usage='Research use; UCSC chain commercial licensing applies. See https://genome.ucsc.edu/store.html')
-        c.write_json(metadata,value);return value
+        metadata.write_bytes(canonical(value));return value
     finally:
         temporary.unlink(missing_ok=True)

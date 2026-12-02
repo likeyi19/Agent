@@ -79,3 +79,66 @@ def classify(exception):
         elif any(s in code for s in ('LIMIT','CONFLICT','BACKEND','OVERFLOW')): category=ErrorCategory.RESOURCE_ERROR
         return ErrorClassification(category,code)
     return _classify_tool_exception(exception)
+
+
+def validate_adoption(value):
+    from agent.schemas.orchestration import _serialize
+    value = _serialize(value)
+    from .registry import ToolResultContractError
+    from agent.tools.data import regulatory_matrix_contract as c
+    from copy import deepcopy
+    try:
+        if (value['artifact_type'] != c.ARTIFACT or value['contract_version'] != c.CONTRACT or
+            value['matrix_profile_id'] != c.PROFILE or value['matrix_profile_sha256'] != c.PROFILE_SHA256):
+            raise ValueError()
+        c.validate_binding(value['species'],value['assembly'])
+        # Reuse the complete numeric/conservation result checks, retaining the
+        # neutral contract above; no conversion of scientific inputs occurs.
+        from agent.tools.data import external_matrix_contract as legacy
+        checked=deepcopy(value)
+        checked.update(artifact_type=legacy.ARTIFACT,contract_version=legacy.CONTRACT,
+            matrix_profile_id=legacy.PROFILE,matrix_profile_sha256=legacy.PROFILE_SHA256,
+            species='human',assembly='hg38')
+        validate_result(checked)
+    except (ValueError,KeyError,TypeError):
+        raise ToolResultContractError('Invalid neutral matrix adoption result.') from None
+
+
+def neutral_adoption_tool_spec():
+    from dataclasses import replace
+    from agent.tools.data import neutral_matrix_tool
+    from .registry import (ArtifactSemanticKind, DurableToolHooks, ExactFileArgument,
+                           _semantic_request,
+                           _semantic_request_member)
+
+    canonical = matrix_adoption_tool_spec()
+    required = {key: canonical.required_arguments[key] for key in neutral_matrix_tool.ARGUMENTS}
+    for key, argument in required.items():
+        if key == 'matrix_semantics':
+            continue
+        planning = argument.planning
+        if key == 'source_path':
+            planning = replace(planning, accepted_artifact_kinds=(ArtifactSemanticKind.RAW_SCATAC,))
+        required[key] = ExactFileArgument(argument.accepted_types, planning=planning)
+    semantic = canonical.semantic_planning
+    source, reference = semantic.consumer_ports[:2]
+    source = replace(source, request_sources=(*source.request_sources, _semantic_request(
+        'input_path', _semantic_request_member('path', 'input_path'),
+        _semantic_request_member('sha256', 'input_sha256'))))
+    matrix, dataset = semantic.producer_ports
+    contract = canonical.result_contract
+    return replace(canonical, name='adopt_scATAC_cell_by_features',
+        function=neutral_matrix_tool.adopt_scATAC_cell_by_features, required_arguments=required,
+        scientific_contract=neutral_matrix_tool.scientific_contract,
+        source_encodings={'source': ('h5ad',)}, source_input_types={'source': ('h5ad',)},
+        durable_hooks=DurableToolHooks(neutral_matrix_tool.execute, neutral_matrix_tool.recover),
+        recovery_policy_version=neutral_matrix_tool.RECOVERY_POLICY,
+        result_contract=replace(contract, name='NeutralMatrixResult',
+            required_fields={**contract.required_fields, 'species': (dict,)},
+            validator=validate_adoption, planning_fields={key: replace(field,
+                artifact_kind=ArtifactSemanticKind.SCATAC_CELL_BY_FEATURES) if key != 'matrix_path'
+                else field for key, field in contract.planning_fields.items()}),
+        planning=replace(canonical.planning, description='Adopt an external cell-by-feature matrix with an exact ordered regulatory reference.'),
+        semantic_planning=replace(semantic, consumer_ports=(source, reference, *(
+            port for port in semantic.consumer_ports[2:] if port.name in required)),
+            producer_ports=(replace(matrix, semantic_type='scatac_cell_by_features.external.v1'), dataset)))

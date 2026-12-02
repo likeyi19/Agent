@@ -311,7 +311,6 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 
 
-from agent.tools.models.species_adaptation import RESULT_FIELDS as _ADAPT_FIELDS, FACT_FIELDS as _ADAPT_FACTS
 
 
 
@@ -376,13 +375,6 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
             ("independent_source_output_conservation", "exact_execution_receipt"), digest_field="manifest_sha256"),
          _ArtifactProjection("matrix_path", "neutral_matrix_h5ad",
             ("exact_sparse_logical_identity", "full_artifact_sha256"), digest_field="matrix_sha256"))),
-    "adapt_epizoo_species": _ToolProjection(
-        frozenset(_ADAPT_FIELDS), (*_ADAPT_FACTS, "completed_step", "purpose", "n_cells", "n_features", "checkpoint_sha256", "contract_version"),
-        "adapt-epizoo-species-v1",
-        (_ArtifactProjection("manifest_path", "epizoo_target_model_manifest_json",
-            ("accepted_backend_structural_proof", "exact_execution_receipt"), digest_field="manifest_sha256"),
-         _ArtifactProjection("checkpoint_path", "epizoo_target_checkpoint",
-            ("strict_checkpoint_compatibility", "full_artifact_sha256"), digest_field="checkpoint_sha256"))),
     "generate_regulatory_sequences": _ToolProjection(
         frozenset(_GENERATION_FIELDS), tuple(k for k in _GENERATION_FIELDS if not k.endswith('_path')),
         "regulatory-sequence-generation-native-v1", (
@@ -472,39 +464,6 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
         tuple(sorted(_INSPECTION_FIELDS)),
         "inspect-scatac-v2",
     ),
-    "epizoo_embed_cells": _ToolProjection(
-        _EMBEDDING_FIELDS,
-        (
-            "input_path",
-            "n_cells",
-            "embedding_dim",
-            "embedding_dtype",
-            "finite",
-            "cell_order_preserved",
-            "backend",
-            "species",
-            "checkpoint_path",
-            "device",
-        ),
-        "epizoo-embed-cells-v2",
-        (
-            _ArtifactProjection('analysis_path', 'epizoo_embedding_h5ad',
-                ('exact_embedding_conservation', 'ordered_cell_identity'), digest_field='analysis_sha256'),
-            _ArtifactProjection(
-                "embedding_path",
-                "epizoo_embedding_npy",
-                ("fresh_existing_verifier", "existence_and_nonempty"),
-            ),
-            _ArtifactProjection(
-                "cell_ids_path",
-                "ordered_cell_ids_text",
-                ("fresh_existing_verifier", "existence_and_nonempty"),
-            ),
-        ),
-    ),
-
-
-
     "evaluate_cell_clustering": _ToolProjection(
         _CLUSTERING_EVALUATION_FIELDS,
         (
@@ -721,13 +680,6 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
     ),
 }
 
-
-from dataclasses import replace as _replace_projection
-from agent.tools.models.epizoo_posttraining import RESULT_FIELDS as _POSTTRAIN_FIELDS
-_TOOL_PROJECTIONS['posttrain_epizoo_model'] = _replace_projection(
-    _TOOL_PROJECTIONS['adapt_epizoo_species'], contract_fields=frozenset(_POSTTRAIN_FIELDS),
-    fact_fields=tuple(k for k in _TOOL_PROJECTIONS['adapt_epizoo_species'].fact_fields
-                      if k != 'adaptation_spec_sha256') + ('parent_model_manifest_sha256',))
 
 def _plain_json(value: object, path: str = "value") -> JsonValue:
     if value is None or isinstance(value, (str, bool, int)):
@@ -1122,6 +1074,13 @@ def _prepare_evidence(
         if step.tool_name in representation.OWNERS:
             manifest, _ = representation.OWNERS[step.tool_name].load(
                 step_result.result['manifest_path'], step_result.result['manifest_sha256'])
+            if manifest.get('species_model_evidence_version') == 1:
+                measured = {**manifest.get('training', {}), **manifest['provenance']}
+                if step.tool_name == representation.species_models.INITIALIZE:
+                    overlap = measured.get('mapping_overlap') or {}
+                    facts.update({k: overlap[k] for k in ('lifted_targets','selected_overlap_bp_median')
+                                  if overlap.get(k) is not None})
+                facts.update({k: measured[k] for k in ('assembly','model_state','strategy','n_features','embedding_dim','mapped_features','mapped_fraction','unique_reference_features','vocabulary_origin','requested_iterations','optimizer_updates','executed_iterations','amp_skipped_updates','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens','preparation') if measured.get(k) is not None})
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
                 assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments['assembly']
@@ -1196,34 +1155,7 @@ def _prepare_evidence(
             facts['result_files'] = _plain_json(step_result.result['result_files'], f'{step.step_id}.result_files')
         if step.tool_name == 'run_motifmatchr' and 'n_positions' in step_result.result:
             facts['n_positions'] = step_result.result['n_positions']
-        if step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model') and step_result.result['purpose'] in ('native','initialization','posttraining'):
-            from agent.tools.models.epizoo_adaptation.publication import load_manifest
-            model = load_manifest(step_result.result['manifest_path'], step_result.result['manifest_sha256'])
-            profile = model['arguments']['profile']
-            facts.update(training_method=profile['id'],
-                training_configuration=_plain_json(dict(trainer=profile['trainer'],
-                    batch_size=profile['batch_size'], sequence_batch_size=profile['sequence_batch_size'],
-                    seed=profile['seed'], dtype=profile['dtype'], max_length=profile['max_length']),
-                    'training_configuration'), training_biological_performance='not_assessed')
-            if model['schema_version']==2:
-                from agent.tools.models.epizoo_adaptation import contract as c
-                decision=c.read_json(Path(step_result.result['manifest_path']).parent/'transfer-decision.json')
-                # Paths stay private. Exact chain and candidate identities remain
-                # available alongside observed statistics and the decision rule.
-                public_decision=dict(decision,candidates=[dict(v,chain={k:x for k,x in v['chain'].items() if k!='path'}) for v in decision['candidates']])
-                facts.update(model_state=profile['purpose'],transfer_assessment=_plain_json(public_decision,'transfer_assessment'),
-                    parent_initialized_manifest_sha256=model['arguments']['parent']['manifest_sha256'] if model['arguments']['parent'] else None)
 
-        if step.tool_name == 'epizoo_embed_cells' and 'target_model_provenance' in step_result.result:
-            target = step_result.result['target_model_provenance']
-            facts.update(target_model_method=target['method'], target_assembly=target['assembly'],
-                target_matrix_semantics=target['matrix_semantics'],
-                target_training_purpose=target['training_purpose'],
-                target_training_steps=target['training_steps'],
-                target_checkpoint_sha256=target['checkpoint_sha256'],
-                target_feature_sha256=target['ordered_feature_sha256'],
-                target_features_reordered=target['features_reordered'],
-                target_biological_performance='not_assessed')
         if step.tool_name == "run_replicate_differential_accessibility":
             facts.update(
                 _differential_accessibility_derived_facts(

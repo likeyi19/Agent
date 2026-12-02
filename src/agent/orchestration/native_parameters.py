@@ -216,8 +216,11 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
                 if (scalar and scalar.planning and scalar.planning.planner_choice and not explicit
                         and key in arguments and arguments[key] != value[key]):
                     arguments.pop(key)
-        spec.validate(name, value)
-        arguments[name] = value
+        if value is None and any(r['step_id'] == step and r['argument'] == name and r['value'] is None for r in prepared):
+            arguments.pop(name, None)
+        else:
+            spec.validate(name, value)
+            arguments[name] = value
         applied.setdefault(step, set()).add(name)
     if (settings or prepared) and not ambiguous:
         operations=tuple(AnalyzedOperation(step,tool,args,()) for step,(tool,args) in bound.items())

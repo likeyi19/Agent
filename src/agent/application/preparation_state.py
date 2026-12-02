@@ -170,6 +170,8 @@ def question_text(requirement, language=None):
     from .dialogue_evidence import _unsafe_fact_value
     name = requirement['argument']
     label = operand_label(requirement, language)
+    if requirement.get('applicability', {}).get('reference_upload'):
+        return requirement['messages'][0]
     if requirement.get('applicability', {}).get('multiple_selection'):
         if name == 'training_genes':
             return ('请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。'
@@ -756,7 +758,7 @@ def public_question(interaction, preceding):
         return None
     origin, previous = intake_context(interaction, preceding)
     field = intake_task(preceding, previous.preparation)
-    result = dict(handle='@roles' if field in {'roles','fastq','bam','fragments','annotation','epizoo'} else '@resources',
+    result = dict(handle='@roles' if field in {'roles','fastq','bam','fragments','annotation'} else '@resources',
         field=field or 'preparation', tool=previous.admitted.get('tool'),
         objective=origin.preparation['task']['objective'], task_id=previous.preparation['task_id'],
         missing=[m for r in observation(previous)['requirements'] for m in r.get('messages', ())],
@@ -764,7 +766,7 @@ def public_question(interaction, preceding):
         resource_options=[_serialize(c) for c in choices(previous)])
     if field == 'roles':
         result.update(required_roles=_serialize(origin.admitted['required_roles']), roles=_serialize(previous.admitted['roles']))
-    elif field in {'fastq','bam','fragments','annotation','epizoo'}:
+    elif field in {'fastq','bam','fragments','annotation'}:
         result['declarations'] = _serialize(previous.admitted[field])
         result['source_declaration_field'] = field
     requirements = observation(previous)['requirements']

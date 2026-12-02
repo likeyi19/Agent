@@ -340,3 +340,47 @@ def test_repeated_native_parameter_evidence_uses_each_step_value(app,monkeypatch
         else:
             fact,=_explicit_user_parameter_facts(app.sessions,state,run,step,target)
             assert fact.value==dict(tool='run_scanpy',step_id=target.step_id,parameters={'kwargs':'explicit_user_instruction'})
+
+
+def test_structured_choice_supersedes_declarations_in_accepted_evidence(app):
+    from types import SimpleNamespace
+    from agent.application.dialogue_evidence import _explicit_user_parameter_facts, _Unavailable
+    from agent.application.scientific_dialogue import _completion_task_context
+
+    tool = 'initialize_epizoo_species_model'
+    text = 'mapped human'
+    declarations = [dict(tool=tool, argument=name, literal=literal, value=literal,
+                         start=text.index(literal), end=text.index(literal) + len(literal))
+                    for name, literal in [('strategy', 'mapped'), ('reference_species', 'human')]]
+    admitted = dict(kind='execute', operation='plan', request_id='request', arguments=declarations,
+                    inputs=dict(strategy='mapped', reference_species='human'))
+    choice = dict(handle='switch', label='Switch to de novo transfer',
+                  parameter_change=dict(strategy='de_novo', reference_species=None, chain_resource_id=None))
+    requirement = dict(requirement_id='req', step_id='init', tool_name=tool, native_function=None,
+                       argument='chain_resource_id', port='chain_resource_id', candidate_id='candidate', offers=[choice])
+    answer = dict(answering_interaction='click', requirement_id='req', question_turn_id='ask', step_id='init',
+                  argument='chain_resource_id', member=None, kind='resource', value=choice, provenance='exact_submission')
+    common = dict(task_id='task', task_origin='ask', candidate_id='candidate')
+    attrs = dict(base_revision_id=None, base_generation=0, snapshot={}, submission={}, prerequisite=None)
+    ask = SimpleNamespace(turn_id='ask', utterance=text, **attrs,
+                          admitted=dict(admitted, preparation_result=dict(requirements=[requirement])),
+                          preparation=dict(common, previous=None, answers=[]))
+    click = SimpleNamespace(turn_id='click', utterance='', **attrs, admitted=admitted,
+                            preparation=dict(common, previous='ask', answers=[answer]))
+    state = SimpleNamespace(interactions=(ask, click), turns=[SimpleNamespace(run_id='run', turn_id='click')])
+    planned = PlanStep('init', tool, dict(strategy='de_novo'))
+    run = SimpleNamespace(run_id='run', request_id='request', plan=SimpleNamespace(steps=(planned,)))
+    step = SimpleNamespace(step_id='init', tool_name=tool, resolved_arguments=planned.arguments)
+
+    fact, = _explicit_user_parameter_facts(app.sessions, state, run, step, planned)
+    assert fact.value['parameters'] == {'strategy': 'explicit_user_instruction'}
+    assert fact.reason == 'accepted_structured_session_declarations'
+    context = _completion_task_context(state, dict(presentation_turn_id='click'),
+                                       [dict(identity=dict(run_id='run', step_id='init'))])
+    assert context['researcher_request']['text'] == text
+    assert context['subsequent_researcher_choices'] == [
+        dict(run_id='run', step_id='init', turn_id='click', selected_option=choice['label'])]
+    for stale in (dict(strategy='mapped'), dict(reference_species='human'), dict(chain_resource_id='stale')):
+        step.resolved_arguments = {**planned.arguments, **stale}
+        with pytest.raises(_Unavailable, match='session_parameter_binding_mismatch'):
+            _explicit_user_parameter_facts(app.sessions, state, run, step, planned)

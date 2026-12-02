@@ -728,13 +728,13 @@ Planner-visible coverage is registry-derived, not a permanent tool-count limit.
 | BAM fragments | `run_snapatac2` → `pp.make_fragment_file`: native BAM method and recorded parameters |
 | Native QC and filtering | `run_snapatac2`: native import observations, `metrics.tsse`, library `metrics.frag_size_distr` and `pp.filter_cells` |
 | Representation learning | `extract_cell_embeddings`, `fine_tune_foundation_model`: ordered cell embeddings and reusable pretrained-model fine-tuning |
-| Inspect and embed | `inspect_scATAC`, `epizoo_embed_cells`: H5AD inspection and target-species inference |
+| Inspect and embed | `inspect_scATAC`, `extract_cell_embeddings` for H5AD inspection and foundation-model inference |
 | Downstream embedding analysis | `run_scanpy`, `run_episcanpy`, `run_snapatac2`: native neighbors, Leiden and UMAP with each API’s compatible graph/representation, exact axes and source identities |
 | Clustering evaluation | `evaluate_cell_clustering`: NMI, ARI, AMI, and Homogeneity for fixed clustering; arithmetic averaging for NMI/AMI |
 | Primary marker annotation | `annotate_scATAC_cell_types`: canonical matrix, exact groups and pinned context/resources; separate annotation authority and annotated H5AD |
 | Neutral matrix adoption | `adopt_scATAC_cell_by_features`: exact complete regulatory-feature reference and declared external value semantics |
 | Fragment-derived region matrix | `run_snapatac2` → `pp.make_peak_matrix`, actual native counting unit and exact regions |
-| Target EpiZoo lifecycle | `adapt_epizoo_species`: automatic or explicit transfer with zero-update initialization; `posttrain_epizoo_model`: native training from that accepted parent; exact target inference through `epizoo_embed_cells` |
+| Target EpiZoo lifecycle | `initialize_epizoo_species_model` for mapped or de novo transfer, `posttrain_epizoo_model` for native training or continued training, and `extract_cell_embeddings` for mapped-only or post-trained inference |
 | Reference label transfer | `transfer_cell_labels`: exact deterministic CPU kNN transfer directly between within-species reference/query EpiZoo embeddings using the same canonical checkpoint |
 | Regulatory feature foundation | `validate_scATAC_feature_space`, `build_replicate_pseudobulk`: explicit raw sparse feature provenance and exact SUM by `(group, replicate, condition)` |
 | Differential accessibility | `run_replicate_differential_accessibility`: biological-replicate DA with pinned edgeR v4 quasi-likelihood fitting/testing and independent verification |

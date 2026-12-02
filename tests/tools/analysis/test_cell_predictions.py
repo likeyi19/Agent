@@ -181,6 +181,7 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
         with pytest.raises(ScientificDiagnostic, match='resource differ'):
             owner.prepare_operation(args, context, tool=consumer)
     if consumer == owner.EMBED:
+        monkeypatch.setattr(owner.species_models, 'parent_operation', lambda path, pin: None)  # Standard training fixture.
         training.update(method='epizoo')
         entries.extend(dict(id=key, kind='representation_model', resource=dict(species='mouse', method='epizoo',
             assembly='mm10', files=dict(checkpoint=chk))) for key, chk in [('mouse', checkpoint), ('other', {'sha256':'b'*64})])

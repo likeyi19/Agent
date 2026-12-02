@@ -115,7 +115,7 @@ def captured_input_group(interaction, preceding=()):
         origin, source = _role_source(pending, preceding)
         received = current if (interaction.submission or {}).get('candidate_input') is not None else interaction
         binding = _role_binding(origin, source, received)
-    elif pending.get('field') in {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}:
+    elif pending.get('field') in {'fastq', 'bam', 'fragments', 'annotation'}:
         from .raw_handoff import source_binding
         origin, source = _role_source(pending, preceding)
         binding = source_binding(origin, source, interaction, pending['field'])
@@ -224,20 +224,12 @@ def _source_field_roles(registry, roles, declarations):
     return tuple(merged)
 
 
-def _current_parameter(tool, name):
-    # These settings remain readable on accepted training publications; current
-    # initialization does not train and must not advertise or admit them anew.
-    return not (tool == 'adapt_epizoo_species' and name in ('max_steps', 'learning_rate', 'training_batch_size'))
-
-
 def scientific_parameters(registry):
     """Offer registered scientific choices and native defaults, never input values."""
     offered = []
     for tool_name in registry.names():
         tool = registry.get(tool_name)
         for name, spec in {**tool.required_arguments, **tool.optional_arguments}.items():
-            if not _current_parameter(tool_name, name):
-                continue
             try:
                 _parameter_input(registry, tool_name, name)
             except IntentError:
@@ -494,8 +486,6 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
     explicit_names = {declaration_input(registry, d, _parameter_input(registry, d.tool, d.argument)[0])
                       for d in declarations if isinstance(d, ExplicitArgument)}
     for declaration in sorted(declarations, key=lambda d: isinstance(d, ExplicitArgument)):
-        if not _current_parameter(declaration.tool, declaration.argument):
-            raise IntentError('unsupported_intent')
         name, specification = _parameter_input(registry, declaration.tool, declaration.argument)
         column = specification.planning.observation_source is not None
         if not isinstance(declaration, ExplicitArgument) and not column and specification.planning.conversational_choice != isinstance(declaration, ScalarChoiceArgument):
@@ -526,14 +516,18 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
                 raise IntentError('invalid_parameter_value')
         if declaration.argument == 'function_name' and getattr(declaration, 'native_function', None) not in (None, value):
             raise IntentError('conflicting_scientific_parameter')
-        # Multiple explicitly declared consumers may share one registered input
-        # (for example pseudobulk and DA condition_key). They must agree exactly.
-        scope = tuple(getattr(declaration, k, None) for k in ('port', 'source', 'step_id'))
-        separate_source = (name in scopes and scopes[name] != scope
-                           and any(scopes[name]) and any(scope))
-        if name in names and names[name] != value and not isinstance(declaration, ExplicitArgument) and not separate_source:
+        # The flat request input supplies the planning port. The scoped
+        # declaration records retain the individual values for materialization.
+        scope = tuple(getattr(declaration, k, None) for k in ('tool', 'port', 'source', 'step_id'))
+        key = (name, scope)
+        if key in names and names[key] != value and not isinstance(declaration, ExplicitArgument):
             raise IntentError('conflicting_scientific_parameter')
-        names[name] = value
+        previous = scopes.get(name)
+        separate_source = (previous is not None and previous != scope and
+                           (previous[0] != scope[0] or any(previous[1:]) and any(scope[1:])))
+        if name in inputs and inputs[name] != value and separate_source and not replace_existing and name not in explicit_names:
+            raise IntentError('conflicting_scientific_parameter')
+        names[key] = value
         scopes[name] = scope
         if name in values:
             try:
@@ -1404,7 +1398,7 @@ def capture_prerequisite(preceding, revision_id, generation, submission, predece
     if pending['field'] == 'resources':
         from .resource_continuation import capture
         return capture(prior, origin, current)
-    if pending['field'] in {'roles', 'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}:
+    if pending['field'] in {'roles', 'fastq', 'bam', 'fragments', 'annotation'}:
         _, source = _role_source(pending, preceding)
         try:
             if canonical_sources:
@@ -1419,7 +1413,7 @@ def capture_prerequisite(preceding, revision_id, generation, submission, predece
                 # their recorded prerequisite availability unchanged on replay.
                 from types import SimpleNamespace
                 received = SimpleNamespace(submission=current)
-            if pending['field'] in {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}:
+            if pending['field'] in {'fastq', 'bam', 'fragments', 'annotation'}:
                 from .raw_handoff import source_binding
                 source_binding(origin, source, received)
             else:
@@ -1465,7 +1459,7 @@ def validate_prerequisite(interaction, preceding):
             return
     if record is not None:
         from .preparation_state import intake_task
-        if (intake_task((*preceding, interaction), record) in {'fastq','bam','fragments','annotation','epizoo'}
+        if (intake_task((*preceding, interaction), record) in {'fastq','bam','fragments','annotation'}
                 and (record['previous'] is None or 'declarations' in record
                      or any(a['kind']=='declaration' for a in record['answers']))):
             if admitted:
@@ -1524,7 +1518,7 @@ def validate_prerequisite(interaction, preceding):
         return
     _validate_research_intent(interaction)
     reference = interaction.snapshot.get('prerequisite') or {}
-    raw_fields = {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}
+    raw_fields = {'fastq', 'bam', 'fragments', 'annotation'}
     fresh_task = ('source_view' in interaction.snapshot.get('dialogue', {})
         and admitted.get('kind') in {'execute', 'request_roles', 'request_resources'}
         and admitted.get('continuation', {}).get('field') not in raw_fields)
@@ -1610,7 +1604,7 @@ def prerequisite_public(interaction, preceding):
     if reference['field'] == 'resources':
         from .resource_continuation import public
         return public(interaction, preceding)
-    if reference['field'] in {'fastq', 'bam', 'fragments', 'annotation', 'epizoo'}:
+    if reference['field'] in {'fastq', 'bam', 'fragments', 'annotation'}:
         from .raw_handoff import public
         return public(interaction, preceding)
     if reference['field'] == 'roles':

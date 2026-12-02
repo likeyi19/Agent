@@ -712,7 +712,7 @@ def admit_parameter_correction(sessions, interaction, raw, inputs):
             and source_kind(interaction.submission) is None):
         raise IntentError('invalid_prerequisite')
     registry = sessions._application.registry
-    from .turn_decisions import parse_decision, DeclarationGroundingError, _ground_declaration, Execute
+    from .turn_decisions import parse_decision, DeclarationGroundingError, ground_registered_argument, Execute
     from .structured_parameters import shadowed_arguments, resolve_sources
     try:
         parse_decision(raw, utterance=interaction.utterance)
@@ -734,7 +734,7 @@ def admit_parameter_correction(sessions, interaction, raw, inputs):
             if piece.get('members') and 'evidence' in piece['members'][0]:
                 piece = {k:v for k,v in piece.items() if k not in ('literal','start','end')}
             try:
-                grounded = _ground_declaration(piece, interaction.utterance)
+                grounded = ground_registered_argument(piece, interaction.utterance, registry)
                 _bind_arguments(registry, interaction.utterance, {}, _scientific_arguments([grounded]))
                 kept.append(grounded)
             except IntentError as exc:

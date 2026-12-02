@@ -11,6 +11,7 @@ from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS
 from agent.tools.data.authority_context import current
+from . import knockout_study as ko
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -27,13 +28,14 @@ OSP_TRAIN = 'train_osp_model'
 OSP_PREDICT = 'predict_osp_response'
 PT_TRAIN = 'train_pt_model'
 PT_PREDICT = 'predict_pt_response'
-HUMAN_ONLY = (PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
+HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
-MODEL_SOURCE = {PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
+MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+KINDS = {ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
+         ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {**ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -67,6 +69,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             _validate_rare_threshold(arguments['rare_threshold'])
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
+    if tool in ko.TOOLS:
+        arguments = {'method':'epiagent','species':'human','assembly':'hg38',**arguments}
     method, species = arguments.get('method'), arguments.get('species')
     if tool in HUMAN_ONLY and (method not in (None, 'epiagent') or species not in (None, 'human') or
                         arguments.get('assembly') not in (None, 'hg38')):
@@ -78,6 +82,32 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         catalog = library()
     except NativeExecutionError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Configure the scientific model resource library.') from exc
+    if tool in ko.TOOLS:
+        from agent.schemas import PriorOutputRef, StepOutputRef
+        role = 'knockout' if tool == ko.EVALUATE else 'reference'
+        parent = arguments.get(role+'_path')
+        if parent:
+            result = dict(arguments)
+            resource_id = None
+            manifest = None
+            if isinstance(parent, PriorOutputRef):
+                accepted = context.existing(parent)
+                path, pin = accepted.path, accepted.sha256
+            else:
+                path, pin = parent, arguments.get(role+'_sha256')
+            if isinstance(parent, StepOutputRef):
+                producer = context.selected.get(parent.step_id)
+                if producer and producer[0] == ko.PARENT_TOOL[role]:
+                    resource_id = producer[1].get('model_resource_id')
+            else:
+                manifest, _ = OWNERS[ko.PARENT_TOOL[role]].load(path, pin)
+                resource_id = manifest['provenance']['model_resource']
+            if tool == ko.SIMULATE:
+                from .knockout_targets import prepare
+                prepare(result,context,resource_id,reference=manifest)
+            if arguments.get('input_path'):
+                return _prepare_measurement(arguments,context,result)
+            return result
     library_classifier = tool == PREDICT and not arguments.get('trained_model_path')
     explicit = arguments.get('model_resource_id')
     tissue = arguments.get('tissue_scope')
@@ -203,7 +233,20 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
             if 'matrix_semantics' in validated:
                 result['validation_matrix_semantics'] = validated['matrix_semantics']
-    return _prepare_measurement(arguments, context, result, rdi=tool == RDI, native_tfidf=tool in HUMAN_ONLY)
+    result = _prepare_measurement(arguments, context, result, rdi=tool == RDI,
+                                  native_tfidf=tool in HUMAN_ONLY and tool not in ko.TOOLS)
+    if tool == ko.REFERENCE:
+        if result.get('state_b_input_path'):
+            result = _prepare_measurement(arguments,context,result, input_key='state_b_input_path',measurement_key='state_b_matrix_semantics')
+        if not result.get('state_b_input_path') or result.get('state_column'):
+            for field in ('state_column','state_a','state_b'):
+                if result.get(field) is None:
+                    raise ScientificInputRequired(ScientificInputRequirement(field,field,'scalar',
+                        messages=('Select '+field.replace('_',' ')+' for the continuous reference.',)),bindings=result)
+    if tool == ko.SIMULATE:
+        from .knockout_targets import prepare
+        prepare(result,context,chosen)
+    return result
 
 
 def selected_genes(value):
@@ -368,7 +411,7 @@ def training_strategy(strategy):
 
 
 # Historical PNGs remain described for reading their accepted publications.
-FIGURE_TITLES = {
+FIGURE_TITLES = {**ko.TITLES,
     PREDICT: {'classification-umap.png':'Predicted cell types on input UMAP','composition.png':'Predicted cell type composition','probability.png':'Maximum predicted class probability'},
     IMPUTE: {'signal-distributions.png':'Measured and reconstructed TF-IDF distributions'},
     RDI: {'rdi-batch.png':'Reference integration by batch','rdi-cell-types.png':'Reference integration by cell type'},
@@ -414,6 +457,8 @@ def _owner(tool):
         files.update({'neighbors.tsv.gz': ('Ranked reference neighbors and FAISS scores', 'application/gzip'),
                       'metrics.json': ('Mapping and prediction metrics', 'application/json'),
                       'qdm.png': ('Query mapping in the reference embedding space', 'image/png')})
+    if tool in ko.TOOLS:
+        files.update(ko.files(tool))
     titles = FIGURE_TITLES.get(tool, {})
     files.update({name:(title,'image/png') for name,title in titles.items()})
     figures = tuple((name,Path(name).stem) for name in titles)
@@ -422,6 +467,13 @@ def _owner(tool):
     old_profile = digest([kind, 'upstream representation learning v1'])
     profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
     def publication_files(value):
+        if tool in ko.TOOLS:
+            # Optional panels depend on comparable populations and a usable reference projection.
+            names = set(files) - {'distances.png','reference-displacement.png','reference.png'}
+            names.update(set(titles).intersection(value['output_files']))
+            if tool == ko.SHIFT and not value['provenance'].get('comparison_recomputed'):
+                names = {n for n in names if not n.startswith('comparison')}
+            return names
         if tool == PT_PREDICT:
             return [name for name in files if name != 'pt-states.png' or value['provenance']['state_projection'] == 'Joint UMAP']
         if tool in (OSP_TRAIN, PT_TRAIN):
@@ -470,7 +522,7 @@ def _owner(tool):
         return value['output_files']
 
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
-        profile=profile, historical_profiles=(old_profile,) if titles else (),
+        profile=profile, historical_profiles=(old_profile,) if titles and tool not in ko.TOOLS else (),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=publication_files,
         arguments=_serialize, outputs=outputs)
     result_fields = dict(status=(str,), method=(str,), species=(str,), n_cells=(int,), runtime_seconds=(float,),
@@ -577,6 +629,31 @@ def impute_accessibility(input_path, output_dir, method, species, assembly, trai
     return execute(IMPUTE, locals())
 
 
+def simulate_ccre_knockout(output_dir, *, method='epiagent', species='human', assembly='hg38', input_path=None, targets=None,
+        baseline_embedding_path=None, target_mode=None, genes=None, regions=None, group_column=None, upstream_window=5000, scenario_mode='independent', combinations=None,
+        query_kind='real', query_size=None, mixing_proportion=.5, random_repeats=0,
+        population_column=None, population_value=None, reference_path=None, reference_sha256=None,
+        tfidf_mode=None, trained_model_path=None, trained_model_sha256=None, model_resource_id=None,
+        matrix_semantics=None, max_length=None, device=None, batch_size=None, seed=None):
+    return execute(ko.SIMULATE, locals())
+
+
+def build_cell_state_reference(input_path, output_dir, state_column=None, state_a=None, state_b=None,
+        *, method='epiagent', species='human', assembly='hg38', reference_size=None, state_b_input_path=None, state_b_matrix_semantics=None, baseline_embedding_path=None, tfidf_mode=None, trained_model_path=None, trained_model_sha256=None,
+        model_resource_id=None, matrix_semantics=None, max_length=None, device=None, batch_size=None, seed=None):
+    return execute(ko.REFERENCE, locals())
+
+
+def analyze_knockout_state_shift(output_dir, reference_path, reference_sha256, knockout_path, knockout_sha256,
+                                 *, method='epiagent', species='human', assembly='hg38', k=20):
+    return execute(ko.SHIFT, locals())
+
+
+def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha256, observed_column, observed_populations,
+                           *, method='epiagent', species='human', assembly='hg38', matrix_semantics=None, context_column=None):
+    return execute(ko.EVALUATE, locals())
+
+
 def _execute(tool, args, execution_identity):
     import inspect
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT):
@@ -598,13 +675,26 @@ def _execute(tool, args, execution_identity):
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
     options = effective.arguments
-    method, species = args['method'], args['species']
+    method, species = options['method'], options['species']
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Model execution requires an empty result directory')
-    sources = {str(args['input_path'])}
-    sources.update(str(options[k]) for k in ('label_table_path','validation_path') if options.get(k))
+    sources = {str(args['input_path'])} if args.get('input_path') else set()
+    if tool in ko.TOOLS:
+        publications = ko.parents(tool,options,OWNERS)
+        for role, value in publications.items():
+            sources.add(str(options[role+'_path']))
+            sources.update(row['path'] for row in value['files'])
+        study_parent = publications.get('reference') or publications.get('knockout')
+        if study_parent:
+            ko.inherit(options,study_parent)
+        for key,value in dict(max_length=8192, batch_size=8, device='cuda', tfidf_mode='local', seed=0).items():
+            if options.get(key) is None:
+                options[key] = value
+        if tool == ko.SIMULATE and options['query_kind']=='synthetic' and 'reference' not in publications:
+            raise ValueError('Select an accepted reference for a synthetic Query')
+    sources.update(str(options[k]) for k in ('label_table_path','validation_path','state_b_input_path') if options.get(k))
     resource_id = options.get('model_resource_id')
     saved = None
     if options.get('trained_model_path') or options.get('trained_model_sha256'):
@@ -653,30 +743,63 @@ def _execute(tool, args, execution_identity):
         if saved['annotation_resources']['hgnc'] != ref['sha256']:
             raise ValueError('Query requires the training HGNC vocabulary')
         sources.add(ref['path'])
+    baseline_publication = None
+    if tool in (ko.SIMULATE,ko.REFERENCE) and options.get('baseline_embedding_path'):
+        baseline = Path(options['baseline_embedding_path'])
+        parent_path = baseline.parent/'manifest.json'
+        parent_manifest, sha = OWNERS[EMBED].load(parent_path)
+        verified = OWNERS[EMBED].publication.verify_publication(parent_path,expected_sha256=sha)
+        if verified['analysis_path'] != str(baseline):
+            raise ValueError('Selected embedding differs from its accepted output')
+        baseline_publication = parent_manifest
+        sources.update((str(baseline),str(parent_path)))
+    gene_rows = []
+    if tool == ko.SIMULATE and (options.get('target_mode')=='gene' or options.get('genes')):
+        from .knockout_targets import annotation_files, candidates
+        annotations=annotation_files(catalog)
+        sources.update(r['path'] for r in annotations)
     before = snapshots(sources)
     source_pins = file_closure(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
-    if tool in (QDM, OSP_PREDICT, PT_PREDICT):
+    if tool == ko.SIMULATE and (options.get('target_mode')=='gene' or options.get('genes')):
+        if any(pins[r['path']] != r['sha256'] for r in annotations):
+            raise ValueError('The managed target annotations changed')
+        gene_rows=candidates(options['genes'],options['upstream_window'],vocabulary['path'],*annotations)
+        if not gene_rows:
+            raise ValueError('No candidates overlap the selected gene windows')
+    elif tool == ko.SIMULATE and options.get('regions'):
+        from .knockout_targets import region_candidates
+        gene_rows=region_candidates(options['regions'],vocabulary['path'])
+    if tool in ko.TOOLS:
+        for role,parent in publications.items():
+            if (pins[str(options[role+'_path'])]!=options[role+'_sha256']
+                    or any(pins[r['path']]!=r['sha256'] for r in parent['files'])):
+                raise ValueError('Selected study publication changed during preparation')
+        if any(pins[r['path']]!=r['sha256'] for r in bindings.values()):
+            raise ValueError('Managed study model resources changed during preparation')
+    if tool in (QDM, OSP_PREDICT, PT_PREDICT) or tool in ko.TOOLS and saved:
         if saved is None or (pins[str(path)] != options['trained_model_sha256']
                 or any(pins[row['path']] != row['sha256'] for row in manifest['files'])):
             raise ValueError('Selected model publication or member differs from the accepted training output')
-    input_sha = pins[args['input_path']]
-    if tool in HUMAN_ONLY and (method, species, args['assembly']) != ('epiagent', 'human', 'hg38'):
+    input_sha = pins.get(args.get('input_path'))
+    if tool in HUMAN_ONLY and (method, species, options['assembly']) != ('epiagent', 'human', 'hg38'):
         raise ValueError('This operation requires human hg38 EpiAgent')
-    if tool in HUMAN_ONLY and options['matrix_semantics'] == 'native_tfidf':
+    if tool in ko.TOOLS and input_sha is None:
+        data,route,measured_source,measured_sha = None,'accepted_study',None,None
+    elif tool in HUMAN_ONLY and tool not in ko.TOOLS and options['matrix_semantics'] == 'native_tfidf':
         from agent.tools.models.epiagent_rdi import preprocessed_input
-        data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), args['assembly'])
+        data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), options['assembly'])
         route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
     else:
         data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
-            assembly=args['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
-            in_memory_counts=tool in (QDM, OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT))
-    if measured_source not in sources:
+            assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
+            in_memory_counts=tool in (*ko.TOOLS, QDM, OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT))
+    if measured_source is not None and measured_source not in sources:
         extra = file_closure([measured_source])[0]
         if extra['sha256'] != measured_sha:
             raise ValueError('Accepted fragment source changed')
         source_pins = sorted([*source_pins,extra],key=lambda pin:pin['path'])
-    if tool in (QDM, OSP_PREDICT, PT_PREDICT):
+    if saved and tool in (*ko.TOOLS, QDM, OSP_PREDICT, PT_PREDICT):
         if any(saved['resources'][name]['sha256'] != bindings[name]['sha256'] for name in ('vocabulary', 'frequency')):
             raise ValueError('Query requires the exact training preprocessing resources')
     if tool == QDM:
@@ -701,7 +824,7 @@ def _execute(tool, args, execution_identity):
     device = options['device']
     start = time.monotonic()
     common = {key: options[key] for key in ('device', 'batch_size', 'max_length')}
-    provenance = dict(method=method, species=species, assembly=args['assembly'], source_sha256=input_sha,
+    provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
     from agent.tools.models import cell_prediction as prediction
@@ -722,9 +845,40 @@ def _execute(tool, args, execution_identity):
                 raise ValueError('Classifier vocabulary contains duplicate labels')
             if official:
                 classes = encoded_classes
-    n_cells = data.n_obs
+    n_cells = data.n_obs if data is not None else 0
     if training: phase('loading_model')
-    if tool in (OSP_TRAIN, OSP_PREDICT):
+    if tool in ko.TOOLS:
+        provenance['setting_sources'] = {
+            k: ('execution_argument' if args.get(k) is not None else
+                'accepted_study' if study_parent and k in study_parent['provenance']['study_model']
+                else 'operation_default')
+            for k in ('tfidf_mode','max_length','device','batch_size','seed')}
+        provenance['study_model'] = {k: options.get(k) for k in ('trained_model_path','trained_model_sha256',
+            'max_length','device','batch_size','tfidf_mode')}
+        provenance['study_model']['model_resource_id'] = resource_id
+        provenance['vocabulary_sha256'] = vocabulary['sha256']
+        if tool==ko.REFERENCE and options.get('state_b_input_path'):
+            second=options['state_b_input_path']
+            other, other_route, other_source, other_sha=measured_input(second,pins[second],vocabulary,
+                assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(),
+                declared_measurement=options['state_b_matrix_semantics'],in_memory_counts=True)
+            if other_source not in {r['path'] for r in source_pins}:
+                extra, = file_closure([other_source])
+                if extra['sha256']!=other_sha: raise ValueError('State B fragment source changed')
+                source_pins=sorted([*source_pins,extra],key=lambda r:r['path'])
+            provenance['state_b_source']=dict(source_sha256=pins[second],measurement_source_sha256=other_sha,
+                                              preparation=other_route,state_column=options.get('state_column'))
+            data=ko.combine_states(data,other,options)
+        if baseline_publication:
+            if pins[str(baseline)]!=verified['analysis_sha256'] or pins[str(parent_path)]!=sha:
+                raise ValueError('Selected baseline embeddings changed during preparation')
+            provenance['prior_embedding_sha256'] = verified['analysis_sha256']
+        if gene_rows and options.get('genes'):
+            provenance['target_annotation'] = dict(hgnc_sha256=annotations[0]['sha256'],transcripts_sha256=annotations[1]['sha256'])
+        if tool == ko.SIMULATE:
+            provenance['scenarios'] = {k:options[k] for k in ('targets','scenario_mode','combinations','random_repeats','seed')}
+        n_cells = ko.run(tool,data,checkpoint,bindings,options,publications,root,provenance,gene_rows,baseline_publication)
+    elif tool in (OSP_TRAIN, OSP_PREDICT):
         from agent.tools.models import epiagent_osp
         provenance['input_measurement'] = options['matrix_semantics'] or route
         if tool == OSP_TRAIN:
@@ -793,7 +947,7 @@ def _execute(tool, args, execution_identity):
                 if method != 'epizoo':
                     raise ValueError('The selected native trainer has no validation DataLoader')
                 val, val_route, val_source, val_sha = measured_input(val_path,pins[val_path],vocabulary,
-                    assembly=args['assembly'], reference_assembly=resource['assembly'], context=current(),
+                    assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
                     declared_measurement=options.get('validation_matrix_semantics'))
                 if val_source not in sources:
                     pin, = file_closure([val_source])

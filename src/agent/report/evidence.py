@@ -1124,7 +1124,8 @@ def _prepare_evidence(
                 step_result.result['manifest_path'], step_result.result['manifest_sha256'])
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
-                facts.update(assembly=arguments['assembly'], preparation=manifest['provenance']['preparation'])
+                assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments['assembly']
+                facts.update(assembly=assembly, preparation=manifest['provenance']['preparation'])
                 if step.tool_name == representation.RDI:
                     from agent.tools.analysis.sequence_prediction import read
                     pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
@@ -1148,6 +1149,15 @@ def _prepare_evidence(
                         flags = training['lora']
                         facts['strategy'] = '/'.join('LoRA' if flags['use_'+key] else 'FFT'
                                                      for key in ('embedding', 'transformer', 'decoder'))
+                elif step.tool_name in representation.ko.TOOLS:
+                    from agent.tools.analysis.sequence_prediction import read
+                    pin = next(r for r in manifest['files'] if Path(r['path']).name=='metrics.json')
+                    metrics = read(pin['path'],pin['sha256'])
+                    facts['study_metrics'] = {k:v for k,v in metrics.items() if k!='provenance'}
+                    if 'provenance' in metrics:
+                        facts['study_metrics']['inference'] = {k:metrics['provenance'][k] for k in
+                            ('checkpoint_sha256','trained_model_sha256','frequency_sha256','tfidf_mode',
+                             'max_length','seed','setting_sources') if k in metrics['provenance']}
                 elif step.tool_name == representation.PT_PREDICT:
                     facts.update({k:manifest['provenance'][k] for k in ('target_genes','predicted_cells','query_controls','decoder_features','query_contexts','training_contexts','measurement')})
                 elif step.tool_name == representation.OSP_PREDICT:

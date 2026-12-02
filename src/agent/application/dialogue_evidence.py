@@ -1201,6 +1201,15 @@ def field_semantics(registry, tool, field, *, function=None):
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if field == 'study_metrics' or field.startswith('study_metrics.'):
+        descriptions = {
+            'simulate_ccre_knockout': 'Paired CLS displacement measures magnitude in model space. Affected cells experienced actual token deletions. Repeat zero is the target scenario. Positive repeat indices are count-matched random controls.',
+            'build_cell_state_reference': 'State B labels are requested synthetic mixing fractions. Matched source cells and realized contributions are recorded separately.',
+            'analyze_knockout_state_shift': 'Change is after minus before in mean neighbor mixing fraction. Positive points toward State B and negative toward State A on this reference.',
+            'evaluate_ccre_knockout': 'Change is knockout-to-observed minus original-to-observed Wasserstein distance. Negative means closer in CLS space under Euclidean cost. Repeat zero is the target deletion and positive repeat indices are random controls.'}
+        if tool in descriptions:
+            semantics.update(kind='study_metrics', description_source='accepted_knockout_study',
+                             description=descriptions[tool])
     if tool == 'evaluate_cell_predictions' and (field == 'metrics' or field.startswith('metrics.')):
         semantics.update(kind='prediction_evaluation', description_source='accepted_prediction_metrics',
             description='For perturbation_response, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. '
@@ -1338,6 +1347,8 @@ RESULT_SUMMARY_FIELDS = {
     'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
     'train_pt_model': ('method','species','supervised','held_out','training_rows','conditioned_rows','decoder_features',
                        'supervised_neighbors','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates'),
+    **{name: ('method','species','n_cells','study_metrics') for name in (
+        'simulate_ccre_knockout','build_cell_state_reference','analyze_knockout_state_shift','evaluate_ccre_knockout')},
     'predict_pt_response': ('method','target_genes','predicted_cells','query_controls','decoder_features',
                             'query_contexts','training_contexts','measurement'),
     'train_osp_model': ('method','species','model_state','requested_iterations','n_cells','reference_cell_types','matching','training_rows','executed_iterations','optimizer_updates','amp_skipped_updates','training_signal','resting_label','stimulated_label'),

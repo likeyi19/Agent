@@ -148,7 +148,7 @@ def captured_models(sessions, state):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = dict(trained_model_path=step.result['manifest_path'],
                                   trained_model_sha256=step.result['manifest_sha256'])
-                elif step.tool_name in ('extract_cell_embeddings','predict_cell_types','impute_accessibility','predict_osp_response', 'predict_pt_response') and step.resolved_arguments.get('trained_model_path'):
+                elif step.tool_name in ('simulate_ccre_knockout','build_cell_state_reference','extract_cell_embeddings','predict_cell_types','impute_accessibility','predict_osp_response', 'predict_pt_response') and step.resolved_arguments.get('trained_model_path'):
                     _accepted_step(sessions._application.run_store, output.run_id, step_id)
                     values = {k:step.resolved_arguments[k] for k in ('trained_model_path','trained_model_sha256')}
                 elif step.tool_name in ('adapt_epizoo_species','posttrain_epizoo_model'):

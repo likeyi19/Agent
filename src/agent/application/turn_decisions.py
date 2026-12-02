@@ -923,6 +923,21 @@ def _numeric_token_span(text, start, end):
     return True
 
 
+def ground_registered_argument(item, utterance, registry):
+    """Use the same registry operand semantics during initial capture and partial correction."""
+    from .dialogue_execution import _parameter_input
+    try:
+        _, spec = _parameter_input(registry, item['tool'], item['argument'])
+    except IntentError:
+        spec = None  # Structural parsing does not authorize an unknown tool.
+    return _ground_declaration(item, utterance,
+        _string_literal=spec is not None and is_exact_string_argument(spec),
+        _kind=('boolean' if spec.accepted_types == (bool,) else
+               'json' if is_json_object_argument(spec) else
+               'number' if any(t in spec.accepted_types for t in (int,float)) else None) if spec else None,
+        _choices=() if spec is None else spec.choices)
+
+
 def _ground_declaration(value, utterance, *, _string_literal=False,
                         _kind=None, _choices=()):
     """Locate provider-selected text; persisted declarations remain strict spans.
@@ -1095,17 +1110,7 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                     if item.get('step_id') is not None:
                         raise IntentError('invalid_decision')  # Only a captured plan selection may add this.
                     from agent.orchestration.registry import build_default_tool_registry
-                    from .dialogue_execution import _parameter_input
-                    try:
-                        _, spec = _parameter_input(build_default_tool_registry(), item['tool'], item['argument'])
-                    except IntentError:
-                        spec = None  # Structural parsing does not authorize an unknown tool.
-                    return _ground_declaration(item, utterance,
-                        _string_literal=spec is not None and is_exact_string_argument(spec),
-                        _kind=('boolean' if spec.accepted_types == (bool,) else
-                               'json' if is_json_object_argument(spec) else
-                               'number' if any(t in spec.accepted_types for t in (int,float)) else None) if spec else None,
-                        _choices=() if spec is None else spec.choices)
+                    return ground_registered_argument(item, utterance, build_default_tool_registry())
                 except IntentError as exc:
                     if exc.reason not in {'ungrounded_operand', 'ambiguous_parameter'}:
                         raise

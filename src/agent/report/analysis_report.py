@@ -754,6 +754,10 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.DI: "Continuous reconstruction model",
     representation.IMPUTE: "Imputed accessibility",
     representation.EMBED: "Cell embeddings",
+    representation.ko.SIMULATE: "Paired cCRE knockout effects",
+    representation.ko.REFERENCE: "Continuous synthetic cell-state reference",
+    representation.ko.SHIFT: "Reference-relative state changes",
+    representation.ko.EVALUATE: "Experimental knockout comparison",
     representation.PT_TRAIN: "Genetic perturbation model",
     representation.PT_PREDICT: "Predicted genetic perturbation responses",
     representation.OSP_TRAIN: "OSP stimulation model",
@@ -1148,7 +1152,7 @@ def report_fact_fields(tool_name, raw_facts):
     fields = _REPORT_FIELDS.get(tool_name, ())
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'strategy','n_features','n_classes') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics', 'study_metrics', 'strategy','n_features','n_classes') if k in raw_facts))
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
         fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
             'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
@@ -1781,6 +1785,10 @@ def _render_summary(
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
         "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        representation.ko.SIMULATE: "Paired CLS displacement and actual target deletions saved",
+        representation.ko.REFERENCE: "Synthetic state coordinates and matched source cells saved",
+        representation.ko.SHIFT: "Paired state scores and reference neighbors saved",
+        representation.ko.EVALUATE: "Population Wasserstein comparisons saved",
         representation.PT_TRAIN: "Perturbation model, decoder axis and transport matches saved",
         representation.PT_PREDICT: "Conditioned query predictions and changes saved",
         representation.OSP_TRAIN: "Stimulation model and reference matches saved",

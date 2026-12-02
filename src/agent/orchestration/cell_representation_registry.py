@@ -2,6 +2,7 @@
 from pathlib import Path
 from functools import partial
 from agent.tools.analysis import cell_representation as owner
+from agent.tools.analysis import knockout_study as ko
 from .native_delivery import delivery_spec
 from .native_callable_registry import classify
 from .registry import (ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
@@ -26,6 +27,10 @@ def embedding_contract(args):
 def matrix_contract(name, args):
     if name == owner.EMBED:
         return embedding_contract(args)
+    if name in ko.TOOLS:
+        required = (('reference',) if args.get('query_kind')=='synthetic' else ('dataset',)) if name==ko.SIMULATE else ()
+        return ScientificContract(inputs={'dataset':{'format':'h5ad'}} if name != ko.SHIFT else {},
+                                  parameters={'required_ports':required} if required else {})
     inputs = {'dataset': {'format':'h5ad'}}
     if name in owner.TRAINERS and name != owner.RDI:
         return ScientificContract(inputs=inputs)
@@ -59,7 +64,7 @@ def tool_specs():
                         method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if human_only else ('epiagent','epizoo'),**direct_choice),
                         species=arg((str,),'Model feature space.',choices=('human',) if human_only else ('human','mouse'),**direct_choice),
                         assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if human_only else ('hg38','mm10'),**direct_choice))
-        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
+        optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only and name not in ko.TOOLS else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
@@ -72,6 +77,61 @@ def tool_specs():
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
             request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
+        if name in ko.TOOLS:
+            for field in ('method','species','assembly'):
+                optional[field] = required.pop(field)
+            exact = dict(scientific_parameter=True, conversational_exact_string=True)
+            if name == ko.SIMULATE:
+                optional['input_path'] = required.pop('input_path')
+                from dataclasses import replace
+                ports[0] = replace(ports[0], required=False)
+                optional.update(target_mode=arg((str,), 'Identify canonical cCRE coordinates directly or select upstream gene candidates.', choices=('direct','gene'), **direct_choice),
+                    genes=arg((str,list,tuple), 'Selected human gene symbols or aliases.',**exact),
+                    targets=arg((str,list,tuple), 'Researcher-selected canonical cCRE coordinates in hg38.',**exact),
+                    regions=arg((str,list,tuple), 'Optional zero-based, half-open genomic intervals for selecting overlapping canonical cCREs.',**exact),
+                    group_column=arg((str,), 'Optional observation column for group-specific target accessibility summaries.',observation_source='dataset',**exact),
+                    upstream_window=arg((int,), 'Strand-aware upstream window in bp, default 5000.',minimum=0,scientific_parameter=True),
+                    scenario_mode=arg((str,), 'Independent, joint, both or named custom combinations.',choices=('independent','joint','both','custom'),**direct_choice),
+                    combinations=arg((dict,),'JSON object mapping scenario names to selected target lists.',scientific_parameter=True,conversational_json_object=True),
+                    random_repeats=arg((int,), 'Count-matched random deletions per scenario and cell.',minimum=0,scientific_parameter=True),
+                    query_kind=arg((str,), 'Real measured cells or synthetic cells from the selected continuous reference.',choices=('real','synthetic'),**direct_choice),
+                    query_size=arg((int,), 'Number of synthetic Query cells.',minimum=1,scientific_parameter=True),
+                    mixing_proportion=arg((int,float),'Requested synthetic Query state B contribution, default 0.5.',minimum=0,scientific_parameter=True),
+                    population_column=arg((str,),'Optional Query population column.',observation_source='dataset',**exact),
+                    population_value=arg((str,),'Exact Query population value.',**exact))
+            if name in (ko.SIMULATE,ko.REFERENCE):
+                optional['baseline_embedding_path']=arg((str,Path),'Optional accepted EpiAgent embedding H5AD to reuse when its model, actual input sentences, frequency and cells agree.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.CELL_EMBEDDING,))
+                ports.append(Consumer('baseline_embedding',(member('dataset','baseline_embedding_path'),),False,
+                    accepted_upstream_types=('cell_embedding_h5ad.v1',)))
+                optional['tfidf_mode']=arg((str,), 'Use study-fitted local frequency by default, or managed global frequency.',choices=('local','global'),**direct_choice)
+            if name==ko.REFERENCE:
+                optional['state_b_input_path']=arg((str,Path),'Optional separate measured H5AD defining State B. The primary H5AD then defines State A.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,))
+                ports.append(Consumer('state_b_dataset',(member('dataset','state_b_input_path'),),False,
+                    request_sources=(request('state_b_input_path',rm('dataset','state_b_input_path')),),
+                    accepted_upstream_types=ports[0].accepted_upstream_types))
+                optional['state_b_matrix_semantics']=arg((str,), 'Measurement of the optional State B matrix before model preparation.', choices=owner.MEASUREMENTS, **direct_choice)
+                optional['state_column']=arg((str,), 'Population column defining the two states.',observation_source='dataset',**exact)
+                for field in ('state_a','state_b'):
+                    optional[field]=arg((str,), 'Exact population value for '+field,**exact)
+                optional['reference_size']=arg((int,),'Number of synthetic reference cells; default one per state B cell.',minimum=1,scientific_parameter=True)
+            if name in (ko.SHIFT,ko.EVALUATE):
+                for key in ('max_length','device','batch_size','seed','model_resource_id'):
+                    optional.pop(key)
+            if name==ko.SHIFT:
+                del required['input_path'], optional['matrix_semantics']
+                ports.clear()
+                optional['k']=arg((int,), 'Reference neighbors (default 20, capped at actual reference size).',minimum=1,scientific_parameter=True)
+            if name==ko.EVALUATE:
+                required['observed_column']=arg((str,),'Measured perturbation population column.',observation_source='dataset',**exact)
+                required['observed_populations']=arg((dict,),'JSON object mapping selected scenario names to experimental population values.',scientific_parameter=True,conversational_json_object=True)
+                optional['context_column']=arg((str,),'Optional shared context column for experimental comparison.',observation_source='dataset',**exact)
+            for role in ko.PARENTS[name]:
+                dest = optional if name==ko.SIMULATE else required
+                for suffix in ('path','sha256'):
+                    dest[role+'_'+suffix]=arg((str,), 'Selected accepted '+role+' publication '+suffix+'.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+                ports.append(Consumer(role,tuple(member(k,role+'_'+k) for k in ('path','sha256')),name!=ko.SIMULATE,
+                    request_sources=(request(role+'_path',*(rm(k,role+'_'+k) for k in ('path','sha256'))),),
+                    accepted_upstream_types=(owner.OWNERS[ko.PARENT_TOOL[role]].CONTRACT,)))
         if name in (owner.PT_TRAIN, owner.PT_PREDICT):
             fields = required if training else optional
             fields['condition_column'] = arg((str,), 'Measured gene perturbation observation column.', scientific_parameter=True,
@@ -145,11 +205,12 @@ def tool_specs():
             port = Producer('model',operation.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
             outputs = ('model_path','model_sha256')
         else:
-            for key in ('trained_model_path','trained_model_sha256'):
-                (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT),
-                                  request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
-                                  accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
+            if name not in (ko.SHIFT,ko.EVALUATE):
+                for key in ('trained_model_path','trained_model_sha256'):
+                    (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT),
+                                      request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+                                      accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT,)))
             if name == owner.QDM:
                 optional.update(k=arg((int,), 'Number of reference neighbors per metric (default 20).', minimum=1, scientific_parameter=True),
                     reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
@@ -167,7 +228,10 @@ def tool_specs():
                 optional.update(feature_mode=arg((str,), 'Delivered cCRE selection.', choices=('top','all','explicit'), **direct_choice),
                     top_n=arg((int,), 'Count of top accessible cCREs. Default 50000.', scientific_parameter=True, minimum=1),
                     features=arg((str,list,tuple), 'Explicit ordered genomic cCRE identities, as a list or comma-separated names.', scientific_parameter=True, conversational_exact_string=True))
-            if name == owner.EMBED:
+            if name in ko.TOOLS:
+                role = {ko.SIMULATE:'knockout',ko.REFERENCE:'reference',ko.SHIFT:'shift',ko.EVALUATE:'evaluation'}[name]
+                port = Producer(role,operation.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
+            elif name == owner.EMBED:
                 port = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
                                 accepted_file_sha256_field='analysis_sha256')
             else:
@@ -180,16 +244,16 @@ def tool_specs():
                 (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
             outputs += ('analysis_path', 'analysis_sha256')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
+                     if k not in ('state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(('model_resource_id', 'matrix_semantics', *(['validation_matrix_semantics'] if name==owner.CLASSIFIER else []))),
-            source_request_aliases={'dataset':dataset_alias},
-            source_encodings={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
-            source_input_types={'dataset':('h5ad',), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
+            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id', 'matrix_semantics', 'state_b_matrix_semantics', *(('method','species','assembly') if name in ko.TOOLS else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
+            source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias},
+            source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
+            source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
             scientific_contract=partial(matrix_contract, name),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
-                h5ad_roles=('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
+                h5ad_roles=(owner.DATA_FILES[name],'population.h5ad') if name in (ko.REFERENCE,ko.SIMULATE) else ('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
             durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,
@@ -197,7 +261,11 @@ def tool_specs():
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
                 reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
             planning=_tool_planning(PlanningToolRole.OPERATION,
-                {owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Select supervised genes; all other measured genes are held out entirely.',
+                {ko.SIMULATE:'Simulate selected cCRE knockout by paired deletion in human EpiAgent CLS inputs. Accept real Query or synthetic Query from a continuous reference. Optionally compose UFE training.',
+                 ko.REFERENCE:'Build a reusable continuous synthetic reference from two researcher-defined populations in measured human scATAC data.',
+                 ko.SHIFT:'Score accepted knockout scenarios against a selected continuous reference and quantify paired shifts toward state A or B.',
+                 ko.EVALUATE:'Compare an accepted knockout with measured perturbation populations by exact Euclidean Wasserstein distance.',
+                 owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Select supervised genes; all other measured genes are held out entirely.',
                  owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
                  owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
                  owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Optional stimulated Query rows in the same H5AD supply independent evaluation only.',

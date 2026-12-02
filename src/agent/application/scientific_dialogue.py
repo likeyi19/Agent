@@ -1108,7 +1108,9 @@ ANSWER_INSTRUCTIONS = (
     'execution status. Use limitation or conditional paragraphs for these operational facts. In '
     'recorded_interaction_outcome scope they can support an answer without empirical citations.',
     'For focus=completion, connect the accepted methods, parameters and results to the request. Distinguish '
-    'this run’s outputs from retained or referenced results. Identify any unfulfilled delivery intentions.',
+    'this run’s outputs from retained or referenced results. Attribute researcher choices only to this '
+    'request and its accepted explicit_user_parameters. Attribute inherited settings to the selected result; '
+    'describe resolved defaults and other execution settings as recorded. Identify any unfulfilled delivery intentions.',
     'Use delivery.figure_relationships for exact fields, sources and coordinates. coordinate_reused means '
     'the composer used the selected coordinates unchanged; satisfies_request identifies a matching figure.',
     'Use delivery.exports and selected_export for available downloads, selected fields, their versions and '
@@ -1288,7 +1290,10 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
         state = sessions.load(session_id)
         response = generate(model, interaction.utterance if question is None else question,
             interaction.admitted['focus'] if evidence_targets is None else 'completion', public, claims,
-            diagnostic=diagnostic, conversation=conversation_utterances(state, interaction.turn_id),
+            diagnostic=diagnostic,
+            # Completion already has the exact task-origin question, scoped declarations and accepted
+            # results. The language-only rolling window can contain an unrelated scientific request.
+            conversation=conversation_utterances(state, interaction.turn_id) if evidence_targets is None else (),
             language=conversation_language(state.interactions, through_turn=interaction.turn_id))
         # Generation may take time. Recheck consumed evidence and active status;
         # never move the captured targets to a newly active revision.

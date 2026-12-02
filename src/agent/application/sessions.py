@@ -56,7 +56,7 @@ class AnalysisSessions:
                        predecessor_turn_id=predecessor_turn_id, execution_inputs=execution_inputs,
                        submission=submission, input_sets=input_sets, reference_resources=reference_resources)
         from .responses import summarize
-        return summarize(self, session_id, turn_id, outcome, model=interpreter if answerer is None else answerer)
+        return summarize(scoped, session_id, turn_id, outcome, model=interpreter if answerer is None else answerer)
 
     def store_presentation(self, session_id, turn_id, presentation):
         """Store one displayed response exactly; prose grants no scientific authority."""

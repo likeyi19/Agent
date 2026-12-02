@@ -1,4 +1,4 @@
-"""MACS3's installed argparse interface, executed as argv without a shell."""
+"""Selected installed CLI scientific interfaces, executed as argv without a shell."""
 import hashlib
 import argparse
 import json
@@ -14,7 +14,22 @@ def parser(executable):
     return runpy.run_path(executable, run_name='agent_native_metadata')['prepare_argparser']()
 
 
+def bedtools_commands():
+    shared = argparse.ArgumentParser(add_help=False)
+    for name in ('a', 'b'):
+        shared.add_argument('-' + name, required=True, help='Managed genomic interval file')
+    intersect = argparse.ArgumentParser(prog='bedtools intersect', parents=[shared], add_help=False)
+    for option in ('sorted', 'wa', 'wb'):
+        intersect.add_argument('-' + option, action='store_true')
+    closest = argparse.ArgumentParser(prog='bedtools closest', parents=[shared], add_help=False)
+    closest.add_argument('-d', action='store_true', help='Report the distance')
+    closest.add_argument('-t', choices=('all', 'first', 'last'), default='all', help='Choose the tie policy')
+    return {'intersect': intersect, 'closest': closest}
+
+
 def subcommands(executable):
+    if Path(executable).name == 'bedtools':
+        return bedtools_commands()
     root = parser(executable)
     action = next(a for a in root._actions if isinstance(a, argparse._SubParsersAction))
     return action.choices
@@ -33,16 +48,22 @@ def metadata(name, command):
             required=action.required, default_known=known, default=default if known else None,
             default_label=str(default) if known else 'Native default', choices=list(action.choices) if action.choices else [],
             options=action.option_strings, help=action.help,
-            input_kind='file' if action.dest in ('ifile','tfile','cfile','t1','c1','t2','c2','input_file') else None))
+            input_kind='file' if action.dest in ('ifile','tfile','cfile','t1','c1','t2','c2','input_file','a','b') else None))
     return dict(name=name, signature=command.format_usage().strip(), parameters=parameters,
         description=command.description or '', limitation=None)
+
+
+def version(executable):
+    if Path(executable).name == 'bedtools':
+        return subprocess.run([executable, '--version'], check=True, text=True, capture_output=True).stdout.strip()
+    return runpy.run_path(executable, run_name='agent_native_metadata')['MACS_VERSION']
 
 
 def main():
     if sys.argv[1]=='--discover':
         exe=sys.argv[2]; selected=(sys.argv[3] or None) if len(sys.argv)>3 else None
         found=subcommands(exe)
-        encoded=json.dumps(dict(package='MACS3',version=runpy.run_path(exe,run_name='agent_native_metadata')['MACS_VERSION'],
+        encoded=json.dumps(dict(package='bedtools' if Path(exe).name == 'bedtools' else 'MACS3', version=version(exe),
             functions=[metadata(k,v) if selected else dict(name=k) for k,v in found.items() if selected is None or k==selected]))
         if len(sys.argv)>4: Path(sys.argv[4]).write_text(encoded)
         else: print(encoded)
@@ -55,6 +76,9 @@ def main():
         exe=request['executable'];name=request['function'];command=subcommands(exe)[name]
         actions={a.dest:a for a in command._actions}
         supplied=dict(request['parameters'])
+        if request['package'] == 'bedtools':
+            if set(request['inputs']) != {'a', 'b'} or {'a', 'b'} & supplied.keys() or request['outputs']:
+                raise ValueError('Supply both bedtools inputs as managed files.')
         for key,binding in request['inputs'].items():
             if binding['adapter']=='accepted' and binding['descriptor']['encoding']=='file':
                 data=json.loads(Path(binding['result_path']).read_text())
@@ -89,8 +113,8 @@ def main():
             completed=subprocess.run(argv,cwd=work,stdout=stdout,stderr=stderr,stdin=subprocess.DEVNULL)
         if completed.returncode: raise ValueError((root/'stderr.txt').read_text()[-8000:] or 'Native CLI exited with '+str(completed.returncode))
         succeeded=True
-        receipt=dict(native_execution='succeeded',native_exit_code=completed.returncode,package='MACS3',function_name=name,
-            version=runpy.run_path(exe,run_name='agent_native_metadata')['MACS_VERSION'],
+        receipt=dict(native_execution='succeeded',native_exit_code=completed.returncode,package=request['package'],function_name=name,
+            version=version(exe),
             native_output_type='CLI.no_return_value',supplied_parameters=request['parameters'])
         write('execution.json',receipt)
         produced=[]

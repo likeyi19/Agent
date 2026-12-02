@@ -174,7 +174,8 @@ def _present(outcome, state=None, *, turn_id=None):
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
                              clarification=clarification, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
-                             version=3 if artifacts else 2, artifacts=artifacts or None, language=outcome.language)
+                             version=3 if artifacts else 2, artifacts=artifacts or None, language=outcome.language,
+                             cluster_refinement=outcome.cluster_refinement)
 
 
 def _step_function(step, run):
@@ -1366,6 +1367,13 @@ class InteractiveAgentApplication:
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
                 elif self._application.registry.get(step.tool_name).scientific_delivery is not None:
                     from .native_delivery import accepted_artifacts
+                    if output.run_id != revision.run_id:
+                        workspace = self._application._workspace
+                        managed = workspace.runs / workspace.run_digest(run.run_id) / 'scientific'
+                        if not Path(step.result['manifest_path']).is_relative_to(managed):
+                            # Retained scientific lineage may refer to a publication
+                            # outside this workspace's managed delivery roots.
+                            continue
                     items.extend(accepted_artifacts(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
                 elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):

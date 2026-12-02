@@ -29,6 +29,7 @@ class TurnOutcome:
     presentation: object = None
     artifacts: tuple = ()
     language: str | None = None
+    cluster_refinement: object = None
 
 
 def _update(sessions, turn_id, **changes):
@@ -202,6 +203,8 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
     admitted, pending, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs, intake_owner=intake_owner)
     result = admitted.get('preparation_result', {})
     if plan is not None:
+        from .cluster_refinement import defer_bound_pairing
+        admitted, plan = defer_bound_pairing(admitted, plan)
         return admitted, plan, None
     if result.get('status') == 'NEEDS_INPUT':
         _update(sessions, interaction.turn_id, admitted=admitted, prerequisite=pending, status='clarification')
@@ -309,6 +312,9 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             raise SessionConflictError('Interaction capture raced with another turn.')
         return replace(current, interactions=current.interactions+(interaction,))
     sessions._store._update(session_id, capture)
+    from . import cluster_refinement
+    if cluster_refinement.is_confirmation(submission):
+        return cluster_refinement.confirm(sessions, interaction, state)
     if (submission or {}).get('resume_task_id'):
         from .scientific_preparation import resume
         return resume(sessions, interaction, submission['resume_task_id'])
@@ -592,6 +598,9 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 admitted['resource_catalog'] = catalog(input_sets)
         else:
             admitted = admit(sessions, interaction, decision)
+        if admitted.get('tool') == 'merge_clusters':
+            _update(sessions, turn_id, admitted=admitted, status='admitted')
+            return cluster_refinement.review(sessions, session_id, turn_id, None, answerer)
         if admitted.get('kind') == 'execute' and admitted.get('operation') == 'plan' and 'native_failure' not in admitted and prepared_plan is None:
             try:
                 admitted, prepared_plan, preparation_outcome = _prepare_research(sessions, interaction, admitted)

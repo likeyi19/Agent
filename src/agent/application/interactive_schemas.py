@@ -216,6 +216,7 @@ class PresentedResponse(_JsonModel):
     version: int = 2
     artifacts: object = dataclass_field(default=None, metadata={'omit_none': True})
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    cluster_refinement: object = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         if type(self.version) is not int or self.version not in (1, 2, 3):
@@ -262,6 +263,20 @@ class PresentedResponse(_JsonModel):
             object.__setattr__(self, 'artifacts', tuple(pins))
         elif self.artifacts is not None:
             raise ValueError('Presentation artifacts require version 3.')
+        if self.cluster_refinement is not None:
+            from agent.tools.analysis.cluster_mapping import validate
+            review = self.cluster_refinement
+            keys = ('handle', 'generation', 'grouping_field', 'revision_id', 'base_revision_id', 'mapping', 'reasons')
+            if isinstance(review, Mapping) and 'evidence' in review:
+                keys += ('evidence',)
+            _shape(review, keys, 'cluster refinement')
+            validate(review['mapping'], review['mapping'])
+            _identifier(review['handle'], 'cluster refinement handle')
+            _sha256(review['revision_id'], 'cluster refinement revision')
+            _sha256(review['base_revision_id'], 'cluster refinement base')
+            if type(review['generation']) is not int or review['generation'] < 0:
+                raise ValueError('Invalid refinement generation.')
+            object.__setattr__(self, 'cluster_refinement', freeze_json_mapping(review, 'cluster refinement'))
         encoded = json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False).encode('utf-8')
         if len(encoded) > MAX_PRESENTATION_BYTES:
             raise ValueError('Interactive presentation exceeds its byte limit.')
@@ -273,6 +288,8 @@ class PresentedResponse(_JsonModel):
             keys += ('artifacts',)
         if isinstance(value, Mapping) and 'language' in value:
             keys += ('language',)
+        if isinstance(value, Mapping) and 'cluster_refinement' in value:
+            keys += ('cluster_refinement',)
         _shape(value, keys, 'presentation')
         data = dict(value)
         if data['error'] is not None:

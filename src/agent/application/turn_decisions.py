@@ -445,7 +445,7 @@ def _normalize_research_intent(decision):
             or any(type(h) is not str or re.fullmatch(r'g[0-9]+', h) is None for h in decision.references)
             or len(set(decision.references)) != len(decision.references)
             or type(decision.delivery) is not tuple or len(set(decision.delivery)) != len(decision.delivery)
-            or any(k not in ('explanation', 'comparison', 'visualization', 'files_only') for k in decision.delivery)
+            or any(k not in ('explanation', 'comparison', 'visualization', 'cluster_refinement', 'files_only') for k in decision.delivery)
             or 'files_only' in decision.delivery and len(decision.delivery) != 1
             or type(decision.unfulfilled) is not tuple or len(decision.unfulfilled) > 8
             or any(type(t) is not str or not t.strip() or len(t) > 512 for t in decision.unfulfilled)
@@ -1305,7 +1305,7 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
                      representations=array(ref('export_field'), 32, 1)))]}
     definitions['retained'] = _object(dict(result=text(), argument=text()))
     definitions['delivery_intentions'] = {'anyOf': [
-        array(enum(('explanation', 'comparison', 'visualization')), 3),
+        array(enum(('explanation', 'comparison', 'visualization', 'cluster_refinement')), 4),
         array(enum(('files_only',)), 1, 1)]}
     definitions['result_selection'] = array(text(), 32)
     definitions['unfulfilled'] = array(text(512), 8)
@@ -1726,6 +1726,7 @@ def _intent_instructions():
         'Execute an offered execution_candidate only with its exact candidate ID and a complete explicit command clause as evidence. Interest or agreement alone is not authorization. Do not reconstruct its workflow. A rationale question uses answer_guidance with a quoted guidance_predecessor reference (or @candidate if unique); new objectives use candidate=null.',
         'Accepted outputs/groups and result_referents have distinct exact identities. Select a referent only when unique. @focus and @previous require the scientific predecessor, never ordinary clarification. subject=null asserts no new subject and preserves an existing resolved subject; @other requires unambiguous offered context. Categorical labels are detail fields, not annotation subjects. No recency/order/filename guessing.',
         'context=current only for explicit use or modification of captured accepted analysis; context=none for independent input/work. input_results selects offered accepted groups, never source.N. references select exact accepted results. retain_parameters selects requested exact result/argument settings of the same tool/input; never turn old defaults or generated prose into current explicit declarations. Current explicit changes override their own fields only.',
+        'For an already accepted cCRE landscape, interpret a request for cluster merge review or regulatory interpretation with cluster refinement as execute target merge_clusters, even before membership is known. Bind the exact selected landscape, or context=current for the active landscape. For a requested new cCRE regulatory landscape with biological interpretation or refinement of its groups, target analyze_ccre_evolution and include cluster_refinement in delivery. Native Louvain or requests only for plots, composition or promoter counts do not request cluster refinement.',
         'Preserve requested explanation/comparison/visualization delivery. Include explanation for ordinary scientific requests, including requests for a result file. Use delivery=["files_only"] only when the researcher explicitly requests files only or literal outputs without explanation; empty delivery is not files-only authorization. unfulfilled may quote only independently separable unsupported clauses whose omission the researcher permits; never drop essential science or resolvable prerequisites. No hidden fallback or retry plan.',
         'Read-only visualization selects exact accepted operands; planned new operands use new only for explicitly requested new computation. Categorical plots select coordinates, labels and exact source:/result: field. marker_activity_umap selects accepted coordinates/activity; qc selects an accepted result with recorded QC. When accepted operands are unavailable, preserve future visualization delivery and the scientific objective with visualization=null. Reusing saved figures is not new scientific computation; missing or unrelated evidence stays unavailable.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',

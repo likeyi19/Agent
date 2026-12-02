@@ -427,3 +427,19 @@ body[data-mode=native] #native-workspace { display: block; }
   .composer { max-height: 30dvh; }
   .composer textarea { min-height: 72px; }
 }
+
+.cluster-refinement { display: grid; min-width: 0; gap: .55rem; }
+.cluster-refinement p { margin: 0; overflow-wrap: anywhere; }
+.cluster-refinement-preview { font-weight: 600; }
+.cluster-group-cards { display: grid; gap: .45rem; }
+.cluster-group-card { display: grid; min-width: 0; gap: .35rem; padding: .5rem; border: 1px solid var(--mode-border); border-radius: .45rem; }
+.cluster-group-heading, .cluster-membership-controls, .cluster-refinement-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.cluster-group-heading input, .cluster-membership-controls select { flex: 1 1 11rem; min-width: 0; min-height: 2rem; padding-block: .2rem; }
+.cluster-group-heading button, .cluster-membership-controls button, .cluster-refinement-actions button { min-height: 2rem; padding-block: .2rem; }
+.cluster-chip-list { display: flex; flex-wrap: wrap; gap: .25rem; }
+.cluster-chip { display: inline-flex; align-items: center; gap: .15rem; max-width: 100%; padding: .1rem .4rem; background: #f1f6f6; border: 1px solid var(--mode-border); border-radius: .4rem; overflow-wrap: anywhere; }
+.cluster-chip button { display: grid; place-items: center; min-width: 1.5rem; min-height: 1.5rem; padding: 0; line-height: 1; }
+.cluster-independent { display: grid; gap: .25rem; }
+.cluster-rationale-block, .cluster-observation { font-size: .88rem; }
+.cluster-rationale-block + .cluster-rationale-block { margin-top: .35rem; }
+.cluster-rationale { color: #465f63; }

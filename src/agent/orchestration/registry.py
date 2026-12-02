@@ -110,6 +110,9 @@ class ArtifactSemanticKind(str, Enum):
     EPIZOO_CHECKPOINT = "epizoo_checkpoint"
     EPIZOO_EMBEDDING = "epizoo_embedding"
     CELL_EMBEDDING = "cell_embedding"
+    CCRE_IDENTITY_EMBEDDINGS = "ccre_identity_embeddings"
+    CCRE_REGULATORY_LANDSCAPE = "ccre_regulatory_landscape"
+    MACRO_CCRE_CANDIDATES = "macro_ccre_candidates"
     ORDERED_CELL_IDS = "ordered_cell_ids"
     CLUSTERING_EVALUATION_REPORT = "clustering_evaluation_report"
     CELL_ANNOTATION = "cell_annotation"
@@ -2873,8 +2876,10 @@ def build_default_tool_registry() -> ToolRegistry:
     from .sequence_registry import tool_specs as sequence_tool_specs
     from .native_callable_registry import tool_spec as native_callable_tool_spec
     from .cell_representation_registry import tool_specs as representation_tool_specs
+    from .ccre_evolution_registry import tool_specs as ccre_evolution_tool_specs
     specs = (
         *representation_tool_specs(),
+        *ccre_evolution_tool_specs(),
         native_callable_tool_spec(),
         inspect_spec,
         chromvar_tool_spec(),

@@ -111,6 +111,10 @@ _OPERAND_LABELS = {
     'qc_population': ('cell selection history', '细胞筛选历史'),
     'effective_genome_size': ('effective genome size', '有效基因组大小'),
     'genome_size_basis': ('basis for the effective genome size', '有效基因组大小的依据'),
+    'clusters': ('Louvain clusters', 'Louvain 簇'),
+    'anchor_annotation_id': ('anchor species gene annotation', '锚物种基因注释'),
+    'partner_annotation_id': ('partner species gene annotation', '伙伴物种基因注释'),
+    'gene_relationship_id': ('cross-species gene relationships', '跨物种基因关系表'),
     'group_column': ('cell grouping field', '细胞分组字段'),
     'tissue': ('tissue scope', '组织范围'),
     'num_clusters': ('number of clusters', '聚类数'),
@@ -127,6 +131,8 @@ def operand_label(requirement, language=None):
     name = requirement.get('member') or requirement['argument']
     if name == 'kwargs' and any(o['handle'] in _BARCODE_LABELS_ZH for o in requirement.get('offers', ())):
         return '条形码提取方式' if language == 'zh' else 'barcode extraction'
+    if name == 'clusters' and requirement.get('applicability', {}).get('grouping_field', 'louvain') != 'louvain':
+        return '细化分组' if language == 'zh' else 'refined groups'
     label = _OPERAND_LABELS.get(name)
     return label[language == 'zh'] if label else name if language == 'zh' else name.replace('_', ' ')
 
@@ -173,6 +179,9 @@ def question_text(requirement, language=None):
     if requirement.get('applicability', {}).get('reference_upload'):
         return requirement['messages'][0]
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if name == 'clusters':
+            return (f'请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。'
+                    if language == 'zh' else f'Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.')
         if name == 'training_genes':
             return ('请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。'
                     if language == 'zh' else 'Select the perturbations to train on. Counts show measured cells. '

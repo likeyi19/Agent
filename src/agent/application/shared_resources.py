@@ -273,7 +273,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -333,6 +333,14 @@ class ScientificResourceLibrary:
             qualify_resource = (sequence_optimization.qualify_resource if resource.get('schema') == sequence_optimization.RESOURCE else sequence_prediction.qualify_resource)
             pins = {r['path']: r['sha256'] for r in [*resource['checkpoints'], resource['metadata']]}
             qualifier = lambda: qualify_resource(resource)
+        elif kind == 'gene_relationship':
+            from agent.tools.data import gene_relationships
+            from agent.tools.data.scatac_reference import _sha
+            if set(resource) != {'file', *gene_relationships.FIELDS} or set(resource['file']) != {'path', 'sha256'}:
+                _fail('Exact two-species gene relationship metadata and file required.')
+            _sha(resource['file']['sha256'])
+            pins = {resource['file']['path']: resource['file']['sha256']}
+            qualifier = lambda: gene_relationships.qualify(resource)
         elif kind in ('regions', 'gene_annotation'):
             # Exact operator-declared components. Native packages parse their
             # scientific content; installation does not qualify a whole bundle.
@@ -510,7 +518,7 @@ class ScientificResourceLibrary:
             if path.parent.resolve() != path.parent: _fail('Library manifest directory changed.')
             self._publish(path, raw)
             return dict(path=str(path), sha256=sha, size_bytes=len(raw))
-        if kind in ('regions', 'gene_annotation'):
+        if kind in ('regions', 'gene_annotation', 'gene_relationship'):
             return dict(resource, file=copy(resource['file']))
         if kind == 'unified_marker_reference':
             return dict(resource, **{k: copy(resource[k]) for k in ('database', 'approved_hgnc')})
@@ -539,7 +547,7 @@ class ScientificResourceLibrary:
             result = replace(result, resource_identity_sha256=qc._identity(result))
             output = manifest(qc.canonical_qc_reference_bundle_bytes(result))
             return dict(qc_reference_manifest_path=output['path'], qc_reference_manifest_sha256=output['sha256'])
-        _fail('Only genome, QC and chain references support library-owned copying.')
+        _fail('This resource kind does not support library-owned copying.')
 
     def install_chain(self, chain_path, input_genome, destination_genome, **metadata):
         from agent.tools._file_identity import file_closure
@@ -589,7 +597,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
             result.append(self.input_set(row))
         return tuple(result)
 

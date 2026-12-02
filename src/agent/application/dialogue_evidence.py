@@ -63,6 +63,9 @@ RESULT_LIMITATIONS = {
     'annotate_scATAC_cell_types': 'Cell-type assignments are computational predictions, not independently validated biological identities or calibrated confidence.',
     'build_scATAC_cell_by_ccre': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
     'build_scATAC_cell_by_features': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
+    'extract_ccre_embeddings': 'Observations are unique joint cCRE tokens. The vectors are learned identity checkpoint rows, excluding special tokens. A shared token may represent several original genomic intervals.',
+    'analyze_ccre_evolution': 'Shared and species-specific refer to the accepted joint coordinate map. Each token contributes once to composition. Promoter fractions use shared-token and all-token denominators. A cluster without shared tokens has an undefined shared-token fraction.',
+    'identify_macro_ccres': 'Candidates are directed cosine neighbors within actual Louvain clusters. Gene relationships use transcript-start proximity and explicit identifiers. Fisher comparisons exclude unresolved evidence. Repeated elements or genes can make pairs dependent. These are candidates for functional analogy.',
     'initialize_epizoo_joint_model': 'The complete anchor vocabulary and all partner memberships are retained. Multiple partner cCREs may share one joint token. Initialization performs zero optimizer updates.',
     'compare_cross_species_cells': 'Harmony uses species as the batch covariate. UMAP is descriptive. Alignment alone does not establish conserved cell identities.',
     'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Accuracy and macro-F1 use the selected query truth labels.',
@@ -1352,6 +1355,10 @@ def public_citation_source(source):
 # Researcher-facing selection of existing facts, not a second fact projection.
 # Unlisted tools continue to use their existing reviewed report fields.
 RESULT_SUMMARY_FIELDS = {
+    'extract_ccre_embeddings': ('species', 'n_tokens', 'category_counts', 'embedding_dimensions'),
+    'analyze_ccre_evolution': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
+    'merge_clusters': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
+    'identify_macro_ccres': ('species', 'n_comparisons', 'pair_comparisons'),
     'initialize_epizoo_joint_model': ('model_species','n_features','mapped_features','unique_reference_features','mapped_fraction','optimizer_updates'),
     'compare_cross_species_cells': ('species','n_cells','representations'),
     'transfer_cross_species_cell_labels': ('species','n_cells','transfer_results'),

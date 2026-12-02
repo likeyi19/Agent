@@ -1860,7 +1860,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     context = None
     interaction = replace(interaction, admitted=admitted, submission=execution_submission(
         replace(interaction, admitted=admitted)))
-    if 'result_edit' in admitted:
+    if 'result_edit' in admitted or 'cluster_confirmation' in admitted:
         intent = admitted['objective']
     elif selected:
         from .guidance_selection import execution_context, planning_intent
@@ -1875,6 +1875,14 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     resources = LocalResourceAdmission(app._workspace, registry=app.registry) if registered else None
     resource_failure = None
     def select_outputs(plan):
+        if 'cluster_confirmation' in admitted:
+            from agent.tools.analysis import ccre_evolution as evo
+            names = {evo.MERGE: 'refined cCRE landscape', evo.MACRO: 'Candidate macro-cCRE pairs'}
+            return tuple(OutputSelection(names[step.tool_name], step.step_id, 'manifest_path')
+                         for step in plan.steps), ()
+        if 'cluster_followup' in admitted:
+            step = next(step for step in plan.steps if step.tool_name == 'analyze_ccre_evolution')
+            return (OutputSelection('Cross-species regulatory landscape artifact', step.step_id, 'manifest_path'),), ()
         if 'native_failure' in admitted:
             origin = next(i for i in sessions.load(sid).interactions
                           if i.turn_id == admitted['continuation']['origin_turn_id'])
@@ -2018,7 +2026,13 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         if admitted['tool'] not in {s.tool_name for s in plan.steps}:
             raise IntentError('planning_failed')
         try:
-            _check_parameter_plan(app.registry, plan, admitted, sessions.load(sid).interactions,interaction=interaction)
+            scope = plan
+            if 'cluster_followup' in admitted:
+                from agent.schemas.run_state import _decode_plan
+                saved = _decode_plan(admitted['cluster_followup']['original_plan'])
+                paired = next(step for step in saved.steps if step.step_id == admitted['cluster_followup']['step_id'])
+                scope = replace(plan, steps=(*plan.steps, paired))
+            _check_parameter_plan(app.registry, scope, admitted, sessions.load(sid).interactions,interaction=interaction)
         except IntentError as exc:
             if exc.reason == 'ambiguous_parameter':
                 from agent.orchestration.planner import PlannerError
@@ -2064,7 +2078,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                         or captured.status != 'admitted'
                         or (observation(captured) or {}).get('status') != 'READY'):
                     raise SessionConflictError('Scientific preparation changed before reservation.')
-            if ('continuation' in admitted or 'result_edit' in admitted) and (
+            if any(key in admitted for key in ('continuation', 'result_edit', 'cluster_confirmation')) and (
                     state.active_revision_id != interaction.base_revision_id
                     or state.generation != interaction.base_generation
                     or state.interactions[-1].turn_id != interaction.turn_id):

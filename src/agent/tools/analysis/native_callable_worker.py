@@ -15,11 +15,16 @@ import sys
 sys.dont_write_bytecode = True
 import traceback
 
+DISTRIBUTIONS = {'faiss': 'faiss-cpu'}
+
+
 PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 
 
 def functions(package):
     scientific = {
+        'scipy': {'stats': ('fisher_exact',)},
+        'faiss': {'': ('knn', 'normalize_L2')},
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
                      'model': ('EpiAgent_OSP','EpiAgent_BC','classifier'), 'utils': ('pt_response_metrics','generate_adata_for_OSP','generate_adata_for_RDI', 'label_transfer_for_QDM'),
                      'dataset': ('CellDatasetForOSP','TestCellDatasetForOSP','collate_fn_for_OSP','collate_fn_for_OSP_test',
@@ -37,7 +42,8 @@ def functions(package):
                    'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings')},
     }
     if package in scientific:
-        selected = {namespace + '.' + name: getattr(importlib.import_module(package + '.' + namespace), name)
+        selected = {'.'.join(filter(None, (namespace, name))):
+            getattr(importlib.import_module('.'.join(filter(None, (package, namespace)))), name)
                 for namespace, names in scientific[package].items() for name in names}
         if package == 'epizoo':
             from epizoo.train.posttrain import EpiZooXPostTrainer
@@ -218,6 +224,10 @@ def preserve(value, root, name, figures=None):
     if typename == 'epizoo.models.epizoo_x.EpiZooXConfig':
         from dataclasses import asdict
         return dict(result, encoding='epizoox_config', value=asdict(value))
+    if typename == 'scipy.stats._stats_py.SignificanceResult':
+        return dict(result, encoding='scipy_significance',
+                    statistic=preserve(value.statistic, root, name + '-statistic', figures),
+                    pvalue=preserve(value.pvalue, root, name + '-pvalue', figures))
     if typename == 'torch.nn.modules.module._IncompatibleKeys':
         return dict(result, encoding='state_load_result', missing_keys=list(value.missing_keys),
                     unexpected_keys=list(value.unexpected_keys))
@@ -360,6 +370,9 @@ def restore(descriptor, root):
         if 'adata' in descriptor:
             return CellDatasetForRDI(restore(descriptor['adata'], root), **options)
         return TestCellDatasetForRDI(**options)
+    if encoding == 'scipy_significance':
+        from scipy.stats._stats_py import SignificanceResult
+        return SignificanceResult(restore(descriptor['statistic'], root), restore(descriptor['pvalue'], root))
     if encoding == 'state_load_result':
         from torch.nn.modules.module import _IncompatibleKeys
         return _IncompatibleKeys(descriptor['missing_keys'], descriptor['unexpected_keys'])
@@ -521,6 +534,9 @@ def fingerprint(value, root, name):
 
 def preview(descriptor, root, depth=0):
     result = {k: v for k, v in descriptor.items() if k not in ('value', 'items', 'index_name', 'columns_name', 'series_name')}
+    if descriptor['encoding'] == 'scipy_significance':
+        for member in ('statistic', 'pvalue'):
+            result[member] = preview(descriptor[member], root, depth + 1)
     if descriptor['encoding'] == 'json':
         value = descriptor['value']
         result['value'] = value[:500] if isinstance(value, str) else value
@@ -606,6 +622,9 @@ def invoke(request):
     source = inspect.getsourcefile(function) if inspect.isfunction(function) else getattr(module, '__file__', None)
     implementation = [] if source is None else [dict(path=str(Path(source).resolve()), sha256=sha(source), size_bytes=Path(source).stat().st_size)]
     before_files = {p: sha(p) for p in work.rglob('*') if p.is_file()}
+    if package == 'faiss' and name == 'normalize_L2' and 'x' in inputs:
+        import numpy as np
+        bound.arguments['x'] = inputs['x'] = np.ascontiguousarray(inputs['x'], dtype=np.float32)
     before = {key: fingerprint(value, root, 'before-' + key) for key, value in inputs.items()}
     before_figures = set(open_figures())
     os.chdir(work)
@@ -626,7 +645,7 @@ def invoke(request):
             optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
     receipt = dict(native_execution='succeeded', package=package, function=name,
         native_signature=str(signature), supplied_parameters=parameters,
-        versions={package: importlib.metadata.version(package)}, implementation=implementation,
+        versions={package: importlib.metadata.version(DISTRIBUTIONS.get(package, package))}, implementation=implementation,
         native_output_type=type(result).__module__ + '.' + type(result).__qualname__)
     (root / 'execution.json').write_text(json.dumps(receipt))
     # Successful execution remains recorded even when representation fails.
@@ -683,7 +702,7 @@ def main():
         selected = (sys.argv[3] or None) if len(sys.argv) > 3 else None
         import importlib.metadata
         values = functions(package)
-        encoded = json.dumps(dict(package=package, version=importlib.metadata.version(package),
+        encoded = json.dumps(dict(package=package, version=importlib.metadata.version(DISTRIBUTIONS.get(package, package)),
             functions=[metadata(k, v) if selected else dict(name=k) for k, v in values.items() if selected is None or k == selected]))
         if len(sys.argv) > 4: Path(sys.argv[4]).write_text(encoded)
         else: print(encoded)

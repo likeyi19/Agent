@@ -314,9 +314,15 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 
 
-from agent.tools.analysis import cell_representation as representation, prediction_evaluation
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, prediction_evaluation
 
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), ('species', 'n_tokens'), owner.CONTRACT, (
+        _ArtifactProjection('manifest_path', owner.CONTRACT + '_manifest',
+                            ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),
+        _ArtifactProjection('metrics_path', owner.CONTRACT + '_metrics',
+                            ('artifact_integrity',), digest_field='metrics_sha256')))
+       for tool, owner in ccre_evolution.OWNERS.items()},
     **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), representation.FACT_FIELDS, owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.KIND+'_manifest', ('native_completion','artifact_integrity'), digest_field='manifest_sha256'),
         *(_ArtifactProjection(prefix+'_path', owner.KIND if tool != representation.RDI else owner.KIND+'_'+prefix,
@@ -1067,6 +1073,8 @@ def _prepare_evidence(
             field: _plain_json(step_result.result[field], f"{step.step_id}.{field}")
             for field in projection.fact_fields
         }
+        if step.tool_name in ccre_evolution.OWNERS:
+            facts.update(_plain_json(ccre_evolution.facts(step.tool_name, step_result.result)))
         if step.tool_name == prediction_evaluation.TOOL:
             from agent.tools.analysis.sequence_prediction import read
             metrics = read(step_result.result['metrics_path'],step_result.result['metrics_sha256'])

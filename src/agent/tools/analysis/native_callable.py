@@ -54,15 +54,21 @@ load, result, verify_publication, verify_result, recover = (getattr(publication,
 def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
-    return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'epiagent': None, 'epizoo': None}
+    return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'bedtools': None,
+            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None}
 
 
 def executable(package):
     owner = packages()[package]
-    if package in ('epiagent', 'epizoo'):
+    if package in ('epiagent', 'epizoo', 'scipy', 'faiss'):
         import sys
         return Path(sys.executable)
     if package == 'MACS3': return macs3()
+    if package == 'bedtools':
+        path = shutil.which('bedtools')
+        if path is None:
+            raise ValueError('Provision the installed bedtools runtime')
+        return Path(path).resolve()
     if package in R_RUNTIMES:
         path = rscript(package)
         if not path.is_file(): raise ValueError('Provision the installed ' + package + ' runtime')
@@ -83,8 +89,10 @@ def _discover(exe, package, name):
         is_r = package in R_RUNTIMES
         script = Path(__file__).parent / ('r/native_callable.R' if is_r else 'native_callable_worker.py')
         command = [exe, '--vanilla' if is_r else '-I', str(script), '--discover', package]
-        if package == 'MACS3':
-            command = [str(Path(exe).parent / 'python'), '-I', str(Path(__file__).with_name('native_cli_worker.py')), '--discover', exe]
+        if package in ('MACS3', 'bedtools'):
+            import sys
+            runner = str(Path(exe).parent / 'python') if package == 'MACS3' else sys.executable
+            command = [runner, '-I', str(Path(__file__).with_name('native_cli_worker.py')), '--discover', exe]
         metadata_path = Path(temp) / 'result.json'
         command.extend([name or '', str(metadata_path)])
         code = run(command, log, environment=r_environment())
@@ -135,7 +143,9 @@ def _execute(values, execution_identity):
     sources = sorted({p['path']: p for p in sources}.values(), key=lambda p: p['path'])
     is_r = args['package'] in R_RUNTIMES
     script = Path(__file__).parent / ('r/native_callable.R' if is_r else 'native_callable_worker.py')
-    if args['package'] == 'MACS3': script = Path(__file__).with_name('native_cli_worker.py')
+    cli = args['package'] in ('MACS3', 'bedtools')
+    if cli:
+        script = Path(__file__).with_name('native_cli_worker.py')
     implementation = file_closure([script, exe.resolve()])
     with tempfile.TemporaryDirectory(prefix='.invocation-', dir=root) as temp:
         stage = Path(temp)
@@ -147,10 +157,11 @@ def _execute(values, execution_identity):
             training_progress.phase('preparing_data')
         if is_r:
             request['inputs'] = prepare_r_inputs(args['inputs'], stage)
-        if args['package'] == 'MACS3': request['executable'] = str(exe)
+        if cli: request['executable'] = str(exe)
         write(stage / 'request.json', request)
         argument = str(stage / 'request.json')
-        runner = exe.parent / 'python' if args['package'] == 'MACS3' else exe
+        import sys
+        runner = exe.parent / 'python' if args['package'] == 'MACS3' else sys.executable if cli else exe
         code = run([str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage / 'native.log', environment=r_environment())
         shutil.copyfile(stage / 'native.log', root.parent / 'native.log')
         if code:

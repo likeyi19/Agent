@@ -49,6 +49,13 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
     if interaction is not None and interaction.presentation is not None:
         from .turns import _outcome
         return _outcome(sessions, interaction)
+    if outcome.cluster_refinement is not None or interaction is not None and (
+            interaction.admitted or {}).get('cluster_confirmation'):
+        return outcome
+    if (outcome.kind == 'execute' and outcome.status == 'activated' and interaction is not None
+            and 'cluster_refinement' in (interaction.admitted or {}).get('delivery', ())):
+        from .cluster_refinement import review
+        return review(sessions, session_id, turn_id, outcome, model, fresh=True)
     if outcome.kind == 'answer':
         # The common owner has already attempted generation; never recurse.
         return dialogue.status_outcome(outcome, outcome.error.code) if outcome.error is not None else outcome

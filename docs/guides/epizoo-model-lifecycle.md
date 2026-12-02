@@ -25,3 +25,113 @@ For joint `posttrain_epizoo_model`, supply measured populations for both roles. 
 Use `extract_cell_embeddings` once per population with the same accepted post-trained joint model. The output preserves the original observation table and cell order. `compare_cross_species_cells` takes the anchor and partner embedding results, preserves raw `X_epizoo`, and can publish `X_epizoo_harmony` using species as the Harmony batch. Each UMAP has one set of coordinates for both label and species coloring. Choosing both representations also publishes side-by-side views with a shared legend for each coloring. A researcher may select observation fields for coloring. Harmony alignment alone cannot establish a conserved cell identity.
 
 Use `transfer_cross_species_cell_labels` with a reference label column and the desired direction, including both directions. Each species' raw embeddings are mean-centered separately and L2-normalized. Faiss returns exact inner-product neighbors. Majority voting uses up to 20 labeled references by default. Each direction reports the total reference population, usable labeled references, query count and effective K. Within the returned neighbors, ties in vote count follow the closest supporter, with equal similarities ordered by original reference row. The output contains cell identities, predictions, vote agreement and ranked cosine similarities. Optional query labels enable accuracy, macro-F1, per-class counts and confusion figures. An explicitly supplied correspondence applies only to evaluation. Predictions retain their original reference labels.
+
+## Joint cCRE regulatory analysis
+
+Select an accepted **post-trained joint EpiZooX** model in AI Research. Ask for
+the complete regulatory-element identity embeddings. The operation
+`extract_ccre_embeddings` memory-maps the CPU checkpoint and reads
+`ccre_emb.weight` at the configured cCRE offset. The H5AD observations are
+joint cCRE tokens. The identity matrix is in `obsm['X_ccre_identity']`, with
+`uns['entity_type'] = 'ccre_token'`. `joint-members.tsv.gz` retains the
+original genomic members, including multiple partner members of a shared
+token. `anchor.bed` and `vocabulary.bed` retain both effective original
+vocabularies in their own assemblies.
+
+Use that accepted result with `analyze_ccre_evolution`. Scanpy builds a sparse
+neighbor graph directly on the identity vectors, using its exact small-input
+backend or scalable PyNNDescent path. The default neighborhood size is 15
+with Euclidean distance. Native Scanpy vtraag Louvain uses resolution 1.0.
+UMAP uses the same graph, with two dimensions and seed 0 by default. The
+landscape H5AD preserves graph, coordinates and cluster assignments. The
+species-specific member tables join each joint cluster to original coordinates.
+Cluster composition counts each joint token once. The result parameter editor
+can change neighborhood size, metric, Louvain resolution, seed and UMAP
+dimensions. Shared and species-specific
+categories describe the accepted coordinate mapping.
+
+Request promoter analysis to prepare matching GTF or GFF resources for both
+assemblies. Transcript starts use the first transcribed base on each strand.
+For a zero-based TSS at `p`, the upstream region is
+`[max(0, p-2500), p)` on the plus strand and `[p+1, p+2501)` on the
+minus strand. A member midpoint is `floor((start+end)/2)` on its own
+zero-based, half-open interval. A shared token is promoter-proximal when any
+original member overlaps a promoter by midpoint. Download the member-level
+intersections alongside the fraction of shared tokens and the fraction of all
+tokens in each cluster. The first fraction is undefined for clusters with no
+shared tokens.
+
+Use `identify_macro_ccres` with an accepted landscape. Choose actual clusters
+from their token composition, or request every cluster. Each selected cluster
+and direction is independent. The default uses anchor-specific queries and
+partner-specific candidates. FAISS `IndexFlatIP` searches L2-normalized identity
+vectors exhaustively. It returns up to five candidates per query by default.
+A cluster without both species-specific populations contributes no pairs.
+The seeded random background has the same query tokens, candidate pool and
+effective K. It samples without replacement per query and allows reuse between
+queries. Both pair tables preserve directions, ranks, scores and original
+genomic identities.
+
+Request nearest-gene evidence to use native `bedtools closest -d -t all`. All
+tied nearest annotated TSSs on the same contig are retained with gene IDs,
+names when available, strand, coordinate and unsigned base-to-base distance.
+Gene-only annotations supply their annotated start when transcript features
+are unavailable. Positional proximity provides a candidate gene association.
+For assembly-bound annotations, exact contig names take precedence over unique
+`chr` prefix and mitochondrial naming aliases.
+
+Request gene homology enrichment to add a versioned relationship table.
+Library selection binds both species. If Preparation asks for an annotation or
+relationship file, upload it from the pending question. The table may be plain
+or gzipped UTF-8 TSV with metadata comment lines `# species_a=...`,
+`# namespace_a=...`, `# species_b=...`, `# namespace_b=...`,
+`# version=...`, and `# source=...`. Use scientific names for the species.
+The header is `gene_a<TAB>gene_b`. Supported identifier namespaces are
+`ensembl_gene`, `ncbi_gene` and `annotation_gene` for exact annotation IDs.
+Ensembl stable IDs omit the numeric version suffix. NCBI IDs come from
+`GeneID` cross-references. An optional third `record_type` column accepts
+`relationship`, `map_a` or `map_b`. Mapping rows convert the exact
+annotation ID in the first column into the corresponding relationship-table
+ID in the second column for that species. Multiple relationship or mapping
+rows can share IDs.
+
+A pair with any supported relationship among tied nearest genes counts as
+supported. Otherwise both ends need fully identifiable nearest genes to
+count as having no recorded relationship. The Fisher table compares these two
+resolved classes for embedding and random pairs, using
+`scipy.stats.fisher_exact(..., alternative='greater')`. The metrics report
+unresolved counts, both denominators, odds ratio and P-value. Identifiers
+can persist across annotation versions, and different releases can omit old
+relationships. Shared cCRE mappings and macro-cCRE enrichment motivate
+biological follow-up. Reuse of elements or genes introduces pair dependence.
+
+The export includes the complete per-species member and vocabulary tables,
+nearest TSS evidence, homologous candidate gene lists and full pairing tables.
+Use accepted cCRE results across turns for reuse. Native Functions exposes its
+installed Scanpy graph, Louvain and UMAP functions, FAISS search and
+normalization, bedtools closest and intersect, and SciPy's Fisher test.
+The three composed cCRE operations are AI Research workflows.
+
+### Reviewing cCRE landscape groups
+
+In AI Research, request a review of an accepted cCRE landscape or ask for
+refinement when requesting its analysis. The review describes group
+composition, the accepted identity-embedding centroids and RMS radii, weighted
+connectivity in the existing sparse graph, and UMAP centroid separation.
+Normalized graph weight is the between-group weight divided by the geometric
+mean of the two total weighted degrees. The evidence incorporates accepted
+promoter summaries when present. For dense comparisons, the review offers
+the union of the 60 largest normalized graph weights and the 60 shortest
+centroid distances. These ranks bound the evidence supplied to the model.
+
+The proposed mapping can retain every group. Use the structured controls to
+accept it, assign different final group names, restore the proposal, or retain
+the existing grouping. The controls and their scientific continuation use
+the recorded proposal and incur zero further Provider calls. A changed
+mapping publishes a new result with the original Louvain labels and UMAP,
+the confirmed categorical grouping, updated interval and promoter summaries,
+and references to the exact source and original identity-embedding publication.
+Successive refinements retain earlier grouping columns. Macro-cCRE analysis
+reads the selected publication's grouping and searches the complete candidate
+population of each selected group. Its embedding and random comparisons
+retain the documented pairing method.

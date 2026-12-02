@@ -15,7 +15,7 @@ from .shared_resources import scientific_resource_scope
 def catalog(library=None):
     models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] == 'seam' else e['resource']['method'])
         for e in library.entries() if e['kind'] in ('representation_model', 'seam')]
-    return dict(models=models, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name == 'MACS3' else 'Python') for name in owner.packages()])
+    return dict(models=models, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools') else 'Python') for name in owner.packages()])
 
 
 def _accepted(app, session_id, revision_id):

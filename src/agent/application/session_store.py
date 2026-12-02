@@ -163,6 +163,8 @@ class FileSessionStore:
                     raise SessionConflictError('Pending scientific declaration cannot change.')
                 if old.guidance_candidates is not None and old.guidance_candidates != new.guidance_candidates:
                     raise SessionConflictError('Completed candidate references cannot change.')
+                if old.cluster_review is not None and old.cluster_review != new.cluster_review:
+                    raise SessionConflictError('Recorded cluster review cannot change.')
                 if old.presentation is not None and old.presentation != new.presentation:
                     raise SessionConflictError('Displayed presentation cannot change.')
                 if (old.status in {'clarification', 'navigated', 'answered', 'failed'}

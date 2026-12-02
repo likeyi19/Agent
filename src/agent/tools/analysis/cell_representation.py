@@ -749,6 +749,12 @@ def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha25
 
 def _execute(tool, args, execution_identity):
     import inspect
+    from . import ccre_evolution
+    if tool == ccre_evolution.REVIEW:
+        from .ccre_refinement import evidence
+        return evidence(**args)
+    if tool in ccre_evolution.KINDS:
+        return ccre_evolution.execute(tool, args, execution_identity)
     if tool in cross.KINDS:
         return cross.execute(tool, args, execution_identity)
     if tool in species_models.MODELS or tool == EMBED and args.get('method') in (None,'epizoo') and species_models.parent_operation(

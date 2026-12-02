@@ -262,7 +262,7 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
             _fail('Upload does not belong to this Session.')
         if resources._source(upload.source_path)[1:] != (upload.source_sha256, upload.size_bytes):
             _fail('Uploaded reference bytes changed.')
-        metadata = dict(label=required['species'] + ' ' + required['assembly'], version='1',
+        metadata = dict(label=required['species'] + ' ' + required.get('assembly', ''), version='1',
             provenance='Researcher-supplied reusable reference', usage='Research', own_files=True)
         from agent.tools.analysis.sequence_reference import genome_species_names
         if required['kind'] == 'genome':
@@ -290,6 +290,24 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
                 index = prepare_fai(resources, upload, Path(directory))
                 entry = library.install_genome(upload.source_path, index, species=species,
                     assembly=required['assembly'], **metadata)
+        elif required['kind'] == 'gene_annotation':
+            if upload.input_type != 'attachment':
+                _fail('Upload the requested GTF or GFF.')
+            from agent.tools.analysis.ccre_annotations import transcript_starts
+            if next(transcript_starts(upload.source_path), None) is None:
+                _fail('The selected annotation has no annotated transcription starts.')
+            entry = library.install('gene_annotation', dict(species=required['species'],
+                assembly=required['assembly'], file=dict(path=upload.source_path, sha256=upload.source_sha256)), **metadata)
+        elif required['kind'] == 'gene_relationship':
+            if upload.input_type != 'attachment':
+                _fail('Upload the requested gene relationship TSV.')
+            from agent.tools.data.gene_relationships import descriptor
+            resource = descriptor(upload.source_path)
+            if {resource['species_a'], resource['species_b']} != {required['species'], required['partner_species']}:
+                _fail('Declare both model species by scientific name in the gene relationship TSV.')
+            metadata.update(label=resource['species_a'] + ' and ' + resource['species_b'],
+                            version=resource['version'], provenance=resource['source'])
+            entry = library.install('gene_relationship', resource, **metadata)
         else:
             if upload.input_type != 'attachment':
                 _fail('Upload the requested liftOver chain.')

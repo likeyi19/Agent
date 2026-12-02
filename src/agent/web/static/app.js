@@ -23,7 +23,7 @@ const state = {
   attachmentPicker: "attachment", referenceQuestion: null,
   resources: [], resourcesEnabled: false, uploadMaxBytes: null, upload: null,
   selectedResourceIds: [],
-  parameterEditor: null, requestOptions: null, optionsEpoch: 0,
+  parameterEditor: null, clusterRefinementDraft: null, requestOptions: null, optionsEpoch: 0,
   fastqMembers: [], fastqCompletion: null,
   inputSets: [],
   scientificFiles: new Map(),
@@ -1479,13 +1479,25 @@ async function uploadChatAttachment(a) {
   if (state.attachments.includes(a)) { saveAttachments(); renderAttachments(); inputContext(); updateControls(); }
 }
 
+const referenceUploadKinds = {
+  genome: ["fasta", "Add a reference genome", "Choose FASTA", "Upload reusable reference FASTA"],
+  liftover_chain: ["chain", "Add a reusable liftOver chain", "Choose chain", "Upload reusable liftOver chain"],
+  gene_annotation: ["gene_annotation", "Add reusable gene annotation", "Choose GTF or GFF", "Upload reusable gene annotation"],
+  gene_relationship: ["gene_relationship", "Add reusable gene relationships", "Choose relationships TSV", "Upload reusable gene relationships"],
+};
+
+function referenceUploadKind(turn) {
+  const kind = turn?.preparation_question.reference_kind;
+  return turn ? referenceUploadKinds[kind] || referenceUploadKinds.genome : null;
+}
+
 function openAttachments(referenceQuestion = null) {
-  if (state.upload?.inputType === "fasta" && state.upload.referenceQuestion !== referenceQuestion) clearPendingUpload();
-  if (referenceQuestion && state.upload?.inputType !== "fasta") clearPendingUpload();
+  if (state.upload && state.upload.referenceQuestion !== referenceQuestion) clearPendingUpload();
   state.referenceQuestion = referenceQuestion;
   const language = referenceQuestion?.language || state.session?.language;
-  element("attachment-heading").textContent = preparationText(language, referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "Add a reusable liftOver chain" : referenceQuestion ? "Add a reference genome" : "Attach data");
-  element("browse-chat-files").textContent = preparationText(language, referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "Choose chain" : referenceQuestion ? "Choose FASTA" : "Choose files");
+  const kind = referenceUploadKind(referenceQuestion);
+  element("attachment-heading").textContent = preparationText(language, kind?.[1] || "Attach data");
+  element("browse-chat-files").textContent = preparationText(language, kind?.[2] || "Choose files");
   for (const id of ["advanced-uploads", "registered-input-controls", "shared-reference-controls"]) {
     element(id).hidden = Boolean(referenceQuestion);
   }
@@ -1499,21 +1511,22 @@ function browseAttachment(type) {
   state.attachmentPicker = type;
   const picker = element("chat-files");
   picker.multiple = type === "attachment";
-  picker.accept = {chain: ".chain,.gz", fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
+  picker.accept = {chain: ".chain,.gz", gene_annotation: ".gtf,.gff,.gff3,.gz", gene_relationship: ".tsv,.gz", fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
     bam: ".bam", fastq: ".fastq,.fq,.fastq.gz,.fq.gz", groups: ".tsv", h5ad: ".h5ad"}[type] || "";
   picker.click();
 }
 
 element("attach-chat-files").addEventListener("click", () => openAttachments());
 element("close-attachments").addEventListener("click", () => element("attachment-dialog").close());
-element("browse-chat-files").addEventListener("click", () => browseAttachment(state.referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "chain" : state.referenceQuestion ? "fasta" : "attachment"));
+element("browse-chat-files").addEventListener("click", () => browseAttachment(referenceUploadKind(state.referenceQuestion)?.[0] || "attachment"));
 element("browse-declared-file").addEventListener("click", () => browseAttachment(element("upload-type").value));
 element("chat-files").addEventListener("change", () => {
   if (!state.session || element("attach-chat-files").disabled) return;
   const files = Array.from(element("chat-files").files);
   element("chat-files").value = "";
   if (state.attachmentPicker !== "attachment") {
-    prepareDeclaredUpload(files[0], state.attachmentPicker === "chain" ? "attachment" : state.attachmentPicker);
+    const type = ["chain", "gene_annotation", "gene_relationship"].includes(state.attachmentPicker) ? "attachment" : state.attachmentPicker;
+    prepareDeclaredUpload(files[0], type);
     return;
   }
   element("attachment-dialog").close();
@@ -1538,6 +1551,32 @@ function recheckPreparation(turn, referenceBinding = null) {
 }
 
 const PREPARATION_TEXT_ZH = {
+  "Groups": "分组数",
+  "Group": "分组",
+  "Agent proposal": "模型建议",
+  "Researcher edits": "研究者编辑",
+  "New group": "新分组",
+  "Final group name": "最终分组名称",
+  "Choose a cluster": "选择簇",
+  "Choose a cluster to add or move": "选择要添加或移动的簇",
+  "Remove group": "移除分组",
+  "Remove cluster": "移除簇",
+  "Add or move": "添加或移动",
+  "Independent clusters": "单独保留的簇",
+  "Researcher-edited membership": "研究者编辑了组成员",
+  "Agent rationale": "模型建议依据",
+  "Original Agent rationale": "模型原建议依据",
+  "Cited observations": "引用的观测",
+  "Centroid cosine": "高维质心余弦",
+  "Normalized graph weight": "归一化图权重",
+  "UMAP centroid distance": "UMAP 质心距离",
+  "Restore Agent proposal": "恢复模型建议",
+  "Confirm edited grouping": "确认编辑后的分组",
+  "Accept Agent proposal": "接受模型建议",
+  "Keep current grouping": "保留当前分组",
+  "Give each group a distinct name and at least one cluster.": "请为每个分组填写独立名称，并至少添加一个簇。",
+  "Download reviewed evidence": "下载审查证据",
+  "None": "无",
   "Agent — Research workspace": "Agent — 科研工作台",
   "Research assistant": "科研助手",
   "Opening workspace…": "正在打开工作台…",
@@ -1556,6 +1595,12 @@ const PREPARATION_TEXT_ZH = {
   "Confirm and continue": "确认并继续",
   "Attach a file": "添加文件",
   "Add reference FASTA": "添加参考 FASTA",
+  "Add reusable gene annotation": "添加可复用基因注释",
+  "Choose GTF or GFF": "选择 GTF 或 GFF",
+  "Upload reusable gene annotation": "上传可复用基因注释",
+  "Add reusable gene relationships": "添加可复用基因关系表",
+  "Choose relationships TSV": "选择基因关系 TSV",
+  "Upload reusable gene relationships": "上传可复用基因关系表",
   "Add a reference genome": "添加参考基因组",
   "Choose FASTA": "选择 FASTA",
   "Apply and continue": "应用并继续",
@@ -1894,6 +1939,7 @@ function renderHistory() {
         response.append(parameterDetails(wording("Saved response"), () => [original]));
       }
       if (turn.response?.guidance) response.append(guidanceNode(turn.response.guidance, turn.language));
+      if (turn.response?.cluster_refinement) response.append(clusterRefinementControl(turn));
       if (options.length || referenceUpload || needsSourceUpload) {
         const choices = document.createElement("div"); choices.className = "clarification-choices";
         if (question?.single_selection && options.length) {
@@ -1948,7 +1994,7 @@ function renderHistory() {
         }
         if (referenceUpload) {
           const upload = document.createElement("button");
-          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording(question.reference_kind === "liftover_chain" ? "Upload reusable liftOver chain" : question.reference_kind === "genome" ? "Upload reusable reference FASTA" : "Add reference FASTA");
+          upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording(question.reference_kind ? referenceUploadKind(turn)[3] : "Add reference FASTA");
           upload.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
           upload.addEventListener("click", () => openAttachments(turn));
           choices.append(upload);
@@ -2692,9 +2738,9 @@ function clearPendingUpload(keepFile = false) {
 
 function renderUploadType() {
   element("reference-taxon-field").hidden = !state.referenceQuestion?.preparation_question.needs_taxonomy_id;
-  const type = state.referenceQuestion?.preparation_question.reference_kind === "liftover_chain" ? "chain" : state.referenceQuestion ? "fasta" : element("upload-type").value;
+  const type = referenceUploadKind(state.referenceQuestion)?.[0] || element("upload-type").value;
   const fasta = type === "fasta", fragments = type === "external_fragments", fastq = type === "fastq";
-  element("declared-transfer").hidden = !(fasta || type === "chain" || state.upload || element("advanced-uploads").open);
+  element("declared-transfer").hidden = !(state.referenceQuestion || fasta || state.upload || element("advanced-uploads").open);
   element("upload-index-fields").hidden = !(fragments || fasta);
   document.querySelector('label[for="upload-index"]').textContent = fasta ? "FAI index (optional; generated if omitted)" : "Paired TBI index (optional)";
   element("upload-index").accept = fasta ? ".fai" : ".tbi";
@@ -3065,6 +3111,241 @@ async function requestedParameterStep(option, sessionId) {
       if (previous === undefined && matches.length === 1) previous = matches[0].value;
       return {...spec, ...(previous !== undefined ? {previous_value: previous} : {})};
     })};
+}
+
+function clusterRefinementControl(turn) {
+  const review = turn.response.cluster_refinement;
+  const wording = (text) => preparationText(turn.language, text);
+  const form = document.createElement("form");
+  form.className = "cluster-refinement";
+  const proposal = Object.entries(review.mapping);
+  const sources = proposal.map(([source]) => source);
+  const isCurrent = () => state.session?.generation === review.generation
+    && state.session.active_revision_id === review.base_revision_id
+    && state.session.turns.at(-1)?.turn_id === turn.turn_id;
+  const live = isCurrent();
+  const key = JSON.stringify([state.session.session_id, turn.turn_id, review.handle]);
+  const createDraft = () => {
+    const groups = new Map();
+    for (const [source, name] of proposal) {
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(source);
+    }
+    const changed = Array.from(groups, ([name, members]) => ({name, members}))
+      .filter(({name, members}) => members.length > 1 || members[0] !== name);
+    return {key, nextId: changed.length, groups: changed.map((group, id) => ({...group, id}))};
+  };
+  if (live && state.clusterRefinementDraft?.key !== key) state.clusterRefinementDraft = createDraft();
+  let draft = live ? state.clusterRefinementDraft : createDraft();
+
+  const node = (tag, className, text) => {
+    const item = document.createElement(tag);
+    if (className) item.className = className;
+    if (text !== undefined) item.textContent = text;
+    return item;
+  };
+  const button = (label, action, attributes = {}) => {
+    const item = node("button", "secondary small", wording(label));
+    item.type = "button";
+    Object.assign(item.dataset, attributes);
+    item.addEventListener("click", action);
+    return item;
+  };
+  const rationale = ({reason, evidence}) => [
+    node("p", "cluster-rationale", reason),
+    parameterDetails(wording("Cited observations"), () => evidence.map((pair) => {
+      const observations = [
+        [wording("Centroid cosine"), pair.centroid_cosine?.toFixed(4) ?? "—"],
+        [wording("Normalized graph weight"), pair.normalized_graph_weight.toPrecision(3)],
+        [wording("UMAP centroid distance"), pair.umap_centroid_distance.toFixed(2)],
+      ];
+      return node("p", "cluster-observation", `${pair.id} (${pair.groups.join(", ")}) · ${observations.map((row) => row.join(" ")).join(" · ")}`);
+    })),
+  ];
+  const preview = node("p", "cluster-refinement-preview");
+  preview.setAttribute("aria-live", "polite");
+  const validation = node("p", "cluster-refinement-validation", wording("Give each group a distinct name and at least one cluster."));
+  validation.setAttribute("aria-live", "polite");
+  const cards = node("div", "cluster-group-cards");
+  const independent = node("div", "cluster-independent");
+  const originalRationale = node("div", "cluster-original-rationale");
+  form.append(preview, validation, cards, independent, originalRationale);
+  const actions = node("div", "cluster-refinement-actions");
+  const addGroup = button("New group", () => {
+    const names = new Set([...sources, ...draft.groups.map((group) => group.name)]);
+    let ordinal = 1;
+    while (names.has(`${wording("Group")} ${ordinal}`)) ordinal++;
+    const group = {id: draft.nextId++, name: `${wording("Group")} ${ordinal}`, members: []};
+    draft.groups.push(group);
+    renderGroups(`cluster-name:${group.id}`);
+  }, {actionKey: "cluster-create"});
+  const restore = button("Restore Agent proposal", () => {
+    draft = state.clusterRefinementDraft = createDraft();
+    renderGroups("cluster-restore");
+  }, {actionKey: "cluster-restore"});
+  restore.classList.add("cluster-refinement-restore");
+  const accept = node("button", "secondary cluster-refinement-accept");
+  accept.type = "submit";
+  const skip = button("Keep current grouping", () => submit("skip"), {actionKey: "cluster-skip"});
+  skip.classList.add("cluster-refinement-skip");
+  if (live) {
+    actions.append(addGroup, restore, accept, skip);
+    form.append(actions);
+  }
+  if (review.evidence) {
+    const link = node("a", "cluster-evidence-link", wording("Download reviewed evidence"));
+    link.href = "#";
+    link.download = "reviewed-cluster-evidence.json";
+    link.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(review.evidence, null, 2)], {type: "application/json"}));
+      link.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    });
+    form.append(link);
+  }
+
+  const assignments = () => new Map(draft.groups.flatMap((group) => group.members.map((source) => [source, group])));
+  const mapping = () => {
+    const assigned = assignments();
+    return Object.fromEntries(sources.map((source) => [source, assigned.get(source)?.name.trim() ?? source]));
+  };
+  const isEdited = (values) => proposal.some(([source, target]) => values[source] !== target);
+  const chip = (source) => node("span", "cluster-chip", source);
+  const groupSelects = new Map();
+  const update = () => {
+    const assigned = assignments();
+    const values = mapping();
+    const names = new Set(Object.values(values));
+    const valid = draft.groups.every(({name, members}) => name.trim() && members.length)
+      && names.size === draft.groups.length + sources.length - assigned.size;
+    const modified = isEdited(values);
+    preview.textContent = `${wording("Groups")} ${sources.length} → ${valid ? names.size : "—"} · ${wording(modified ? "Researcher edits" : "Agent proposal")} · ${review.grouping_field}`;
+    accept.textContent = wording(modified ? "Confirm edited grouping" : "Accept Agent proposal");
+    validation.hidden = valid;
+    accept.disabled = !live || !valid || state.posting;
+    skip.disabled = !live || state.posting;
+    restore.disabled = !live || (!modified && valid) || state.posting;
+    addGroup.disabled = !live || draft.groups.some((group) => !group.members.length) || state.posting;
+    for (const [group, {name, removeGroup, select, add}] of groupSelects) {
+      const label = group.name.trim() || wording("New group");
+      name.setAttribute("aria-label", `${wording("Final group name")} · ${label}`);
+      removeGroup.setAttribute("aria-label", `${wording("Remove group")} · ${label}`);
+      select.setAttribute("aria-label", `${wording("Choose a cluster to add or move")} · ${label}`);
+      const selected = select.value;
+      selectOptions(select, [["", wording("Choose a cluster")], ...sources
+        .filter((source) => assigned.get(source) !== group)
+        .map((source) => {
+          const other = assigned.get(source);
+          return [source, other ? `${source} · ${other.name.trim() || wording("New group")}` : source];
+        })]);
+      if (Array.from(select.options).some((item) => item.value === selected)) select.value = selected;
+      add.disabled = !select.value;
+    }
+    return valid;
+  };
+  const removeEmpty = () => { draft.groups = draft.groups.filter((group) => group.members.length); };
+  function renderGroups(focusKey) {
+    groupSelects.clear();
+    cards.replaceChildren();
+    const attached = new Set();
+    for (const group of draft.groups) {
+      const card = node("section", "cluster-group-card");
+      card.dataset.clusterGroup = group.id;
+      const header = node("div", "cluster-group-heading");
+      if (live) {
+        const name = node("input", "cluster-group-name");
+        name.type = "text";
+        name.maxLength = 80;
+        name.value = group.name;
+        name.dataset.actionKey = `cluster-name:${group.id}`;
+        name.addEventListener("input", () => { group.name = name.value; update(); });
+        name.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+        });
+        const removeGroup = button("Remove group", () => {
+          draft.groups = draft.groups.filter((other) => other !== group);
+          renderGroups("cluster-create");
+        });
+        header.append(name, removeGroup);
+        const select = node("select", "cluster-member-select");
+        select.dataset.actionKey = `cluster-select:${group.id}`;
+        const add = button("Add or move", () => {
+          if (!select.value) return;
+          const source = select.value;
+          const previous = assignments().get(source);
+          if (previous) previous.members = previous.members.filter((member) => member !== source);
+          group.members.push(source);
+          removeEmpty();
+          renderGroups(select.dataset.actionKey);
+        }, {clusterAdd: group.id});
+        select.addEventListener("change", () => { add.disabled = !select.value; });
+        const picker = node("div", "cluster-membership-controls");
+        picker.append(select, add);
+        groupSelects.set(group, {name, removeGroup, select, add, picker});
+      } else {
+        header.append(node("strong", null, group.name));
+      }
+      const members = node("div", "cluster-chip-list");
+      for (const source of group.members) {
+        const item = chip(source);
+        if (live) {
+          const remove = button("Remove cluster", () => {
+            group.members = group.members.filter((member) => member !== source);
+            if (!group.members.length) draft.groups = draft.groups.filter((other) => other !== group);
+            renderGroups(group.members.length ? `cluster-select:${group.id}` : "cluster-create");
+          }, {clusterRemove: source});
+          remove.textContent = "×";
+          remove.setAttribute("aria-label", `${wording("Remove cluster")} ${source}`);
+          item.append(remove);
+        }
+        members.append(item);
+      }
+      card.append(header, members);
+      if (live) card.append(groupSelects.get(group).picker);
+      const matching = review.reasons.find((reason) => reason.groups.length === group.members.length
+        && reason.groups.every((member) => group.members.includes(member)));
+      if (matching) {
+        attached.add(matching);
+        const details = node("div", "cluster-rationale-block");
+        details.append(node("strong", null, wording("Agent rationale")), ...rationale(matching));
+        card.append(details);
+      } else if (group.members.length) {
+        card.append(node("p", "cluster-rationale", wording("Researcher-edited membership")));
+      }
+      cards.append(card);
+    }
+    const unassigned = sources.filter((source) => !assignments().has(source));
+    const chips = node("div", "cluster-chip-list");
+    chips.append(...unassigned.map(chip));
+    independent.replaceChildren(node("strong", null, wording("Independent clusters")),
+      unassigned.length ? chips : node("p", "cluster-rationale", wording("None")));
+    originalRationale.replaceChildren();
+    const archived = review.reasons.filter((reason) => !attached.has(reason));
+    if (archived.length) {
+      originalRationale.append(parameterDetails(wording("Original Agent rationale"), () => archived.map((reason) => {
+        const entry = node("div", "cluster-rationale-block");
+        entry.append(node("strong", null, `${reason.groups.join(" + ")} → ${reason.name}`), ...rationale(reason));
+        return entry;
+      })));
+    }
+    update();
+    if (focusKey) Array.from(form.querySelectorAll("[data-action-key]"))
+      .find((item) => item.dataset.actionKey === focusKey)?.focus({preventScroll: true});
+  }
+  function submit(action) {
+    if (!live || state.posting || !isCurrent()) return;
+    if (action === "accept" && !update()) return;
+    const body = {turn_id: newTurnId(), expected_generation: review.generation, utterance: "",
+      profile_id: element("model-choice").value,
+      clarification_choice: {question_turn_id: turn.turn_id, handle: review.handle + "." + action}};
+    const values = mapping();
+    if (action === "accept" && isEdited(values)) body.parameter_overrides = [{
+      tool: "merge_clusters", step_id: "refine_clusters", argument: "mapping", value: values}];
+    startSubmission(body);
+  }
+  form.addEventListener("submit", (event) => { event.preventDefault(); submit("accept"); });
+  renderGroups();
+  return form;
 }
 
 function requestedParameterControl(option, questionTurnId, caption, language) {

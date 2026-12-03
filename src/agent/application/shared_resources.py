@@ -274,7 +274,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -325,6 +325,10 @@ class ScientificResourceLibrary:
             from agent.tools.analysis import chromvar
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('pfm','metadata')}
             qualifier = lambda: chromvar.qualify_resource(resource)
+        elif kind == 'gwas_catalog':
+            from agent.tools.analysis import gwas_catalog as owner
+            pins = owner.file_pins(resource)
+            qualifier = lambda: owner.qualify(resource)
         elif kind == 'sequence_generator':
             from agent.tools.analysis import sequence_generation
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('checkpoint','config','metadata')}
@@ -605,7 +609,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
             result.append(self.input_set(row))
         return tuple(result)
 

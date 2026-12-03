@@ -116,6 +116,7 @@ class ArtifactSemanticKind(str, Enum):
     GENE_SET = "gene_set"
     GO_ENRICHMENT = "go_enrichment"
     MOTIF_ENRICHMENT = "motif_enrichment"
+    GWAS_ENRICHMENT = "gwas_enrichment"
     ORDERED_CELL_IDS = "ordered_cell_ids"
     CLUSTERING_EVALUATION_REPORT = "clustering_evaluation_report"
     CELL_ANNOTATION = "cell_annotation"
@@ -2889,9 +2890,11 @@ def build_default_tool_registry() -> ToolRegistry:
     from .ccre_evolution_registry import tool_specs as ccre_evolution_tool_specs
     from .go_enrichment_registry import tool_spec as go_enrichment_tool_spec
     from .motif_enrichment_registry import tool_spec as motif_enrichment_tool_spec
+    from .gwas_enrichment_registry import tool_spec as gwas_enrichment_tool_spec
     specs = (
         go_enrichment_tool_spec(),
         motif_enrichment_tool_spec(),
+        gwas_enrichment_tool_spec(),
         *representation_tool_specs(),
         *ccre_evolution_tool_specs(),
         native_callable_tool_spec(),

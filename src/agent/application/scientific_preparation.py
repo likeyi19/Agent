@@ -466,6 +466,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     choices=tuple(op.step_id for op in matches)).to_dict())
             elif len(matches) == 1:
                 op = matches[0]
+                if op.tool_name == 'analyze_gwas_enrichment':
+                    from agent.tools.analysis.gwas_inputs import selected_parameter
+                    if selected_parameter(row['argument'], _serialize(op.arguments)):
+                        continue
                 name, spec = _parameter_input(app.registry, op.tool_name, row['argument'])
                 value = op.arguments.get(row['argument'])
                 if row['argument'] not in op.arguments or row.get('member') and (not isinstance(value, dict) and not hasattr(value, 'keys') or row['member'] not in value):
@@ -483,7 +487,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         requirements = [r for r in requirements if (r['step_id'],r['argument'],r.get('member')) not in owner_keys]
         # When an owner observes actual choices for a source, resolve its
         # prerequisites before generic requested-parameter forms for that step.
-        observed_keys = ('observed_selection', 'multiple_selection', 'selection_mapping')
+        observed_keys = ('observed_selection', 'multiple_selection', 'selection_mapping',
+                         'selection_builder', 'indexed_selection')
         observed = [r for r in owner_requirements if any(r['applicability'].get(k) for k in observed_keys)]
         requirements = observed + requirements + [r for r in owner_requirements if r not in observed]
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
@@ -494,6 +499,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             if req['kind']=='external_input':
                 from .source_observations import source_offers
                 offers = source_offers(current, state.interactions, app.registry.get(operation.tool_name), req['port'])
+                if offers and (scopes := req.get('applicability', {}).get('association_source_scopes')):
+                    from agent.tools.analysis.gwas_inputs import association_source_offers
+                    offers = association_source_offers(offers, operation.arguments, scopes)
                 if offers:
                     addressed = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                         req['native_function'],req['port'],req['argument'],'resource',

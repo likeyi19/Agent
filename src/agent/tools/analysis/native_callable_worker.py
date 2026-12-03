@@ -24,6 +24,7 @@ PUBLIC_NAMESPACES = ('', 'pp', 'tl', 'pl', 'metrics', 'get', 'utils', 'logging')
 def functions(package):
     scientific = {
         'scipy': {'stats': ('fisher_exact',)},
+        'numpy': {'random': ('hypergeometric',)},
         'faiss': {'': ('knn', 'normalize_L2')},
         'epiagent': {'preprocessing': ('global_TFIDF',), 'tokenization': ('tokenization',),
                      'model': ('EpiAgent_OSP','EpiAgent_BC','classifier'), 'utils': ('pt_response_metrics','generate_adata_for_OSP','generate_adata_for_RDI', 'label_transfer_for_QDM'),
@@ -142,6 +143,8 @@ def metadata(name, function):
     for parameter in parameters:
         if name.startswith('data.ccre.') and parameter['name'] in ('new_bed','ref_bed','chain_file','fasta_path'):
             parameter['input_kind'] = 'file'
+        if name == 'random.hypergeometric' and parameter['name'] in ('ngood', 'nbad', 'nsample', 'size'):
+            parameter['kind'] = 'integer'
     if name == 'goea.go_enrichment_ns.GOEnrichmentStudyNS.run_study':
         parameters[0]['input_kind'] = 'goea_study'
         parameters[1]['kind'] = 'list'

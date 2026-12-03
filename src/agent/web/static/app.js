@@ -1147,7 +1147,9 @@ function evidenceValueNode(value) {
       const wrapper = document.createElement("div"); wrapper.className = "scientific-table";
       const table = document.createElement("table");
       const header = document.createElement("tr");
-      for (const key of columns) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = readableLabel(key); header.append(cell); }
+      const overlapCounts = ["N", "K", "n", "O", "trait_id"].every(key => columns.includes(key));
+      const labels = overlapCounts ? {N: "Background (N)", K: "Background hits (K)", n: "Target (n)", O: "Target hits (O)"} : {};
+      for (const key of columns) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = Object.hasOwn(labels, key) ? labels[key] : readableLabel(key); header.append(cell); }
       const head = document.createElement("thead"); head.append(header); table.append(head);
       const body = document.createElement("tbody");
       for (const row of value) {
@@ -1610,6 +1612,19 @@ const PREPARATION_TEXT_ZH = {
   "Select all": "全选",
   "Native shuffled control": "原生随机打乱对照",
   "Choose value": "选择一个值",
+  "Cluster": "簇",
+  "Category": "类别",
+  "Species-specific": "物种特异",
+  "Shared": "共享",
+  "Add": "添加",
+  "Remove": "移除",
+  "Finish": "完成",
+  "Search traits": "搜索性状",
+  "Search": "搜索",
+  "Load more": "加载更多",
+  "Exact": "仅所选性状",
+  "Include descendants": "包括后代性状",
+  "No matching traits": "无匹配性状",
   "Yes": "是",
   "No": "否",
   "Supply requested parameter": "提供所需参数",
@@ -3378,6 +3393,151 @@ function selectionCaption(option) {
   return caption;
 }
 
+function pendingSelection(form, wording, submit) {
+  const list = document.createElement("ul"), finish = document.createElement("button");
+  const selected = new Map();
+  finish.type = "submit";
+  finish.className = "secondary";
+  finish.textContent = wording("Finish");
+  function update() {
+    list.replaceChildren();
+    for (const [key, item] of selected) {
+      const row = document.createElement("li"), remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = wording("Remove");
+      remove.addEventListener("click", () => { selected.delete(key); update(); });
+      row.append(document.createTextNode(item.label + " "), remove);
+      list.append(row);
+    }
+    finish.disabled = !selected.size;
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (selected.size) submit(Array.from(selected.values(), item => item.value));
+  });
+  update();
+  return {list, finish,
+    add(key, value, label) { selected.set(key, {value, label}); update(); },
+    relabel(key, label) {
+      if (selected.has(key)) { selected.get(key).label = label; update(); }
+    }};
+}
+
+function buildSelection(form, spec, wording, submit) {
+  const pending = pendingSelection(form, wording, submit);
+  const controls = spec.fields.map(field => {
+    const label = document.createElement("label"), input = document.createElement("select");
+    label.append(document.createTextNode(wording(field.label)), input);
+    form.append(label);
+    return {label, input, field};
+  });
+  const add = document.createElement("button");
+  add.type = "button"; add.textContent = wording("Add");
+  let match;
+  function refresh() {
+    let candidates = spec.items;
+    let complete = true;
+    const picked = {};
+    for (const {label, input, field} of controls) {
+      label.hidden = Object.entries(field.when || {}).some(([key, value]) => picked[key] !== value);
+      input.disabled = label.hidden;
+      if (label.hidden) continue;
+      const values = [...new Set(candidates.map(item => item[field.key]).filter(value => value != null))];
+      const previous = input.value;
+      selectOptions(input, [["", wording("Choose value")], ...values.map(value => [value, wording(field.labels?.[value] || value)])]);
+      input.value = values.includes(previous) ? previous : "";
+      picked[field.key] = input.value;
+      complete &&= Boolean(input.value);
+      candidates = input.value ? candidates.filter(item => item[field.key] === input.value) : [];
+    }
+    match = complete && candidates.length === 1 ? candidates[0] : null;
+    add.disabled = !match;
+  }
+  controls.forEach(({input}) => input.addEventListener("change", refresh));
+  add.addEventListener("click", () => {
+    if (match) pending.add(match.value, match.value, [match.label, match.detail].filter(Boolean).join(" · "));
+  });
+  form.append(add, pending.list, pending.finish);
+  refresh();
+}
+
+function indexedSelection(form, spec, wording, submit, endpoint) {
+  const pending = pendingSelection(form, wording, submit);
+  const input = document.createElement("input"), search = document.createElement("button");
+  const more = document.createElement("button"), results = document.createElement("div");
+  const note = document.createElement("p");
+  note.textContent = spec.label;
+  input.type = "search"; input.placeholder = wording("Search traits"); input.maxLength = 200;
+  input.setAttribute("aria-label", wording("Search traits")); input.value = spec.initial_query;
+  search.type = more.type = "button";
+  search.textContent = wording("Search"); more.textContent = wording("Load more");
+  more.hidden = true;
+  let generation = 0, next = null, currentQuery = "";
+  const scopeName = value => wording(value === "exact" ? "Exact" : "Include descendants");
+  const countText = item => `${item.locus_count.toLocaleString()} ${wording("Mapped loci")} · ${item.association_count.toLocaleString()} ${wording("Associations")} · ${item.study_count.toLocaleString()} ${wording("Studies")}`;
+  const fetchCounts = (id, scope) => api(`${endpoint}&identity=${encodeURIComponent(id)}&scope=${scope}`);
+  (spec.selected || []).forEach(async item => {
+    const key = `${item.id}/${item.scope}`, label = `${item.id} · ${scopeName(item.scope)}`;
+    pending.add(key, item, label);
+    try { pending.relabel(key, `${label} · ${countText(await fetchCounts(item.id, item.scope))}`); }
+    catch { return; }
+  });
+  async function load(reset) {
+    const sequence = ++generation;
+    if (reset) { currentQuery = input.value; next = 0; results.replaceChildren(); }
+    if (next === null) return;
+    more.disabled = true;
+    try {
+      const data = await api(`${endpoint}&query=${encodeURIComponent(currentQuery)}&offset=${next}`);
+      if (sequence !== generation) return;
+      next = data.next_offset;
+      more.hidden = next === null;
+      if (reset && !data.items.length) results.textContent = wording("No matching traits");
+      for (const item of data.items) {
+        const row = document.createElement("div"), scope = document.createElement("select");
+        const add = document.createElement("button"), caption = document.createElement("span");
+        const label = `${item.label} [${item.id}]`;
+        selectOptions(scope, [["exact", scopeName("exact")], ["descendants", scopeName("descendants")]]);
+        scope.setAttribute("aria-label", label); scope.value = spec.default_scope;
+        add.type = "button"; add.textContent = wording("Add");
+        let revision = 0, counts = "";
+        async function refreshCounts() {
+          const requested = ++revision, selectedScope = scope.value;
+          caption.textContent = "";
+          add.disabled = true;
+          try {
+            const measured = selectedScope === "exact" && spec.association_p_max == null
+              ? item : await fetchCounts(item.id, selectedScope);
+            if (requested !== revision) return;
+            counts = countText(measured);
+            caption.textContent = `${counts} `;
+            add.disabled = false;
+          } catch (error) {
+            if (requested === revision) caption.textContent = String(error.message || error);
+          }
+        }
+        scope.addEventListener("change", refreshCounts);
+        add.addEventListener("click", () => pending.add(`${item.id}/${scope.value}`,
+          {id: item.id, scope: scope.value}, `${label} · ${scopeName(scope.value)} · ${counts}`));
+        row.append(document.createTextNode(`${label} · `), caption, scope, add);
+        results.append(row);
+        refreshCounts();
+      }
+    } catch (error) {
+      if (sequence === generation) results.textContent = String(error.message || error);
+    } finally {
+      if (sequence === generation) more.disabled = false;
+    }
+  }
+  search.addEventListener("click", () => load(true));
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); load(true); }
+  });
+  more.addEventListener("click", () => load(false));
+  form.append(note, input, search, results, more, pending.list, pending.finish);
+  load(true);
+}
+
 function requestedParameterControl(option, questionTurnId, caption, language) {
   const wording = (text) => preparationText(language, text);
   const form = document.createElement("form");
@@ -3391,6 +3551,15 @@ function requestedParameterControl(option, questionTurnId, caption, language) {
       profile_id: element("model-choice").value, clarification_choice: question,
       parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
   };
+  if (option.selection_builder) {
+    buildSelection(form, option.selection_builder, wording, submit);
+    return form;
+  }
+  if (option.indexed_selection) {
+    indexedSelection(form, option.indexed_selection, wording, value => submit(option.member ? {[option.member]: value} : value),
+      `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(questionTurnId)}/indexed-options?handle=${encodeURIComponent(option.handle)}`);
+    return form;
+  }
   if (option.selection_mapping) {
     form.classList.add("selection-mapping");
     const inputs = option.selection_mapping.map(row => {

@@ -1,3 +1,23 @@
+# General-purpose GWAS enrichment (FMI-4B2-B3)
+
+The researcher independently accepted FMI-4B2-B3, including the R2 Catalog
+simplification and the final species-agnostic resource binding correction.
+`analyze_gwas_enrichment` uses original genomic intervals from standalone
+inputs or accepted original and refined cCRE landscapes. Canonical Preparation
+matches declared species and assemblies to compatible installed association
+resources or researcher-supplied loci. The selected resources determine which
+shared-population projections are analyzed. The complete NHGRI-EBI Catalog
+index uses the official curated association placements and fixed EFO hierarchy.
+Native bedtools and NumPy own overlap and random-count sampling. Figure-only
+edits reuse accepted statistics. Native Functions exposes direct package calls
+with zero Provider calls.
+
+The [GWAS enrichment guide](docs/guides/gwas-enrichment.md) describes the inputs,
+statistics and delivery. The
+[final acceptance report](../agent-data/acceptance/foundation-model-integration/fmi-4b2-b3/r2/REPORT.md)
+records the full-resource verification, Firefox delivery, focused scope check
+and inherited regression limits.
+
 # General-purpose DNA motif enrichment (FMI-4B2-B2)
 
 The researcher independently accepted B2, R1 and R2.

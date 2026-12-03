@@ -56,12 +56,12 @@ def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
     return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'bedtools': None,
-            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None, 'goatools': None, meme_suite.PACKAGE: None}
+            'epiagent': None, 'epizoo': None, 'scipy': None, 'numpy': None, 'faiss': None, 'goatools': None, meme_suite.PACKAGE: None}
 
 
 def executable(package):
     owner = packages()[package]
-    if package in ('epiagent', 'epizoo', 'scipy', 'faiss', 'goatools'):
+    if package in ('epiagent', 'epizoo', 'scipy', 'numpy', 'faiss', 'goatools'):
         import sys
         return Path(sys.executable)
     if package == meme_suite.PACKAGE:

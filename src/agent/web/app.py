@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -580,6 +580,28 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             result['fields'] = source_field_choices(binding)
             result['slots'] = source_slot_choices(binding)
         return result
+
+    @app.get('/api/v1/sessions/{session_id}/turns/{turn_id}/indexed-options')
+    def indexed_options(session_id: str, turn_id: str, handle: str, query: str = Query('', max_length=200),
+                        offset: int = Query(0, ge=0), identity: str | None = Query(None, max_length=200),
+                        scope: str = 'exact'):
+        from agent.application.preparation_state import choices
+        from agent.application.shared_resources import scientific_resource_scope
+        from agent.tools.analysis.gwas_catalog import count_selection, search
+
+        state = application._application.sessions.load(session_id)
+        turn = next((item for item in state.interactions if item.turn_id == turn_id), None)
+        option = next((item for item in choices(turn) if item['handle'] == handle), None) if turn else None
+        if option is None or not option.get('indexed_selection'):
+            raise HTTPException(status_code=404, detail='This indexed selection is not available.')
+        with scientific_resource_scope(application.resources.library):
+            selection = option['indexed_selection']
+            try:
+                if identity is not None:
+                    return count_selection(selection['resource_id'], identity, scope, selection.get('association_p_max'))
+                return search(selection['resource_id'], query, offset=offset)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get('/api/v1/sessions/{session_id}/attachments')
     def session_attachments(session_id: str):

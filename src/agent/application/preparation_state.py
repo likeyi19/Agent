@@ -88,7 +88,7 @@ def choices(interaction):
             selection = req.get('applicability', {})
             if 'multiple_selection' in selection:
                 option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
-            for field in ('offer_select_all', 'selection_mapping'):
+            for field in ('offer_select_all', 'selection_mapping', 'selection_builder', 'indexed_selection'):
                 if field in selection:
                     option[field] = selection[field]
             options.append(option)
@@ -216,6 +216,10 @@ def question_text(requirement, language=None):
     if requirement.get('applicability', {}).get('reference_upload'):
         return requirement['messages'][0]
     applicability = requirement.get('applicability', {})
+    if applicability.get('association_scopes'):
+        scopes = ', '.join(applicability['association_scopes'])
+        return (f'请提供适用于 {scopes} 的性状关联基因组坐标。' if language == 'zh' else
+                f'Supply trait-associated genomic coordinates for {scopes}.')
     if applicability.get('field_selection'):
         return '请选择分组字段。' if language == 'zh' else 'Select the grouping field.'
     if applicability.get('unavailable_control'):
@@ -226,6 +230,12 @@ def question_text(requirement, language=None):
     if applicability.get('selection_mapping'):
         return ('请为每个分析组选择一个对照。' if language == 'zh'
                 else 'Select a control population for each primary population.')
+    if applicability.get('selection_builder'):
+        return ('请逐项添加要分析的群体，然后确认列表。' if language == 'zh'
+                else 'Add each population to the pending list, then finish the selection.')
+    if applicability.get('indexed_selection'):
+        return ('请搜索并添加性状，然后确认列表。' if language == 'zh'
+                else 'Search and add traits, then finish the selection.')
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
         return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
     if requirement.get('applicability', {}).get('multiple_selection'):
@@ -406,6 +416,15 @@ def answer_question(interactions, interaction, *, values, interpreted=False):
         if (not isinstance(value, dict) or set(value) != {row['key'] for row in rows}
                 or any(value[row['key']] not in [entry['value'] for entry in row['choices']] for row in rows)):
             raise SessionConflictError('Map each offered population to an exact offered option.')
+    if builder := applicability.get('selection_builder'):
+        allowed = {row['value'] for row in builder['items']}
+        if (not isinstance(value, list) or not value or not all(type(item) is str for item in value)
+                or len(set(value)) != len(value) or not set(value) <= allowed):
+            raise SessionConflictError('Select exact, distinct offered list entries.')
+    if applicability.get('indexed_selection'):
+        from agent.tools.analysis.gwas_catalog import selection_shape
+        if not selection_shape(value):
+            raise SessionConflictError('Select exact, distinct indexed identities and ontology scopes.')
     return record_answers(previous, interaction, values, provenance='interpreted_resource' if interpreted else 'exact_submission')
 
 

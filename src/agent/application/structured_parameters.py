@@ -801,8 +801,8 @@ def prepare_result_edit(sessions, interaction):
     effective_request, _ = sessions._application._prepare_request(AgentRequest(request_id, run.request.prompt, {}))
     old_root, new_root = Path(run.request.inputs['output_dir']), Path(effective_request.inputs['output_dir'])
     stored = {s.step_id:s for s in run.steps}
-    from agent.tools.analysis import go_enrichment, motif_enrichment
-    figure_edits = {owner.TOOL: owner for owner in (go_enrichment, motif_enrichment)}
+    from agent.tools.analysis import go_enrichment, gwas_enrichment, motif_enrichment
+    figure_edits = {owner.TOOL: owner for owner in (go_enrichment, gwas_enrichment, motif_enrichment)}
     planned = {s.step_id:s for s in plan.steps}
     steps = []
     for step in plan.steps:

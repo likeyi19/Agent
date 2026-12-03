@@ -175,3 +175,7 @@ the step also shows successful and skipped updates. Verification and publication
 determine the final call status after the iteration budget has been reached.
 
 EpiZoo joint modeling exposes the native `build_ccre_map`, `build_joint_ccre_maps`, `get_joint_ccre_count`, `transfer_epizoox_joint_state_dict`, `CellDatasetJoint` and `InferenceCellDatasetJoint` interfaces. Use the returned maps and datasets when constructing the native post-training or inference objects. The EpiZooX trainer and cell-embedding function share their existing callable identities. The cross-species Harmony comparison and neighbor-vote transfer are composed AI Research operations. See the [EpiZooX lifecycle guide](epizoo-model-lifecycle.md).
+
+[Native GOATOOLS](gene-ontology-enrichment.md#native-functions) provides
+`GOEnrichmentStudyNS.run_study` over an explicit native population, study IDs,
+and installed ontology and annotation references.

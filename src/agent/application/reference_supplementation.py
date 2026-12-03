@@ -249,7 +249,7 @@ def _write_bed(path, names):
 def qualify(service, uploads, session_id, *, resource_id, expected_generation, origin_turn_id, taxonomy_id=None):
     """Explicit supplementary FASTA, bound to the captured task, never new science intent."""
     from agent.tools.data import regulatory_feature_reference as owner
-    from agent.tools.data import scatac_reference, chromap_reference_index
+    from agent.tools.data import scatac_reference, chromap_reference_index, go_resources
     from agent.tools.data.authority_context import VerificationContext
     state, origin, required = pending(service, session_id, expected_generation, origin_turn_id)
     resources = service.resources
@@ -298,6 +298,24 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
                 _fail('The selected annotation has no annotated transcription starts.')
             entry = library.install('gene_annotation', dict(species=required['species'],
                 assembly=required['assembly'], file=dict(path=upload.source_path, sha256=upload.source_sha256)), **metadata)
+        elif required['kind'] in go_resources.KINDS:
+            if upload.input_type != 'attachment':
+                _fail('Upload the requested GO reference file.')
+            kind = required['kind']
+            from datetime import date
+            file_path = upload.source_path
+            with go_resources.open_text(file_path) as stream:
+                header = stream.readline().strip()
+            fmt = {go_resources.ONTOLOGY: 'obo',
+                go_resources.ANNOTATION: 'gene2go',
+                go_resources.MAPPING: 'gene_mapping_tsv' if header == 'source_id\ttarget_id' else 'gene_info'}[kind]
+            release = (go_resources.ontology_version(file_path) if fmt == 'obo' else None) or upload.source_sha256
+            resource = go_resources.descriptor(kind, file_path, format=fmt,
+                taxonomy_id=required.get('taxonomy_id'), namespace=required.get('namespace'),
+                source_namespace=required.get('source_namespace'), source_url='Researcher-supplied upload',
+                release=release, retrieved=date.today().isoformat())
+            metadata.update(label=required['species'] + ' ' + fmt, version=release)
+            entry = library.install(kind, resource, **metadata)
         elif required['kind'] == 'gene_relationship':
             if upload.input_type != 'attachment':
                 _fail('Upload the requested gene relationship TSV.')
@@ -328,8 +346,11 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
                 _fail('Chain direction and chromosome sizes require a compatible installed destination genome.')
         from .preparation_state import current_requirement, observation
         operand = current_requirement(observation(origin))
+        value = entry['id']
+        if required.get('selection_key') is not None:
+            value = {**required['selections'], required['selection_key']: value}
         binding = dict(tool=operand['tool_name'], step_id=operand['step_id'],
-                       argument=operand['argument'], value=entry['id'])
+                       argument=operand['argument'], value=value)
         return dict(resource_id=entry['id'], qualification='qualified', sharing_scope='shared', binding=binding)
     binding = resources._submission_binding(origin.submission)
     resources.validate_binding(binding)

@@ -55,12 +55,12 @@ def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
     return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'bedtools': None,
-            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None}
+            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None, 'goatools': None}
 
 
 def executable(package):
     owner = packages()[package]
-    if package in ('epiagent', 'epizoo', 'scipy', 'faiss'):
+    if package in ('epiagent', 'epizoo', 'scipy', 'faiss', 'goatools'):
         import sys
         return Path(sys.executable)
     if package == 'MACS3': return macs3()
@@ -136,7 +136,7 @@ def _execute(values, execution_identity):
             if binding['adapter'] == 'anndata' or binding['adapter'] == 'r_matrix' and binding.get('format') == 'h5ad':
                 from .peak_h5ad import inspect as inspect_h5ad
                 inspect_h5ad(binding['path'], require_matrix=False, max_logical_bytes=None)
-        elif binding['adapter'] == 'accepted':
+        elif binding['adapter'] in ('accepted', 'goea_study'):
             for pin in binding['files']:
                 if file_closure([pin['path']])[0] != pin: raise AuthorityError('Accepted input bytes changed')
                 sources.append(pin)

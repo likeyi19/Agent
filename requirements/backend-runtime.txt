@@ -13,3 +13,5 @@ frozenlist==1.8.0
 propcache==0.5.4
 # Species-batch integration of joint EpiZooX cell embeddings.
 harmonypy==0.0.10
+# Classic Gene Ontology enrichment and the direct native GOATOOLS interface.
+goatools==1.6.9

@@ -1,3 +1,18 @@
+# General-purpose Gene Ontology enrichment (FMI-4B2-B1)
+
+The researcher independently accepted B1 and R1, including the
+direction-aware human–mouse heatmap rendered from the accepted statistics.
+AI Research supports standalone gene sets and exact macro-cCRE composition
+through Canonical Preparation. GOATOOLS 1.6.9 owns the enrichment statistics.
+Study and custom background identifiers bind to their respective resources,
+and figure-only edits reuse the accepted statistics. Native Functions retains
+its direct GOATOOLS route with zero Provider calls.
+
+The [GO enrichment guide](docs/guides/gene-ontology-enrichment.md) describes the
+inputs, method and delivery. The
+[final acceptance report](../agent-data/acceptance/foundation-model-integration/fmi-4b2-b1/REPORT.md)
+records the focused regression results, inherited failures and visual review.
+
 # FMI-3A2 scientific answers and Guidance
 
 Scientific Dialogue and Guidance each generate the response once. The application

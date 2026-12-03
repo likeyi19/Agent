@@ -314,9 +314,15 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 
 
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, prediction_evaluation
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, go_enrichment, prediction_evaluation
 
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    go_enrichment.TOOL: _ToolProjection(frozenset(go_enrichment.RESULT_FIELDS), go_enrichment.FACT_FIELDS,
+        go_enrichment.CONTRACT, (
+            _ArtifactProjection('manifest_path', 'go_enrichment_manifest',
+                ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),
+            _ArtifactProjection('table_path', 'go_enrichment_terms', ('artifact_integrity',), digest_field='table_sha256'),
+        )),
     **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), ('species', 'n_tokens'), owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.CONTRACT + '_manifest',
                             ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),

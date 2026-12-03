@@ -115,6 +115,11 @@ _OPERAND_LABELS = {
     'anchor_annotation_id': ('anchor species gene annotation', '锚物种基因注释'),
     'partner_annotation_id': ('partner species gene annotation', '伙伴物种基因注释'),
     'gene_relationship_id': ('cross-species gene relationships', '跨物种基因关系表'),
+    'go_clusters': ('macro-cCRE groups', '宏观 cCRE 分组'),
+    'go_species': ('species', '物种'),
+    'go_directions': ('pairing directions', '配对方向'),
+    'gene_column': ('study gene identifier column', '目标基因标识符列'),
+    'background_column': ('background gene identifier column', '背景基因标识符列'),
     'group_column': ('cell grouping field', '细胞分组字段'),
     'tissue': ('tissue scope', '组织范围'),
     'num_clusters': ('number of clusters', '聚类数'),
@@ -179,6 +184,8 @@ def question_text(requirement, language=None):
     if requirement.get('applicability', {}).get('reference_upload'):
         return requirement['messages'][0]
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if name in ('go_clusters', 'go_species', 'go_directions'):
+            return f'请选择要分析的{label}。' if language == 'zh' else f'Select one or more {label} for GO enrichment.'
         if name == 'clusters':
             return (f'请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。'
                     if language == 'zh' else f'Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.')

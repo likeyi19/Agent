@@ -2,7 +2,7 @@
 from .registry import ScientificDeliverySpec
 
 
-def delivery_spec(owner, artifact_type, *, h5ad_roles=(), figures=()):
+def delivery_spec(owner, artifact_type, *, h5ad_roles=(), figures=(), complete_output=None):
     def publication(args, output, authority):
         value, sha = owner.load(output['manifest_path'], output['manifest_sha256'])
         # The owner has admitted this exact current or historical profile.
@@ -21,4 +21,5 @@ def delivery_spec(owner, artifact_type, *, h5ad_roles=(), figures=()):
 
     return ScientificDeliverySpec(owner.CONTRACT, artifact_type, owner.DELIVERY_FILES, publication, prepare,
         projected_roles=tuple(name for name in owner.DELIVERY_FILES if name.endswith(('.json','.tsv','.xls'))),
-        h5ad_roles=h5ad_roles, figures=figures, produced_files=getattr(owner, 'delivery_files', None))
+        h5ad_roles=h5ad_roles, figures=figures, produced_files=getattr(owner, 'delivery_files', None),
+        complete_output=complete_output)

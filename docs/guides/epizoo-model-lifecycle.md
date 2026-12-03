@@ -135,3 +135,8 @@ Successive refinements retain earlier grouping columns. Macro-cCRE analysis
 reads the selected publication's grouping and searches the complete candidate
 population of each selected group. Its embedding and random comparisons
 retain the documented pairing method.
+
+The published candidate-supported homologous-gene tables feed independent
+[GO enrichment](gene-ontology-enrichment.md) from original or confirmed
+refined groupings. The enrichment step reads selected gene tables and records
+their exact macro-cCRE publication and grouping lineage.

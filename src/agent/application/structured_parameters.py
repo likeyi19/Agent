@@ -801,12 +801,23 @@ def prepare_result_edit(sessions, interaction):
     effective_request, _ = sessions._application._prepare_request(AgentRequest(request_id, run.request.prompt, {}))
     old_root, new_root = Path(run.request.inputs['output_dir']), Path(effective_request.inputs['output_dir'])
     stored = {s.step_id:s for s in run.steps}
+    from agent.tools.analysis import go_enrichment
     planned = {s.step_id:s for s in plan.steps}
     steps = []
     for step in plan.steps:
         if step.step_id not in affected:
             continue
         args = dict(step.arguments)
+        if step.tool_name == go_enrichment.TOOL:
+            edits = {row['argument'] for row in ordinary if row['step_id'] == step.step_id}
+            parents = set(step.depends_on) | {v.step_id for v in args.values() if isinstance(v, StepOutputRef)}
+            if edits and edits <= go_enrichment.PLOT_PARAMETERS and not parents.intersection(affected):
+                prior = bind_output(sessions._application.run_store, registry, run.run_id, step.step_id, 'enrichment')
+                args.update(plot_source_path=PriorOutputRef(prior, 'manifest_path'),
+                            plot_source_sha256=PriorOutputRef(prior, 'manifest_sha256'))
+            else:
+                for key in go_enrichment.PLOT_SOURCE:
+                    args.pop(key, None)
         if step.tool_name == 'annotate_scATAC_cell_types':
             prior = bind_output(sessions._application.run_store,registry,run.run_id,step.step_id,'annotation')
             args['previous_annotation_path']=PriorOutputRef(prior,'manifest_path')

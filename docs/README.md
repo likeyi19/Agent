@@ -40,6 +40,8 @@ the limits of computational candidate labels. The
 [SWC-2 finalization](../../agent-data/acceptance/scientific-workflow-completion/swc-2/FINALIZATION-REPORT.md)
 records automatic grouping prerequisites and genuine unclustered-H5AD acceptance.
 
+The [GO enrichment guide](guides/gene-ontology-enrichment.md) covers gene sets, backgrounds, resource setup, native GOATOOLS and accepted macro-cCRE reuse.
+
 The [EpiZoo lifecycle guide](guides/epizoo-model-lifecycle.md) covers automatic
 transfer assessment, initialized and post-trained checkpoints, native zero-shot
 inference, resource acquisition and model reuse.

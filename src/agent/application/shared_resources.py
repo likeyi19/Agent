@@ -5,6 +5,7 @@ lookup projects exact immutable identities without replay or legal-document chec
 The remaining local-record functions read history and retain private task resources.
 """
 from pathlib import Path
+from agent.tools.data import go_resources
 from agent.schemas.orchestration import _serialize
 from .session_state import canonical, digest
 from .reference_supplementation import _fail
@@ -273,7 +274,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference')
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -333,6 +334,13 @@ class ScientificResourceLibrary:
             qualify_resource = (sequence_optimization.qualify_resource if resource.get('schema') == sequence_optimization.RESOURCE else sequence_prediction.qualify_resource)
             pins = {r['path']: r['sha256'] for r in [*resource['checkpoints'], resource['metadata']]}
             qualifier = lambda: qualify_resource(resource)
+        elif kind in go_resources.KINDS:
+            from agent.tools.data.scatac_reference import _sha
+            if set(resource['file']) != {'path', 'sha256'}:
+                _fail('An exact GO reference file is required.')
+            _sha(resource['file']['sha256'])
+            pins = {resource['file']['path']: resource['file']['sha256']}
+            qualifier = lambda: go_resources.qualify(kind, resource)
         elif kind == 'gene_relationship':
             from agent.tools.data import gene_relationships
             from agent.tools.data.scatac_reference import _sha
@@ -518,7 +526,7 @@ class ScientificResourceLibrary:
             if path.parent.resolve() != path.parent: _fail('Library manifest directory changed.')
             self._publish(path, raw)
             return dict(path=str(path), sha256=sha, size_bytes=len(raw))
-        if kind in ('regions', 'gene_annotation', 'gene_relationship'):
+        if kind in ('regions', 'gene_annotation', 'gene_relationship', *go_resources.KINDS):
             return dict(resource, file=copy(resource['file']))
         if kind == 'unified_marker_reference':
             return dict(resource, **{k: copy(resource[k]) for k in ('database', 'approved_hgnc')})
@@ -597,7 +605,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference'): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
             result.append(self.input_set(row))
         return tuple(result)
 

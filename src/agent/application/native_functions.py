@@ -15,7 +15,12 @@ from .shared_resources import scientific_resource_scope
 def catalog(library=None):
     models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] == 'seam' else e['resource']['method'])
         for e in library.entries() if e['kind'] in ('representation_model', 'seam')]
-    return dict(models=models, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools') else 'Python') for name in owner.packages()])
+    from agent.tools.data import go_resources
+    references = [] if library is None else [
+        dict(id=e['id'], kind=e['kind'], label=e['label'], version=e['version'])
+        for e in library.entries() if e['kind'] in (go_resources.ONTOLOGY, go_resources.ANNOTATION)
+    ]
+    return dict(models=models, go_references=references, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools') else 'Python') for name in owner.packages()])
 
 
 def _accepted(app, session_id, revision_id):
@@ -165,10 +170,32 @@ def bind(app, session_id, payload):
             raise ValueError('DataLoader source belongs to another Session')
         return dict(adapter=adapter,package=package,path=record.source_path,sha256=record.source_sha256,
                     options=entry['options'])
+    if package == 'goatools' and bindings.get('self', {}).get('adapter') != 'goea_study':
+        raise ValueError('Construct the native GO enrichment study from selected library references and a population.')
     bound = {}
     for key, entry in bindings.items():
         adapter = entry['adapter']
-        if adapter == 'library_state_dict':
+        if adapter == 'goea_study':
+            from agent.tools.data import go_resources
+            if package != 'goatools' or key != 'self' or set(entry) - {
+                    'adapter', 'ontology_resource', 'annotation_resource', 'population', 'options'}:
+                raise ValueError('Select the Native GOATOOLS study object inputs.')
+            library = app.resources.library
+            refs = [library.get(entry[name]) for name in ('ontology_resource', 'annotation_resource')]
+            if tuple(r['kind'] for r in refs) != (go_resources.ONTOLOGY, go_resources.ANNOTATION):
+                raise ValueError('Select installed GO ontology and gene annotation references.')
+            population = entry['population']
+            if (not isinstance(population, list) or not population
+                    or any(type(gene) not in (str, int) for gene in population)
+                    or len(set(population)) != len(population)):
+                raise ValueError('Select a nonempty population of unique native gene IDs.')
+            options = entry.get('options', {})
+            if not isinstance(options, dict) or set(options) - {'namespaces', 'propagate_counts', 'alpha', 'methods'}:
+                raise ValueError('Unknown GO enrichment study constructor option.')
+            bound[key] = dict(adapter=adapter, population=population, options=options,
+                ontology=refs[0]['resource'], annotation=refs[1]['resource'],
+                files=[f for ref in refs for f in ref['files']], resource_ids=[ref['id'] for ref in refs])
+        elif adapter == 'library_state_dict':
             if package != 'epizoo' or key != 'state_dict' or set(entry) != {'adapter', 'model_resource_id'}:
                 raise ValueError('Select an installed EpiZoo checkpoint for state_dict.')
             record = app.resources.library.get(entry['model_resource_id'])

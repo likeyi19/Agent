@@ -1892,6 +1892,15 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             from .session_state import OutputLocator
             return (tuple(OutputSelection(**row) for row in admitted['outputs']),
                     tuple(OutputLocator(**row) for row in admitted['retained_outputs']))
+        if len(plan.steps) == 1 and not any(admitted.get(key) for key in ('visualization', 'comparison')):
+            step, = plan.steps
+            spec = app.registry.get(step.tool_name)
+            delivery = spec.scientific_delivery
+            if delivery is not None and delivery.complete_output is not None:
+                field, label = delivery.complete_output
+                if field not in spec.result_contract.required_fields:
+                    raise ValueError('Complete delivery refers to an undeclared scientific result.')
+                return (OutputSelection(label, step.step_id, field),), ()
         offered = [dict(step_id=s.step_id, tool=s.tool_name,
                         outputs=list(app.registry.get(s.tool_name).result_contract.required_fields),
                         scientific_outputs=[dict(port=p.name, semantic_type=p.semantic_type,

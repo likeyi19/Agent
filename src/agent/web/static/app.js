@@ -1483,6 +1483,9 @@ const referenceUploadKinds = {
   genome: ["fasta", "Add a reference genome", "Choose FASTA", "Upload reusable reference FASTA"],
   liftover_chain: ["chain", "Add a reusable liftOver chain", "Choose chain", "Upload reusable liftOver chain"],
   gene_annotation: ["gene_annotation", "Add reusable gene annotation", "Choose GTF or GFF", "Upload reusable gene annotation"],
+  go_ontology: ["go_ontology", "Add GO ontology", "Choose OBO file", "Upload GO ontology"],
+  go_annotation: ["go_annotation", "Add GO annotations", "Choose gene2go file", "Upload GO annotations"],
+  go_gene_mapping: ["go_gene_mapping", "Add gene identifier mapping", "Choose mapping file", "Upload gene identifier mapping"],
   gene_relationship: ["gene_relationship", "Add reusable gene relationships", "Choose relationships TSV", "Upload reusable gene relationships"],
 };
 
@@ -1511,7 +1514,7 @@ function browseAttachment(type) {
   state.attachmentPicker = type;
   const picker = element("chat-files");
   picker.multiple = type === "attachment";
-  picker.accept = {chain: ".chain,.gz", gene_annotation: ".gtf,.gff,.gff3,.gz", gene_relationship: ".tsv,.gz", fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
+  picker.accept = {chain: ".chain,.gz", gene_annotation: ".gtf,.gff,.gff3,.gz", gene_relationship: ".tsv,.gz", go_ontology: ".obo,.gz", go_annotation: ".tsv,.txt,.gz", go_gene_mapping: ".tsv,.txt,.gz", fasta: ".fa,.fasta,.fna", external_fragments: ".tsv,.gz,.bgz,.bgzf",
     bam: ".bam", fastq: ".fastq,.fq,.fastq.gz,.fq.gz", groups: ".tsv", h5ad: ".h5ad"}[type] || "";
   picker.click();
 }
@@ -1525,7 +1528,7 @@ element("chat-files").addEventListener("change", () => {
   const files = Array.from(element("chat-files").files);
   element("chat-files").value = "";
   if (state.attachmentPicker !== "attachment") {
-    const type = ["chain", "gene_annotation", "gene_relationship"].includes(state.attachmentPicker) ? "attachment" : state.attachmentPicker;
+    const type = ["chain", "gene_annotation", "gene_relationship", "go_ontology", "go_annotation", "go_gene_mapping"].includes(state.attachmentPicker) ? "attachment" : state.attachmentPicker;
     prepareDeclaredUpload(files[0], type);
     return;
   }
@@ -3931,6 +3934,7 @@ async function selectAgentMode(mode) {
     if (element('native-package').options.length === 1) {
       const catalog = await api('/native/packages');
       nativeView.models = catalog.models || [];
+      nativeView.goReferences = catalog.go_references || [];
       for (const p of catalog.packages) { const option = nativeOption(p.name, p.name); option.dataset.language = p.language; element('native-package').append(option); }
     }
   } catch (error) { nativeError(error); }
@@ -3990,6 +3994,11 @@ function nativeField(spec) {
   for (const [value, name] of [['value', 'Parameter value'], ['null', 'Explicit null'], ['anndata', 'H5AD → AnnData'], ['r_matrix', 'H5AD → R matrix'], ['dataframe', 'CSV / TSV → DataFrame'], ['column', 'CSV / TSV column → list'], ['matrix', 'CSV / TSV → matrix'], ['array', 'Numeric array'], ['sparse', 'Sparse matrix'], ['numpy', 'NumPy array file'], ['file', 'Native file input'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','Uploaded checkpoint state dictionary'], ['library_state_dict','Library checkpoint state dictionary']] : []), ['accepted', 'Accepted result'], ['output', 'Managed output filename']]) mode.append(nativeOption(value, name));
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   const construction = {model:'Model from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
+  const goStudy = spec.input_kind === 'goea_study';
+  if (goStudy) {
+    mode.replaceChildren(nativeOption('goea_study', 'GOEnrichmentStudyNS from library references'));
+    mode.value = 'goea_study';
+  }
   if (modelPackage && construction[spec.name]) mode.append(nativeOption('construction', construction[spec.name]));
   const objectInput = spec.required && (/AnnData/.test(spec.annotation) || ['adata', 'data'].includes(spec.name));
   if (objectInput) mode.value = 'anndata';
@@ -4020,6 +4029,23 @@ function nativeField(spec) {
   modelChoice.setAttribute('aria-label', 'Pretrained model');
   for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value))
     modelChoice.append(nativeOption(model.id, model.label));
+  const goOntology = document.createElement('select');
+  const goAnnotation = document.createElement('select');
+  for (const [field, kind, label] of [[goOntology, 'go_ontology', 'GO ontology'], [goAnnotation, 'go_annotation', 'GO annotation']]) {
+    field.setAttribute('aria-label', label);
+    field.append(nativeOption('', 'Select ' + label));
+    for (const ref of (nativeView.goReferences || []).filter(r => r.kind === kind))
+      field.append(nativeOption(ref.id, ref.label + ' · ' + ref.version));
+    field.hidden = !goStudy;
+  }
+  if (goStudy) {
+    value.placeholder = 'Population gene IDs as a JSON list';
+    value.setAttribute('aria-label', 'Population gene IDs');
+  }
+  const goOptions = document.createElement('textarea');
+  goOptions.setAttribute('aria-label', 'GOEnrichmentStudyNS constructor options');
+  goOptions.placeholder = 'Optional constructor JSON (namespaces, propagate_counts, alpha, methods)';
+  goOptions.hidden = !goStudy;
   const update = () => {
     const constructing = mode.value === 'construction';
     modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || spec.name !== 'model');
@@ -4069,7 +4095,7 @@ function nativeField(spec) {
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
     orientation.hidden = mode.value !== 'r_matrix';
     sparseFormat.hidden = mode.value !== 'sparse'; accepted.hidden = mode.value !== 'accepted';
-    value.hidden = !['value','array','output','construction'].includes(mode.value) || mode.value === 'value' && spec.kind === 'boolean';
+    value.hidden = !['value','array','output','construction','goea_study'].includes(mode.value) || mode.value === 'value' && spec.kind === 'boolean';
     boolean.hidden = mode.value !== 'value' || spec.kind !== 'boolean' || Boolean(spec.choices?.length);
     choice.hidden = mode.value !== 'value' || !spec.choices?.length;
     if (!choice.hidden) value.hidden = true;
@@ -4097,9 +4123,9 @@ function nativeField(spec) {
     } catch (error) { nativeError(error); }
     finally { element('native-run').disabled = false; }
   });
-  controls.append(mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice); row.append(controls);
+  controls.append(goOntology, goAnnotation, goOptions, mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice); row.append(controls);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, enabled, mode, value, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
+  return {spec, enabled, mode, value, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
 function nativeRefreshSources() {
   for (const row of nativeView.fields) {
@@ -4132,6 +4158,9 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
       else if (mode === 'library_state_dict') body.inputs[key] = {adapter:mode, model_resource_id:row.modelChoice.value};
+      else if (mode === 'goea_study') body.inputs[key] = {adapter:mode,
+        ontology_resource:row.goOntology.value, annotation_resource:row.goAnnotation.value,
+        population:JSON.parse(row.value.value), options:JSON.parse(row.goOptions.value || '{}')};
       else if (mode === 'construction') body.inputs[key] = key === 'model'
         ? {...JSON.parse(row.value.value || '{}'),adapter:'model',model_resource_id:row.modelChoice.value} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};

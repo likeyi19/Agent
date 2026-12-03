@@ -41,6 +41,9 @@ def functions(package):
                    'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson'),
                    'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings')},
     }
+    if package == 'goatools':
+        from goatools.goea.go_enrichment_ns import GOEnrichmentStudyNS
+        return {'goea.go_enrichment_ns.GOEnrichmentStudyNS.run_study': GOEnrichmentStudyNS.run_study}
     if package in scientific:
         selected = {'.'.join(filter(None, (namespace, name))):
             getattr(importlib.import_module('.'.join(filter(None, (package, namespace)))), name)
@@ -139,6 +142,9 @@ def metadata(name, function):
     for parameter in parameters:
         if name.startswith('data.ccre.') and parameter['name'] in ('new_bed','ref_bed','chain_file','fasta_path'):
             parameter['input_kind'] = 'file'
+    if name == 'goea.go_enrichment_ns.GOEnrichmentStudyNS.run_study':
+        parameters[0]['input_kind'] = 'goea_study'
+        parameters[1]['kind'] = 'list'
     if name == 'train.EpiZooFinetuneTrainer.train':
         parameters[0].update(model_objects().training_dataset_dimensions())
     return dict(name=name, signature=str(signature), parameters=parameters,
@@ -418,11 +424,15 @@ def restore(descriptor, root):
     raise RepresentationError('The selected result representation has no input adapter: ' + encoding)
 
 
-def model_objects():
+def _repository_imports():
     # The isolated worker imports only repository-owned construction code.
     root = str(Path(__file__).resolve().parents[3])
     if root not in sys.path:
         sys.path.insert(0, root)
+
+
+def model_objects():
+    _repository_imports()
     from agent.tools.analysis import native_model_objects
     return native_model_objects
 
@@ -436,6 +446,25 @@ def construct(binding, work):
     adapter = binding['adapter']
     if adapter == 'value': return binding['value']
     if adapter == 'array': return np.asarray(binding['value'])
+    if adapter == 'goea_study':
+        from tempfile import TemporaryDirectory
+        _repository_imports()
+        from agent.tools.analysis import go_enrichment
+        from goatools.goea.go_enrichment_ns import GOEnrichmentStudyNS
+        for pin in binding['files']:
+            if sha(Path(pin['path'])) != pin['sha256']:
+                raise ValueError('Bound GO reference bytes changed')
+        with TemporaryDirectory(dir=work) as directory:
+            dag = go_enrichment.ontology(binding['ontology'], Path(directory))
+            assoc, _ = go_enrichment.annotations(binding['annotation'], dag, Path(directory))
+        if binding['annotation']['namespace'] == 'ncbi_gene':
+            assoc = {ns: {int(key): terms for key, terms in rows.items()} for ns, rows in assoc.items()}
+        options = dict(binding['options'])
+        namespaces = options.pop('namespaces', list(go_enrichment.NAMESPACES))
+        if not namespaces or set(namespaces) - go_enrichment.NAMESPACES.keys():
+            raise ValueError('Select native BP, MF or CC.')
+        return GOEnrichmentStudyNS(binding['population'], {ns: assoc[ns] for ns in namespaces if assoc[ns]},
+                                   dag, **options)
     if adapter == 'trainer':
         return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
                                              binding['config'],binding['lora'],work,binding.get('optimizer_options'),
@@ -500,6 +529,10 @@ def fingerprint(value, root, name):
     typename = type(value).__module__ + '.' + type(value).__qualname__
     if isinstance(value, dict) and value and all(type(v).__module__ == 'torch' for v in value.values()):
         return tuple((key, v._version, str(v.device)) for key,v in value.items())
+    if typename == 'goatools.goea.go_enrichment_ns.GOEnrichmentStudyNS':
+        data = [[ns, sorted(study.pop), [[gene, sorted(terms)] for gene, terms in sorted(study.assoc.items())]]
+                for ns, study in sorted(value.ns2objgoea.items())]
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
     if typename == 'torch.utils.data.dataloader.DataLoader':
         return id(value.dataset)
     if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer','epizoo.train.posttrain.EpiZooXPostTrainer'):
@@ -568,6 +601,28 @@ def preview(descriptor, root, depth=0):
     return result
 
 
+
+def preserve_goea(records, output):
+    """Persist the native result's statistics, ontology IDs and exact item sets."""
+    import gzip
+    path = output / 'goea-records.jsonl.gz'
+    examples = []
+    with gzip.open(path, 'wt', encoding='utf-8') as stream:
+        for record in records:
+            row = dict(go_id=record.GO, namespace=record.NS, name=record.name,
+                direction=record.enrichment, study_ratio=record.ratio_in_study,
+                population_ratio=record.ratio_in_pop, fold_enrichment=record.fold_enrichment,
+                raw_p_value=record.p_uncorrected, depth=record.depth,
+                level=record.goterm.level, parents=sorted(term.id for term in record.goterm.parents),
+                p_adjusted={method.fieldname: getattr(record, "p_" + method.fieldname)
+                            for method in record.method_flds})
+            row.update(study_genes=sorted(record.study_items), population_genes=sorted(record.pop_items))
+            stream.write(json.dumps(row, allow_nan=False) + '\n')
+            if len(examples) < 8:
+                examples.append({k: v for k, v in row.items() if not k.endswith('_genes')})
+    return dict(type='builtins.list', encoding='goea_records', file=path.name, length=len(records),
+                preview=examples, restorable=False)
+
 def invoke(request):
     package, name = request['package'], request['function']
     function = functions(package)[name]
@@ -622,6 +677,11 @@ def invoke(request):
     source = inspect.getsourcefile(function) if inspect.isfunction(function) else getattr(module, '__file__', None)
     implementation = [] if source is None else [dict(path=str(Path(source).resolve()), sha256=sha(source), size_bytes=Path(source).stat().st_size)]
     before_files = {p: sha(p) for p in work.rglob('*') if p.is_file()}
+    if package == 'goatools' and request['inputs']['self']['annotation']['namespace'] == 'ncbi_gene':
+        genes = request['inputs']['self']['population']
+        study_ids = bound.arguments['study_ids']
+        if not isinstance(study_ids, (list, tuple)) or any(type(gene) is not int for gene in (*genes, *study_ids)):
+            raise ValueError('Use integer NCBI GeneIDs in the native study and population.')
     if package == 'faiss' and name == 'normalize_L2' and 'x' in inputs:
         import numpy as np
         bound.arguments['x'] = inputs['x'] = np.ascontiguousarray(inputs['x'], dtype=np.float32)
@@ -652,7 +712,10 @@ def invoke(request):
     representation_errors = []
     figures = {}
     try:
-        returned = preserve(result, output, 'return', figures)
+        if package == 'goatools':
+            returned = preserve_goea(result, output)
+        else:
+            returned = preserve(result, output, 'return', figures)
     except Exception as exc:
         returned = None
         representation_errors.append(str(exc))

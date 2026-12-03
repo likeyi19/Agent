@@ -1,3 +1,17 @@
+# General-purpose DNA motif enrichment (FMI-4B2-B2)
+
+The researcher independently accepted B2, R1 and R2.
+`analyze_motif_enrichment` uses native MEME Suite 5.5.9 XSTREME, SEA and Tomtom
+with the existing JASPAR 2026 CORE resource.
+Canonical Preparation binds exact DNA or complete reference intervals,
+stable populations, explicit control correspondence and accepted original or
+refined cCRE members. Native Functions exposes direct zero-Provider calls.
+See the [motif enrichment guide](docs/guides/motif-enrichment.md) for the
+scientific inputs, runtime and delivery. The
+[final acceptance report](../agent-data/acceptance/foundation-model-integration/fmi-4b2-b2/REPORT.md)
+records the Firefox figure and download verification, regression results and
+scientific limits.
+
 # General-purpose Gene Ontology enrichment (FMI-4B2-B1)
 
 The researcher independently accepted B1 and R1, including the
@@ -6700,3 +6714,24 @@ clarification validation. Full live positive hierarchy composition remains unqua
 Original science, all 500 missing predictions, historical Session prefixes and
 protected files remain exact. Fresh PBMC reproduction and later roadmap stages
 are not started; stop for final review before Git publication.
+
+## FMI-4B2-B2-R1 motif preparation and delivery
+
+Motif populations bind exact source bytes and role, observed grouping field and
+value, species and assembly. The existing preparation controls capture group
+selection, coordinate conventions and per-population control assignments.
+XSTREME program states determine scientific completion in both execution modes.
+The [motif guide](docs/guides/motif-enrichment.md) records scientific inputs,
+publication and display. The
+[R1 evidence index](../agent-data/acceptance/foundation-model-integration/fmi-4b2-b2/REPORT.md)
+records the correction and qualification scope.
+
+## FMI-4B2-B2-R2 motif population identity and controls
+
+Stable population IDs key extraction, native outputs, tables, comparisons and
+figure inputs. A pooled population records its selected member populations.
+Supplied controls with no usable members require a new exact control selection
+or explicit native shuffle. Generic selection controls display observed names
+and counts and preserve exact submitted IDs. The
+[R2 acceptance record](../agent-data/acceptance/foundation-model-integration/fmi-4b2-b2/REPORT.md)
+links controlled verification, reopened results and the unstaged source diffs.

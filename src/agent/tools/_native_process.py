@@ -6,18 +6,23 @@ import time
 from ._cancellation import cancellation_checkpoint
 
 
-def run(command, log_path, *, environment, timeout=7200):
+def run(command, log_path, *, environment, timeout=7200, cwd=None, stdout_path=None):
     """No shell or user code; callers own fixed command construction and semantics."""
-    return call('command', dict(command=list(map(str, command)), log_path=str(log_path),
-        environment=environment, timeout=timeout),
-        lambda: _run(command, log_path, environment=environment, timeout=timeout))
+    options = dict(environment=environment, timeout=timeout,
+                   cwd=None if cwd is None else str(cwd),
+                   stdout_path=None if stdout_path is None else str(stdout_path))
+    return call('command', dict(command=list(map(str, command)), log_path=str(log_path), **options),
+        lambda: _run(command, log_path, **options))
 
 
-def _run(command, log_path, *, environment, timeout):
+def _run(command, log_path, *, environment, timeout, cwd=None, stdout_path=None):
+    from contextlib import ExitStack
     start = time.monotonic()
-    with log_path.open('wb') as log:
+    with ExitStack() as stack:
+        log = stack.enter_context(open(log_path, 'wb'))
+        stdout = stack.enter_context(open(stdout_path, 'wb')) if stdout_path is not None else log
         process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
-            stdout=log, stderr=log, start_new_session=True)
+            stdout=stdout, stderr=log, cwd=cwd, start_new_session=True)
         try:
             while True:
                 cancellation_checkpoint()

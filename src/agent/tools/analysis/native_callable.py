@@ -11,6 +11,7 @@ from agent.schemas.verification_authority import digest, AuthorityError
 from agent.tools._file_identity import file_closure
 from agent.tools._native_process import call, run, r_environment
 from agent.tools.data.authority_context import current
+from . import meme_suite
 from .native_publication import NativePublication
 from .sequence_prediction import write, read
 from .native_runtimes import R_RUNTIMES, rscript, macs3
@@ -55,7 +56,7 @@ def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
     return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'bedtools': None,
-            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None, 'goatools': None}
+            'epiagent': None, 'epizoo': None, 'scipy': None, 'faiss': None, 'goatools': None, meme_suite.PACKAGE: None}
 
 
 def executable(package):
@@ -63,6 +64,8 @@ def executable(package):
     if package in ('epiagent', 'epizoo', 'scipy', 'faiss', 'goatools'):
         import sys
         return Path(sys.executable)
+    if package == meme_suite.PACKAGE:
+        return meme_suite.runtime() / 'xstreme'
     if package == 'MACS3': return macs3()
     if package == 'bedtools':
         path = shutil.which('bedtools')
@@ -101,6 +104,9 @@ def _discover(exe, package, name):
 
 
 def discover(package, function=None):
+    if package == meme_suite.PACKAGE:
+        executable(package)
+        return meme_suite.discover(function)
     return _discover(str(executable(package)), package, function)
 
 
@@ -146,6 +152,12 @@ def _execute(values, execution_identity):
     cli = args['package'] in ('MACS3', 'bedtools')
     if cli:
         script = Path(__file__).with_name('native_cli_worker.py')
+    is_meme = args['package'] == meme_suite.PACKAGE
+    if is_meme:
+        if args['function_name'] not in meme_suite.TOOLS:
+            raise ValueError('Select a supported MEME Suite interface.')
+        script = Path(meme_suite.__file__).resolve()
+        exe = exe.with_name(args['function_name'])
     implementation = file_closure([script, exe.resolve()])
     with tempfile.TemporaryDirectory(prefix='.invocation-', dir=root) as temp:
         stage = Path(temp)
@@ -162,16 +174,19 @@ def _execute(values, execution_identity):
         argument = str(stage / 'request.json')
         import sys
         runner = exe.parent / 'python' if args['package'] == 'MACS3' else sys.executable if cli else exe
-        code = run([str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage / 'native.log', environment=r_environment())
-        shutil.copyfile(stage / 'native.log', root.parent / 'native.log')
-        if code:
-            error = read(stage / 'error.json') if (stage / 'error.json').is_file() else dict(message='Native process failed; see retained diagnostic', native_execution='failed')
-            write(root / 'failure.json', error)
-            if (stage / 'execution.json').is_file(): shutil.copyfile(stage / 'execution.json', root / 'execution.json')
-            if (stage / 'unpublished.json').is_file():
-                shutil.copyfile(stage / 'unpublished.json', root / 'unpublished.json')
-                shutil.copytree(stage / 'objects', root / 'unpublished-objects')
-            raise ValueError(error['native_execution'] + ': ' + error['message'])
+        if is_meme:
+            meme_suite.direct(request, stage, root)
+        else:
+            code = run([str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage / 'native.log', environment=r_environment())
+            shutil.copyfile(stage / 'native.log', root.parent / 'native.log')
+            if code:
+                error = read(stage / 'error.json') if (stage / 'error.json').is_file() else dict(message='Native process failed; see retained diagnostic', native_execution='failed')
+                write(root / 'failure.json', error)
+                if (stage / 'execution.json').is_file(): shutil.copyfile(stage / 'execution.json', root / 'execution.json')
+                if (stage / 'unpublished.json').is_file():
+                    shutil.copyfile(stage / 'unpublished.json', root / 'unpublished.json')
+                    shutil.copytree(stage / 'objects', root / 'unpublished-objects')
+                raise ValueError(error['native_execution'] + ': ' + error['message'])
         receipt = read(stage / 'execution.json')
         native_implementation = receipt.get('implementation', [])
         if native_implementation and file_closure(p['path'] for p in native_implementation) != sorted(native_implementation, key=lambda p:p['path']):
@@ -190,7 +205,8 @@ def _execute(values, execution_identity):
         archive.write(root / 'result.json', 'result.json')
         for path in sorted((root / 'objects').iterdir()):
             archive.write(path, 'objects/' + path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.pth' else zipfile.ZIP_DEFLATED)
-    summary = dict(status='success', contract_version=CONTRACT,
+    summary = dict(status='partial' if receipt.get('native_execution') == 'partial' else 'success',
+        contract_version=CONTRACT,
         function_name=args['package'] + '.' + args['function_name'], preview=read(root / 'preview.json'),
         parameters=args['parameters'], native_output_type=receipt['native_output_type'])
     output_files = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.is_file())

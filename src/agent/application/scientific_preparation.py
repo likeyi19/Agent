@@ -481,7 +481,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         requirements = [r for r in requirements if not (r['kind'] == 'application' and r['step_id'] in owner_steps)]
         owner_keys = {(r['step_id'],r['argument'],r.get('member')) for r in owner_requirements}
         requirements = [r for r in requirements if (r['step_id'],r['argument'],r.get('member')) not in owner_keys]
-        requirements.extend(owner_requirements)
+        # When an owner observes actual choices for a source, resolve its
+        # prerequisites before generic requested-parameter forms for that step.
+        observed_keys = ('observed_selection', 'multiple_selection', 'selection_mapping')
+        observed = [r for r in owner_requirements if any(r['applicability'].get(k) for k in observed_keys)]
+        requirements = observed + requirements + [r for r in owner_requirements if r not in observed]
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
         for index, req in enumerate(requirements):
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
@@ -496,8 +500,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         dependencies=tuple(req.get('dependencies', ())))
                     requirements[index]=dict(req,**addressed.to_dict(),offers=offers)
                 continue
-            offers = source_field_offers(app.registry, current, state.interactions,
-                app.registry.get(operation.tool_name), req['argument'], operation.arguments, selected)
+            offers = () if req.get('applicability', {}).get('observed_selection') else source_field_offers(
+                app.registry, current, state.interactions, app.registry.get(operation.tool_name),
+                req['argument'], operation.arguments, selected)
             if offers:
                 field_req = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                     req['native_function'], req['port'], req['argument'], 'resource',

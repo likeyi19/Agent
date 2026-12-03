@@ -6,7 +6,7 @@ from agent.tools.analysis.macs3 import FACT_FIELDS as _PEAK_FACTS
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
 from agent.tools.analysis import cicero_cds as _CICERO_CDS
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, go_enrichment
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, go_enrichment, motif_enrichment
 from agent.tools.analysis.native_tables import PACKAGES as _NATIVE_TABLE_PACKAGES
 from agent.tools.analysis.native_matrix import PACKAGES as _NATIVE_MATRIX_PACKAGES
 from agent.tools.analysis.chromvar_native import FACT_FIELDS as _CHROMVAR_NATIVE_FACTS
@@ -579,6 +579,7 @@ from .fragment_features import REPORT_FIELDS as _FRAGMENT_FEATURE_REPORT_FIELDS
 
 _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     **ccre_evolution.FACT_FIELDS,
+    motif_enrichment.TOOL: motif_enrichment.FACT_FIELDS,
     go_enrichment.TOOL: go_enrichment.FACT_FIELDS,
     'inspect_scATAC_fragments': _FRAGMENT_INSPECTION_FIELDS,
 
@@ -732,6 +733,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 }
 
 _TOOL_TITLES: Mapping[str, str] = {
+    motif_enrichment.TOOL: "Motif discovery and enrichment",
     go_enrichment.TOOL: "Gene Ontology enrichment",
     ccre_evolution.EXTRACT: "Joint cCRE identity embeddings",
     ccre_evolution.LANDSCAPE: "Cross-species cCRE regulatory landscape",
@@ -1008,6 +1010,7 @@ _FIELD_LABELS: Mapping[str, str] = {
 
 _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("ccre_evolution", "Regulatory element evolution", frozenset(ccre_evolution.OWNERS)),
+    ("motif_enrichment", "Motif discovery and enrichment", frozenset((motif_enrichment.TOOL,))),
     ("gene_ontology", "Gene Ontology enrichment", frozenset((go_enrichment.TOOL,))),
     ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions"))),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
@@ -1060,6 +1063,7 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     ccre_evolution.LANDSCAPE: ('landscape_method',),
     ccre_evolution.MERGE: ('landscape_method',),
     ccre_evolution.MACRO: ('pairing_method',),
+    motif_enrichment.TOOL: (),
     go_enrichment.TOOL: ('correction_scope',),
     "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
@@ -1571,7 +1575,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (go_enrichment.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+    if step.tool_name in (go_enrichment.TOOL, motif_enrichment.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1770,6 +1774,7 @@ def _render_summary(
         ccre_evolution.EXTRACT: "Complete cCRE identity parameters and genomic membership saved",
         ccre_evolution.LANDSCAPE: "Louvain assignments, UMAP and joint token composition saved",
         ccre_evolution.MERGE: "Confirmed grouping, original Louvain assignments and updated summaries saved",
+        motif_enrichment.TOOL: "Native motif reports and sequence populations saved",
         go_enrichment.TOOL: "Complete GO results and effective gene sets saved",
         ccre_evolution.MACRO: "Directed candidate pairs and count-matched random background saved",
         representation.species_models.JOINT: "Joint vocabulary and initialized EpiZooX checkpoint saved",

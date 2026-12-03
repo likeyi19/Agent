@@ -30,10 +30,14 @@ def resolve_genome(assembly, species=None):
     return lib.check(entry),entry
 
 
+def interval_in_reference(fasta, chrom, start, end, strand):
+    return (strand in ('+', '-', '.') and chrom in fasta.references
+            and type(start) is int and type(end) is int
+            and 0 <= start < end <= fasta.get_reference_length(chrom))
+
+
 def extract(fasta, chrom, start, end, strand='.'):
-    if (strand not in ('+', '-', '.') or chrom not in fasta.references
-            or type(start) is not int or type(end) is not int
-            or not 0 <= start < end <= fasta.get_reference_length(chrom)):
+    if not interval_in_reference(fasta, chrom, start, end, strand):
         raise ValueError('Invalid contig, strand or interval bounds; no clipping, padding or liftOver')
     sequence = fasta.fetch(chrom, start, end).upper()
     if len(sequence) != end - start:

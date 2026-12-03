@@ -20,7 +20,7 @@ def catalog(library=None):
         dict(id=e['id'], kind=e['kind'], label=e['label'], version=e['version'])
         for e in library.entries() if e['kind'] in (go_resources.ONTOLOGY, go_resources.ANNOTATION)
     ]
-    return dict(models=models, go_references=references, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools') else 'Python') for name in owner.packages()])
+    return dict(models=models, go_references=references, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE) else 'Python') for name in owner.packages()])
 
 
 def _accepted(app, session_id, revision_id):

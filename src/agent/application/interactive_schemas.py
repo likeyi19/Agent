@@ -577,6 +577,11 @@ class ScientificArtifactHandle(ArtifactHandle):
             for role, definition in spec.files.items():
                 filename, label, _ = download_format(role, definition)
                 reviewed.add((spec.artifact_type, filename, label))
+            if self.artifact_type == spec.artifact_type and spec.produced_file_definition is not None:
+                definition = spec.produced_file_definition(self.filename)
+                if definition is not None:
+                    filename, label, _ = download_format(self.filename, definition)
+                    reviewed.add((spec.artifact_type, filename, label))
             if 'result.h5ad' in spec.h5ad_roles:
                 reviewed.update((spec.artifact_type, 'result.h5ad', label) for label in CELL_MATRIX_LABELS)
         from .sequence_delivery import FILES as sequence_files

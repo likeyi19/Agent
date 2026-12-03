@@ -18,6 +18,7 @@ SCOPE_VERSION = "planning-scope-v1"
 # Descriptions only. Membership and scientific contracts belong to ToolRegistry.
 CAPABILITY_DESCRIPTIONS = MappingProxyType({
     "species_adaptation": "Initialize single-species EpiZooX or two-species joint-vocabulary EpiZoo-Evo, post-train the selected model, and extract its cell embeddings.",
+    "motif_enrichment": "Native DNA motif discovery, enrichment, and comparison from independent or accepted sequence populations.",
     "gene_ontology": "Species-specific Gene Ontology enrichment of independent and accepted gene sets.",
     "processed_inspection": "Inspect supplied processed scATAC H5AD datasets.",
     "embedding_analysis": (

@@ -17,6 +17,10 @@ Native execution then works without an OpenAI key or any other provider credenti
 Existing scientific runtime/resource configuration and the
 [native process boundary](native-execution.md) still apply.
 
+Use **MEME Suite** for direct XSTREME, SEA and Tomtom calls with managed FASTA
+and MEME motif files. The [motif enrichment guide](motif-enrichment.md) describes
+the native operands, qualified runtime and downloadable reports.
+
 ## EpiAgent and EpiZoo objects
 
 Select a preprocessing function to operate on an uploaded matrix or an accepted

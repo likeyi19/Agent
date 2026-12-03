@@ -88,6 +88,9 @@ def choices(interaction):
             selection = req.get('applicability', {})
             if 'multiple_selection' in selection:
                 option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
+            for field in ('offer_select_all', 'selection_mapping'):
+                if field in selection:
+                    option[field] = selection[field]
             options.append(option)
         offers = req.get('offers', ())
         if req['kind'] in ('scope', 'scalar') and req.get('choices'):
@@ -118,9 +121,21 @@ _OPERAND_LABELS = {
     'go_clusters': ('macro-cCRE groups', '宏观 cCRE 分组'),
     'go_species': ('species', '物种'),
     'go_directions': ('pairing directions', '配对方向'),
+    'motif_clusters': ('regulatory groups', '调控元件分组'),
+    'motif_species': ('species', '物种'),
+    'motif_category': ('regulatory category', '调控元件类别'),
     'gene_column': ('study gene identifier column', '目标基因标识符列'),
     'background_column': ('background gene identifier column', '背景基因标识符列'),
     'group_column': ('cell grouping field', '细胞分组字段'),
+    'second_group_column': ('second input grouping field', '第二个输入的分组字段'),
+    'control_group_column': ('control grouping field', '对照分组字段'),
+    'primary_groups': ('primary populations', '主要序列组'),
+    'second_groups': ('second input populations', '第二个输入的序列组'),
+    'control_bindings': ('control populations', '对照序列组'),
+    'coordinate_system': ('coordinate convention', '坐标约定'),
+    'second_coordinate_system': ('second input coordinate convention', '第二个输入的坐标约定'),
+    'control_coordinate_system': ('control coordinate convention', '对照坐标约定'),
+    'pool': ('population analysis', '序列组的分析方式'),
     'tissue': ('tissue scope', '组织范围'),
     'num_clusters': ('number of clusters', '聚类数'),
     'barcode_tag': ('barcode tag', 'BAM 条形码标签'),
@@ -138,6 +153,8 @@ def operand_label(requirement, language=None):
         return '条形码提取方式' if language == 'zh' else 'barcode extraction'
     if name == 'clusters' and requirement.get('applicability', {}).get('grouping_field', 'louvain') != 'louvain':
         return '细化分组' if language == 'zh' else 'refined groups'
+    if requirement.get('applicability', {}).get('field_selection'):
+        return ('分组字段' if language == 'zh' else 'grouping field')
     label = _OPERAND_LABELS.get(name)
     return label[language == 'zh'] if label else name if language == 'zh' else name.replace('_', ' ')
 
@@ -148,6 +165,20 @@ def choice_label(requirement, value, language=None):
     if requirement['argument'] == 'qc_population':
         label = _POPULATION_LABELS.get(value)
         return label[language == 'zh'] if label else value
+    if requirement.get('applicability', {}).get('observed_selection'):
+        labels = {'unstratified': ('Use the entire input without grouping', '分析全部输入，不分组'),
+                  'zero_based_half_open': ('Zero-based, half-open', '零基半开区间'),
+                  'one_based_closed': ('One-based, closed', '一基闭区间')}
+        if type(value) is bool:
+            return (('Pool selected populations', '合并所选序列组') if value
+                    else ('Analyze independently', '分别分析'))[language == 'zh']
+        if value in labels:
+            return labels[value][language == 'zh']
+    if requirement['argument'] == 'motif_category':
+        labels = {'species_specific': ('Species-specific', '物种特异'), 'shared': ('Shared', '共享'),
+                  'all': ('All categories', '所有类别')}
+        if value in labels:
+            return labels[value][language == 'zh']
     if requirement['kind'] == 'scope':
         return str(value).replace('_', ' ')
     return value
@@ -161,7 +192,8 @@ def displayed_choice(choice, requirement, language):
         return dict(choice, display_label=choice_label(requirement, choice['label'], language))
     if language == 'zh' and identity in _BARCODE_LABELS_ZH:
         return dict(choice, display_label=_BARCODE_LABELS_ZH[identity])
-    if requirement['argument'] == 'qc_population' or requirement['kind'] == 'scope':
+    if (requirement['argument'] in ('qc_population', 'motif_category') or requirement['kind'] == 'scope'
+            or requirement.get('applicability', {}).get('observed_selection')):
         return dict(choice, display_label=choice_label(requirement, choice.get('value', choice['label']), language))
     return choice
 
@@ -183,6 +215,19 @@ def question_text(requirement, language=None):
     label = operand_label(requirement, language)
     if requirement.get('applicability', {}).get('reference_upload'):
         return requirement['messages'][0]
+    applicability = requirement.get('applicability', {})
+    if applicability.get('field_selection'):
+        return '请选择分组字段。' if language == 'zh' else 'Select the grouping field.'
+    if applicability.get('unavailable_control'):
+        return ('供给的对照至少有一个没有可用序列。请选择可用的对照组或明确使用原生随机打乱对照。'
+                '若要更换对照文件，请将替换文件附加到新请求中。' if language == 'zh' else
+                'A supplied control has no usable sequences. Choose an available control population or explicitly choose '
+                'native shuffled controls. To replace the control file, attach the replacement to a new request.')
+    if applicability.get('selection_mapping'):
+        return ('请为每个分析组选择一个对照。' if language == 'zh'
+                else 'Select a control population for each primary population.')
+    if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
+        return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
     if requirement.get('applicability', {}).get('multiple_selection'):
         if name in ('go_clusters', 'go_species', 'go_directions'):
             return f'请选择要分析的{label}。' if language == 'zh' else f'Select one or more {label} for GO enrichment.'
@@ -253,6 +298,26 @@ def displayed_answers(interaction, preceding, language=None):
         if isinstance(value, Mapping) and answer['kind'] != 'scalar':
             value = (_BARCODE_LABELS_ZH.get(value.get('handle'), value.get('label'))
                      if language == 'zh' else value.get('label'))
+        applicability = requirement.get('applicability', {})
+        if applicability.get('offer_select_all') and isinstance(value, (tuple, list)):
+            labels = {row['value']: row.get('confirmation_label', row['label']) for row in applicability['multiple_selection']}
+            selected = [labels[item] for item in value]
+            title = '已选群体' if language == 'zh' else 'Selected populations'
+            if not _unsafe_fact_value(selected):
+                rows.append(dict(text=title + ('：' if language == 'zh' else ': ') + ', '.join(selected)))
+            continue
+        if isinstance(value, Mapping) and applicability.get('selection_mapping'):
+            title = '已选对照' if language == 'zh' else 'Selected controls'
+            pairs = []
+            for row in applicability['selection_mapping']:
+                choice = next(option for option in row['choices'] if option['value'] == value[row['key']])
+                label = choice.get('confirmation_label', choice['label'])
+                if language == 'zh' and label == 'Native shuffled control':
+                    label = '原生随机打乱对照'
+                pairs.append(f"{row.get('confirmation_label', row['label'])} → {label}")
+            if not _unsafe_fact_value(pairs):
+                rows.append(dict(text='\n'.join([title, *pairs])))
+            continue
         if value is not None and not _unsafe_fact_value(value):
             rows.append(dict(label=operand_label(requirement, language),
                 value=_serialize(choice_label(requirement, value, language))))
@@ -328,6 +393,19 @@ def answer_question(interactions, interaction, *, values, interpreted=False):
                     else selected_requirement['offers'][index])
         if set(values) != {selected['requirement_id']} or _serialize(values[selected['requirement_id']]) != _serialize(expected):
             raise SessionConflictError('Answer changed the exact offered identity.')
+    applicability = selected_requirement.get('applicability', {})
+    value = _serialize(values[selected['requirement_id']])
+    if rows := applicability.get('multiple_selection'):
+        if not isinstance(value, list) or not value or any(type(item) not in (str, int, float, bool) for item in value):
+            raise SessionConflictError('Select exact, distinct offered options.')
+        identities = {(type(item), item) for item in value}
+        allowed = {(type(row['value']), row['value']) for row in rows}
+        if len(identities) != len(value) or not identities <= allowed:
+            raise SessionConflictError('Select exact, distinct offered options.')
+    if rows := applicability.get('selection_mapping'):
+        if (not isinstance(value, dict) or set(value) != {row['key'] for row in rows}
+                or any(value[row['key']] not in [entry['value'] for entry in row['choices']] for row in rows)):
+            raise SessionConflictError('Map each offered population to an exact offered option.')
     return record_answers(previous, interaction, values, provenance='interpreted_resource' if interpreted else 'exact_submission')
 
 

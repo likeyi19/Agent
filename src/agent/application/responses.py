@@ -91,7 +91,8 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
             current = current_requirement(observation(interaction))
             if current is not None:
                 outcome = replace(outcome, clarification=replace(outcome.clarification, choices=(current['argument'],)))
-                if is_annotation_tissue(current) or current.get('applicability', {}).get('multiple_selection'):
+                if (is_annotation_tissue(current) or any(current.get('applicability', {}).get(key)
+                        for key in ('multiple_selection', 'selection_mapping', 'observed_selection'))):
                     return replace(outcome, text=question_text(current, conversation_language(state.interactions, through_turn=turn_id)))
         return dialogue.explain_outcome(sessions, session_id, interaction, outcome, model)
     return replace(outcome, text='')

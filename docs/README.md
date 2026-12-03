@@ -41,6 +41,7 @@ the limits of computational candidate labels. The
 records automatic grouping prerequisites and genuine unclustered-H5AD acceptance.
 
 The [GO enrichment guide](guides/gene-ontology-enrichment.md) covers gene sets, backgrounds, resource setup, native GOATOOLS and accepted macro-cCRE reuse.
+The [motif enrichment guide](guides/motif-enrichment.md) covers native XSTREME, SEA and Tomtom, independent sequence populations and accepted cCRE reuse.
 
 The [EpiZoo lifecycle guide](guides/epizoo-model-lifecycle.md) covers automatic
 transfer assessment, initialized and post-trained checkpoints, native zero-shot

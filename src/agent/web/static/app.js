@@ -1607,6 +1607,8 @@ const PREPARATION_TEXT_ZH = {
   "Add a reference genome": "添加参考基因组",
   "Choose FASTA": "选择 FASTA",
   "Apply and continue": "应用并继续",
+  "Select all": "全选",
+  "Native shuffled control": "原生随机打乱对照",
   "Choose value": "选择一个值",
   "Yes": "是",
   "No": "否",
@@ -1892,7 +1894,7 @@ function renderHistory() {
     if (["zh", "en"].includes(turn.language)) article.lang = turn.language;
     if (turn.utterance) article.append(messageNode(wording("You"), turn.utterance, "user"));
     else if (turn.preparation_answers?.length) article.append(messageNode(wording("You"), turn.preparation_answers.map((answer) =>
-      `${readableLabel(answer.label)} · ${typeof answer.value === "string" ? answer.value
+      answer.text ?? `${readableLabel(answer.label)} · ${typeof answer.value === "string" ? answer.value
         : typeof answer.value === "boolean" ? wording(answer.value ? "Yes" : "No") : JSON.stringify(answer.value)}`).join("\n"), "user"));
     else if (turn.preparation_action) article.append(messageNode(wording("You"),
       wording(turn.preparation_action === "execute" ? "Run prepared analysis" : "Recheck preparation"), "user"));
@@ -3351,6 +3353,31 @@ function clusterRefinementControl(turn) {
   return form;
 }
 
+function selectionCaption(option) {
+  const caption = document.createElement("span");
+  caption.className = "selection-caption";
+  if (!option.name) {
+    caption.textContent = option.label;
+    return caption;
+  }
+  const name = document.createElement("strong");
+  name.textContent = option.name;
+  caption.append(name);
+  if (option.detail) {
+    const detail = document.createElement("span");
+    detail.className = "muted small";
+    detail.textContent = option.detail;
+    caption.append(detail);
+  }
+  if (option.count) {
+    const count = document.createElement("span");
+    count.className = "selection-count small";
+    count.textContent = option.count;
+    caption.append(count);
+  }
+  return caption;
+}
+
 function requestedParameterControl(option, questionTurnId, caption, language) {
   const wording = (text) => preparationText(language, text);
   const form = document.createElement("form");
@@ -3358,25 +3385,67 @@ function requestedParameterControl(option, questionTurnId, caption, language) {
   const sessionId = state.session.session_id, generation = state.session.generation;
   const question = {question_turn_id: questionTurnId, handle: option.handle};
   const name = caption || readableLabel(option.member || option.argument);
+  const submit = value => {
+    if (state.posting || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
+    startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
+      profile_id: element("model-choice").value, clarification_choice: question,
+      parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
+  };
+  if (option.selection_mapping) {
+    form.classList.add("selection-mapping");
+    const inputs = option.selection_mapping.map(row => {
+      const label = document.createElement("label");
+      const input = document.createElement("select");
+      label.className = "selection-mapping-row";
+      input.required = true;
+      selectOptions(input, [["", wording("Choose value")], ...row.choices.map(choice => [choice.value, wording(choice.label)])]);
+      input.value = row.value || "";
+      label.append(selectionCaption(row), input); form.append(label);
+      return [row.key, input];
+    });
+    const apply = document.createElement("button");
+    apply.type = "submit"; apply.className = "secondary"; apply.textContent = wording("Apply and continue");
+    form.append(apply);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      submit(Object.fromEntries(inputs.map(([key, input]) => [key, input.value])));
+    });
+    return form;
+  }
   if (option.multiple_selection) {
-    const boxes = option.multiple_selection.map(({value, label}) => {
+    form.classList.add("selection-list");
+    const all = option.offer_select_all ? document.createElement("input") : null;
+    if (all) {
+      all.type = "checkbox";
+      const label = document.createElement("label");
+      label.className = "selection-row selection-all";
+      label.append(all, document.createTextNode(wording("Select all"))); form.append(label);
+    }
+    const boxes = option.multiple_selection.map(choice => {
       const box = document.createElement("input");
-      box.type = "checkbox"; box.value = value; box.checked = option.select_all;
+      box.type = "checkbox"; box.value = choice.value; box.checked = option.select_all;
       const item = document.createElement("label");
-      item.append(box, document.createTextNode(label)); form.append(item);
+      item.className = "selection-row";
+      item.append(box, selectionCaption(choice)); form.append(item);
       return box;
     });
     const apply = document.createElement("button");
     apply.className = "secondary"; apply.type = "submit"; apply.textContent = wording("Apply and continue");
-    const update = () => { apply.disabled = state.posting || !boxes.some(box => box.checked); };
+    const update = (event) => {
+      if (all && event?.target === all) boxes.forEach(box => { box.checked = all.checked; });
+      const checked = boxes.filter(box => box.checked).length;
+      if (all) {
+        all.checked = checked === boxes.length;
+        all.indeterminate = checked > 0 && checked < boxes.length;
+      }
+      apply.disabled = state.posting || checked === 0;
+    };
     form.addEventListener("change", update); form.append(apply); update();
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (apply.disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
       const value = boxes.filter(box => box.checked).map(box => box.value);
-      startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
-        profile_id: element("model-choice").value, clarification_choice: question,
-        parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
+      if (value.length) submit(value);
     });
     return form;
   }
@@ -3490,9 +3559,10 @@ function showParameters(editor) {
       const valueType = spec.choices ? "choice" : value === null && spec.recorded ? "null" :
         typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" :
         Array.isArray(value) ? (value.every((v) => typeof v === "number") ? "numbers" : "strings") :
-        typeof value === "string" ? "string" : "auto";
+        typeof value === "string" ? "string" : spec.types?.includes("dict") ? "object" : "auto";
       const raw = !spec.recorded ? "" : spec.choices ? String(spec.choices.indexOf(value)) :
-        Array.isArray(value) ? value.join(", ") : value === null ? "" : String(value);
+        Array.isArray(value) ? value.join(", ") : value === null ? "" :
+        valueType === "object" ? JSON.stringify(value) : String(value);
       const row = {tool: step.tool, port: step.port, source: step.source, needsFunction: Boolean(step.functions?.length), nativeFunction: step.native_function, stepId: step.step_id, spec, valueType, raw};
       editor.rows.push(row);
       const field = document.createElement("div"); field.className = "parameter-row";
@@ -3507,7 +3577,10 @@ function showParameters(editor) {
       input.value = raw; row.input = input;
       const typeInput = document.createElement("select"); row.typeInput = typeInput;
       typeInput.setAttribute("aria-label", `${step.step_id || step.tool} ${spec.argument} value type`);
-      selectOptions(typeInput, spec.choices ? [["choice", "Choice"]] : [["auto", "Number or text"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"], ["null", "null"], ["strings", "Text list"], ["numbers", "Number list"]]);
+      const types = [["auto", "Number or text"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"],
+        ["null", "null"], ["strings", "Text list"], ["numbers", "Number list"]];
+      if (spec.types?.includes("dict")) types.push(["object", "JSON object"]);
+      selectOptions(typeInput, spec.choices ? [["choice", "Choice"]] : types);
       typeInput.value = valueType;
       const help = document.createElement("p"); help.className = "muted small";
       help.textContent = spec.description + (spec.recorded ? "" :
@@ -3596,6 +3669,11 @@ function parameterValue(row) {
   if (!raw.trim()) throw new Error(`Enter ${row.spec.argument}, or keep its recorded value unchanged.`);
   if (type === "choice") return row.spec.choices[Number(raw)];
   if (type === "string") return raw;
+  if (type === "object") {
+    const value = JSON.parse(raw);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Enter a JSON object.");
+    return value;
+  }
   if (type === "boolean") {
     if (!["true", "false"].includes(raw)) throw new Error("Choose true or false.");
     return raw === "true";
@@ -4200,7 +4278,14 @@ function nativeRenderResults() {
   if (!nativeView.session.calls.length) { container.append(nativeText('p', 'Your function results will appear here.', 'muted')); return; }
   for (const call of [...nativeView.session.calls].reverse()) {
     const section = nativeText('article', '', 'native-result');
-    section.append(nativeText('h3', call.function || 'Function call'), nativeText('p', call.status));
+    const status = call.preview?.native_status;
+    section.append(nativeText('h3', call.function || 'Function call'),
+      nativeText('p', status?.status === 'partial' ? 'Partial scientific result' : call.status));
+    if (status?.component_failures?.length) {
+      section.append(nativeText('p', 'Incomplete native components · ' + status.component_failures.join(', '), 'turn-error'));
+    }
+    if (status?.diagnostics?.length) section.append(nativeText('p', status.diagnostics.join(' '), 'turn-error'));
+    if (status?.disabled?.length) section.append(nativeText('p', 'Disabled by native options · ' + status.disabled.join(', ')));
     if (call.status === 'awaiting_acceptance') { const recover = nativeText('button', 'Finish saved result'); recover.type = 'button'; recover.addEventListener('click', async () => { try { nativeView.session = await api(`/native/sessions/${nativeView.session.session_id}/calls/${call.call_id}/recover`, 'POST', {}); nativeRenderResults(); nativeRefreshSources(); if (!nativeView.active) element('native-status').textContent = nativeView.session.calls.at(-1)?.status || ''; } catch(error) { nativeError(error); } }); section.append(recover); }
     if (call.native_error) section.append(nativeText('p', `Native execution: ${call.native_error.native_execution}. ${call.native_error.message}`, 'turn-error'));
     if (call.error) section.append(nativeText('p', call.error, 'turn-error'));

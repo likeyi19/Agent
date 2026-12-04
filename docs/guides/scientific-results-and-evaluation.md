@@ -4,7 +4,9 @@ Agent delivers native scientific analysis, cell-type annotation, source-bound fi
 
 Scientific Dialogue builds claims from exact accepted outputs in the selected Session and Revision. One provider call generates the answer. Before delivery, the application checks its schema, binds finding citations and both operands of each referenced comparison, and rechecks the evidence for changes. The selected model interprets the science. Valid citations establish the identities of the cited facts and their sources. They cannot verify every assertion in prose.
 
-Scientific Guidance uses the same generation and citation contract. The application verifies offered capabilities against the Registry, attaches recorded readiness and preserves candidate references for later selections. Guidance is read-only. Intent interpretation and planning have their own provider calls. Accepted figures, result actions and downloads use the existing result panel.
+Follow-up questions can refer to the saved answer from an earlier turn. Empirical findings cite accepted results. General scientific knowledge, interpretations and testable hypotheses can be discussed directly. When a historical result is unreadable, the answer can explain which evidence is missing and interpret the readable results.
+
+Scientific Guidance uses the same generation and citation contract for explanations, including syntheses across up to four selected results. A researcher can discuss an analysis proposal before selecting it. Each option retains its original identity and readable evidence targets. Starting an option hands the selected capability to ordinary planning and preparation, which check the accepted inputs and request missing information. Figures and downloads remain available in the result panel.
 
 ## Accepted native handoff and delivery
 

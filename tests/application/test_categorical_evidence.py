@@ -254,7 +254,8 @@ def test_independent_sources_keep_counts_without_correspondence(app, monkeypatch
 def test_unoffered_field_fails_binding_and_invalid_requests_reject(app):
     publication(app)
     result=ask(app,'bad','Describe an unknown field.',Model(dict(question('g0'),detail=selected(field='source:invented'))))
-    assert result.status == 'failed' and result.error is not None
+    assert result.status == 'clarification' and result.clarification.reason == 'ambiguous_subject'
+    assert not result.scientific or not result.scientific.claims
     for kwargs in (dict(section='category_counts'), dict(section='category_counts',field='x',limit=33),
                    dict(section='category_counts',field='x',other_field='y'),
                    dict(section='category_association',field='x',other_field='y',offset=-1)):
@@ -316,7 +317,7 @@ def test_recorded_dependency_checks_are_pure_and_exact(monkeypatch, change):
     from agent.application import result_reading as reader
     from agent.schemas import StepOutputRef
     source=S(result={'analysis_path':'/exact/source.h5ad'})
-    stored=S(resolved_arguments={'analysis_path':'/exact/source.h5ad'})
+    stored=S(result={},resolved_arguments={'analysis_path':'/exact/source.h5ad'})
     planned=S(arguments={'analysis_path':StepOutputRef('producer','analysis_path')},depends_on=('producer',))
     if change=='undeclared': planned.depends_on=()
     else: stored.resolved_arguments['analysis_path']='/different/source.h5ad'
@@ -362,9 +363,9 @@ def test_later_fields_are_paged_and_exact_user_selection_is_not_first_page_limit
     assert follow.status=='answered',follow
     for i,field in enumerate(('source:invented','source:measurement','source:credentials','source:/X')):
         denied=ask(guarded,f'invalid-field-{i}',f'Count {field}.',Model(
-            dict(question('g0'),detail=selected(field=field)),response=reply))
-        assert denied.status == 'failed' and denied.scientific is None
-        assert denied.error.code == 'INTERACTIVE_INTENT_BINDING_INVALID'
+            dict(question('g0'),detail=selected(field=field))))
+        assert denied.status == 'clarification' and denied.clarification.reason == 'ambiguous_subject'
+        assert not denied.scientific or not denied.scientific.claims
     assert all(files(app)[p]==v for p,v in before.items() if not p.startswith('sessions/'))
 
 

@@ -25,6 +25,36 @@ def conversation_utterances(state, turn_id):
     return rows[-4:]
 
 
+def discussion_history(state, turn_id, predecessor_id):
+    """Bound saved dialogue, with an explicit predecessor outside the recent window."""
+    preceding = []
+    for interaction in state.interactions:
+        if interaction.turn_id == turn_id:
+            break
+        preceding.append(interaction)
+    recent = preceding[-3:]
+    predecessor = next((row for row in preceding if row.turn_id == predecessor_id), None)
+    if predecessor is not None and predecessor not in recent:
+        recent = [predecessor, *recent]
+    rows = []
+    for interaction in recent:
+        selected = interaction is predecessor
+        row = dict(researcher=interaction.utterance[:4096])
+        presentation = interaction.presentation or {}
+        limit = 12000 if selected else 2000
+        if presentation.get('text'):
+            row['assistant'] = presentation['text'][:limit]
+        candidates = (presentation.get('guidance') or {}).get('candidates', ())
+        if candidates:
+            row['assistant_candidates'] = [dict(option=c.get('option', index),
+                capability=c['capability'], explanation=c['text'][:limit // len(candidates)])
+                for index, c in enumerate(candidates, 1)]
+        if selected:
+            row['selected_predecessor'] = True
+        rows.append(row)
+    return rows
+
+
 def conversation_language(interactions, *, through_turn=None):
     """Return the last resolved language in the supplied conversation prefix."""
     if through_turn is not None:

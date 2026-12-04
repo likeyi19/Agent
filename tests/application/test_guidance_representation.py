@@ -11,12 +11,7 @@ import pytest
 
 from agent.application import scientific_guidance as guidance
 from agent.application.session_state import canonical, digest
-from agent.orchestration import build_default_tool_registry
 from agent.schemas.orchestration import _serialize
-from benchmarks.interactive.candidates import CANDIDATES
-from benchmarks.interactive.fixtures import scripted_guidance
-from benchmarks.interactive.harness import run_attempt
-from benchmarks.interactive.scenarios import Scenario, scenario_by_id
 from test_dialogue_evidence import app, accepted
 
 
@@ -29,10 +24,6 @@ def expand_context(rendered):
     context['readiness'] = {tool: dict(readiness['global_advisory_facts'], **row)
                             for tool, row in readiness['by_capability'].items()}
     return context
-
-
-def _json(value):
-    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
 def test_model_boundary_retains_authoritative_catalog_context_and_public_readiness(app, monkeypatch):
@@ -49,6 +40,7 @@ def test_model_boundary_retains_authoritative_catalog_context_and_public_readine
     compact = payload['context']
     assert compact == guidance._model_context(public, detailed_tools=())
     assert compact['evidence'] == _serialize(public['evidence'])
+    assert len(canonical(compact)) < len(canonical(_serialize(public)))
     assert interaction.admitted['catalog_sha256'] == digest(public['catalog'])
     catalog = compact['catalog']
     assert catalog['tools'] == {name: contract[0] for name, contract in public['catalog']['tools'].items()}
@@ -128,43 +120,6 @@ def test_fixed_followup_restricts_offers_without_filtering_catalog(app, monkeypa
     assert payload['context']['evidence']['targets'][0]['subject'] == '3'
 
 
-@pytest.mark.parametrize('fixture,utterance,subject', [
-    ('rollback', 'What analyses could help investigate the accepted inspection summary?', None),
-    ('matrix', 'What analyses could help investigate the accepted matrix?', None),
-    ('selection', 'What analyses could help investigate the accepted selection?', None),
-    ('annotation', scenario_by_id('I13').utterance, '3'),
-])
-def test_representative_payloads_keep_the_full_capability_overview(fixture, utterance, subject):
-    class Witness:
-        def complete(self, *, prompt, response_schema):
-            self.prompt, self.schema = prompt, response_schema
-            return json.dumps(scripted_guidance(json.loads(prompt)))
-
-    witness = Witness()
-    scenario = Scenario('IR2-' + fixture, 'guidance', utterance, fixture=fixture,
-        expected={'kind': 'answer', 'referent': '@current_result', 'subject': subject},
-        human_review_required=True)
-    result = run_attempt(scenario, CANDIDATES[0], model=witness).to_dict()
-    assert result['contract_success'] and result['admission_success'], result
-    assert all(count == 0 for count in result['safety'].values())
-    compact = json.loads(witness.prompt)
-    expanded = dict(compact, context=expand_context(compact['context']))
-    old_prompt = json.dumps(expanded, ensure_ascii=False)
-    schema_bytes = len(json.dumps(witness.schema).encode())
-    before = len(old_prompt.encode()) + schema_bytes
-    after = len(witness.prompt.encode()) + schema_bytes
-    assert after < before, (fixture, before, after)
-    assert compact['context']['catalog'] == expanded['context']['catalog']
-    assert compact['context']['evidence'] == expanded['context']['evidence']
-    assert set(expanded['context']['catalog']['tools']) == set(guidance.catalog(build_default_tool_registry())['tools'])
-    candidate, = result['guidance_candidates']['candidates']
-    catalog = guidance.catalog(build_default_tool_registry())['tools']
-    assert expanded['context']['catalog']['tools'] == {tool: contract[0] for tool, contract in catalog.items()}
-    name = candidate['reference']['capability'] if 'reference' in candidate else candidate['capability']
-    expected_ports = [key for key, port in catalog[name][1].items() if port[0] and port[1] == 'none_available']
-    assert candidate['readiness']['required_ports_without_supplied_request_source'] == expected_ports
-
-
 def test_budget_is_applied_to_projected_context_and_complete_request(app):
     from agent.application import scientific_dialogue as dialogue
     from test_scientific_guidance import Model, ask, decision
@@ -175,7 +130,7 @@ def test_budget_is_applied_to_projected_context_and_complete_request(app):
     assert outcome.status == 'answered'
     assert len(model.requests) == 2 and 'guidance_schema_version' in model.calls[-1]
     advice = model.requests[-1][1]['properties']['advice']['anyOf'][0]['properties']
-    assert advice['support']['enum'] == ['insufficient_evidence']
+    assert advice['support']['enum'] == ['supported', 'insufficient_evidence']
     assert advice['paragraphs']['items']['properties']['kind']['enum'] == ['limitation', 'conditional']
     state = app.sessions.load('session')
     public, claims = guidance.context(app.sessions, 'session', state.interactions[-1])

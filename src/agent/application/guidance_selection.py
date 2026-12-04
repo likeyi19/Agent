@@ -6,7 +6,7 @@ import json
 import re
 
 from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext
-from agent.orchestration.prior_outputs import binding_for_locator, validate_binding, companion_output_bindings
+from agent.orchestration.prior_outputs import optional_binding_for_locator, validate_binding, companion_output_bindings
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import digest
 from .turn_decisions import IntentError, _shape, clauses
@@ -112,10 +112,24 @@ def _check(sessions, interaction, selected, catalog_sha256):
 
 
 def _bindings(state, app, selected):
+    from .turn_context import result_groups
+    origin = next(i for i in state.interactions if i.turn_id == selected['origin_turn_id'])
+    groups = result_groups(origin.snapshot, state)
     for target in selected['targets']:
         revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
-        locator = next(o for o in revision.outputs if o.name == target['output_name'])
-        yield target, binding_for_locator(locator, app.run_store, app.registry)
+        # The canonical discussion alias may be a summary or a sidecar. Offer
+        # reusable ports from that exact captured group to ordinary planning.
+        members = next(g['members'] for g in groups if any(
+            m['revision_id'] == revision.revision_id and m['output_name'] == target['output_name']
+            for m in g['members']))
+        names = {m['output_name'] for m in members}
+        ports = (optional_binding_for_locator(o, app.run_store, app.registry)
+                 for o in revision.outputs if o.name in names)
+        bindings = dict.fromkeys(port for port in ports if port is not None)
+        if not bindings:
+            raise IntentError('unavailable_context')
+        for binding in bindings:
+            yield target, binding
 
 
 def execution_context(sessions, interaction, admitted):

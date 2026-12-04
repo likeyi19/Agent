@@ -229,8 +229,6 @@ class PresentedResponse(_JsonModel):
         _text(self.text, 'response text', MAX_PRESENTATION_LENGTH, empty=True)
         if self.error is not None and not isinstance(self.error, ClientError):
             raise TypeError('Interactive response error must be a ClientError.')
-        if self.scientific is not None and self.guidance is not None:
-            raise ValueError('A response cannot contain both scientific and guidance presentations.')
         for name, validator, kind in (
                 ('clarification', _clarification, 'clarify'),
                 ('scientific', _scientific, 'answer'),

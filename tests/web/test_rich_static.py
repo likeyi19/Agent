@@ -53,7 +53,7 @@ def test_guidance_uses_persisted_identity_and_semantic_turn_submission():
     source = code()
     guidance = source[source.index('function guidanceNode'):source.index('function textList')]
     assert 'card.dataset.candidateId = candidate.candidate_id' in guidance
-    assert 'candidate.option' not in guidance and 'candidate.origin_turn_id' in guidance
+    assert 'candidate.option' in guidance and 'candidate.origin_turn_id' in guidance
     assert 'candidate.text' in guidance and 'candidate.limitations' in guidance
     assert 'candidate.readiness' in guidance and 'candidate.base_revision_id' in guidance
     assert 'origin_turn_id: candidate.origin_turn_id, candidate_id: candidate.candidate_id' in guidance
@@ -99,7 +99,7 @@ def test_rich_view_is_reconstructed_without_persisting_scientific_state_locally(
     source = code()
     convenience = source[source.index('function saveConveniences'):source.index('async function api')]
     assert set(re.findall(r'^\s+(\w+):', convenience, re.M)) == {
-        'sessionId', 'profileId', 'polledTurnId', 'draft', 'inputSetId', 'epizooResourceId',
+        'sessionId', 'profileId', 'polledTurnId', 'draft', 'inputSetId',
         'viewedRevisionId', 'workspacePanel',
     }
     initialize = source[source.index('async function initialize'):]
@@ -120,7 +120,7 @@ def test_captured_base_and_scientific_targets_are_not_inferred_from_prose():
     assert 'target.revision_id' in history and 'target.output_name' in history
     assert 'target.subject' in history
     assert 'View created result revision' in history
-    assert 'Scientific target metadata was not stored in this historical display.' in history
+    assert 'Result reference details were not saved for this turn.' in history
 
 
 def test_metadata_only_scientific_runs_do_not_block_conversation_reopen():

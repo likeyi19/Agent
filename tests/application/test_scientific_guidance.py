@@ -137,6 +137,31 @@ def test_general_guidance_exact_references_and_no_science(app, monkeypatch):
     assert 'claims' not in payload and 'catalog_sha256' in payload
 
 
+def test_mixed_guidance_persists_advice_and_the_exact_candidate(app, monkeypatch):
+    from agent.application.interactive import _present
+    from agent.application.interactive_schemas import PresentedResponse
+
+    accepted(app, 'inspect_scATAC')
+    app = guard(app, monkeypatch)
+    advice = dict(support='supported', paragraphs=[dict(text='Start with the measurement context.',
+        kind='conditional', citations=[], comparisons=[])])
+    model = Model(attack=lambda answer: answer.update(advice=advice))
+    response = ask(app, model=model)
+    state = app.sessions.load('session')
+    saved = _present(response, state, turn_id='guide').to_dict()
+    app.sessions.store_presentation('session', 'guide', saved)
+    assert len(model.calls) == 2
+    assert saved['text'] == advice['paragraphs'][0]['text']
+    assert PresentedResponse.from_dict(saved).to_dict() == saved
+    follow_model = Model(decision(candidate='option 1'), attack=lambda answer: answer.update(advice=advice))
+    follow = ask(app, 'why', 'Why would option 1 help?', follow_model, predecessor_turn_id='guide')
+    assert follow.status == 'answered'
+    assert follow.guidance.candidates[0].reference == response.guidance.candidates[0].reference
+    assert follow_model.calls[0]['dialogue']['discussion_history'][-1]['assistant'] == saved['text']
+    assert follow_model.calls[-1]['conversation'][-1]['assistant'] == saved['text']
+    assert len(app.sessions.load('session').turns) == 1
+
+
 @pytest.mark.parametrize('utterance', [
     'Inspect useful analysis options for cluster 3.',
     'Compute a recommendation for cluster 3 using the accepted evidence.',
@@ -162,10 +187,10 @@ def test_objective_subject_and_followup_restart_stable_candidate(app, monkeypatc
     annotation(app)
     app = guard(app, monkeypatch)
     first = ask(app, utterance='Why does cluster 3 differ? What could I analyze?',
-        model=Model(decision('r0', subject='3'), tools=('inspect_scATAC','cluster_cells')))
+        model=Model(decision('r0', subject='3'), tools=('inspect_scATAC','evaluate_cell_clustering')))
     assert first.status == 'answered', first.text
     ref = first.guidance.candidates[0].reference
-    model = Model(decision(candidate='first option'), tools=('cluster_cells',))
+    model = Model(decision(candidate='first option'), tools=('evaluate_cell_clustering',))
     restarted = ResearchAgentApplication(app.workspace_root, registry=app.registry)
     follow = ask(restarted, 'why', 'Why would the first option help?', model)
     assert follow.status == 'answered', follow.text
@@ -181,7 +206,7 @@ def test_objective_subject_and_followup_restart_stable_candidate(app, monkeypatc
 
 def test_heterogeneous_context_is_not_comparison(app, monkeypatch):
     old, _, _ = accepted(app, 'inspect_scATAC')
-    new, _, _ = accepted(app, 'build_scATAC_cell_by_features', name='matrix')
+    new, _, _ = accepted(app, 'annotate_scATAC_cell_types', name='matrix')
     model = Model(decision('r0','r1'))
     result = ask(guard(app, monkeypatch), utterance='What analyses could help, using current and parent version evidence?', model=model)
     assert result.status == 'answered', result.text
@@ -258,18 +283,18 @@ def test_catalog_is_shared_projection_and_no_recommendation_rule(app, monkeypatc
     from agent.schemas import AgentRequest
     assert guidance.catalog(app.registry) == build_semantic_planning_catalog(AgentRequest('g','g',{}),app.registry)
     catalog = guidance.catalog(app.registry)
-    assert set(catalog['tools']) == set(app.registry.names())
+    assert set(catalog['tools']) == set(app.registry.names()) - {'invoke_native_function'}
     assert 'numerator_condition' in catalog['tools']['run_replicate_differential_accessibility'][1]
 
 
 def test_retry_preserves_candidate_identity_not_model_order(app, monkeypatch):
     accepted(app, 'inspect_scATAC')
     app = guard(app, monkeypatch)
-    a = ask(app, model=Model(tools=('inspect_scATAC','cluster_cells')))
-    b = ask(app, model=Model(tools=('cluster_cells','inspect_scATAC')))
+    a = ask(app, model=Model(tools=('inspect_scATAC','evaluate_cell_clustering')))
+    b = ask(app, model=Model(tools=('evaluate_cell_clustering','inspect_scATAC')))
     assert a.status == b.status == 'answered'
     assert [c.reference for c in a.guidance.candidates] == [c.reference for c in b.guidance.candidates]
-    c = ask(app, model=Model(tools=('cluster_cells',)))
+    c = ask(app, model=Model(tools=('evaluate_cell_clustering',)))
     assert c.status == 'unavailable'
     assert len(app.sessions.load('session').interactions[-1].guidance_candidates) == 2
 
@@ -363,7 +388,7 @@ def test_missing_and_changed_evidence_fail_before_generation(app,monkeypatch,utt
 def test_multiple_candidates_require_exact_followup_reference(app,monkeypatch):
     accepted(app,'inspect_scATAC')
     app=guard(app,monkeypatch)
-    assert ask(app,model=Model(tools=('inspect_scATAC','cluster_cells'))).status=='answered'
+    assert ask(app,model=Model(tools=('inspect_scATAC','evaluate_cell_clustering'))).status=='answered'
     result=ask(app,'ambiguous','Why would that help?',Model(decision(candidate='@candidate')))
     assert result.status=='clarification'
 
@@ -373,12 +398,12 @@ def test_concurrent_completion_cannot_replace_candidate_identity(app,monkeypatch
     app=guard(app,monkeypatch)
     other=[]
     def competing():
-        other.append(ask(app,model=Model(tools=('cluster_cells',))))
+        other.append(ask(app,model=Model(tools=('evaluate_cell_clustering',))))
     result=ask(app,model=Model(tools=('inspect_scATAC',),callback=competing))
     assert other[0].status=='answered'
     assert result.status=='unavailable'
     refs=app.sessions.load('session').interactions[-1].guidance_candidates
-    assert [r['capability'] for r in refs]==['cluster_cells']
+    assert [r['capability'] for r in refs]==['evaluate_cell_clustering']
 
 
 def test_guidance_schema_remains_strict_and_source_scoped(app,monkeypatch):
@@ -476,7 +501,23 @@ def test_single_target_does_not_satisfy_other_candidate_prerequisites(app):
 
 def test_multiple_guidance_sources_do_not_become_implicit_single_subject(app):
     accepted(app,'inspect_scATAC')
-    accepted(app,'build_scATAC_cell_by_features',name='second')
+    accepted(app,'annotate_scATAC_cell_types',name='second')
     assert ask(app,utterance='What next, given current and parent version evidence?',model=Model(decision('r0','r1'))).status=='answered'
     result=ask(app,'ambiguous','Why?',ScientificModel(question('@focus')))
     assert result.status=='clarification'
+
+
+def test_partial_guidance_binds_only_readable_targets_and_preserves_followup(app, monkeypatch):
+    good, _, _ = accepted(app, 'inspect_scATAC')
+    _, invalid, _ = accepted(app, 'inspect_scATAC', name='other')
+    invalid.write_text('{}')
+    app = guard(app, monkeypatch)
+    model = Model(decision('r0', 'r1'))
+    result = ask(app, model=model)
+    assert result.status == 'answered'
+    ref = result.guidance.candidates[0].reference
+    assert [t['revision_id'] for t in ref['targets']] == [good]
+    assert len(model.calls[-1]['context']['evidence']['unavailable_results']) == 1
+    follow = ask(app, 'why', 'Why this option?', Model(decision(candidate='@candidate')))
+    assert follow.guidance.candidates[0].reference == ref
+    assert len(app.sessions.load('session').turns) == 2

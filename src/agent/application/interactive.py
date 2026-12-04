@@ -134,12 +134,11 @@ def _present(outcome, state=None, *, turn_id=None):
             for c in value.claims if 'output_locator' in c.source))
         interaction = None if state is None else next((i for i in state.interactions if i.turn_id == turn_id), None)
         admitted = None if interaction is None else interaction.admitted
-        if admitted is not None and admitted.get('intent') == 'scientific':
-            # A response can cite no facts while still addressing an exact
-            # admitted historical target. Attribution comes from admission,
-            # never from prose or the currently active revision.
-            targets = tuple(dict.fromkeys((admitted[k]['revision_id'], admitted[k]['output_name'],
-                admitted[k]['subject']) for k in ('target', 'comparison') if admitted.get(k) is not None))
+        if admitted is not None and admitted.get('intent') in ('scientific', 'guidance'):
+            # Topic attribution uses the admitted results even when a reply cites only part.
+            selected = admitted['targets'] if admitted['intent'] == 'guidance' else (
+                admitted[k] for k in ('target', 'comparison') if admitted.get(k) is not None)
+            targets = tuple(dict.fromkeys((t['revision_id'], t['output_name'], t['subject']) for t in selected))
         if outcome.kind == 'execute' and state is not None:
             turn = state.turn(turn_id)
             revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)

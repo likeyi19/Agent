@@ -94,9 +94,9 @@ def test_annotation_multiturn_subject_pair_provenance_and_limitation(app, monkey
 
 
 @pytest.mark.parametrize('tool,values,fields', [
-    ('compute_scATAC_qc', {'n_observed_barcodes':13,'tss_undefined':3}, ['n_observed_barcodes','tss_undefined']),
-    ('build_scATAC_cell_by_features', {'n_cells':8,'n_features':15}, ['n_cells','n_features']),
-    ('adapt_epizoo_species', {'strategy':'de_novo','purpose':'qualification','completed_step':10}, ['strategy','completed_step']),
+    ('evaluate_cell_clustering', {'n_cells':13,'n_predicted_clusters':3}, ['n_cells','n_predicted_clusters']),
+    ('inspect_scATAC', {'n_cells':8,'n_features':15}, ['n_cells','n_features']),
+    ('extract_cell_embeddings', {'method':'epizoo','n_cells':10}, ['method','n_cells']),
 ])
 def test_same_dialogue_across_capabilities(app, monkeypatch, tool, values, fields):
     accepted(app, tool, overrides=values)
@@ -112,21 +112,22 @@ def test_same_dialogue_across_capabilities(app, monkeypatch, tool, values, field
     assert follow.status == 'answered' and follow.scientific.support == 'insufficient_evidence'
 
 
-def test_selection_cross_revision_counts_and_thresholds(app, monkeypatch):
-    args = dict(min_qc_fragment_records=1, min_tss_enrichment='4')
-    first = accepted(app, 'select_scATAC_cells', overrides={'n_selected':12,'qc_identity_sha256':'a'*64},
-                     extra_facts={'effective_thresholds':args}, arguments=args)[0]
-    args = dict(args, min_tss_enrichment='5')
-    second = accepted(app, 'select_scATAC_cells', name='stricter', overrides={'n_selected':8,'qc_identity_sha256':'a'*64},
-                      extra_facts={'effective_thresholds':args}, arguments=args)[0]
+def test_filter_cross_revision_counts_and_thresholds(app, monkeypatch):
+    def filtered(name, minimum, cells):
+        return accepted(app, 'run_snapatac2', name=name, overrides=dict(
+            function_name='snapatac2.pp.filter_cells', n_cells=cells,
+            parameters=dict(effective_native_parameters=dict(min_tsse=minimum))))[0]
+    first = filtered('initial', 4, 12)
+    second = filtered('stricter', 5, 8)
     app = forbid_work(app, monkeypatch)
-    model = Model(question('r0', comparison=dict(output='r1',subject=None)), ['n_selected','effective_thresholds.min_tss_enrichment'])
+    model = Model(question('r0', comparison=dict(output='r1',subject=None)), ['n_cells','parameters'])
     response = ask(app, 'compare', 'What changed scientifically from the parent?', model)
     assert response.status == 'answered', response
     assert {c.source['revision_id'] for c in response.scientific.claims} == {first,second}
-    assert {c.value for c in response.scientific.claims if c.field == 'n_selected'} == {8,12}
+    assert {c.value for c in response.scientific.claims if c.field == 'n_cells'} == {8,12}
+    assert {c.value['effective_native_parameters']['min_tsse'] for c in response.scientific.claims if c.field == 'parameters'} == {4, 5}
     follow = ask(app, 'why', 'Why did the selected count decrease?',
-        Model(question('@focus', comparison=dict(output='@previous',subject=None)), ['n_selected'], support='insufficient_evidence'))
+        Model(question('@focus', comparison=dict(output='@previous',subject=None)), ['n_cells'], support='insufficient_evidence'))
     assert follow.status == 'answered'
     assert 'version 1' in follow.text and 'version 2' in follow.text
 
@@ -259,7 +260,8 @@ def test_new_science_routes_to_existing_planner_and_executor(app, tmp_path):
     result = ask(app, 'science', 'Inspect the supplied matrix.', model, execution_inputs={'input_path':str(path)})
     assert result.kind == 'execute' and result.status == 'activated', result
     assert len(calls) == 1 and calls[0].prompt == 'Inspect the supplied matrix.'
-    assert all('dialogue_schema_version' not in p for p in model.calls)
+    completions = [p for p in model.calls if 'dialogue_schema_version' in p]
+    assert len(completions) == 1 and completions[0]['focus'] == 'completion'
     current = app.sessions.load('session')
     view = app.sessions.evidence('session',current.active_revision_id,'inspection')
     assert view.status == 'available'
@@ -326,8 +328,8 @@ def test_historical_target_uses_exact_offered_identity_without_lexical_gate(app,
 
 
 def test_incompatible_matrix_comparison_and_preferred_context_budget(app, monkeypatch):
-    accepted(app,'build_scATAC_cell_by_features',overrides={'assembly':'first'})
-    accepted(app,'build_scATAC_cell_by_features',name='next',overrides={'assembly':'second'})
+    accepted(app,'compute_motif_accessibility',overrides={'assembly':'first'})
+    accepted(app,'compute_motif_accessibility',name='next',overrides={'assembly':'second'})
     app = forbid_work(app,monkeypatch)
     compared = ask(app,'comparison','Compare with the parent.',Model(question('r0',comparison=dict(output='r1',subject=None)), ['n_cells']))
     assert compared.status == 'answered'
@@ -397,16 +399,18 @@ def test_comparison_context_allows_exact_partial_fact_without_comparison(app, mo
     assert result.scientific.claims[0].value == 4
 
 
-def test_reviewed_metric_meaning_requires_exact_profile(app, monkeypatch):
-    from agent.tools.data.scatac_qc_profile import PROFILE, PROFILE_SHA256
-    accepted(app,'compute_scATAC_qc',overrides={'science_profile_sha256':PROFILE_SHA256},
-             extra_facts={'tss_method':PROFILE.tss_method})
-    model=Model(question(),['tss_undefined'])
-    result = ask(forbid_work(app,monkeypatch),'metric','What does TSS enrichment mean?',model)
-    assert result.status == 'answered'
-    assert 'endpoint incidence per base' in result.text and 'Zero background' in result.text
-    from dataclasses import asdict
-    assert model.calls[-1]['evidence']['targets'][0]['reviewed_profile']==json.loads(json.dumps(asdict(PROFILE)))
+def test_reviewed_metric_meaning_is_scoped_to_its_producer(app, monkeypatch):
+    accepted(app, 'initialize_epizoo_species_model', extra_facts={'mapped_fraction': 0.25})
+    model = Model(question(), ['mapped_fraction'])
+    result = ask(forbid_work(app, monkeypatch), 'metric', 'What does mapping coverage mean?', model)
+    assert result.status == 'answered' and result.scientific.claims[0].value == 0.25
+    evidence = model.calls[-1]['evidence']
+    metric = next(c for c in evidence['claims'] if c['field'] == 'mapped_fraction')
+    definition = evidence['meanings'][metric['semantics']['description_ref']]
+    assert 'all target features' in definition
+    from agent.application.dialogue_evidence import field_semantics
+    assert field_semantics(app.registry, 'inspect_scATAC', 'mapped_fraction').get(
+        'description_source') != 'reviewed_model_lifecycle'
 
 
 def test_evidence_changed_during_generation_is_rejected(app, monkeypatch):
@@ -452,14 +456,10 @@ def test_scientific_wire_is_closed():
 
 
 def test_model_lifecycle_summary_survives_six_source_completion_budget(app,monkeypatch):
-    assessment=dict(selected='de_novo',reason='evaluated-below-preference-criteria',
-        candidates=[dict(source_species='human',statistics=dict(total_target_ccres=100,
-            usable_mapped_target_ccres=1,usable_mapping_fraction=.01))])
-    rid=accepted(app,'adapt_epizoo_species',copies=6,overrides=dict(strategy='de_novo',
-        purpose='initialization',optimizer_steps=0,completed_step=0,
-        species=dict(scientific_name='Danio rerio',taxonomy_id=7955),assembly='danRer11'),
-        extra_facts=dict(model_state='initialization',transfer_assessment=assessment,
-            training_configuration=dict(trainer=dict(max_steps=0,lr=.00005,warmup_steps=100),batch_size=1)))[0]
+    rid = accepted(app, 'initialize_epizoo_species_model', copies=6,
+        overrides=dict(method='epizoo', species='Danio rerio'),
+        extra_facts=dict(strategy='de_novo', model_state='initialization', mapped_fraction=0.01,
+                         optimizer_updates=0, assembly='danRer11'))[0]
     app=forbid_work(app,monkeypatch);revision=app.sessions.load('session').revisions[-1]
     targets=[dict(revision_id=rid,output_name=o.name,accepted_step_sha256=o.accepted_step_sha256,subject=None)
         for o in revision.outputs]
@@ -468,16 +468,15 @@ def test_model_lifecycle_summary_survives_six_source_completion_budget(app,monke
     for i in range(6):
         values={c.field:c.value for c in claims if c.target=='t'+str(i)}
         assert values['strategy']=='de_novo' and values['model_state']=='initialization'
-        assert values['transfer_assessment']['candidates'][0]['statistics']['usable_mapping_fraction']==.01
-        assert values['optimizer_steps']==0
+        assert values['mapped_fraction']==.01
+        assert values['optimizer_updates']==0
 
 
 def test_pca_method_configuration_stays_whole_in_composed_completion(app, monkeypatch):
-    parameters = dict(normalization='tfidf_l2', norm='l2', smooth_idf=True,
-        sublinear_tf=False, idf='log((1+n_cells)/(1+document_frequency))+1',
-        computation_dtype='float64', embedding_dtype='float32', matrix_slot='X',
-        feature_selection='all', centered=True, n_components=50, random_seed=0)
-    rid = accepted(app, 'pca_embed_cells', copies=6, overrides=dict(parameters=parameters))[0]
+    parameters = dict(effective_native_parameters=dict(n_comps=50, zero_center=True,
+                                                       svd_solver='arpack', random_state=0), count_slot='X')
+    rid = accepted(app, 'run_scanpy', copies=6, overrides=dict(function_name='scanpy.pp.pca',
+                                                               parameters=parameters))[0]
     app = forbid_work(app, monkeypatch)
     revision = app.sessions.load('session').revisions[-1]
     targets = [dict(revision_id=rid, output_name=o.name,
@@ -488,3 +487,16 @@ def test_pca_method_configuration_stays_whole_in_composed_completion(app, monkey
     for i in range(6):
         values = {c.field: c.value for c in claims if c.target == f't{i}'}
         assert values['parameters'] == parameters
+
+
+def test_synthesis_answers_readable_operand_and_names_unavailable_result(app, monkeypatch):
+    accepted(app, 'inspect_scATAC', overrides={'n_cells': 12})
+    _, invalid, _ = accepted(app, 'inspect_scATAC', name='second', overrides={'n_cells': 7})
+    invalid.write_text('{}')
+    model = Model(question('r0', comparison=dict(output='r1', subject=None)), ['n_cells'])
+    result = ask(forbid_work(app, monkeypatch), 'synthesis', 'Explain both accepted results.', model)
+    assert result.status == 'answered', result
+    evidence = model.calls[-1]['evidence']
+    assert len(evidence['targets']) == len(evidence['unavailable_results']) == 1
+    assert 'comparison' not in evidence
+    assert [claim.value for claim in result.scientific.claims] == [12]

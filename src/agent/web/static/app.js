@@ -180,21 +180,22 @@ function messageNode(label, text, className) {
 
 function guidanceNode(guidance, language) {
   const section = document.createElement("section");
+  const wording = (text) => preparationText(language, text);
   section.className = "guidance";
   const heading = document.createElement("h3");
-  heading.textContent = "Proposed next steps";
+  heading.textContent = wording("Suggested analyses");
   section.append(heading);
   for (const candidate of guidance.candidates) {
     const card = document.createElement("div");
     card.className = "guidance-candidate";
     card.dataset.candidateId = candidate.candidate_id;
     const title = document.createElement("h3");
-    title.textContent = readableLabel(candidate.capability);
+    title.textContent = `${wording("Option")} ${candidate.option}`;
     const rationale = document.createElement("p");
     rationale.textContent = candidate.text;
     const metadata = document.createElement("span");
     metadata.className = "candidate-metadata";
-    metadata.textContent = `Support: ${candidate.support} · Candidate ${candidate.candidate_id} · Origin turn ${candidate.origin_turn_id}`;
+    metadata.textContent = `${candidate.capability} · Candidate ${candidate.candidate_id} · Origin turn ${candidate.origin_turn_id}`;
     card.append(title, rationale);
     const context = document.createElement("p");
     context.className = "muted small";
@@ -211,10 +212,11 @@ function guidanceNode(guidance, language) {
       readiness.dataset.detailKey = `readiness:${candidate.candidate_id}`;
       const readinessLabel = document.createElement("summary");
       readinessLabel.dataset.actionKey = `readiness-details:${candidate.candidate_id}`;
-      readinessLabel.textContent = `Technical readiness: ${candidate.readiness.readiness}`;
+      readinessLabel.textContent = wording("Analysis requirements");
       const rows = document.createElement("dl");
       rows.className = "revision-summary";
       rows.replaceChildren(...summaryRows([
+        ["Readiness", candidate.readiness.readiness],
         ["Registered", candidate.readiness.capability_registered],
         ["Request scope", candidate.readiness.request_scope],
         ["Evidence handles", candidate.readiness.accepted_evidence_handles.join(", ")],
@@ -234,9 +236,9 @@ function guidanceNode(guidance, language) {
     action.className = "guidance-select";
     action.dataset.actionKey = `guidance:${candidate.candidate_id}`;
     action.type = "button";
-    action.textContent = "Continue with this";
+    action.textContent = wording("Start this analysis");
     action.addEventListener("click", () => {
-      submitRequest(candidate.capability, candidate.origin_turn_id, null,
+      submitRequest(`${action.textContent} · ${title.textContent}`, candidate.origin_turn_id, null,
         {origin_turn_id: candidate.origin_turn_id, candidate_id: candidate.candidate_id});
     });
     card.append(action);
@@ -244,7 +246,7 @@ function guidanceNode(guidance, language) {
   }
   if (guidance.limitations.length) {
     const details = document.createElement("details");
-    const label = document.createElement("summary"); label.textContent = "Guidance scope";
+    const label = document.createElement("summary"); label.textContent = wording("Guidance scope");
     details.append(label, textList(guidance.limitations)); section.append(details);
   }
   return section;
@@ -1840,6 +1842,11 @@ function recheckPreparation(turn, referenceBinding = null) {
 }
 
 const PREPARATION_TEXT_ZH = {
+  "Suggested analyses": "建议的分析",
+  "Option": "方案",
+  "Analysis requirements": "分析所需条件",
+  "Start this analysis": "开始此项分析",
+  "Guidance scope": "建议的适用范围",
   "Groups": "分组数",
   "Group": "分组",
   "Agent proposal": "模型建议",

@@ -131,6 +131,14 @@ def test_single_list_preserves_reported_memberships_and_explicit_p_value(tmp_pat
     with (out/'tf-target-statistics.tsv').open() as stream:
         row, = list(csv.DictReader(stream, delimiter='\t'))
     assert row['p_value'] == '1e-400' and row['log10_q'] == '-399.5'
+    from types import SimpleNamespace
+    from agent.application.dialogue_evidence import DetailRequest, _detail
+    step = SimpleNamespace(tool_name=owner.TOOL, result=result,
+                           verification=SimpleNamespace(artifact_authority=None))
+    _, term = _detail(None, step, DetailRequest('grouped_results', subject='TF1'))
+    reported, = term.value['groups']
+    assert (reported['list_name'], reported['status'], reported['p_value']) == ('Study', 'reported', '1e-400')
+    assert term.artifact_sha256 == file_sha256(out/'tf-target-statistics.tsv')
     assert row['target_gene_ids'] == '7157' and row['overlap_count'] == '1'
     assert (out/'tf-targets.png').is_file()
 

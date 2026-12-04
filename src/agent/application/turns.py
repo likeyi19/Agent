@@ -362,6 +362,8 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         visible['dialogue'] = dialogue_public(captured, state, sessions._application.registry,
                                               sessions=sessions, utterance=utterance,
                                               execution_inputs=execution_inputs, context=context)
+        from .responses import discussion_history
+        visible['dialogue']['discussion_history'] = discussion_history(state, turn_id, captured['dialogue']['predecessor'])
         from .turn_context import ordinary_clarification
         ordinary = ordinary_clarification(captured, state)
         if ordinary:

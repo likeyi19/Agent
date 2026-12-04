@@ -79,7 +79,7 @@ RESULT_LIMITATIONS = {
     'identify_macro_ccres': 'Candidates are directed cosine neighbors within actual Louvain clusters. Gene relationships use transcript-start proximity and explicit identifiers. Fisher comparisons exclude unresolved evidence. Repeated elements or genes can make pairs dependent. These are candidates for functional analogy.',
     'initialize_epizoo_joint_model': 'The complete anchor vocabulary and all partner memberships are retained. Multiple partner cCREs may share one joint token. Initialization performs zero optimizer updates.',
     'compare_cross_species_cells': 'Harmony uses species as the batch covariate. UMAP is descriptive. Alignment alone does not establish conserved cell identities.',
-    'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Accuracy and macro-F1 use the selected query truth labels.',
+    'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Accuracy and macro-F1 are calculated against the selected original query annotations using the supplied label correspondence when available.',
     'initialize_epizoo_species_model': 'Mapping coverage measures target intervals inheriting retained reference identity and decoder rows. Initialization records zero optimizer updates.',
     'posttrain_epizoo_model': 'Post-training warm-starts the selected EpiZooX checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
 
@@ -140,9 +140,9 @@ class DetailRequest:
                 raise ValueError('Select an exact categorical field.')
             if self.section == 'category_association' and self.other_field is None:
                 raise ValueError('Select both categorical fields.')
-        elif self.section == 'qdm_predictions':
+        elif self.section in ('qdm_predictions', 'grouped_results'):
             if any(v is not None for v in (self.field, self.other_field, self.candidate, self.comparison)):
-                raise ValueError('QDM reads use the published prediction columns and optional exact cell ID.')
+                raise ValueError('This detail uses an optional exact subject and a bounded page.')
         elif self.section in SEQUENCE_SECTIONS:
             if (self.comparison is not None or self.other_field is not None
                     or self.section != 'motif_matches' and (self.field is not None or self.candidate is not None)):
@@ -855,6 +855,9 @@ def detail_sections(tool):
     from .result_reading import CATEGORICAL_TOOLS
     return (SEQUENCE_DETAILS.get(tool, ()) + {'map_query_data': ('qdm_predictions',),
              'annotate_scATAC_cell_types': ('annotation_rationale',),
+             'enrich_transcription_factor_targets': ('grouped_results',),
+             'compare_cross_species_cells': ('representation_context',),
+             'transfer_cross_species_cell_labels': ('representation_context',),
              'compute_scATAC_qc': ('length_histogram',)}.get(tool, ())
             + (('categorical_fields', 'category_counts', 'category_association')
                if tool in CATEGORICAL_TOOLS else ()))
@@ -870,6 +873,19 @@ def detail_request(view, subject):
         return DetailRequest('annotation_rationale', subject, candidate=labels[0] if len(labels) == 1 else None)
     if view.source.tool_name == 'compute_scATAC_qc' and subject is None:
         return DetailRequest('length_histogram')
+    if subject is None:
+        for section in ('grouped_results', 'representation_context'):
+            if section in detail_sections(view.source.tool_name):
+                return DetailRequest(section)
+        # Use the existing categorical reader for an actual written grouping slot.
+        if 'category_counts' in detail_sections(view.source.tool_name):
+            function = next((f.value for f in view.facts if f.field == 'function_name' and f.status == 'available'), '')
+            slots = next((f.value for f in view.facts if f.field == 'result_slots' and f.status == 'available'), ())
+            if function.rsplit('.', 1)[-1] in ('leiden', 'louvain', 'kmeans', 'hc', 'dbscan'):
+                fields = [slot.removeprefix('obs.') for slot in slots if slot.startswith('obs.')]
+                if len(fields) == 1:
+                    return DetailRequest('category_counts', field='result:' + fields[0])
+
     return None
 
 
@@ -929,6 +945,89 @@ def _qdm_predictions(result, request):
                          artifact_name='query.h5ad', artifact_sha256=pin),)
 
 
+def _grouped_records(rows, *, key_fields, group_field, fields, subject, offset, limit):
+    """Page exact recorded rows together by result identifier across groups."""
+    grouped = {}
+    group_names = {}
+    for record, row in enumerate(rows, 1):
+        key = tuple(row[field] for field in key_fields)
+        group = row[group_field]
+        group_names[group] = None
+        members = grouped.setdefault(key, {})
+        if group in members:
+            raise _Unavailable('duplicate_grouped_result')
+        members[group] = (record, {field: row[field] for field in fields if row.get(field) not in (None, '')})
+    matching = [(key, members) for key, members in grouped.items() if subject is None or key[0] == subject]
+    # Favor cross-group coverage; preserve owner order within equal coverage.
+    def reported(entry):
+        return sum(row.get('status') == 'reported' for _, row in entry[1].values())
+    matching.sort(key=lambda entry: -reported(entry))
+    return tuple(group_names), matching[offset:offset + limit], len(matching), sum(
+        reported(entry) >= 2 for entry in matching)
+
+
+def _representation_context(manifest, pin, *, transfer):
+    """Read bounded observation metadata and the representation used in the publication."""
+    import h5py
+    from agent.tools._file_identity import checked_file, snapshots, unchanged
+    from agent.tools.analysis.categorical import selected_observations
+
+    provenance = manifest['provenance']
+    populations = provenance['populations']
+    source_pins = {row['path']: row['sha256'] for row in manifest['sources']}
+    arguments = manifest['arguments']
+    fields = {role: arguments.get(role + '_label') for role in populations}
+    for role, field in fields.items():
+        if field is not None:
+            fields[role] = populations[role].get('source_column_renames', {}).get(field, field)
+    optional = ('tissue', 'organ', 'anatomical_region', 'cortical_lobe')
+    path = pin['path']
+    before = snapshots((path,))
+    if Path(path).resolve(strict=True) != Path(path):
+        raise _Unavailable('unsafe_detail_path')
+    with h5py.File(checked_file(path, pin['sha256']), 'r') as handle:
+        present = [name for name in optional if name in handle['obs']]
+        selected = list(dict.fromkeys(('epizoo_role', *present,
+                                      *(name for name in fields.values() if name is not None))))
+        frame = selected_observations(handle, selected)
+    unchanged(before)
+    result, vocabularies = {}, {}
+    for role in populations:
+        rows = frame[frame.epizoo_role == role]
+        value = dict(n_cells=len(rows))
+        for name in present:
+            values = rows[name].dropna().astype(str).value_counts()
+            if len(values) and len(values) <= 32:
+                value[name] = {label: int(count) for label, count in values.items()}
+        if field := fields[role]:
+            labels = rows[field].dropna().astype(str)
+            counts = labels[labels.str.strip().ne('')].value_counts()
+            value['original_label_column'] = arguments[role + '_label']
+            value['n_original_labels'] = len(counts)
+            value['original_label_counts'] = {label: int(count) for label, count in counts.iloc[:32].items()}
+            vocabularies[role] = set(counts.index)
+        result[role] = value
+    if sum(row['n_cells'] for row in result.values()) != manifest['result']['n_cells']:
+        raise _Unavailable('detail_population_mismatch')
+    info = dict(checkpoint_sha256=provenance['checkpoint_sha256'], populations={
+        role: dict(species=p['species'], assembly=p['assembly'], source_sha256=p['source_sha256'],
+                   input_embedding_sha256=source_pins[arguments[role + '_path']])
+        for role, p in populations.items()})
+    if transfer:
+        correspondence = arguments.get('label_correspondence') or {}
+        info.update({key: provenance[key] for key in ('representation', 'centering', 'normalizing', 'similarity')})
+        info['evaluation_reference'] = 'selected original query annotations'
+        info['provided_label_correspondence'] = {
+            name: bool(correspondence.get(name)) for name in provenance['directions']}
+        if len(vocabularies) == 2:
+            shared = sorted(set.intersection(*vocabularies.values()))
+            result['label_vocabulary_overlap'] = dict(count=len(shared), examples=shared[:32])
+    else:
+        info.update(representations=provenance['representations'],
+                    batch_covariate=provenance['batch_covariate'], umap=provenance['umap'])
+    return info, result
+
+
 def _detail(sessions, step, request):
     if request.section not in detail_sections(step.tool_name):
         raise _Unsupported('unsupported_detail_section')
@@ -937,7 +1036,7 @@ def _detail(sessions, step, request):
     if request.section in SEQUENCE_SECTIONS:
         from .sequence_result_details import evidence
         return evidence(step, request)
-    if request.section != 'annotation_rationale' and request.subject is not None:
+    if request.section not in ('annotation_rationale', 'grouped_results') and request.subject is not None:
         raise _Unsupported('unsupported_detail_subject')
     if (request.section != 'annotation_rationale' or request.subject is None) and request.candidate is not None:
         raise _Unsupported('unsupported_detail_candidate')
@@ -967,15 +1066,33 @@ def _detail(sessions, step, request):
     if authority is not None:
         authority = VerifiedArtifactAuthority(authority).record
         if (authority['publication_path'] != str(path)
-                or authority['manifest_sha256'] != result['manifest_sha256']
-                or authority['artifact_contract'] != result['contract_version']):
+                or authority['manifest_sha256'] != result['manifest_sha256']):
             raise _Unavailable('detail_authority_binding_mismatch')
-    manifest = parse(read(path, result['manifest_sha256']))
-    if request.section != 'annotation_rationale' and (type(manifest['schema_version']) is not int
-            or manifest['contract_version'] != result['contract_version']
-            or manifest['artifact_type'] != result['artifact_type']
-            or manifest['schema_version'] != result['artifact_schema_version']):
-        raise _Unavailable('detail_result_binding_mismatch')
+    section = request.section
+    owner = None
+    if section == 'grouped_results':
+        from agent.tools.analysis.tf_target_enrichment import publication as owner
+        if result['status'] not in ('imported', 'native_completed'):
+            raise _Unavailable('grouped_results_unavailable')
+    elif section == 'representation_context':
+        from agent.tools.analysis.cell_representation import OWNERS
+        owner = OWNERS[step.tool_name].publication
+    elif section == 'annotation_rationale':
+        from agent.tools.analysis.hierarchical_annotation import publication as owner
+    if owner is not None:
+        if (authority is not None and authority['artifact_contract'] != owner.contract
+                or result.get('contract_version', owner.contract) != owner.contract):
+            raise _Unavailable('detail_authority_binding_mismatch')
+        manifest, _ = owner.load(path, result['manifest_sha256'])
+    else:
+        if authority is not None and authority['artifact_contract'] != result['contract_version']:
+            raise _Unavailable('detail_authority_binding_mismatch')
+        manifest = parse(read(path, result['manifest_sha256']))
+        if (type(manifest['schema_version']) is not int
+                or manifest['contract_version'] != result['contract_version']
+                or manifest['artifact_type'] != result['artifact_type']
+                or manifest['schema_version'] != result['artifact_schema_version']):
+            raise _Unavailable('detail_result_binding_mismatch')
     facts = []
 
     def sidecar(name, binding):
@@ -1011,10 +1128,50 @@ def _detail(sessions, step, request):
             reason='presentation_coverage_count', artifact_name=name, artifact_sha256=binding['sha256']))
         return selected
 
-    if request.section == 'annotation_rationale':
-        from agent.tools.analysis.hierarchical_annotation import CONTRACT
-        if manifest['contract_version'] != CONTRACT:
-            raise _Unsupported('unsupported_detail_profile')
+    if section == 'grouped_results':
+        import csv
+        import io
+        from agent.tools.analysis.metascape_results import STATISTICS
+        name = 'tf-target-statistics.tsv'
+        pin = _one([row for row in manifest['files'] if Path(row['path']).name == name])
+        table = csv.DictReader(io.StringIO(sidecar(name, pin).decode('utf-8'), newline=''),
+                               delimiter='\t', strict=True)
+        keys = ('term_id', 'resource', 'category', 'category_id', 'description')
+        fields = ('list_name', 'status', *STATISTICS, 'target_gene_ids', 'target_gene_symbols')
+        if not set((*keys, *fields)) <= set(table.fieldnames or ()):
+            raise _Unavailable('invalid_grouped_result_columns')
+        groups, records, count, shared = _grouped_records(table, key_fields=keys, group_field='list_name',
+            fields=fields, subject=request.subject, offset=request.offset, limit=request.limit)
+        if not groups:
+            groups = [row['name'] for row in manifest['result']['summary']['lists']]
+        emit('grouped_results.coverage', dict(groups=groups, terms=count, terms_reported_in_multiple_groups=shared,
+             offset=request.offset, returned=len(records), scope='Recorded group rows; statistics are native table values. '
+             'Unreported entries have unknown test status. Gene entries belong to their recorded rows. '
+             'Record numbers are one-based data rows.'),
+             name, pin['sha256'], '/')
+        for index, (key, rows) in enumerate(records):
+            value = dict(zip(keys, key))
+            value['groups'] = []
+            for record, row in rows.values():
+                # The native table preserves exact probability text, including
+                # values smaller than a binary float can represent.
+                value['groups'].append(dict(record=record, **row))
+            emit(f'grouped_results.{index}', value, name, pin['sha256'],
+                 'records:' + ','.join(str(record) for record, _ in rows.values()))
+        return tuple(facts)
+    if section == 'representation_context':
+        name = 'cells.h5ad'
+        pin = _one([row for row in manifest['files'] if Path(row['path']).name == name])
+        if (pin['path'], pin['sha256']) != (result['analysis_path'], result['analysis_sha256']):
+            raise _Unavailable('detail_result_binding_mismatch')
+        method, observations = _representation_context(
+            manifest, pin, transfer=step.tool_name == 'transfer_cross_species_cell_labels')
+        # The method joins provenance, arguments and pinned input identities.
+        emit('representation_context', method, path.name, result['manifest_sha256'], '/')
+        emit('population_observations', observations, name, pin['sha256'], '/obs')
+        return tuple(facts)
+
+    if section == 'annotation_rationale':
         pins = {Path(p['path']).name:p for p in manifest['files']}
         hierarchy = parse(sidecar('hierarchy.json', pins['hierarchy.json']))
         annotations = parse(sidecar('annotations.json', pins['annotations.json']))

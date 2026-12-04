@@ -312,3 +312,29 @@ def test_competing_discussion_heads_cannot_choose_by_completion_order(app,monkey
     assert result.status=='clarification'
     assert model.calls[0]['dialogue']['execution_candidates']==[]
     assert model.calls[0]['dialogue']['ambiguous_predecessor'] is True
+
+
+def test_candidate_sidecar_offers_only_qualified_ports_of_its_captured_group(monkeypatch):
+    from types import SimpleNamespace as Row
+    from agent.application import guidance_selection
+    from agent.application.session_state import OutputLocator
+
+    summary = OutputLocator('counts', 'run', 'annotate', 'population_summary', 'a' * 64)
+    dataset = OutputLocator('cells', 'run', 'annotate', 'annotated_h5ad_path', 'a' * 64)
+    peer = OutputLocator('other cells', 'run', 'cluster', 'matrix_path', 'b' * 64)
+    revision = Row(revision_id='rev', outputs=[summary, dataset, peer])
+    def captured(locator):
+        return dict(revision_id='rev', output_name=locator.name, accepted_step_sha256=locator.accepted_step_sha256,
+                    tool=locator.step_id)
+    target = dict(captured(summary), subject=None)
+    origin = Row(turn_id='offer', snapshot={'dialogue': {'outputs': list(map(captured, revision.outputs))}})
+    state = Row(interactions=[origin], revisions=[revision])
+    selected = dict(origin_turn_id='offer', targets=[target])
+    seen = []
+    def qualify(locator, store, registry):
+        seen.append(locator)
+        return None if locator == summary else 'qualified dataset'
+    monkeypatch.setattr(guidance_selection, 'optional_binding_for_locator', qualify)
+    assert list(guidance_selection._bindings(state, Row(run_store=None, registry=None), selected)) == [
+        (target, 'qualified dataset')]
+    assert seen == [summary, dataset]

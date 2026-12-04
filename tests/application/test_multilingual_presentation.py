@@ -40,7 +40,8 @@ class LanguageModel(CompletionModel):
         if 'dialogue_schema_version' in payload:
             self.phases.append('dialogue_schema_version');self.calls.append(payload);self.prose.append(payload)
             assert payload['question']==self.utterance
-            assert payload['conversation'][-1]==self.utterance
+            assert payload['evidence']['task_context']['researcher_request']['text']==self.utterance
+            assert not payload['conversation']
             assert CONVERSATION_LANGUAGE in payload['instructions']
             assert payload['focus']=='completion'
             claim=next(c for c in payload['evidence']['claims'] if c['field']=='n_cells')

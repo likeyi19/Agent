@@ -74,8 +74,11 @@ def tool_specs():
     output = argument((str,Path), 'Managed result destination.')
 
     def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract):
+        from agent.tools.analysis import sequence_attribution, regulatory_motifs
         result_artifact = (A.SCATAC_REGULATORY_REGIONS if kind == 'scatac_regulatory_sequences' else
                            A.SEQUENCE_GENERATION if kind == 'regulatory_sequence_generation' else
+                           A.SEQUENCE_ATTRIBUTION if kind == sequence_attribution.KIND else
+                           A.REGULATORY_MOTIF_ANNOTATION if kind == regulatory_motifs.KIND else
                            A.EPIZOO_CHECKPOINT if kind == seq.TRAIN_KIND else A.SEQUENCE_PREDICTIONS)
         return ToolSpec(scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings or {}, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
             result_contract=ResultContract('RegulatorySequenceResult', fields,
@@ -242,5 +245,78 @@ def tool_specs():
         ('No DNA upload, scATAC input or genomic reference is required. Use the installed qualified model. A new batch or changed supported condition is an independent generation request.',
          'Return exact count, GC, entropy, homopolymers, duplicates, pairwise Hamming diversity, model/condition/sampling provenance, FASTA and figure. These descriptors do not establish biological function or training-set novelty.',
          'Retain sequences and generation results for later comparison and reuse. Optional explicitly requested DHS64 prediction can consume these 200-base sequences with its own native 500-position padding and actual conditions. Never invent 2114-base context for DeepPBMC.'), scientific_contract=generation.scientific_contract, policy=generation.POLICY, preparation_owner=generation.prepare_operation)
+    from agent.tools.analysis import sequence_attribution as attribution, regulatory_motifs as motifs
+    track_fields, track_port = bundle('track', 'track_manifest', A.SEQUENCE_PREDICTIONS,
+                                      upstream=('regulatory_predictions.v1',))
+    track_port = Consumer('track', track_port.members, False, accepted_upstream_types=track_port.accepted_upstream_types)
+    attribution_scalars = {key: optional[key] for key in (
+        'sequence', 'assembly', 'species', 'genome_resource', 'groups', 'max_tokens', 'device')}
+    attribution_scalars.update(library_model,
+        region=exact('Exact zero-based half-open genomic DNA interval chrom:start-end. Keep the supplied interval.'),
+        strand=argument((str,), 'Orientation of an explicit genomic interval. Defaults to +.',
+                        choices=('+', '-'), scientific_parameter=True, conversational_choice=True),
+        sequence_ids=listed('Select explicitly named DNA records. Omit to offer records if available; use all only if requested.'),
+        track_windows=listed('Select windows with explicit DNA orientation from an accepted continuous prediction.'),
+        pairs=argument((dict,), 'Explicit independent sequence and group pairs. Ground each exact sequence and group label in its pair using the matching numbered members, or accept a literal object with a pairs list. Preserve only the requested pairs.',
+                       scientific_parameter=True, conversational_json_object=True,
+                       conversational_members=tuple((f'{key}_{index}', 'string')
+                           for index in range(1, 17) for key in ('sequence', 'group'))),
+        pair_mode=argument((str,), 'Use independent only for a request to choose distinct DNA record and group pairs. For multiple records across the same groups leave this omitted.',
+                           choices=('independent',), scientific_parameter=True, planner_choice=True),
+        pair_choices=listed('Exact combinations returned by the collection editor. Never invent these selections.'),
+        crop=argument((dict,), 'Explicit display and motif-analysis crop on the full input DNA. Use start and end in a zero-based half-open interval.',
+                      scientific_parameter=True, conversational_json_object=True,
+                      conversational_members=(('start', 'number'), ('end', 'number'))),
+        n_steps=number((int,), 'Captum integration steps. Native default 50.', minimum=2),
+        smooth_sigma=number((float, int), 'Native Gaussian smoothing sigma. Default 1. Zero disables smoothing.'),
+        internal_batch_size=number((int,), 'Captum interpolation steps per internal batch.', minimum=1))
+    interpret = spec(attribution.TOOL, attribution.interpret_regulatory_sequences, {'output_dir':output},
+        dict(sequences, **model, **track_fields, **attribution_scalars), attribution.FIELDS,
+        [source, model_port, track_port, scalar('output_dir',required=True),
+         *(scalar(key,required=False) for key in attribution_scalars)],
+        [Producer('attribution', attribution.TYPE, (member('path','manifest_path'), member('sha256','manifest_sha256')))],
+        attribution.KIND, attribution.execute,
+        'Interpret exact oriented DNA with native EpiZooSeq signed nucleotide Integrated Gradients for selected model cell groups.',
+        ('Reuse an accepted or installed trained EpiZooSeq model. No observed signal or training is needed. DNA species and model cell-context species are independent.',
+         'Supply inline DNA, FASTA, BED, a declared genomic interval or the DNA output of an accepted discrete prediction, scATAC selection or generated or optimized sequence. For an accepted continuous track, select the exact oriented DNA windows through the track port.',
+         'Use only declared sequence and group labels. Multiple selected records and groups form all combinations unless the researcher requests exact pairs. Leave unresolved choices to deterministic preparation. Crop controls the returned region while the full sequence is supplied to the model.',
+         'To identify candidate motifs, compose annotate_regulatory_motifs with the attribution output in the same plan. Use existing attribution directly for new extract or Tomtom settings.'),
+        scientific_contract=attribution.scientific_contract, preparation_owner=attribution.prepare_operation,
+        application_inputs=frozenset({'assembly', 'species'}),
+        source_input_types={'sequences':('fasta','attachment')}, source_encodings={'sequences':('fasta','bed')})
+
+    attr_fields, attr_port = bundle('attribution', 'attribution_manifest', A.SEQUENCE_ATTRIBUTION,
+                                    upstream=(attribution.TYPE,))
+    attr_port = Consumer('attribution', attr_port.members, False, accepted_upstream_types=attr_port.accepted_upstream_types)
+    query_fields, query_port = bundle('motif_query', 'motif_query', A.DNA_MOTIFS)
+    reference_fields, reference_port = bundle('motif_reference', 'motif_reference', A.DNA_MOTIFS)
+    motif_scalars = dict(
+        attribution_ids=listed('Exact attribution labels to annotate. Omit for all combinations in the exact selected publication, or use all when explicitly requested.'),
+        attribution_scope=argument((str,), 'Offer actual attribution combinations if the researcher asks to choose them.',
+            choices=('select',), scientific_parameter=True, planner_choice=True),
+        motifs=listed('Exact independent motif DNA consensus strings using IUPAC.'),
+        motif_collection=exact('Select an installed motif reference collection by exact name or identifier.'),
+        species=optional['species'],
+        top_k=number((int,), 'Native candidate count per sequence, group and direction. Default 5.', minimum=1),
+        window_size=number((int,), 'Native candidate window setting in bases. Default 15.', minimum=1),
+        mode=argument((str,), 'Positive (activator), negative (repressor), or both native modes separately.',
+            choices=('activator','repressor','both'), scientific_parameter=True, conversational_choice=True),
+        tomtom_options=argument((dict,), 'Explicit native Tomtom overrides, including distance, significance threshold and alignment options.',
+            scientific_parameter=True, conversational_json_object=True))
+    annotate = spec(motifs.TOOL, motifs.annotate_regulatory_motifs, {'output_dir':output},
+        dict(attr_fields, **query_fields, **reference_fields, **motif_scalars), motifs.FIELDS,
+        [attr_port, query_port, reference_port, scalar('output_dir',required=True),
+         *(scalar(key,required=False) for key in motif_scalars)],
+        [Producer('annotation', motifs.TYPE, (member('path','manifest_path'), member('sha256','manifest_sha256')))],
+        motifs.KIND, motifs.execute,
+        'Annotate candidate DNA motif similarity with MEME Suite Tomtom from accepted native attribution or independent query motifs.',
+        ('Select relevant accepted sequence and group attributions and reuse scores. Native extraction defaults to five positive candidates with window setting 15. Use separate native modes for positive and negative contributions.',
+         'Independent candidate queries can be inline IUPAC DNA strings, FASTA, a text motif list or native MEME position matrices. Select a motif reference by library name or supply a native MEME reference.',
+         'Report native matches and significance values. Positive and negative predicted contributions and Tomtom similarities do not establish TF binding or experimental activity. No candidates or no listed matches are valid outcomes.'),
+        scientific_contract=motifs.scientific_contract, preparation_owner=motifs.prepare_operation,
+        application_inputs=frozenset({'motif_collection', 'species', *attr_fields}),
+        source_input_types={'motif_query':('fasta','attachment'), 'motif_reference':('attachment',)},
+        source_encodings={'motif_query':('fasta','meme','txt'), 'motif_reference':('meme','txt')})
+
     from .scatac_sequence_registry import tool_spec
-    return predict,evaluate,training,optimize,generate,tool_spec(spec, output)
+    return predict,evaluate,training,optimize,generate,tool_spec(spec, output),interpret,annotate

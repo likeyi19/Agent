@@ -1332,7 +1332,7 @@ def verify_step(
             else:
                 checks.add('motif_publication_integrity', True, 'Native completion and exact motif/source/axis integrity.',
                     'Motif verification failed.', 'MOTIF_VERIFICATION_FAILED')
-        elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+        elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', 'interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
             try:
                 from agent.tools.analysis.sequence_prediction import verify_result
                 verify_result(resolved_arguments, plain_result)

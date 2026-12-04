@@ -12,7 +12,7 @@ import json
 import re
 
 from agent.schemas.orchestration import _JsonModel, freeze_json_mapping, _serialize
-from .dialogue_evidence import DialogueEvidence, EvidenceFact, EvidenceSource
+from .dialogue_evidence import DialogueEvidence, EvidenceFact, EvidenceSource, detail_sections
 
 
 MAX_IDENTIFIER_LENGTH = 256
@@ -584,8 +584,9 @@ class ScientificArtifactHandle(ArtifactHandle):
                     reviewed.add((spec.artifact_type, filename, label))
             if 'result.h5ad' in spec.h5ad_roles:
                 reviewed.update((spec.artifact_type, 'result.h5ad', label) for label in CELL_MATRIX_LABELS)
-        from .sequence_delivery import FILES as sequence_files
-        reviewed.update(('scientific_sequence', name, value[0]) for name,value in sequence_files.items())
+        from .sequence_delivery import file_definition as sequence_file
+        if self.artifact_type == 'scientific_sequence' and (definition := sequence_file(self.filename)):
+            reviewed.add(('scientific_sequence', self.filename, definition[0]))
         reviewed.update((kind, filename, prefix + ': ' + label)
             for kind, filename, label in tuple(reviewed) if kind == 'scientific_model'
             for prefix in ('Initialized', 'Post-trained'))
@@ -680,10 +681,10 @@ class EvidenceView(DialogueEvidence):
             _collection(getattr(self, name), EvidenceFact, 'field', name)
         _strings(self.unselected_fields, 'unselected_fields', maximum=128)
         _strings(self.limitations, 'limitations', maximum=128)
+        supported = detail_sections(self.source.tool_name) if self.source else ()
         if (type(self.supported_details) is not tuple or len(self.supported_details) > 5
                 or len(set(self.supported_details)) != len(self.supported_details)
-                or any(s not in ('annotation_rationale', 'length_histogram', 'categorical_fields',
-                                 'category_counts', 'category_association', 'qdm_predictions') for s in self.supported_details)):
+                or any(section not in supported for section in self.supported_details)):
             raise ValueError('Invalid supported evidence detail inventory.')
         available = {fact.field for name in ('facts', 'coverage', 'detail') for fact in getattr(self, name)}
         if not isinstance(self.field_labels, Mapping) or set(self.field_labels) - available:

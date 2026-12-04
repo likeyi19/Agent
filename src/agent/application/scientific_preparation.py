@@ -466,6 +466,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     choices=tuple(op.step_id for op in matches)).to_dict())
             elif len(matches) == 1:
                 op = matches[0]
+                selection = app.registry.get(op.tool_name).selected_scientific_contract(op.arguments).selection
+                if row['argument'] in selection.get('preparation_parameters', ()):
+                    continue
                 if op.tool_name == 'analyze_gwas_enrichment':
                     from agent.tools.analysis.gwas_inputs import selected_parameter
                     if selected_parameter(row['argument'], _serialize(op.arguments)):

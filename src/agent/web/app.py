@@ -729,6 +729,19 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     def artifacts(session_id: str, revision_id: str):
         return {'artifacts': [a.to_dict() for a in application.artifact_handles(session_id, revision_id)]}
 
+    @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/evidence/sequence-image')
+    def sequence_image(session_id: str, revision_id: str,
+                       output_name: str = Query(min_length=1, max_length=256),
+                       view_id: str | None = Query(default=None, max_length=128),
+                       alignment: int | None = Query(default=None, ge=1), download: bool = False):
+        content = application.sequence_image(session_id, revision_id, output_name, view_id, alignment)
+        disposition = 'attachment' if download else 'inline'
+        filename = 'attribution-view.png' if alignment is None else f'tomtom-alignment-{alignment}.png'
+        return Response(content, media_type='image/png', headers={
+            'Content-Disposition': f'{disposition}; filename="{filename}"',
+            'Cache-Control': 'private, no-store',
+        })
+
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/artifacts/{handle}')
     def artifact(session_id: str, revision_id: str, handle: str, download: bool = False):
         content = application.artifact_content(session_id, revision_id, handle)

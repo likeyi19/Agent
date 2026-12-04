@@ -21,6 +21,7 @@ from agent.orchestration.run_store import RunNotFoundError
 from agent.providers import PlanningModelFactoryRegistry, build_default_planning_model_factory_registry
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 
+from .sequence_delivery import SEQUENCE_TOOLS
 from .interactive_schemas import (
     ArtifactHandle, ClientError, ModelChoice, PresentedResponse, RevisionView,
     SessionView, StepView, TurnView, EvidenceView, ArtifactContent, ScientificArtifactHandle,
@@ -621,6 +622,15 @@ class InteractiveAgentApplication:
             raise _fail('INTERACTIVE_OPERATION_ACTIVE') from exc
         except (SessionError, ValueError, RuntimeError, OSError) as exc:
             raise _fail('INTERACTIVE_REFERENCE_INVALID') from exc
+
+    def sequence_image(self, session_id, revision_id, output_name, view_id, alignment):
+        from .sequence_result_details import image
+
+        self._load(session_id)
+        try:
+            return image(self._application.sessions, session_id, revision_id, output_name, view_id, alignment)
+        except (ValueError, RuntimeError, KeyError, OSError, TypeError) as exc:
+            raise _fail('INTERACTIVE_ARTIFACT_UNAVAILABLE') from exc
 
     def evidence(self, session_id, revision_id, output_name, *, fields=None,
                  detail_section=None, subject=None, limit=8, candidate=None,
@@ -1330,8 +1340,14 @@ class InteractiveAgentApplication:
                         metadata.update(content_type=content_type, data_output=(role in spec.h5ad_roles
                             or content_type not in ('application/json', 'image/png')))
                     elif item.reference.artifact_type == 'scientific_sequence':
-                        from .sequence_delivery import FILES
-                        content_type = FILES[role][1]
+                        from .sequence_delivery import file_definition
+                        from agent.tools.analysis.sequence_prediction import sequence_figure_names
+                        content_type = file_definition(role)[1]
+                        if role in sequence_figure_names(item.manifest['kind'], item.manifest['result']):
+                            metadata['figure_kind'] = item.manifest['kind']
+                            from .sequence_delivery import figure_view
+                            if (figure := figure_view(item.manifest, role)) is not None:
+                                metadata['sequence_view'] = figure
                         metadata.update(content_type=content_type, data_output=content_type != 'image/png')
                     items[index] = replace(item, reference=replace(item.reference, source_step=metadata))
             current_run = self._application.run_store.load(revision.run_id)
@@ -1376,7 +1392,7 @@ class InteractiveAgentApplication:
                             continue
                     items.extend(accepted_artifacts(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+                elif step.tool_name in SEQUENCE_TOOLS:
                     from .sequence_delivery import accepted_sequences
                     items.extend(accepted_sequences(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
@@ -1408,7 +1424,7 @@ class InteractiveAgentApplication:
                 elif self._application.registry.get(planned.tool_name).scientific_delivery is not None:
                     from .native_delivery import accepted_artifacts
                     items.extend(accepted_artifacts(self, session_id, revision, origin, None, step_id=planned.step_id))
-                elif planned.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+                elif planned.tool_name in SEQUENCE_TOOLS:
                     from .sequence_delivery import accepted_sequences
                     items.extend(accepted_sequences(self, session_id, revision, origin, None, step_id=planned.step_id))
                 elif planned.tool_name == 'annotate_scATAC_cell_types':

@@ -15,6 +15,7 @@ from agent.tools._native_process import NativeExecutionError, run
 PACKAGE = 'MEME Suite'
 VERSION = '5.5.9'
 TOOLS = ('xstreme', 'sea', 'tomtom')
+FUNCTIONS = (*TOOLS, 'iupac2meme')
 XSTREME = {
     'order': (int, 2), 'seed': (int, 0), 'minw': (int, 6), 'maxw': (int, 15), 'evt': (float, .05),
     'meme-nmotifs': (int, None), 'streme-nmotifs': (int, None), 'meme-evt': (float, None),
@@ -26,12 +27,16 @@ SEA = {
     'motif-pseudo': (float, .1), 'pvalue': (bool, False), 'qvalue': (bool, False),
     'noseqs': (bool, False), 'no-pgc': (bool, False),
 }
-TOMTOM = {'thresh': (float, .5), 'evalue': (bool, False), 'png': (bool, False), 'eps': (bool, False)}
+DISTANCES = ('allr', 'ed', 'kullback', 'pearson', 'sandelin', 'blic1', 'blic5', 'llr1', 'llr5')
+TOMTOM = {'thresh': (float, .5), 'evalue': (bool, False), 'png': (bool, False), 'eps': (bool, False),
+          'dist': (str, 'ed'), 'min-overlap': (int, 1), 'motif-pseudo': (float, .1),
+          'internal': (bool, False), 'norc': (bool, False), 'incomplete-scores': (bool, False),
+          'no-ssc': (bool, False)}
 OPTIONS = dict(xstreme=XSTREME, sea=SEA, tomtom=TOMTOM)
 INPUTS = {
     'xstreme': {'p': True, 'm': False, 'n': False, 'bfile': False},
     'sea': {'p': True, 'm': True, 'n': False, 'bfile': False},
-    'tomtom': {'query': True, 'target': True},
+    'tomtom': {'query': True, 'target': True, 'bfile': False},
 }
 
 
@@ -90,6 +95,8 @@ def settings(tool, parameters):
             raise ValueError('Invalid native value for ' + key)
         if key == 'meme-mod' and value not in ('oops', 'zoops', 'anr'):
             raise ValueError('Choose a native MEME site distribution.')
+        if key == 'dist' and value not in DISTANCES:
+            raise ValueError('Choose a native Tomtom distance.')
         flag = ('-' if tool == 'tomtom' else '--') + key
         if kind is bool:
             if value:
@@ -112,6 +119,8 @@ def invoke(bin_dir, tool, directory, inputs, parameters, *, output='native'):
     prefix = '-' if tool == 'tomtom' else '--'
     argv = [str(bin_dir / tool), prefix + 'o', output, *flags]
     if tool == 'tomtom':
+        if 'bfile' in inputs:
+            argv.extend(('-bfile', inputs['bfile']))
         argv.extend((inputs['query'], inputs['target']))
     else:
         for key in spec:
@@ -211,9 +220,39 @@ def archive(destination, root, files):
             output.write(path, path.relative_to(root))
 
 
+def convert_iupac(bin_dir, directory, motifs, destination, *, numseqs=20, pseudo=0.0):
+    """Run native consensus conversion, retaining separate ordered motif IDs."""
+    if type(numseqs) is not int or numseqs < 1 or type(pseudo) not in (int, float) or not math.isfinite(pseudo) or pseudo < 0:
+        raise ValueError('Supply a positive native site count and a finite nonnegative pseudocount.')
+    if (not motifs or len({name for name, _ in motifs}) != len(motifs)
+            or any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name)
+                   or not re.fullmatch(r'[ACGTRYSWKMBDHVN]+', motif) for name, motif in motifs)):
+        raise ValueError('Supply distinct query identifiers and nonempty IUPAC DNA consensus strings.')
+    converter = utility(bin_dir, 'iupac2meme')
+    argv = [str(converter), '-dna', '-nosort', '-named', '-numseqs', str(numseqs), '-pseudo', str(pseudo)]
+    for name, motif in motifs:
+        argv.extend((motif, name))
+    log = directory / 'iupac2meme.log'
+    code = run(argv, log, cwd=directory, environment=environment(bin_dir), stdout_path=destination)
+    if code or list(matrices(destination)) != [name for name, _ in motifs]:
+        raise ValueError('Native iupac2meme did not return every requested query matrix.')
+    from agent.tools._file_identity import file_closure
+    return dict(executable=file_closure([converter.resolve()])[0], argv=argv, return_code=code,
+                pseudocount=pseudo, assumed_site_count=numseqs, background='uniform DNA')
+
+
 def discover(function=None):
     if function is None:
-        return dict(package=PACKAGE, version=VERSION, functions=[dict(name=name) for name in TOOLS])
+        return dict(package=PACKAGE, version=VERSION, functions=[dict(name=name) for name in FUNCTIONS])
+    if function == 'iupac2meme':
+        rows = [dict(name=name, kind=kind, annotation='', required=required,
+                     default_known=not required, default=default, default_label=str(default), choices=[])
+                for name, kind, required, default in (
+                    ('consensus', 'list', True, None), ('names', 'list', False, None),
+                    ('numseqs', 'integer', False, 20), ('pseudo', 'number', False, 0.0))]
+        return dict(package=PACKAGE, version=VERSION, functions=[dict(name=function, parameters=rows,
+            signature='iupac2meme -dna [options] <consensus>+', description='Convert IUPAC DNA queries to native MEME motifs.',
+            limitation=None)])
     if function not in TOOLS:
         return dict(package=PACKAGE, version=VERSION, functions=[])
     kinds = {bool: 'boolean', int: 'integer', float: 'number', str: 'string'}
@@ -222,7 +261,7 @@ def discover(function=None):
             for key, required in INPUTS[function].items()]
     rows.extend(dict(name=key, kind=kinds[kind], annotation='', required=False,
                      default_known=default is not None, default=default, default_label=str(default),
-                     choices=['oops', 'zoops', 'anr'] if key == 'meme-mod' else [],
+                     choices=['oops', 'zoops', 'anr'] if key == 'meme-mod' else list(DISTANCES) if key == 'dist' else [],
                      help='Native ' + key + ' option.')
                 for key, (kind, default) in OPTIONS[function].items())
     return dict(package=PACKAGE, version=VERSION, functions=[dict(name=function, parameters=rows,
@@ -237,6 +276,27 @@ def direct(request, stage, output_dir):
     work, objects = stage / 'work', stage / 'objects'
     work.mkdir()
     objects.mkdir()
+    if tool == 'iupac2meme':
+        if request['inputs'] or request['outputs']:
+            raise ValueError('Pass IUPAC consensus strings to the native conversion interface.')
+        parameters = dict(request['parameters'])
+        queries = parameters.pop('consensus')
+        names = parameters.pop('names', None)
+        if not isinstance(queries, list) or not all(isinstance(query, str) for query in queries):
+            raise ValueError('Supply a list of IUPAC consensus strings.')
+        if names is None:
+            names = [f'query-{i}' for i in range(1, len(queries) + 1)]
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names) or len(names) != len(queries):
+            raise ValueError('Supply one distinct motif name for each query.')
+        receipt = convert_iupac(runtime(), work, list(zip(names, (query.upper() for query in queries))),
+                                objects / 'query.meme', **parameters)
+        write(stage / 'execution.json', dict(receipt, native_output_type='CLI.no_return_value',
+                                            native_execution='succeeded', version=VERSION))
+        value = dict(return_value=dict(type='CLI.no_return_value', encoding='json', value=None),
+                     modified_inputs={}, produced_files=[dict(name='Native MEME query matrices', file='query.meme')])
+        write(stage / 'result.json', value)
+        write(stage / 'preview.json', value)
+        return
     if tool not in TOOLS or request['outputs']:
         raise ValueError('Select a supported MEME Suite interface with a managed result directory.')
     if request['inputs'].keys() - INPUTS[tool].keys():

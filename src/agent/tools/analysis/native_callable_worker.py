@@ -36,8 +36,10 @@ def functions(package):
                    'models.epizoo_x': ('EpiZooXConfig','EpiZooX'),
                    'models.epizoo_seq': ('EpiZooSeqConfig','EpiZooSeq'),
                    'train.loss': ('CosineMSELogLoss',),
-                   'inference.seq': ('predict_seq_accessibility',),
+                   'inference.seq': ('predict_seq_accessibility', 'run_seq_attribution',
+                                     'compute_base_attributions', 'extract_top_motifs_for_meme'),
                    'inference.track': ('predict_genomic_track', 'compare_genomic_track'),
+                   'visualization.attribution': ('plot_attribution_logo',),
                    'models.transfer': ('transfer_epizoox_state_dict','transfer_epizoox_state_dict_with_map','transfer_epizoox_joint_state_dict'),
                    'data.processing': ('compute_document_frequency','compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
@@ -156,6 +158,12 @@ def metadata(name, function):
         parameters[1]['kind'] = 'list'
     if name == 'inference.track.predict_genomic_track':
         next(p for p in parameters if p['name'] == 'reference')['input_kind'] = 'genome_reference'
+    if name in ('inference.seq.run_seq_attribution', 'inference.seq.compute_base_attributions'):
+        next(p for p in parameters if p['name'] == 'tokenizer')['input_kind'] = 'seam_tokenizer'
+        next(p for p in parameters if p['name'] == 'model')['input_kind'] = 'epizoo_seq_model'
+    if name == 'visualization.attribution.plot_attribution_logo':
+        parameters = [p for p in parameters if p['name'] != 'ax']
+        next(p for p in parameters if p['name'] == 'save_path')['input_kind'] = 'file'
     if name in ('data.datasets.SEAMDataset', 'models.epizoo_seq.EpiZooSeqConfig'):
         next(p for p in parameters if p['name'] == 'cfg_path')['input_kind'] = 'seam_config'
     if name == 'models.epizoo_seq.EpiZooSeq':
@@ -508,6 +516,13 @@ def construct(binding, work):
     if adapter == 'array': return np.asarray(binding['value'])
     if adapter == 'library_genome':
         return tuple(pin['path'] for pin in binding['reference'])
+    if adapter == 'seam_tokenizer':
+        from transformers import AutoTokenizer
+
+        for pin in binding['files']:
+            if sha(Path(pin['path'])) != pin['sha256']:
+                raise ValueError('Bound SEAM tokenizer bytes changed.')
+        return AutoTokenizer.from_pretrained(binding['directory'], trust_remote_code=True)
     if adapter == 'goea_study':
         from tempfile import TemporaryDirectory
         _repository_imports()
@@ -617,6 +632,8 @@ def selected_descriptor(binding):
 
 def fingerprint(value, root, name):
     typename = type(value).__module__ + '.' + type(value).__qualname__
+    if typename == 'transformers.tokenization_utils_fast.PreTrainedTokenizerFast':
+        return value.get_vocab(), value.special_tokens_map
     if isinstance(value, dict) and value and all(type(v).__module__ == 'torch' for v in value.values()):
         return tuple((key, v._version, str(v.device)) for key,v in value.items())
     if typename == 'goatools.goea.go_enrichment_ns.GOEnrichmentStudyNS':

@@ -657,7 +657,7 @@ class MatrixDownloadPreparer:
         native_h5ad = native is not None and artifact.role in native.h5ad_roles
         native_projection = native is not None and artifact.role in native.projected_roles
         native_text = native_projection and artifact.role.endswith(('.tsv', '.xls'))
-        sequence = artifact.contract in sequence_delivery.CONTRACTS and getattr(artifact, 'role', None) in sequence_delivery.FILES
+        sequence = artifact.contract in sequence_delivery.CONTRACTS and sequence_delivery.file_definition(getattr(artifact, 'role', None))
         sequence_projection = sequence and artifact.role in sequence_delivery.PROJECTED_ROLES
         statistical = artifact.contract == statistical_delivery.CONTRACT and getattr(artifact, 'role', None) == statistical_delivery.ROLE
         model_role = getattr(artifact, 'role', None)
@@ -677,7 +677,7 @@ class MatrixDownloadPreparer:
             filename, _, content_type = native_delivery.download_format(
                 artifact.role, native.file_definitions(artifact.manifest)[artifact.role])
         elif sequence:
-            filename, content_type = artifact.role, sequence_delivery.FILES[artifact.role][1]
+            filename, content_type = artifact.role, sequence[1]
         elif export:
             filename = (artifact.reference.filename if integrated or composed or statistical else
                         analysis_delivery.FILENAMES.get(artifact.manifest.get('stage', 'umap'))

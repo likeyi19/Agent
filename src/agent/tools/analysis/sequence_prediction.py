@@ -105,7 +105,7 @@ def resolve_model():
 
 
 def arguments(values):
-    values = _serialize(values)
+    values = _serialize({key: str(value) if isinstance(value, Path) else value for key, value in values.items()})
     for key, value in values.items():
         if key.endswith('_path') or key == 'output_dir':
             values[key] = str(value); matrix.absolute_path(values[key])
@@ -368,12 +368,22 @@ def publication_type(kind):
         return epizoo_sequence.publication_type(kind)
     from . import sequence_optimization as optimization
     from . import sequence_generation as generation
-    from . import scatac_regulatory_sequences as preparation
-    for owner in (optimization, generation, preparation):
+    from . import scatac_regulatory_sequences as preparation, sequence_attribution, regulatory_motifs
+    for owner in (optimization, generation, preparation, sequence_attribution, regulatory_motifs):
         if kind == owner.KIND:
             return dict(contract=owner.CONTRACT, profile=owner.PROFILE, tool=owner.TOOL,
                         names=owner.FILES, outputs=owner.OUTPUTS)
     raise AuthorityError('Unknown sequence publication')
+
+
+def sequence_figure_names(kind, result):
+    from . import sequence_attribution, regulatory_motifs
+    if kind not in (sequence_attribution.KIND, regulatory_motifs.KIND):
+        return ()
+    count = result['n_figures']
+    if type(count) is not int or count < 0:
+        raise AuthorityError('Invalid sequence figure inventory')
+    return tuple(f'view-{index}.png' for index in range(1, count + 1))
 
 
 def authority_kind(kind):
@@ -398,7 +408,7 @@ def load(path, sha=None):
         raise AuthorityError('Unknown sequence publication')
     if value['profile'] != definition['profile'] or Path(path) != Path(value['arguments']['output_dir']) / 'manifest.json':
         raise AuthorityError('Sequence publication identity differs')
-    expected = set(definition['names'])
+    expected = set(definition['names'] + sequence_figure_names(value['kind'], value['result']))
     if {f['path'] for f in value['files']} != {str(Path(path).parent / n) for n in expected} or len(value['files']) != len(expected):
         raise AuthorityError('Sequence publication membership differs')
     return value, file_closure([path])[0]['sha256']
@@ -439,10 +449,12 @@ def verifier(kind):
     from . import epizoo_sequence
     if kind in epizoo_sequence.VERIFIERS:
         return epizoo_sequence.VERIFIERS[kind]
-    from . import sequence_optimization, sequence_generation, scatac_regulatory_sequences
+    from . import sequence_optimization, sequence_generation, scatac_regulatory_sequences, sequence_attribution, regulatory_motifs
     if kind == sequence_optimization.KIND: return sequence_optimization.verify_optimization
     if kind == sequence_generation.KIND: return sequence_generation.verify_generation
     if kind == scatac_regulatory_sequences.KIND: return scatac_regulatory_sequences.verify_preparation
+    if kind == sequence_attribution.KIND: return sequence_attribution.verify
+    if kind == regulatory_motifs.KIND: return regulatory_motifs.verify
     raise AuthorityError('Unknown sequence publication')
 
 

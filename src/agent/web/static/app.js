@@ -597,6 +597,8 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
   const heading = document.createElement("h3"); heading.textContent = wording("Figures");
   section.append(heading);
   const captions = {
+    regulatory_sequence_attribution: "Signed nucleotide contributions on a common axis for the selected cell groups. Grey spans mark unencoded bases.",
+    regulatory_motif_annotation: "Shading marks candidate windows. Bottom bars mark the aligned segment of the first reported Tomtom match. The report contains every match.",
     qc_metrics: "Saved native QC measurements and recorded producer populations. Missing values are explicit; profiles are not recomputed after filtering. Thresholds describe the selected filtering result.",
     annotation_composition: "Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth.",
     marker_activity_dot: "Accepted Gene Activity: color = log1p(mean Gene Activity), size = fraction activity > 0. Representative positive native markers; accessibility-derived activity, not measured RNA expression or independent validation.",
@@ -661,6 +663,285 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
     card.append(title, image, caption); section.append(card);
   }
   return section;
+}
+
+function sequenceResultGallery(revision, language) {
+  const toolNames = ["interpret_regulatory_sequences", "annotate_regulatory_motifs"];
+  const groups = revision.result_groups || [];
+  const attribution = groups.find(group => group.tool === toolNames[0]);
+  const motif = groups.find(group => group.tool === toolNames[1]);
+  if (!attribution && !motif) return null;
+
+  const wording = value => preparationText(language, value);
+  const make = (tag, label, cls) => {
+    const node = document.createElement(tag);
+    if (label) node.textContent = wording(label);
+    if (cls) node.className = cls;
+    return node;
+  };
+  const options = (select, items) => {
+    select.replaceChildren(...items.map(([value, label]) => new Option(label, value)));
+  };
+  const selectField = (name, select) => {
+    const label = make("label", null, "sequence-control");
+    label.append(make("span", name), select);
+    return label;
+  };
+  const sessionId = state.session.session_id;
+  const evidencePath = `${revisionPath(sessionId, revision.revision_id)}/evidence`;
+  const query = (group, fields) => new URLSearchParams({output_name: group.canonical_output, ...fields});
+  const detail = async (group, section, fields = {}) => {
+    const data = await api(`${evidencePath}?${query(group, {detail_section: section, ...fields})}`);
+    const fact = data.detail?.find(item => item.field === section && item.status === "available");
+    if (!fact) throw new Error(wording("Accepted sequence detail is unavailable."));
+    return fact.value;
+  };
+  const imageUrl = (group, fields) => `/api/v1${evidencePath}/sequence-image?${query(group, fields)}`;
+  const root = make("section", null, "sequence-results");
+  const controls = make("div", null, "sequence-controls");
+  const dna = make("select"), group = make("select");
+  const dnaField = selectField("DNA record", dna);
+  const groupField = selectField("Cell group", group);
+  controls.append(dnaField, groupField);
+  const tabs = make("div", null, "sequence-tabs");
+  const viewNames = [
+    ...(attribution ? [["attribution", "Attribution"]] : []),
+    ...(motif ? [["motifs", "Motif matches"]] : []),
+  ];
+  let mode = motif ? "motifs" : "attribution";
+  let profiles = [], motifProfiles = [], request = 0;
+  const content = make("div", null, "sequence-content");
+  const stateText = make("p", "Loading accepted sequence results…", "muted small");
+  root.append(make("h3", "Regulatory sequence results"), controls, tabs, stateText, content);
+  const buttons = new Map(viewNames.map(([key, label]) => {
+    const button = make("button", label, "secondary");
+    button.type = "button";
+    button.addEventListener("click", () => { mode = key; refreshGroups(); render(); });
+    tabs.append(button);
+    return [key, button];
+  }));
+
+  const overlaps = value => value ? `${value.chrom}:${value.start.toLocaleString()}–${value.end.toLocaleString()} (${value.strand})` : "—";
+  const span = value => value ? `[${value[0]}, ${value[1]})` : "—";
+  const appendFigure = (target, owner, matches, viewId, title) => {
+    const provided = matches[0];
+    if (!provided && !viewId) return;
+    const figure = make("figure", null, "sequence-profile");
+    const image = make("img", null, "analysis-figure");
+    const caption = make("figcaption");
+    const heading = make("strong", provided?.source_step?.sequence_view?.title || title);
+    const url = provided
+      ? `/api/v1${scientificArtifactPath(sessionId, provided.revision_id, provided.handle, provided.turn_id)}`
+      : imageUrl(owner, {view_id: viewId});
+    const link = make("a", "Download PNG");
+    link.href = provided ? url : imageUrl(owner, {view_id: viewId, download: "true"});
+    link.download = provided?.filename || "attribution-view.png";
+    const links = make("span", null, "sequence-figure-links");
+    links.append(link);
+    if (provided && viewId) {
+      const rebuild = make("a", "Rebuild view");
+      rebuild.href = imageUrl(owner, {view_id: viewId});
+      rebuild.target = "_blank";
+      rebuild.rel = "noopener";
+      links.append(rebuild);
+    }
+    caption.append(heading, links);
+    image.alt = heading.textContent;
+    image.addEventListener("error", () => {
+      image.hidden = true;
+      figure.append(make("p", "This saved figure is unavailable.", "muted small"));
+    }, {once: true});
+    figure.append(caption, image);
+    target.append(figure);
+    image.src = url;
+  };
+
+  const displayMatches = (target, row, token) => {
+    const panel = make("div", null, "sequence-matches");
+    const status = make("p", null, "sequence-match-status");
+    const preview = make("div", null, "sequence-alignment");
+    const results = make("div", null, "sequence-match-table");
+    panel.append(status, preview, results);
+    target.append(panel);
+    if (!row.reported_matches) {
+      status.textContent = wording("No matches met the recorded reporting rule for this candidate.");
+      return;
+    }
+
+    let offset = 0;
+    const pages = async () => {
+      const data = await detail(motif, "motif_matches", {candidate: row.id, limit: "8", offset: String(offset)});
+      if (token !== request || !panel.isConnected) return;
+      status.textContent = `${offset+1}–${offset+data.records.length} / ${data.total_records} · ${wording("Native report order")}`;
+      const table = make("table");
+      const head = make("thead"), headers = make("tr");
+      for (const label of ["TF and accession", "P-value", "E-value", "Q-value", "Overlap"]) {
+        const th = make("th", label); th.scope = "col"; headers.append(th);
+      }
+      head.append(headers);
+      const tbody = make("tbody");
+      const rowButtons = [];
+      const inspect = (match, selected) => {
+        rowButtons.forEach(button => button.setAttribute("aria-pressed", String(button === selected)));
+        preview.replaceChildren(make("strong", `${match.tf || match.accession} · ${match.accession}`),
+          make("p", `${wording("Aligned sequence segment")} ${span(match.aligned_sequence_span)} · ${overlaps(match.aligned_genomic_overlap)}`),
+          make("p", `${wording("Tomtom orientation")} ${match.orientation} · ${wording("Optimal offset")} ${match.optimal_offset} · Q ${match.q_value}`));
+        if (match.alignment_available) {
+          const image = make("img");
+          image.alt = `${match.accession} ${wording("native Tomtom alignment")}`;
+          image.src = imageUrl(motif, {alignment: match.order});
+          const download = make("a", "Download native alignment");
+          download.href = imageUrl(motif, {alignment: match.order, download: "true"});
+          preview.append(image, download);
+        }
+      };
+      for (const match of data.records) {
+        const tr = make("tr");
+        const link = make("button", `${match.tf || match.accession} · ${match.accession}`, "sequence-match-button");
+        link.type = "button";
+        link.addEventListener("click", () => inspect(match, link));
+        rowButtons.push(link);
+        const cell = make("td"); cell.append(link);
+        tr.append(cell, make("td", match.p_value), make("td", match.e_value),
+          make("td", match.q_value), make("td", `${match.overlap} bp`));
+        tbody.append(tr);
+      }
+      table.append(head, tbody);
+      const pager = make("div", null, "sequence-pages");
+      for (const [label, direction, disabled] of [["Previous", -8, offset === 0],
+          ["Next", 8, offset+data.records.length >= data.total_records]]) {
+        const button = make("button", label, "secondary");
+        button.type = "button"; button.disabled = disabled;
+        button.addEventListener("click", () => { offset += direction; pages().catch(showDetailError); });
+        pager.append(button);
+      }
+      results.replaceChildren(table, pager);
+      if (data.records.length) inspect(data.records[0], rowButtons[0]);
+    };
+    const showDetailError = error => { if (panel.isConnected) status.textContent = error.message; };
+    pages().catch(showDetailError);
+  };
+
+  const render = async () => {
+    const token = ++request;
+    content.replaceChildren();
+    for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === mode));
+    const owner = mode === "attribution" ? attribution : motif;
+    const selected = (mode === "attribution" ? profiles : motifProfiles).find(item => item.id === group.value);
+    const files = (revision.scientific_artifacts || []).filter(file => file.source_step?.sequence_view &&
+      file.source_step?.output_names?.includes(owner.canonical_output));
+    const sequenceFiles = files.filter(file => (file.source_step.sequence_view.sequence_id || "") === dna.value);
+    const chosen = sequenceFiles.filter(file => (file.source_step.sequence_view.attribution_id || "") === group.value)
+      .sort((a, b) => a.filename.localeCompare(b.filename, undefined, {numeric: true}));
+    if (mode === "attribution") {
+      const name = selected?.group || wording("Aligned attribution");
+      appendFigure(content, owner, chosen, selected?.id || dna.value, name);
+      content.append(make("p", group.value
+        ? "Individual vertical scale. Values retain their recorded signs and magnitudes."
+        : "Groups share a vertical scale and an aligned sequence axis. Choose one group for its individual scale.", "muted small"));
+      return;
+    }
+    const anchor = make("div");
+    const showOverview = index => {
+      anchor.replaceChildren();
+      const file = chosen[index];
+      appendFigure(anchor, motif, file ? [file] : [], file?.filename || selected?.id || "native-overview",
+        selected?.group || wording("Attribution and candidate windows"));
+      if (chosen.length < 2) return;
+      const pager = make("div", null, "sequence-pages");
+      pager.append(make("span", `${wording("Candidate overview")} ${index+1} / ${chosen.length}`));
+      for (const [label, delta, disabled] of [["Previous overview", -1, index === 0],
+          ["Next overview", 1, index+1 === chosen.length]]) {
+        const button = make("button", label, "secondary");
+        button.type = "button"; button.disabled = disabled;
+        button.onclick = () => showOverview(index + delta);
+        pager.append(button);
+      }
+      anchor.append(pager);
+    };
+    showOverview(0);
+    content.append(anchor);
+    try {
+      const data = await detail(motif, "motif_candidates", selected ? {subject: selected.id, limit: "16"} : {limit: "16"});
+      if (token !== request || !root.isConnected) return;
+      const rule = data.reporting_rule;
+      content.append(make("p", `Tomtom · ${rule.distance} · ${wording("Reporting rule")} ${rule.metric} ≤ ${rule.threshold}`, "sequence-reporting-rule"));
+      content.append(make("p", "Rows report motif similarity. P, E and Q values describe statistical support for the match. Binding and regulatory activity require experimental evidence.", "muted small"));
+      if (!data.total_records) {
+        content.append(make("p", "No informative candidate peaks were published for this profile."));
+        return;
+      }
+      const candidate = make("select"), description = make("p", null, "sequence-candidate-description"), matches = make("div");
+      const pages = make("div", null, "sequence-pages");
+      content.append(selectField("Candidate window", candidate), description, matches, pages);
+      const loadPage = async offset => {
+        const page = offset ? await detail(motif, "motif_candidates",
+          {...(selected ? {subject: selected.id} : {}), offset: String(offset), limit: "16"}) : data;
+        if (token !== request || !candidate.isConnected) return;
+        options(candidate, page.records.map(row => [row.id,
+          `${row.id}${row.mode ? ` · ${wording(row.mode === "activator" ? "Positive" : "Negative")}` : ""} · ${row.reported_matches} ${wording("reported matches")}`]));
+        candidate.onchange = () => {
+          const row = page.records.find(value => value.id === candidate.value);
+          description.textContent = row.start === undefined ? (row.query || row.id) :
+            `${wording("Window")} ${span([row.start, row.end])} · ${overlaps(row.genomic_overlap)} · ${row.query}`;
+          matches.replaceChildren();
+          displayMatches(matches, row, token);
+        };
+        candidate.onchange();
+        pages.replaceChildren();
+        if (page.total_records > 16) {
+          for (const [label, shift, disabled] of [["Previous candidates", -16, offset === 0],
+              ["Next candidates", 16, offset + page.records.length >= page.total_records]]) {
+            const button = make("button", label, "secondary");
+            button.type = "button"; button.disabled = disabled;
+            button.onclick = () => loadPage(offset + shift).catch(error => { stateText.textContent = error.message; });
+            pages.append(button);
+          }
+        }
+      };
+      await loadPage(0);
+    } catch (error) {
+      if (token === request) content.append(make("p", error.message, "muted small"));
+    }
+  };
+  const refreshGroups = () => {
+    const records = mode === "attribution" ? profiles : motifProfiles;
+    const lastDNA = dna.value;
+    const sequences = new Map(records.map(row => [row.sequence_id, row.label]));
+    options(dna, [...sequences]);
+    if (sequences.has(lastDNA)) dna.value = lastDNA;
+    dnaField.hidden = !sequences.size;
+    const items = records.filter(row => row.sequence_id === dna.value);
+    const last = group.value;
+    const choices = items.map(row => [row.id, row.group]);
+    if (mode === "attribution" && choices.length > 1) choices.unshift(["", wording("Aligned groups")]);
+    options(group, choices);
+    if (choices.some(([key]) => key === last)) group.value = last;
+    groupField.hidden = !choices.length;
+  };
+  dna.addEventListener("change", () => { refreshGroups(); render(); });
+  group.addEventListener("change", render);
+  Promise.all([
+    attribution ? detail(attribution, "attribution_profiles", {limit: "16"}) : null,
+    motif ? detail(motif, "motif_candidates", {limit: "8"}) : null,
+  ]).then(async ([profilePage, motifPage]) => {
+    for (let page = profilePage; page; ) {
+      profiles.push(...page.records);
+      if (!root.isConnected || profiles.length >= page.total_records) break;
+      page = await detail(attribution, "attribution_profiles", {limit: "16", offset: String(profiles.length)});
+    }
+    for (let page = motifPage; page; ) {
+      motifProfiles.push(...page.profiles);
+      if (!root.isConnected || motifProfiles.length >= page.total_profiles) break;
+      page = await detail(motif, "motif_candidates", {limit: "8", offset: String(motifProfiles.length)});
+    }
+    if (!root.isConnected) return;
+    if (attribution && motif && profiles.length) mode = "attribution";
+    refreshGroups();
+    stateText.remove();
+    await render();
+  }).catch(error => { stateText.textContent = error.message; });
+  return root;
 }
 
 function workflowSummaryFacts(groups) {
@@ -753,8 +1034,11 @@ function renderResultSelection() {
       shown.add(key);
     }
   }
-  const gallery = resultFigureGallery(figures, language, figureNames);
-  element("result-figures").replaceChildren(...(gallery ? [gallery] : []));
+  const sequenceGallery = sequenceResultGallery(state.revision, language);
+  const sequenceKinds = new Set(["regulatory_sequence_attribution", "regulatory_motif_annotation"]);
+  const gallery = resultFigureGallery(figures.filter(file => !sequenceGallery || !sequenceKinds.has(file.figure?.kind)),
+    language, figureNames);
+  element("result-figures").replaceChildren(...[sequenceGallery, gallery].filter(Boolean));
   for (const group of visible) {
     const section = document.createElement("section");
     section.className = "scientific-result";
@@ -1610,6 +1894,48 @@ const PREPARATION_TEXT_ZH = {
   "Choose FASTA": "选择 FASTA",
   "Apply and continue": "应用并继续",
   "Select all": "全选",
+  "Regulatory sequence results": "调控序列结果",
+  "Loading accepted sequence results…": "正在读取已保存的序列结果…",
+  "DNA record": "DNA 序列",
+  "Cell group": "细胞群体",
+  "Attribution": "序列归因",
+  "Motif matches": "基序匹配",
+  "Aligned groups": "群体对齐比较",
+  "Aligned attribution": "对齐归因",
+  "Attribution and candidate windows": "归因与候选窗口",
+  "Candidate window": "候选窗口",
+  "Candidate overview": "候选窗口总览",
+  "Previous overview": "上一张总览",
+  "Next overview": "下一张总览",
+  "Previous candidates": "上一页候选",
+  "Next candidates": "下一页候选",
+  "Download PNG": "下载 PNG",
+  "Rebuild view": "重建视图",
+  "This saved figure is unavailable.": "此已保存图表暂不可用。",
+  "Accepted sequence detail is unavailable.": "已保存的序列详情暂不可用。",
+  "Individual vertical scale. Values retain their recorded signs and magnitudes.": "纵轴使用该群体的独立刻度，贡献值保留原始正负和大小。",
+  "Groups share a vertical scale and an aligned sequence axis. Choose one group for its individual scale.": "各群体共用贡献刻度和对齐的序列坐标。选择单个群体可以查看该群体的独立刻度。",
+  "Reporting rule": "报告阈值",
+  "Native report order": "原生报告顺序",
+  "TF and accession": "转录因子及登录号",
+  "P-value": "P 值",
+  "E-value": "E 值",
+  "Q-value": "Q 值",
+  "Overlap": "重叠长度",
+  "Previous": "上一页",
+  "Next": "下一页",
+  "Window": "窗口",
+  "Positive": "正向贡献",
+  "Negative": "负向贡献",
+  "reported matches": "条报告匹配",
+  "Aligned sequence segment": "实际对齐的序列区段",
+  "Tomtom orientation": "Tomtom 方向",
+  "Optimal offset": "最优偏移",
+  "native Tomtom alignment": "Tomtom 原生对齐图",
+  "Download native alignment": "下载原生对齐图",
+  "No matches met the recorded reporting rule for this candidate.": "此候选窗口无满足报告阈值的匹配。",
+  "No informative candidate peaks were published for this profile.": "此归因结果没有可报告的有效候选峰。",
+  "Rows report motif similarity. P, E and Q values describe statistical support for the match. Binding and regulatory activity require experimental evidence.": "各行表示基序相似性。P、E、Q 值反映匹配的统计支持。转录因子结合与调控活性需要实验证据。",
   "Native shuffled control": "原生随机打乱对照",
   "Choose value": "选择一个值",
   "Cluster": "簇",
@@ -4245,6 +4571,8 @@ function nativeField(spec) {
   const goStudy = spec.input_kind === 'goea_study';
   const genomeInput = spec.input_kind === 'genome_reference';
   if (genomeInput) mode.replaceChildren(nativeOption('library_genome', 'Indexed reference genome'));
+  const sequenceTokenizer = spec.input_kind === 'seam_tokenizer';
+  if (sequenceTokenizer) mode.replaceChildren(nativeOption('seam_tokenizer', 'Pinned DNABERT2 tokenizer'));
   const sequenceConfig = ['seam_config', 'epizoo_seq_config'].includes(spec.input_kind);
   if (sequenceConfig) {
     mode.append(nativeOption('construction', 'Pinned SEAM configuration'));
@@ -4255,6 +4583,7 @@ function nativeField(spec) {
     mode.value = 'goea_study';
   }
   if (modelPackage && construction[spec.name]) mode.append(nativeOption('construction', construction[spec.name]));
+  if (spec.input_kind === 'epizoo_seq_model') mode.value = 'construction';
   const objectInput = spec.required && (/AnnData/.test(spec.annotation) || ['adata', 'data'].includes(spec.name));
   if (objectInput) mode.value = 'anndata';
   if (spec.input_kind === 'file') mode.value = 'file';
@@ -4282,7 +4611,8 @@ function nativeField(spec) {
   const accepted = document.createElement('select'); accepted.setAttribute('aria-label', `${spec.name} accepted result`);
   const modelChoice = document.createElement('select');
   modelChoice.setAttribute('aria-label', 'Pretrained model');
-  for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value))
+  for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value
+    && (spec.input_kind !== 'epizoo_seq_model' || m.kind === 'sequence_predictor')))
     modelChoice.append(nativeOption(model.id, model.label));
   const genomeChoice = document.createElement('select');
   genomeChoice.hidden = !genomeInput;
@@ -4316,7 +4646,7 @@ function nativeField(spec) {
     const rdi = fn.endsWith('for_RDI');
     const osp = fn.endsWith('for_OSP');
     const sca = annotationTrainer || fn.endsWith('for_SCA');
-    const sequenceModel = ['inference.seq.predict_seq_accessibility','inference.track.predict_genomic_track'].includes(fn) || fn.includes('EpiZooSeqTrainer');
+    const sequenceModel = spec.input_kind === 'epizoo_seq_model' || ['inference.seq.predict_seq_accessibility','inference.track.predict_genomic_track'].includes(fn) || fn.includes('EpiZooSeqTrainer');
     if (constructing && sequenceConfig && !value.value)
       value.value = JSON.stringify({adapter:spec.input_kind, config:{}});
     if (constructing && !value.value && spec.name === 'model') {
@@ -4428,6 +4758,7 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'value') body.parameters[key] = nativeValue(row);
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
+      else if (mode === 'seam_tokenizer') body.inputs[key] = {adapter:mode};
       else if (mode === 'library_genome') {
         if (!row.genomeChoice.value) throw new Error('Choose the indexed reference genome');
         body.inputs[key] = {adapter:mode, resource_id:row.genomeChoice.value};

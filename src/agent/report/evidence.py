@@ -16,6 +16,7 @@ import numpy as np
 
 from agent.tools.analysis.sequence_optimization import RESULT_FIELDS as _DESIGN_FIELDS
 from agent.tools.analysis.sequence_generation import RESULT_FIELDS as _GENERATION_FIELDS
+from agent.tools.analysis import regulatory_motifs, sequence_attribution
 from agent.tools.analysis import macs3 as _MACS3
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
@@ -415,6 +416,18 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
             _ArtifactProjection("sequences_path", "dna_sequences_fasta", ("exact_ordered_candidates", "full_artifact_sha256"), digest_field="sequences_sha256"),
             _ArtifactProjection("scores_path", "accessibility_design_scores", ("same_model_original_candidate", "full_artifact_sha256"), digest_field="scores_sha256"),
             _ArtifactProjection("mutations_path", "actual_sequence_substitutions", ("actual_final_edit_distance", "protected_positions", "full_artifact_sha256"), digest_field="mutations_sha256"))),
+    sequence_attribution.TOOL: _ToolProjection(
+        frozenset(sequence_attribution.FIELDS), sequence_attribution.FACTS, "regulatory-sequence-native-v1",
+        (_ArtifactProjection("manifest_path", "sequence_attribution_manifest", ("native_signed_integrated_gradients",
+            "exact_oriented_dna_and_fixed_group", "full_artifact_sha256"), digest_field="manifest_sha256"),
+         _ArtifactProjection("scores_path", "nucleotide_attribution_tsv", ("tokenizer_coverage_and_crop",
+            "full_artifact_sha256"), digest_field="scores_sha256"))),
+    regulatory_motifs.TOOL: _ToolProjection(
+        frozenset(regulatory_motifs.FIELDS), regulatory_motifs.FACTS, "regulatory-sequence-native-v1",
+        (_ArtifactProjection("manifest_path", "motif_annotation_manifest", ("native_motif_query_and_reference_identity",
+            "full_artifact_sha256"), digest_field="manifest_sha256"),
+         _ArtifactProjection("matches_path", "native_tomtom_annotation_tsv", ("similarity_significance_and_alignment",
+            "full_artifact_sha256"), digest_field="matches_sha256"))),
     "train_regulatory_sequence_model": _ToolProjection(
         frozenset(("status", "contract_version", "manifest_path", "manifest_sha256", "model_path", "model_sha256",
                    "groups", "measurement", "n_sequences", "phases", "runtime_seconds")),

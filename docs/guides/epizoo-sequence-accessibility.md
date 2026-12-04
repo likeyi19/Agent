@@ -110,3 +110,65 @@ The EpiZoo package exposes native model/configuration construction,
 sequence DataLoader construction, or reuse an accepted native object. Native
 Functions calls the selected installed interface directly with zero model
 provider calls.
+
+## Signed sequence attribution and motif similarity
+
+The [EpiZoo source manifest](../../third_party/epizoo/SOURCE.json) records the
+published EpiZoo revision and the original Figure 6g–h attribution notebook.
+
+`interpret_regulatory_sequences` uses a complete trained EpiZooSeq bundle
+and the model’s fixed cell-group embeddings. Supply DNA, FASTA, BED, an exact
+reference interval or the DNA output of an accepted result. A continuous
+prediction can supply individual windows when their orientations are selected
+explicitly. The DNA and model cell context may come from different species.
+Choose actual DNA records and cell groups, or specify independent pairs.
+
+Native Captum Integrated Gradients uses a zero DNABERT2 embedding baseline and
+the scalar predicted accessibility for one cell group. The native defaults are
+50 integration steps and Gaussian smoothing with sigma 1. Agent uses the
+recorded model token limit and batches four interpolation steps at a time.
+The optional zero-based half-open crop slices the output after attribution
+over the full input. Tokenizer offsets retain the position of unknown spans and
+of the informative tokens that follow them. Unknown tokens contribute no raw
+nucleotide score. Native smoothing runs once over the full vector. The resulting
+values at unknown or unencoded positions are excluded from logos, candidate
+peaks and reported nucleotide extrema. Tables and NPZ masks distinguish encoded
+coverage, informative bases, unknown tokens, and positions outside encoding.
+
+For oriented track windows, the complete padded sequence and nominal window are
+retained. Genomic coordinates cover only the intersection with the recorded
+reference contig. Padded positions have sequence coordinates and an empty
+genomic position. The crop, candidate windows and aligned segments each retain
+their own sequence-relative span and physical genomic overlap. The figure legend
+distinguishes unknown tokens, unencoded positions and contig padding.
+
+`annotate_regulatory_motifs` can reuse accepted scores or consume independent
+IUPAC strings, FASTA or MEME matrices. Attribution candidate defaults are five
+positive windows with a native window setting of 15. Positive and negative
+modes run separately when both are requested. The native extractor preserves
+candidate order, boundaries and masked queries. Candidate peaks use informative
+bases, and ineligible bases inside a native candidate window are masked as N.
+MEME Suite `iupac2meme` converts
+each consensus independently with uniform DNA background, zero conversion
+pseudocount and an assumed site count of 20. This site count is a conversion
+convention. Tomtom retains its local statistical defaults, including Euclidean
+distance, q-value cutoff 0.5 and the query background. Select an installed
+collection or supply a native MEME reference. Downloads include complete native
+match rows and alignments, plus a coordinate table that records the candidate
+window and aligned segment separately. The combined overview displays the first
+native reported match for each candidate. In Results, choose a DNA record, cell
+group and candidate to inspect all matches in native report order with their
+P-values, E-values, Q-values, offsets, overlaps and stored native alignments.
+Candidates with zero reported matches remain visible.
+
+The aligned attribution view shares axes and a contribution scale across cell
+groups for the same DNA. Select one group for its individual profile. The
+publication provides downloadable PNGs, and **Rebuild view** draws from accepted
+attribution arrays and native match artifacts. Selecting existing views, reading
+results, and rebuilding do not invoke attribution or Tomtom.
+
+Attribution describes model-predicted accessibility contributions. Tomtom
+describes motif similarity. Experimental binding and causal regulation require
+separate evidence. Direct Native Functions calls expose the original EpiZoo
+attribution, candidate extraction and logo interfaces, and MEME Suite conversion
+and comparison, through the existing structured execution path.

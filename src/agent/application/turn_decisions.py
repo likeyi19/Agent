@@ -734,7 +734,13 @@ class ScientificQuestion:
 
 def validate_scientific_detail(detail, comparison):
     """Validate the existing two-target selection, not a list of read queries."""
-    from .dialogue_evidence import DetailRequest
+    from .dialogue_evidence import DetailRequest, SEQUENCE_SECTIONS
+    if isinstance(detail, dict) and detail.get('section') in SEQUENCE_SECTIONS:
+        _shape(detail, ('section', 'subject', 'candidate', 'field', 'offset', 'limit'))
+        if comparison is not None:
+            raise ValueError('Sequence detail describes one accepted publication.')
+        normalized = DetailRequest(**detail)
+        return dict(detail, offset=normalized.offset, limit=normalized.limit)
     if isinstance(detail, dict) and detail.get('section') == 'qdm_predictions':
         _shape(detail, ('section', 'subject', 'offset', 'limit'))
         if comparison is not None:
@@ -1283,11 +1289,15 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
     definitions['role'] = _object(dict(tool=text(), port=text(), source=text()))
     definitions['requirement'] = _object(dict(tool=text(), port=text()))
     definitions['target'] = _object(dict(output=text(), subject=optional(text())))
-    from .dialogue_evidence import DetailRequest
+    from .dialogue_evidence import DetailRequest, SEQUENCE_SECTIONS
     definitions['detail'] = DetailRequest.categorical_schema()
     definitions['qdm_detail'] = _object(dict(section=enum(('qdm_predictions',)), subject=optional(text(128)),
         offset=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=DetailRequest.MAX_LIMIT)))
     definitions['detail']['anyOf'].append(ref('qdm_detail'))
+    definitions['sequence_detail'] = _object(dict(section=enum(SEQUENCE_SECTIONS), subject=optional(text(128)),
+        candidate=optional(text(128)), field=optional(text(256)),
+        offset=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=DetailRequest.MAX_LIMIT)))
+    definitions['detail']['anyOf'].append(ref('sequence_detail'))
     definitions['two_target_detail'] = DetailRequest.categorical_schema(second_target=True)
     definitions['comparison_detail'] = DetailRequest.categorical_schema(comparison=True)
     definitions['visualization'] = {'anyOf': [
@@ -1577,8 +1587,14 @@ def _offered_schema(schema, public, *, utterance=None):
     parameters = parameter_choice_offers(public)
     parameter = exact('offered_parameter_choice', parameters)
     qdm_detail = any(group.get('prediction_detail') for group in d.get('result_groups', ()))
+    sequence_sections = sorted({section for group in d.get('result_groups', ())
+                                for section in group.get('sequence_detail', ())})
     if not qdm_detail:
         defs['detail']['anyOf'].remove({'$ref': '#/$defs/qdm_detail'})
+    if sequence_sections:
+        defs['sequence_detail']['properties']['section']['enum'] = sequence_sections
+    else:
+        defs['detail']['anyOf'].remove({'$ref': '#/$defs/sequence_detail'})
     variants = []
     for variant in schema['properties']['decision']['anyOf']:
         p = variant['properties']
@@ -1598,8 +1614,10 @@ def _offered_schema(schema, public, *, utterance=None):
             p['relation'] = exact('offered_relation', relations)
         if kind == 'answer_scientific':
             if not any(group.get('categorical') for group in d.get('result_groups', ())):
-                p['detail'] = (nullable({'$ref': '#/$defs/qdm_detail'})
-                               if qdm_detail and p['comparison'] == {'type': 'null'} else {'type': 'null'})
+                details = [{'$ref': '#/$defs/' + name} for name, offered in
+                           (('qdm_detail', qdm_detail), ('sequence_detail', sequence_sections)) if offered]
+                p['detail'] = ({'anyOf': [*details, {'type': 'null'}]}
+                               if details and p['comparison'] == {'type': 'null'} else {'type': 'null'})
             if not targets:
                 continue
             p['visualization'] = (nullable({'$ref': '#/$defs/accepted_visualization'})
@@ -1709,7 +1727,7 @@ def _intent_instructions():
         'Classify researcher intent and capture explicit grounded declarations. dialogue.capabilities is the complete Registry-derived inventory: concise purposes, input roles and every native function name. Detailed metadata expands explicit tool/package/function/parameter references or a captured pending question. The Planner composes methods; canonical Preparation resolves requirements; Registry, compiler and native owners decide scientific legality. No package has priority. Preserve named methods and the whole objective; never invent preprocessing, biological identity, defaults or a workflow.',
         'An unclear operation is clarify/ambiguous_subject with choices=[]. A number alone does not request an operation. Do not turn unspecified processing into a parameter question. Parameter clarification choices must be actual current pending offers, never Registry-wide possibilities or prose encoded as identifiers. Unsupported named implementations use unsupported_intent, never a substitute.',
         'dialogue.ordinary_clarification is bounded prior conversation, not a scientific predecessor, evidence or execution authority. Use its researcher objective and actual prior question only when the current utterance continues it. A new unrelated objective starts independently. Prior generated prose supplies no declarations, sources or results. Literal/evidence grounding always quotes the current utterance; exact current sources remain independently captured.',
-        'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. For a question about this analysis with no explicit result selection, use the unique verified @active_analysis read-only target. If it is ambiguous and the question does not identify a group, clarify ambiguous_subject. Do not substitute history for unavailable evidence. For general method principles or an overview use empty capability_details. For specific capability or readiness questions select the relevant registered tools in capability_details to expand their contracts. This only requests advisory metadata. Methodological questions independent of the result use guidance with empty targets. Never use this default as an execution input. Use detail=null for aggregate metrics alone. For differences between L2 and cosine predictions on a QDM result offering prediction_detail, select qdm_predictions. Use subject=null for differing cells in source order, or the exact cell ID from the question for a specific cell; start at offset 0. Request categorical detail only for a target offering that field. Missing evidence stays unknown. Questions never authorize computation.',
+        'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. For a question about this analysis with no explicit result selection, use the unique verified @active_analysis read-only target. If it is ambiguous and the question does not identify a group, clarify ambiguous_subject. Do not substitute history for unavailable evidence. For general method principles or an overview use empty capability_details. For specific capability or readiness questions select the relevant registered tools in capability_details to expand their contracts. This only requests advisory metadata. Methodological questions independent of the result use guidance with empty targets. Never use this default as an execution input. Use detail=null for aggregate metrics alone. For differences between L2 and cosine predictions on a QDM result offering prediction_detail, select qdm_predictions. Use subject=null for differing cells in source order, or the exact cell ID from the question for a specific cell; start at offset 0. Request categorical detail only for a target offering that field. For sequence_detail, attribution_profiles reads recorded groups and extrema on the selected sequence, motif_candidates reads candidate windows and match counts, and motif_matches reads each native match. Set candidate to the exact candidate ID, such as candidate-1 for the first candidate of a single profile, or null for all. Set field to a TF name or accession prefix quoted in the question, or null for all. Use subject for an exact sequence or attribution profile ID when supplied. The sequence detail object has section, subject, candidate, field, offset and limit. Start at offset 0. Missing evidence stays unknown. Questions never authorize computation.',
         'Use execute_plan for a clear supported scientific objective even when a required file, resource, parameter or existing field is absent or awaits researcher selection. Bind only known source roles and explicit declarations; Planner selects operations and Preparation derives their actual missing requirements and exact controls. Missing input is not an unclear objective. Ordinary objectives use execute_plan, including missing external inputs. request_roles is only the offered specialized raw/annotation/model declaration intake, never an ordinary missing-file alternative. Do not use request_resources for an ordinary objective; Preparation obtains applicable reference requirements after planning. Never require optional resource uploads merely because a port is offered.',
         'Bind source.N only from selected_sources to its actual requested tool/port. current_turn_sources marks newly selected files; other sources are available Session candidates, not automatically selected inputs. Labels, order, filenames, counts and input_type hints establish no scientific eligibility or biological role. Explicit positional references may identify the captured selection positions. Unused sources remain unused; new tasks inherit no prior roles.',
         'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred. A model supporting human and mouse is not a declaration about the sample. Never infer species from model support.',

@@ -27,6 +27,7 @@ from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
 from agent.schemas.verification_authority import VerifiedArtifactAuthority
 from .session_state import digest, text
+from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 
 MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
 MAX_FACT_BYTES = 16 * 1024
@@ -58,6 +59,8 @@ RESULT_LIMITATIONS = {
     'prepare_scatac_regulatory_sequences': 'Observed scATAC region selection and exact reference extraction, without model inference. Detection fractions and differences are descriptive, never statistical significance or FDR. DA statistics retain the actual group and numerator-versus-denominator condition contrast, never inferred cell-type comparisons. Source peaks and real extracted windows are distinct. Midpoint anchors are not measured summits. Unstranded regions use reference plus orientation. Exact FASTA, BED and evidence downloads are available. An annotation is not automatically a supported model target; model predictions and observed ATAC remain separate, with no enhancer-function or experimental-validation claim.',
     'generate_regulatory_sequences': 'Synthetic regulatory DNA candidates, not verified enhancers or functional cCREs. Exact condition is a training label, not predicted or measured activity. GC fractions, entropy in bits (maximum 2), homopolymers and all-pairs position-wise Hamming describe batch composition; they do not establish training novelty, repeat-family annotation or biological diversity. Duplicate sequences are retained; duplicate_sequences is total minus unique. Compare sets only using pinned descriptors with exact result attribution. Optional DHS64 predictions are separate padded in silico evidence, not generator validation. Never fabricate genomic coordinates or flanks.',
     'optimize_regulatory_sequences': 'DeepPBMC predicts human PBMC peak accessibility, not enhancer activity or gene expression. Native weighted difference is target minus the weighted comparison sum divided by seven, even with a single comparison condition. It penalizes comparison score increases and rewards decreases; it does not bound absolute changes. Use recorded comparison_scores directly when available, never mistake the scaled penalty for the comparison score. Actual changed bases differ from iterations. Improved model objective is not biological validation. Exact candidate examples contain original and candidate scores, actual substitutions, protected-region satisfaction and non-improving steps. Never compare these scores numerically to DHS64 scores.',
+    'interpret_regulatory_sequences': 'Native signed Integrated Gradients describes model-predicted accessibility contributions for the recorded orientation and fixed group. Unknown tokens, unencoded bases and reference padding carry no informative nucleotide evidence.',
+    'annotate_regulatory_motifs': 'Tomtom reports similarity between query and reference motif matrices. Each row retains its own p, E and q values and belongs to the recorded reporting rule. Candidate windows and aligned segments have distinct coordinates. Enrichment, TF binding and causal activity are separate experimental or statistical questions.',
     'train_regulatory_sequence_model': 'EpiZooSeq fits observed group-level accessibility using fixed EpiZoo group embeddings and DNA. Interpret losses and optimizer updates as training observations. Preserve the recorded measurement and held-out partitions.',
     'predict_regulatory_sequences': 'EpiZooSeq returns nonnegative continuous accessibility in its fixed trained cell-group context. The queried DNA species can differ from the model cell-context species. DHS64 predicts human DNase accessibility. Continuous scores are transformed signal and may be negative; sigmoid scores predict peak calls, not enhancer functionality. Fold spread is disagreement, not calibrated uncertainty. Sequences are not cells. Scores are not measured biology or gene expression. All values and examples retain exact sequence/condition identity.',
     'evaluate_regulatory_predictions': 'Metrics compare exactly matched supplied observations in the prediction target measurement. EpiZooSeq uses log1p(1000 × max(x, 0)) for peak/window PCC. Genomic-position track evaluation uses log1p(x) per matched group. DHS64 reports head-specific DNase metrics. No inferred assay equivalence, training independence or experimental validation.',
@@ -136,6 +139,10 @@ class DetailRequest:
         elif self.section == 'qdm_predictions':
             if any(v is not None for v in (self.field, self.other_field, self.candidate, self.comparison)):
                 raise ValueError('QDM reads use the published prediction columns and optional exact cell ID.')
+        elif self.section in SEQUENCE_SECTIONS:
+            if (self.comparison is not None or self.other_field is not None
+                    or self.section != 'motif_matches' and (self.field is not None or self.candidate is not None)):
+                raise ValueError('Sequence detail uses a recorded profile or candidate and a bounded page.')
         elif self.field is not None or self.other_field is not None or self.offset or self.comparison is not None:
             raise ValueError('Unsupported detail operands.')
         if self.section != 'category_association' and (self.other_field is not None or self.comparison is not None):
@@ -840,7 +847,7 @@ def completion_fields(view, run, values, method_fields):
 def detail_sections(tool):
     """One section inventory for application answering and interactive clients."""
     from .result_reading import CATEGORICAL_TOOLS
-    return ({'map_query_data': ('qdm_predictions',),
+    return (SEQUENCE_DETAILS.get(tool, ()) + {'map_query_data': ('qdm_predictions',),
              'annotate_scATAC_cell_types': ('annotation_rationale',),
              'compute_scATAC_qc': ('length_histogram',)}.get(tool, ())
             + (('categorical_fields', 'category_counts', 'category_association')
@@ -921,6 +928,9 @@ def _detail(sessions, step, request):
         raise _Unsupported('unsupported_detail_section')
     if request.section == 'qdm_predictions':
         return _qdm_predictions(step.result, request)
+    if request.section in SEQUENCE_SECTIONS:
+        from .sequence_result_details import evidence
+        return evidence(step, request)
     if request.section != 'annotation_rationale' and request.subject is not None:
         raise _Unsupported('unsupported_detail_subject')
     if (request.section != 'annotation_rationale' or request.subject is None) and request.candidate is not None:
@@ -1268,6 +1278,14 @@ def field_semantics(registry, tool, field, *, function=None):
         semantics.update(kind='on_demand_prediction_comparison', description_source='accepted_qdm_observations',
             description='Original query annotation and two predictions from the same published obs row. '
                         'Match flags use the selected annotation as evaluation reference; null means unavailable.')
+    sequence_meanings = {
+        'detail.attribution_profiles': 'Recorded signed extrema describe informative bases in each selected crop. Compare group profiles on the same sequence and position axis.',
+        'detail.motif_candidates': 'Candidate extraction windows retain sequence-relative coordinates and physical genomic overlap. Match counts are counts of native report rows.',
+        'detail.motif_matches': 'P, E and Q are the exact values from each reported Tomtom match. The reporting rule is recorded separately. The aligned segment is distinct from the full candidate window.',
+    }
+    if tool in SEQUENCE_DETAILS and field in sequence_meanings:
+        semantics.update(kind='accepted_sequence_detail', description_source='accepted_sequence_publication',
+                         description=sequence_meanings[field])
     if field in ('detail.category_counts', 'detail.category_association'):
         semantics.update(kind='on_demand_descriptive_statistic',
             description='Read after acceptance from exact pinned observation fields. Denominators, missing values, unused categories and pagination are explicit. Source observations retain their publisher/source attribution and are not ground truth. No native scientific analysis was rerun.',

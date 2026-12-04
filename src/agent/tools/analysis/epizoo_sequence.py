@@ -154,7 +154,7 @@ def _output(args, execution_identity, kind, operation):
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('EpiZooSeq requires an empty result directory')
-    definition = publication_type(kind)
+    definition = shared.publication_type(kind)
     with TemporaryDirectory(prefix='.epizoo-seq-', dir=root) as work:
         stage = Path(work)
         summary, sources, provenance = operation(stage)
@@ -166,12 +166,13 @@ def _output(args, execution_identity, kind, operation):
         provenance['runtime'] = dict(completion='succeeded', seconds=elapsed)
         if kind == TRAIN_KIND:
             summary['runtime_seconds'] = elapsed
-        for name in definition['names']:
+        names = definition['names'] + shared.sequence_figure_names(kind, summary)
+        for name in names:
             os.link(stage / name, root / name)
     contract = definition['contract']
     return shared.publish(args, execution_identity, kind, contract,
                           dict(summary, status='success', contract_version=contract),
-                          sources, definition['names'], provenance)
+                          sources, names, provenance)
 
 
 def _train_phase(model, loader, stage, name, options):

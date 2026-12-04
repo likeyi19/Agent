@@ -156,10 +156,10 @@ def _execute(values, execution_identity):
         script = Path(__file__).with_name('native_cli_worker.py')
     is_meme = args['package'] == meme_suite.PACKAGE
     if is_meme:
-        if args['function_name'] not in meme_suite.TOOLS:
+        if args['function_name'] not in meme_suite.FUNCTIONS:
             raise ValueError('Select a supported MEME Suite interface.')
         script = Path(meme_suite.__file__).resolve()
-        exe = exe.with_name(args['function_name'])
+        exe = meme_suite.utility(exe.parent, args['function_name']) if args['function_name'] == 'iupac2meme' else exe.with_name(args['function_name'])
     implementation = file_closure([script, exe.resolve()])
     with tempfile.TemporaryDirectory(prefix='.invocation-', dir=root) as temp:
         stage = Path(temp)

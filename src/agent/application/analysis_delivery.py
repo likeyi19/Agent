@@ -8,6 +8,8 @@ import anndata as ad
 import h5py
 import numpy as np
 
+from .sequence_delivery import SEQUENCE_TOOLS
+
 CONTRACT = 'compact-analysis-delivery.v1'
 ROLE = 'compact_analysis_export'
 INTEGRATED_ROLE = 'integrated_analysis_export'
@@ -159,7 +161,7 @@ def export_descriptions(sessions, session_id, targets):
                     **{name:getattr(reference,name) for name in ('handle','artifact_type','filename','title','purpose','description','size_bytes')},
                     payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
             continue
-        if step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+        if step.tool_name in SEQUENCE_TOOLS:
             from .sequence_delivery import accepted_sequences
             for artifact in accepted_sequences(sessions, session_id, revision, origin,
                     None if output.run_id == origin.run_id else output, step_id=output.step_id):

@@ -13,7 +13,7 @@ from .shared_resources import scientific_resource_scope
 
 
 def catalog(library=None):
-    models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] in ('seam', 'sequence_predictor') else e['resource']['method'])
+    models = [] if library is None else [dict(id=e['id'],label=e['label'],kind=e['kind'],package='epizoo' if e['kind'] in ('seam', 'sequence_predictor') else e['resource']['method'])
         for e in library.entries() if e['kind'] in ('representation_model', 'seam') or
         e['kind'] == 'sequence_predictor' and e['resource']['family'] == 'EpiZooSeq']
     from agent.tools.data import go_resources
@@ -241,6 +241,15 @@ def bind(app, session_id, payload):
                 raise ValueError('Select the installed genome with the queried assembly')
             genome = entry['resource']['genome']
             bound[key] = dict(adapter=adapter, reference=[genome['fasta'], genome['fai']], files=entry['files'])
+        elif adapter == 'seam_tokenizer':
+            if specs[key].get('input_kind') != 'seam_tokenizer' or set(entry) != {'adapter'}:
+                raise ValueError('Select the pinned SEAM tokenizer for this argument.')
+            from agent.tools._file_identity import file_closure
+            from agent.tools.models.epizoo_sequence import CONFIG_FILES, config_directory
+
+            directory = config_directory()
+            bound[key] = dict(adapter=adapter, directory=str(directory),
+                              files=file_closure(directory / name for name in CONFIG_FILES))
         elif adapter == 'library_state_dict':
             if package != 'epizoo' or key != 'state_dict' or set(entry) != {'adapter', 'model_resource_id'}:
                 raise ValueError('Select an installed EpiZoo checkpoint for state_dict.')

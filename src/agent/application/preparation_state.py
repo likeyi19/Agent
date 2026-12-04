@@ -108,6 +108,11 @@ _POPULATION_LABELS = {
     'multiple_samples': ('Barcodes from multiple samples', '条形码来自多个样本'),
 }
 _OPERAND_LABELS = {
+    'sequence_model_resource': ('trained sequence model', '训练好的序列模型'),
+    'sequence_ids': ('DNA records', 'DNA 序列记录'),
+    'track_windows': ('oriented genomic windows', '带方向的基因组窗口'),
+    'pair_choices': ('sequence and group pairs', '序列与群体组合'),
+    'attribution_ids': ('sequence and group attributions', '序列与群体归因结果'),
     'chrom_sizes_path': ('chromosome sizes reference', '染色体长度参考'),
     'gene_anno_path': ('gene annotation reference', '基因注释参考'),
     'reference_path': ('reference genome', '参考基因组'),
@@ -239,6 +244,11 @@ def question_text(requirement, language=None):
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
         return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if requirement.get('tool_name') in ('interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
+            if name == 'groups':
+                return ('请选择模型细胞群体。每个所选群体都将对每条所选 DNA 序列单独计算归因。' if language == 'zh'
+                        else 'Select model cell groups. Each group will be analyzed with every selected DNA record.')
+            return f'请选择一个或多个{label}。' if language == 'zh' else f'Select one or more {label}.'
         if requirement.get('tool_name') == 'train_regulatory_sequence_model' and name == 'groups':
             return ('请选择同时用于细胞嵌入和峰可及性的群体。' if language == 'zh'
                     else 'Select the groups that contribute to both the embeddings and peak accessibility.')
@@ -319,6 +329,15 @@ def displayed_answers(interaction, preceding, language=None):
             if not _unsafe_fact_value(selected):
                 rows.append(dict(text=title + ('：' if language == 'zh' else ': ') + ', '.join(selected)))
             continue
+        if isinstance(value, (tuple, list)) and requirement.get('tool_name') in (
+                'interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
+            options = applicability.get('multiple_selection') or applicability.get('selection_builder', {}).get('items')
+            if options:
+                labels = {row['value']: row['label'] for row in options}
+                selected = [labels[item] for item in value]
+                if not _unsafe_fact_value(selected):
+                    rows.append(dict(label=operand_label(requirement, language), value=', '.join(selected)))
+                continue
         if isinstance(value, Mapping) and applicability.get('selection_mapping'):
             title = '已选对照' if language == 'zh' else 'Selected controls'
             pairs = []

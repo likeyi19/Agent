@@ -13,6 +13,7 @@ from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapp
 from .turn_decisions import IntentError, _object, _shape
 from .session_state import SessionConflictError
 from .turn_context import stored_step, result_groups as _result_groups, result_descriptions
+from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 from .dialogue_evidence import MAX_FIELDS as MAX_CLAIMS_PER_TARGET
 
 # Organization preferences are not provider context-window limits. Actual model
@@ -349,6 +350,8 @@ def public(captured, state, registry, *, sessions, utterance, execution_inputs=N
         from .dialogue_evidence import DetailRequest, detail_sections
         if canonical['tool'] == 'map_query_data' and canonical['evidence_status'] == 'available':
             entry['prediction_detail'] = 'qdm_predictions'
+        if canonical['tool'] in SEQUENCE_DETAILS and canonical['evidence_status'] == 'available':
+            entry['sequence_detail'] = SEQUENCE_DETAILS[canonical['tool']]
         if 'categorical_fields' in detail_sections(canonical['tool']):
             item = group['canonical']
             page = DetailRequest('categorical_fields', limit=32)
@@ -513,7 +516,13 @@ def admit(sessions, interaction, question):
     if question.focus == 'continue' and prior is None: raise IntentError('ambiguous_predecessor')
     previous_subject = None if prior is None else (prior['target'] if prior['target'] != target
                                                    else prior.get('previous_subject'))
-    if detail is not None and detail['section'] == 'qdm_predictions':
+    if detail is not None and detail['section'] in SEQUENCE_SECTIONS:
+        view = _load(sessions, state.session_id, target)
+        if detail['section'] not in SEQUENCE_DETAILS.get(view.source.tool_name, ()) or target['subject'] is not None:
+            raise IntentError('invalid_reference', operand='detail.section')
+        if detail['field'] is not None and detail['field'].casefold() not in interaction.utterance.casefold():
+            raise IntentError('invalid_reference', operand='detail.field')
+    elif detail is not None and detail['section'] == 'qdm_predictions':
         if (_load(sessions, state.session_id, target).source.tool_name != 'map_query_data'
                 or target['subject'] is not None or comparison is not None
                 or detail['subject'] is not None and detail['subject'] not in interaction.utterance):
@@ -722,7 +731,7 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
             # retain their own bound and published omission counts.
             request = replace(request, limit=max(1, request.limit // len(targets)))
         if selected is not None:
-            if selected_detail['section'] == 'qdm_predictions':
+            if selected_detail['section'] in ('qdm_predictions', *SEQUENCE_SECTIONS):
                 request = DetailRequest(**selected_detail)
             elif index == 0 and selected_detail['section'] == 'category_association':
                 request = DetailRequest(**selected_detail,

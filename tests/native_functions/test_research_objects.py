@@ -14,6 +14,73 @@ from agent.tools.analysis import archr, monalisa
 from agent.tools.data.authority_context import VerificationContext, authority_operation
 
 
+def test_cancer_native_training_and_model_restoration(tmp_path, monkeypatch):
+    import torch
+    from epizoo.models.epizoo_cancer import EpiZooCancer, EpiZooCancerConfig
+    from agent.tools.analysis import native_callable_worker as worker
+
+    monkeypatch.chdir(tmp_path)
+    model = EpiZooCancer(EpiZooCancerConfig(vocab_size=12, human_vocab_size=4, mouse_vocab_size=4,
+        emb_dim=32, num_heads=2, num_layers=1, max_rank=8, use_flash_attn=False, num_cancer_types=2))
+    mapping = {'LUAD': 0, 'BRCA': 1}
+    model._agent_cancer_label_mapping = mapping
+    original = worker.preserve(model, tmp_path, 'model')
+
+    def accepted(descriptor, root, result_path):
+        result_path.write_text(json.dumps({'return_value': descriptor}))
+        return dict(adapter='accepted', root=str(root), result_path=str(result_path),
+                    result_sha256=worker.sha(result_path), selection='return')
+
+    data = ad.AnnData(obs=pd.DataFrame({'tokens': ['[4, 5]', '[6, 7]'],
+                                       'tissue': ['BRCA', 'LUAD']}, index=['a', 'b']))
+    options = dict(package='epizoo', sentence_key='tokens', species=0, batch_size=2,
+                   cancer_column='tissue', cancer_label_mapping=mapping)
+    train_loader = worker.model_objects().build_loader(data, dataset='CellDatasetCancer',
+        dataset_kwargs=dict(human_num_ccres=4, mouse_num_ccres=4), **options)
+    training_dataset = accepted(worker.preserve(train_loader.dataset, tmp_path, 'train'),
+                                tmp_path, tmp_path / 'train.json')
+    stage = tmp_path / 'training'
+    stage.mkdir()
+    lora = dict(use_embedding=True, use_transformer=True, use_decoder=True, r=2, alpha=4, dropout=0.1)
+    worker.invoke(dict(stage=str(stage), package='epizoo', function='train.EpiZooCancerTrainer.train', parameters={},
+        inputs={'self': dict(adapter='trainer', cancer=True, lora=lora,
+            model=accepted(original, tmp_path, tmp_path / 'model.json'),
+            loader=dict(adapter='cell_loader', package='epizoo', source=training_dataset, options={'batch_size': 2}),
+            config=dict(mode='sr', freeze_seq_emb=False, max_steps=1, warmup_steps=0, log_steps=1, device='cpu'))}))
+    saved_model = json.loads((stage / 'result.json').read_text())['return_value']
+    assert saved_model['lora'] == lora
+    assert saved_model['cancer_label_mapping'] == mapping
+    assert saved_model['training_observations']['optimizer_updates'] == 1
+    restored_model = worker.restore(saved_model, stage / 'objects').eval()
+    assert restored_model._agent_native_lora == lora
+    assert restored_model._agent_cancer_label_mapping == mapping
+    assert not torch.equal(restored_model.cancer_emb.weight, model.cancer_emb.weight)
+    assert restored_model.seq_emb.weight.requires_grad
+    assert torch.count_nonzero(restored_model.signal_decoder.decoders['human'].lora_B)
+    with torch.no_grad():
+        batch = next(iter(train_loader))
+        cell_emb = restored_model(batch[0], cancer_type_ids=batch[-1])['cell_emb']
+        loss = restored_model.compute_signal_loss(cell_emb, batch[-2],
+                                                  {'human': batch[1], 'mouse': batch[2]})['loss']
+        assert torch.isfinite(loss)
+
+    inference = worker.model_objects().build_loader(data, dataset='InferenceCellDatasetCancer', **options)
+    for name, label_mapping in [('compatible', mapping), ('conflicting', {'BRCA': 0, 'LUAD': 1}), ('integer-only', None)]:
+        inference.dataset._agent_cancer_label_mapping = label_mapping
+        inference.dataset.cancer_type = [np.int64(1), np.int64(0)]
+        encoded = worker.preserve(inference.dataset, tmp_path, name)
+        binding = accepted(encoded, tmp_path, tmp_path / (name + '.json'))
+        loader = worker.construct(dict(adapter='cell_loader', package='epizoo', source=binding,
+                                       options={'batch_size': 2}), tmp_path)
+        assert next(iter(loader))[-1].tolist() == [1, 0]
+        assert getattr(loader.dataset, '_agent_cancer_label_mapping', None) == label_mapping
+        if name == 'conflicting':
+            with pytest.raises(ValueError, match='mapping differs'):
+                worker.model_objects().check_cancer_loader(restored_model, loader)
+        else:
+            worker.model_objects().check_cancer_loader(restored_model, loader)
+
+
 @pytest.mark.parametrize('owner,function,kwargs', [
     (archr, 'addPeak2GeneLinks', {}), (archr, 'getMatrixFromProject', {'ArchRProj': 'evil.rds'}),
     (archr, 'createArrowFiles', {'geneAnnotation': 'eval()'}),

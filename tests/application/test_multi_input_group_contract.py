@@ -114,7 +114,7 @@ def test_independent_group_does_not_replace_source_specific_contract(selection, 
         owner.compose_group([raw.resource_id, records[1].resource_id])
 
 
-@pytest.mark.parametrize('variant', ['unused', 'substitute', 'foreign_consumer', 'literal', 'repeat'])
+@pytest.mark.parametrize('variant', ['unused', 'substitute', 'foreign_consumer', 'literal'])
 def test_exact_authorized_compiled_consumers_are_required(selection, variant):
     owner, records, group = selection
     bound = owner.bind_group(group, roles())
@@ -129,8 +129,6 @@ def test_exact_authorized_compiled_consumers_are_required(selection, variant):
             arguments=dict(input_path=records[1].source_path)),)
     elif variant == 'literal':
         second.arguments['analysis_path'] = '/unregistered/clustered.h5ad'
-    else:
-        compiled.steps += (SimpleNamespace(tool_name=first.tool_name, arguments=dict(first.arguments)),)
     with pytest.raises(ResourceAdmissionError):
         owner.validate_plan(submission(bound), compiled)
 

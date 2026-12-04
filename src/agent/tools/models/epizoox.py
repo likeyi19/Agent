@@ -249,14 +249,14 @@ def train(model, ranked, root, options, *, joint=None):
                 batch_size=options['batch_size'], max_length=options['max_length'], cca_alpha=options['cca_alpha'])
 
 
-def training_figure(root, history, updates, iterations):
+def training_figure(root, history, updates, iterations, *, title='EpiZooX post-training'):
     from matplotlib.ticker import MaxNLocator
     fig, (ax,) = panels()
     for key,label,color in (('loss','Total','#243746'),('sr_loss','Signal reconstruction','#cb7036'),
                             ('cca_loss','CCA','#287a82')):
         ax.plot(history.global_step, history[key], marker='o' if iterations<20 else None,
                 markersize=4, label=label, color=color)
-    ax.set(title=f'EpiZooX post-training  ·  {updates:,}/{iterations:,} updates applied',
+    ax.set(title=f'{title}  ·  {updates:,}/{iterations:,} updates applied',
            xlabel='Completed training iteration', ylabel='Native loss')
     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.legend(frameon=False)

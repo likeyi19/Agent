@@ -1,4 +1,40 @@
-# EpiZooX target-species models
+# EpiZoo model lifecycle
+
+## Human EpiZooCancer
+
+Select `fine_tune_foundation_model` with `model_type=epizoo_cancer` and a
+measured human hg38 scATAC H5AD. Choose its observed cancer-type field and
+one or more observed values. The model uses the official EpiZoo checkpoint,
+human document frequencies, ordered feature filter and native cell sentences.
+EpiZoo's native trainer freezes sequence embeddings and trains signal
+reconstruction and cell-cCRE alignment. The original code applies both 10%
+element-wise dropout and a 10% whole-vector mask to the cancer embedding
+during training. Inference uses the complete learned vector.
+
+Agent defaults to 1,000 iterations, batch size 4, learning rate 0.00005,
+sequence length 8,192 and up to 200 warm-up iterations. These settings are
+for an Agent training run. Notebook 06 demonstrates the workflow with 500
+iterations. The original research script used a much larger training budget.
+Training defaults to CUDA, with native GPU attention and AMP. The device
+needs memory for the full model, gradients and AdamW state. Select `cpu`
+explicitly to run on the CPU. The RTX 4090 qualification completed forward
+and backward passes and exhausted CUDA memory at the first full-parameter
+AdamW update. Explicit CPU training completed two updates. A separate Native
+Functions CUDA run with SR and LoRA completed seven updates.
+
+The publication includes the checkpoint, exact label-to-index mapping,
+model configuration, cell counts, native losses, training figure and
+completed-iteration, optimizer-update and AMP-skip counts. Continued training
+from a selected accepted EpiZooCancer model inherits the label mapping and
+starts a fresh optimizer. Select any observed subset of its trained labels.
+
+Select the accepted checkpoint in `extract_cell_embeddings` or
+`score_dna_variants`. Use the observed cancer field or explicitly declare
+one trained cancer label for the selected reference cells. Embedding H5ADs
+retain ordered cells and the corresponding cancer embedding indices.
+Select ordinary pretrained EpiZoo to score zero-shot without a cancer model.
+
+## EpiZooX target-species models
 
 Use `initialize_epizoo_species_model` with an ordered BED or a genomic feature matrix, a target genome assembly, the official pretrained EpiZoo checkpoint and pretrained SEAM. Genome and reference resources come from the scientific resource library. Select the transfer strategy explicitly. Mapped transfer also requires the reference branch (human or mouse) and a target-to-reference liftOver chain. The correspondence table records zero-based target and retained reference indices. De novo transfer initializes target identity and decoder rows using the native transfer function. Both strategies retain native SEAM sequence representations and perform zero optimizer updates.
 

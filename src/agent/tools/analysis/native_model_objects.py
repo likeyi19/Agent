@@ -1,5 +1,6 @@
 """Typed construction for direct upstream representation-learning calls."""
 from dataclasses import asdict
+from numbers import Integral
 from pathlib import Path
 
 import torch
@@ -18,11 +19,23 @@ def training_dataset_dimensions():
 
 
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
-                architecture=None, classes=None, from_backbone=True):
+                architecture=None, classes=None, from_backbone=True, cancer_labels=None):
     from agent.tools.models import epiagent, epizoo
     if package=='epizoo' and architecture=='EpiZooX':
         from agent.tools.models.epizoox import reload
         return reload(checkpoint,config).to(device)
+    if package == 'epizoo' and architecture == 'EpiZooCancer':
+        from epizoo.data.datasets import encode_cancer_labels
+        from epizoo.train.finetune import LoRAConfig
+
+        if from_backbone:
+            _, mapping = encode_cancer_labels(cancer_labels or ())
+            model = epizoo.initialize_cancer_model(checkpoint, len(mapping), device).to(device)
+        else:
+            mapping = None
+            model = epizoo.load_trained_model(checkpoint, config, LoRAConfig(**(lora or {})), device, cancer=True)
+        model._agent_cancer_label_mapping = mapping
+        return model
     if package=='epizoo' and architecture=='SEAM':
         from epizoo.models.seam import SEAM, SEAMConfig
         location = Path(__file__).resolve().parents[4]/'third_party/epizoo/config/SEAM_config'
@@ -87,9 +100,15 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
 
 
 def build_loader(data, *, package, dataset=None, sentence_key=None, species=None, dataset_kwargs=None, batch_size=1, label_column=None, classes=None,
-                 shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key=None, condition_column="condition"):
+                 shuffle=False, drop_last=False, batch_column=None, predicted_sentence_key=None, condition_column="condition",
+                 cancer_column=None, cancer_label_mapping=None):
     from epiagent import dataset as human
     from epizoo.data import datasets as joint
+    if isinstance(data, (joint.CellDatasetCancer, joint.InferenceCellDatasetCancer)):
+        if package != 'epizoo' or dataset or dataset_kwargs or sentence_key or cancer_column or cancer_label_mapping:
+            raise ValueError('Select the accepted native cancer dataset with its bound sentences and cancer IDs.')
+        collate = joint.collate_fn_cancer if isinstance(data, joint.CellDatasetCancer) else joint.inference_collate_fn_cancer
+        return DataLoader(data, batch_size=batch_size, shuffle=shuffle, drop_last=drop_last, collate_fn=collate)
     if isinstance(data,(joint.CellDatasetJoint,joint.InferenceCellDatasetJoint)):
         if package != 'epizoo' or dataset or dataset_kwargs or sentence_key:
             raise ValueError('Select the accepted EpiZoo joint dataset with its bound maps and sentences.')
@@ -123,11 +142,23 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
                           'InferenceCellDatasetX':(joint.InferenceCellDatasetX,joint.inference_collate_fn_x),
                           'CellDatasetX':(joint.CellDatasetX,joint.collate_fn_x),
                           'InferenceCellDataset': (joint.InferenceCellDataset,joint.inference_collate_fn),
+                          'InferenceCellDatasetCancer': (joint.InferenceCellDatasetCancer, joint.inference_collate_fn_cancer),
+                          'CellDatasetCancer': (joint.CellDatasetCancer, joint.collate_fn_cancer),
                           'CellDatasetAnno': (joint.CellDatasetAnno,joint.collate_fn_anno),
                           'CellDatasetDI': (joint.CellDatasetDI,joint.collate_fn),
                           'CellDataset': (joint.CellDataset,joint.collate_fn)}}
     factory, collate = choices[package][dataset]
     args = dict(dataset_kwargs or {}, cell_sentences=data.obs[sentence_key].tolist())
+    if cancer_column is not None:
+        if dataset not in ('CellDatasetCancer', 'InferenceCellDatasetCancer') or 'cancer_type' in args:
+            raise ValueError('Select one cancer ID source for the native cancer dataset.')
+        values = data.obs[cancer_column].tolist()
+        if cancer_label_mapping is None:
+            if any(type(value) is not int or value < 0 for value in values):
+                raise ValueError('Select integer cancer IDs or provide the exact saved cancer-label mapping.')
+            args['cancer_type'] = values
+        else:
+            args['cancer_type'], _ = joint.encode_cancer_labels(values, cancer_label_mapping)
     if dataset == 'CellDatasetForOSP' or dataset == 'TestCellDatasetForOSP' and condition_column is not None:
         args['condition'] = data.obs[condition_column].tolist()
     if dataset == 'CellDatasetForOSP':
@@ -151,22 +182,39 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
         args['species'] = species
     elif package == 'epizoo' and dataset not in ('CellDatasetAnno','CellDatasetX','InferenceCellDatasetX'):
         args['species'] = [species]*data.n_obs if isinstance(species,int) else species
-    return DataLoader(factory(**args), batch_size=batch_size, shuffle=shuffle,
+    native_dataset = factory(**args)
+    if cancer_label_mapping is not None:
+        if cancer_column is None:
+            raise ValueError('A cancer-label mapping needs an observed label field.')
+        native_dataset._agent_cancer_label_mapping = dict(cancer_label_mapping)
+    return DataLoader(native_dataset, batch_size=batch_size, shuffle=shuffle,
                       drop_last=drop_last, collate_fn=collate)
 
 
-def build_trainer(model, loader, config, lora, work, optimizer_options=None, annotation=False, val_loader=None, posttraining=False):
+def build_trainer(model, loader, config, lora, work, optimizer_options=None, annotation=False,
+                  val_loader=None, posttraining=False, cancer=False):
     from agent.tools.models.epizoo import build_trainer as native_trainer
     from epizoo.train.finetune import FineTuneConfig, LoRAConfig
     from epizoo.train.annotation import AnnotationTrainConfig, EpiZooAnnotationTrainer
     from epizoo.train.posttrain import EpiZooXPostTrainConfig, EpiZooXPostTrainer
-    cfg = (EpiZooXPostTrainConfig if posttraining else AnnotationTrainConfig if annotation else FineTuneConfig)(**config)
+    from epizoo.train.cancer import CancerTrainConfig
+    from epizoo.models.epizoo_cancer import EpiZooCancer
+    from epizoo.data.datasets import CellDatasetCancer
+    cfg = (CancerTrainConfig if cancer else EpiZooXPostTrainConfig if posttraining else
+           AnnotationTrainConfig if annotation else FineTuneConfig)(**config)
     for key in ('output_dir','log_file'):
         path = Path(getattr(cfg,key))
         if path.is_absolute() or '..' in path.parts:
             raise ValueError('Trainer output paths must be relative to this invocation')
     cfg.output_dir = str(work / cfg.output_dir)
     adapter = LoRAConfig(**lora)
+    if cancer:
+        if not isinstance(model, EpiZooCancer) or not isinstance(loader.dataset, CellDatasetCancer):
+            raise ValueError('Select EpiZooCancer and CellDatasetCancer for the native cancer trainer.')
+        if any(not isinstance(value, Integral) or isinstance(value, bool) or not 0 <= value < model.cfg.num_cancer_types
+               for value in loader.dataset.cancer_type):
+            raise ValueError('Dataset cancer IDs must be valid embedding indices for the selected model.')
+        check_cancer_loader(model, loader)
     if posttraining:
         if lora or val_loader:
             raise ValueError('EpiZooX native post-training takes no LoRA adapter or validation loader.')
@@ -184,8 +232,19 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
     for group in trainer.optimizer.param_groups:
         group.update(optimizer_options or {})
     if not annotation and not posttraining:
-        trainer.model._agent_native_lora = asdict(adapter)
+        saved_adapter = getattr(model, '_agent_native_lora', None) if cancer and not lora else None
+        trainer.model._agent_native_lora = saved_adapter or asdict(adapter)
     return trainer
+
+
+def check_cancer_loader(model, loader):
+    from epizoo.models.epizoo_cancer import EpiZooCancer
+
+    if isinstance(model, EpiZooCancer):
+        bound = getattr(getattr(loader, 'dataset', None), '_agent_cancer_label_mapping', None)
+        saved = getattr(model, '_agent_cancer_label_mapping', None)
+        if bound is not None and saved is not None and bound != saved:
+            raise ValueError('The native DataLoader mapping differs from the selected EpiZooCancer model.')
 
 
 def descriptor(model, destination):
@@ -195,11 +254,12 @@ def descriptor(model, destination):
     from epizoo.models.epizoo_di import EpiZooDI
     from epizoo.models.epizoo_x import EpiZooX
     from epizoo.models.seam import SEAM
+    from epizoo.models.epizoo_cancer import EpiZooCancer
     if not isinstance(model,(EpiAgent,EpiAgent_supervised,EpiZoo,EpiZooAnno,EpiZooX,SEAM,classifier)):
         raise TypeError('Unsupported native model type')
     torch.save(model.state_dict(), destination)
     joint = isinstance(model,(EpiZoo,EpiZooAnno,EpiZooX,SEAM))
-    architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI,EpiZooX,SEAM)) else None
+    architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI,EpiZooX,SEAM,EpiZooCancer)) else None
     if isinstance(model,EpiAgent) and isinstance(model.criterion_SR,torch.nn.MSELoss):
         architecture = 'EpiAgent_MSE'
     config = asdict(model.cfg) if joint else {}
@@ -209,7 +269,10 @@ def descriptor(model, destination):
         architecture, config = 'EpiAgent_BC', model._agent_rdi_config
     if isinstance(model, classifier):
         architecture, config = 'classifier', dict(embedding_dim=model.fc1.in_features,num_classes=model.fc3.out_features)
-    return dict(type=type(model).__module__+'.'+type(model).__name__,encoding='model_state',
+    result = dict(type=type(model).__module__+'.'+type(model).__name__,encoding='model_state',
                 file=destination.name,package='epizoo' if joint else 'epiagent',
                 config=config,lora=getattr(model,'_agent_native_lora',None),
                 architecture=architecture, classes=getattr(model,"_agent_classes",None), training=model.training, training_observations=getattr(model,'training_observations',None))
+    if isinstance(model, EpiZooCancer):
+        result['cancer_label_mapping'] = getattr(model, '_agent_cancer_label_mapping', None)
+    return result

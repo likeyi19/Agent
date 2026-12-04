@@ -317,9 +317,14 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 
 
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, prediction_evaluation
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, prediction_evaluation, tf_target_enrichment, variant_prioritization
 
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    **{owner.TOOL: _ToolProjection(frozenset(owner.RESULT_FIELDS), owner.FACT_FIELDS, owner.CONTRACT, (
+        _ArtifactProjection('manifest_path', owner.KIND + '_manifest',
+                            ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),
+        _ArtifactProjection('table_path', owner.KIND + '_table', ('artifact_integrity',), digest_field='table_sha256'),
+    )) for owner in (*variant_prioritization.OWNERS.values(), tf_target_enrichment)},
     dna_variants.TOOL: _ToolProjection(frozenset(dna_variants.RESULT_FIELDS), dna_variants.FACT_FIELDS,
         dna_variants.CONTRACT, (
             _ArtifactProjection('manifest_path', 'dna_variant_effects_manifest',
@@ -1182,7 +1187,8 @@ def _prepare_evidence(
                         for key, values in metrics['representations'].items()}
                 if step.tool_name in representation.TRAINERS:
                     training = manifest['training']
-                    facts.update(model_state=_checkpoint_training_state(training), requested_iterations=training['requested_iterations'] if step.tool_name == representation.RDI else arguments['steps'])
+                    facts.update(model_state=_checkpoint_training_state(training),
+                                 requested_iterations=training.get('requested_iterations', arguments.get('steps')))
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
                     if step.tool_name == representation.PT_TRAIN:
                         facts.update({k:training[k] for k in ('supervised','held_out','training_rows','conditioned_rows','decoder_features','supervised_neighbors')})
@@ -1234,6 +1240,10 @@ def _prepare_evidence(
                             facts['checkpoint_optimizer_updates'] = training['optimizer_updates']
                     else:
                         facts['model_state'] = ('training_completed_updates_unrecorded' if manifest['provenance'].get('classifier') == 'external_classifier' else 'pretrained')
+                if representation.cancer.is_cancer(manifest['provenance']):
+                    facts.update({key: manifest['provenance'][key] for key in
+                        ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping', 'cancer_label_counts',
+                         'parent_model_sha256') if key in manifest['provenance']})
         if step.tool_name == 'annotate_scATAC_cell_types':
             from .annotation import method_facts
             facts.update(_plain_json(method_facts(step_result.result), 'annotation_methods'))

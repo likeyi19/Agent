@@ -4645,6 +4645,7 @@ function nativeField(spec) {
     modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || !modelInput);
     const fn = element('native-function').value;
     const annotationTrainer = fn.includes('AnnotationTrainer');
+    const cancerTrainer = fn.includes('EpiZooCancerTrainer');
     const rdi = fn.endsWith('for_RDI');
     const osp = fn.endsWith('for_OSP');
     const sca = annotationTrainer || fn.endsWith('for_SCA');
@@ -4681,6 +4682,10 @@ function nativeField(spec) {
         loader.options.classes = [];
       }
       if (joint && !sca) loader.options.species = 0;
+      if (cancerTrainer) {
+        loader.options.dataset = 'CellDatasetCancer';
+        loader.options.cancer_column = 'cancer_type_id';
+      }
       if (fn.includes('EpiZooXPostTrainer')) {
         loader.options.dataset = 'CellDatasetX';
         delete loader.options.species;
@@ -4690,7 +4695,9 @@ function nativeField(spec) {
         value.title = `CellDataset native defaults: human_num_ccres=${defaults.human_num_ccres}, mouse_num_ccres=${defaults.mouse_num_ccres}. The editable values use the pretrained model dimensions.`;
       }
       value.value = JSON.stringify(spec.name === 'self' ?
-        {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
+        {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,
+          ...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {}),
+          ...(cancerTrainer ? {architecture:'EpiZooCancer',cancer_labels:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
     }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file','state_dict'].includes(mode.value);
     const loaderFile = constructing && !modelInput && !sequenceConfig && !sequenceModel;

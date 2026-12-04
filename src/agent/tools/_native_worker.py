@@ -82,8 +82,11 @@ def dispatch(operation, args):
         owner = {p.package: p for p in (native_matrix.SCANPY, native_matrix.EPISCANPY,
             native_matrix.SNAPATAC2, native_matrix.SIGNAC)}[args['package']]
         return owner.execute(args['values'], args['execution_identity'])
+    if operation == 'variant_prioritization':
+        from agent.tools.analysis import variant_prioritization
+        return variant_prioritization.execute(**args)
     if operation in ('chromvar', 'chromvar_native', 'cicero_cds', 'go_enrichment', 'motif_enrichment', 'gwas_enrichment',
-                     'sequence_attribution', 'regulatory_motifs', 'dna_variants'):
+                     'sequence_attribution', 'regulatory_motifs', 'dna_variants', 'tf_target_enrichment'):
         from importlib import import_module
         return import_module('agent.tools.analysis.' + operation).execute(**args)
     raise ValueError('Unregistered internal native operation')

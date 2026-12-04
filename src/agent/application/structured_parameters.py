@@ -801,8 +801,8 @@ def prepare_result_edit(sessions, interaction):
     effective_request, _ = sessions._application._prepare_request(AgentRequest(request_id, run.request.prompt, {}))
     old_root, new_root = Path(run.request.inputs['output_dir']), Path(effective_request.inputs['output_dir'])
     stored = {s.step_id:s for s in run.steps}
-    from agent.tools.analysis import dna_variants, go_enrichment, gwas_enrichment, motif_enrichment
-    figure_edits = {owner.TOOL: owner for owner in (go_enrichment, gwas_enrichment, motif_enrichment, dna_variants)}
+    from agent.tools.analysis import dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, tf_target_enrichment, variant_prioritization
+    figure_edits = {owner.TOOL: owner for owner in (go_enrichment, gwas_enrichment, motif_enrichment, dna_variants, tf_target_enrichment, *variant_prioritization.OWNERS.values())}
     planned = {s.step_id:s for s in plan.steps}
     steps = []
     for step in plan.steps:
@@ -813,7 +813,8 @@ def prepare_result_edit(sessions, interaction):
             edits = {row['argument'] for row in ordinary if row['step_id'] == step.step_id}
             parents = set(step.depends_on) | {v.step_id for v in args.values() if isinstance(v, StepOutputRef)}
             if edits and edits <= owner.PLOT_PARAMETERS and not parents.intersection(affected):
-                port = 'effects' if owner is dna_variants else 'enrichment'
+                port = next(p.name for p in registry.get(step.tool_name).semantic_planning.producer_ports
+                            if any(m.field_name == 'manifest_path' for m in p.members))
                 prior = bind_output(sessions._application.run_store, registry, run.run_id, step.step_id, port)
                 args.update(plot_source_path=PriorOutputRef(prior, 'manifest_path'),
                             plot_source_sha256=PriorOutputRef(prior, 'manifest_sha256'))

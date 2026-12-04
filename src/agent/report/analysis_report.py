@@ -7,7 +7,7 @@ from agent.tools.analysis import regulatory_motifs, sequence_attribution
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
 from agent.tools.analysis import cicero_cds as _CICERO_CDS
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, tf_target_enrichment, variant_prioritization
 from agent.tools.analysis.native_tables import PACKAGES as _NATIVE_TABLE_PACKAGES
 from agent.tools.analysis.native_matrix import PACKAGES as _NATIVE_MATRIX_PACKAGES
 from agent.tools.analysis.chromvar_native import FACT_FIELDS as _CHROMVAR_NATIVE_FACTS
@@ -583,6 +583,8 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     **ccre_evolution.FACT_FIELDS,
     motif_enrichment.TOOL: motif_enrichment.FACT_FIELDS,
     go_enrichment.TOOL: go_enrichment.FACT_FIELDS,
+    **{owner.TOOL: owner.FACT_FIELDS for owner in variant_prioritization.OWNERS.values()},
+    tf_target_enrichment.TOOL: tf_target_enrichment.FACT_FIELDS,
     gwas_enrichment.TOOL: gwas_enrichment.FACT_FIELDS,
     dna_variants.TOOL: dna_variants.FACT_FIELDS,
     'inspect_scATAC_fragments': _FRAGMENT_INSPECTION_FIELDS,
@@ -742,6 +744,9 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 _TOOL_TITLES: Mapping[str, str] = {
     motif_enrichment.TOOL: "Motif discovery and enrichment",
     go_enrichment.TOOL: "Gene Ontology enrichment",
+    variant_prioritization.PRIORITIZATION: "Directional LoA variant prioritization",
+    variant_prioritization.ENRICHMENT: "COSMIC driver-gene enrichment",
+    tf_target_enrichment.TOOL: "Transcription factor target enrichment",
     gwas_enrichment.TOOL: "GWAS association-locus enrichment",
     dna_variants.TOOL: "Native EpiZoo DNA variant effects",
     ccre_evolution.EXTRACT: "Joint cCRE identity embeddings",
@@ -809,6 +814,8 @@ _TOOL_TITLES: Mapping[str, str] = {
 }
 
 _FIELD_LABELS: Mapping[str, str] = {
+    'n_lists': 'Submitted gene lists',
+    'n_reported': 'Reported Metascape term-list records',
     "n_tests": "Requested comparisons",
     "n_valid_tests": "Valid comparisons in the BH family",
     "correction_scope": "Multiple-testing correction scope",
@@ -823,6 +830,12 @@ _FIELD_LABELS: Mapping[str, str] = {
     "executed_iterations": "Executed training iterations",
     "optimizer_updates": "Successful optimizer updates",
     "checkpoint_optimizer_updates": "Successful optimizer updates during checkpoint training",
+    "model_type": "Model architecture",
+    "cancer_column": "Observed cancer label field",
+    "cancer_label": "Shared cancer context",
+    "cancer_label_mapping": "Cancer label to embedding index",
+    "cancer_label_counts": "Cells by cancer context",
+    "parent_model_sha256": "Parent model publication SHA-256",
     "amp_skipped_updates": "Updates skipped by AMP",
     "method": "Scientific method",
     "function_name": "Native function",
@@ -910,6 +923,8 @@ _FIELD_LABELS: Mapping[str, str] = {
     "n_cells": "Cells",
     "n_variants": "Input variants",
     "n_matches": "Variant–cCRE matches",
+    "n_evaluated": "Evaluated mutation–cCRE effects",
+    "n_high_impact": "High-impact mutation–cCRE effects",
     "n_unscored": "Unscored variants",
     "n_features": "Features",
     "n_classes": "Classifier classes",
@@ -1030,7 +1045,10 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("ccre_evolution", "Regulatory element evolution", frozenset(ccre_evolution.OWNERS)),
     ("motif_enrichment", "Motif discovery and enrichment", frozenset((motif_enrichment.TOOL,))),
     ("gene_ontology", "Gene Ontology enrichment", frozenset((go_enrichment.TOOL,))),
+    ("variant_prioritization", "Directional LoA variant prioritization", frozenset((variant_prioritization.PRIORITIZATION,))),
+    ("driver_gene_enrichment", "COSMIC driver-gene enrichment", frozenset((variant_prioritization.ENRICHMENT,))),
     ("dna_variant_effects", "Native EpiZoo DNA variant effects", frozenset((dna_variants.TOOL,))),
+    ("tf_target_enrichment", "Transcription factor target enrichment", frozenset((tf_target_enrichment.TOOL,))),
     ("gwas_enrichment", "GWAS association-locus enrichment", frozenset((gwas_enrichment.TOOL,))),
     ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions"))),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
@@ -1085,7 +1103,9 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     ccre_evolution.MACRO: ('pairing_method',),
     motif_enrichment.TOOL: (),
     go_enrichment.TOOL: ('correction_scope',),
+    tf_target_enrichment.TOOL: ('n_lists', 'n_reported'),
     gwas_enrichment.TOOL: ('n_tests', 'n_valid_tests'),
+    **{name: ('n_evaluated', 'n_high_impact', 'n_tests') for name in variant_prioritization.OWNERS},
     dna_variants.TOOL: ('n_variants', 'n_matches', 'n_unscored', 'n_cells'),
     "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
@@ -1183,6 +1203,8 @@ def report_fact_fields(tool_name, raw_facts):
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
                                          'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
+        fields += tuple(key for key in ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping',
+                                        'cancer_label_counts', 'parent_model_sha256') if key in raw_facts)
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
         fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
             'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
@@ -1605,7 +1627,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
+    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1810,6 +1832,9 @@ def _render_summary(
         motif_enrichment.TOOL: "Native motif reports and sequence populations saved",
         go_enrichment.TOOL: "Complete GO results and effective gene sets saved",
         dna_variants.TOOL: "Native variant effects and sensitive-cell evidence saved",
+    variant_prioritization.PRIORITIZATION: "Evaluated scores, thresholds and memberships saved",
+    variant_prioritization.ENRICHMENT: "Tier 1 assignments and Fisher contingency tests saved",
+    tf_target_enrichment.TOOL: "Exact gene lists and available Metascape reports saved",
     gwas_enrichment.TOOL: "Original intervals, associated locus overlaps and random counts saved",
         ccre_evolution.MACRO: "Directed candidate pairs and count-matched random background saved",
         representation.species_models.JOINT: "Joint vocabulary and initialized EpiZooX checkpoint saved",

@@ -12,6 +12,21 @@ def _match_label(record, match):
     return f"{record['id']}{alleles} [{match}]"
 
 
+def genomic_positions(genomic):
+    contigs = list(dict.fromkeys(genomic['chrom']))
+    offsets = {}
+    cursor = 0
+    for chrom in contigs:
+        positions = genomic.loc[genomic['chrom'] == chrom, 'pos'].astype(int)
+        offsets[chrom] = (int(positions.min()), cursor, int(positions.max()-positions.min()))
+        cursor += offsets[chrom][2] + 1
+    spacing = max(cursor*.045, 1)
+    x = [int(r.pos)-offsets[r.chrom][0]+offsets[r.chrom][1]+contigs.index(r.chrom)*spacing
+         for r in genomic.itertuples()]
+    ticks = [offsets[chrom][1]+offsets[chrom][2]/2+i*spacing for i, chrom in enumerate(contigs)]
+    return x, contigs, ticks, offsets[contigs[0]][0]
+
+
 def render(root, options):
     import h5py
     import matplotlib
@@ -110,17 +125,7 @@ def render(root, options):
     if not genomic.empty:
         if 'resolved_chrom' in genomic:
             genomic['chrom'] = genomic['resolved_chrom'].where(genomic['resolved_chrom'] != '', genomic['chrom'])
-        contigs = list(dict.fromkeys(genomic['chrom']))
-        offsets = {}
-        cursor = 0
-        for chrom in contigs:
-            positions = genomic.loc[genomic['chrom'] == chrom, 'pos'].astype(int)
-            offsets[chrom] = (int(positions.min()), cursor, int(positions.max()-positions.min()))
-            cursor += offsets[chrom][2] + 1
-        spacing = max(cursor*.045, 1)
-        x = [int(r.pos)-offsets[r.chrom][0]+offsets[r.chrom][1]+contigs.index(r.chrom)*spacing
-             for r in genomic.itertuples()]
-        ticks = [offsets[chrom][1]+offsets[chrom][2]/2+i*spacing for i, chrom in enumerate(contigs)]
+        x, contigs, ticks, first = genomic_positions(genomic)
         fig, ax = plt.subplots(figsize=(9, 3.7), layout='constrained')
         ax.scatter(x, genomic['directional_loa'], c=_signed_colors(genomic[signed]), s=24, alpha=.75)
         ax.axhline(0, color='0.5', lw=1)
@@ -129,7 +134,7 @@ def render(root, options):
         if len(contigs) == 1:
             from matplotlib.ticker import FuncFormatter
             ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: f'{int(tick)+offsets[contigs[0]][0]:,}'))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: f'{int(tick)+first:,}'))
             ax.set_xlabel(f'{contigs[0]} position (1-based)')
         save(fig, 'genomic')
 

@@ -35,6 +35,8 @@ def matrix_contract(name, args):
     if name in species_models.INITIALIZERS:
         return ScientificContract(inputs=inputs, parameters={} if args.get('vocabulary_path') else {'required_ports':('dataset',)},
                                   outputs={'model': {'architecture':'EpiZooX', 'model_state':'initialized'}})
+    if name == owner.TRAIN and args.get('model_type') != owner.cancer.MODEL_TYPE and not args.get('trained_model_path'):
+        return ScientificContract(inputs=inputs, parameters={'required_ports': ('method', 'species', 'assembly', 'steps')})
     if name == species_models.POSTTRAIN or name in owner.TRAINERS and name != owner.RDI:
         return ScientificContract(inputs=inputs)
     dataset = {'format':'h5ad'}
@@ -86,9 +88,10 @@ def tool_specs():
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
             request_sources=tuple(dataset_sources),
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
-        if name in (*species_models.MODELS, owner.EMBED):
+        if name in (*species_models.MODELS, owner.EMBED, owner.TRAIN):
             for key in ('method','species','assembly'):
                 optional[key] = required.pop(key)
+        if name in (*species_models.MODELS, owner.EMBED):
             for key in ('species','assembly'):
                 optional[key] = arg((str,), 'Exact dataset '+key+' or the value inherited from the selected species model.',
                                     scientific_parameter=True, conversational_exact_string=True)
@@ -117,6 +120,11 @@ def tool_specs():
                                          choices=('float16', 'float32'), **direct_choice)
             optional['dataset_role'] = arg((str,), 'Species role of cells in a joint model, if assembly is unspecified.',
                 choices=('anchor','partner'), **direct_choice)
+            optional['cancer_label'] = arg((str,), 'Explicit shared trained cancer label for all selected cells.',
+                scientific_parameter=True, conversational_exact_string=True)
+        if name in (owner.TRAIN, owner.EMBED):
+            optional['cancer_column'] = arg((str,), 'Exact observation field containing cancer-type labels.',
+                observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
         if name == species_models.POSTTRAIN:
             del optional['model_resource_id']
             optional['additional_matrix_semantics'] = arg((str,),
@@ -234,6 +242,24 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
+            if name == owner.TRAIN:
+                optional['steps'] = required.pop('steps')
+                optional['warmup_steps'] = arg((int,), 'Native scheduler warmup steps.', scientific_parameter=True, minimum=0)
+                optional.update(model_type=arg((str,), 'Select epizoo_cancer for a human EpiZooCancer model. Ordinary models use method.',
+                        choices=(owner.cancer.MODEL_TYPE,), **direct_choice),
+                    cancer_labels=arg((str,list,tuple), 'Exact observed cancer labels selected for training.',
+                        scientific_parameter=True, conversational_exact_string=True),
+                    cca_alpha=arg((int,float), 'Native ratio of CCA negative to positive examples for EpiZooCancer.',
+                        scientific_parameter=True, minimum=0),
+                    use_amp=arg((bool,), 'Use native CUDA AMP for EpiZooCancer.', scientific_parameter=True),
+                    weight_decay=arg((int,float), 'Native AdamW weight decay for EpiZooCancer.', scientific_parameter=True, minimum=0),
+                    epoch_decay=arg((int,float), 'Native per-epoch learning-rate decay for EpiZooCancer.', scientific_parameter=True, minimum=0))
+                for key in ('trained_model_path','trained_model_sha256'):
+                    optional[key] = arg((str,), 'Exact accepted EpiZooCancer publication for continued training.',
+                        source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
+                    request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+                    accepted_upstream_types=(operation.CONTRACT,)))
             if name in species_models.MODELS:
                 del optional['log_steps']
                 if name in species_models.INITIALIZERS:
@@ -322,7 +348,7 @@ def tool_specs():
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics','partner_matrix_semantics','dataset_role', 'state_b_matrix_semantics', *(('method','species','assembly','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method','species','assembly') if name in ko.TOOLS else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
+            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics','partner_matrix_semantics','dataset_role', 'state_b_matrix_semantics', *(('method','species','assembly','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method','species','assembly') if name in (*ko.TOOLS, owner.TRAIN) else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
             source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
@@ -350,8 +376,8 @@ def tool_specs():
                  owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Optional stimulated Query rows in the same H5AD supply independent evaluation only.',
                  owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
                  owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
-                 owner.TRAIN:'Fine-tune on observed accessibility for reusable cell embeddings.',
-                 owner.EMBED:'Extract cell embeddings using EpiAgent, EpiZoo or a selected EpiZooX species model. EpiZooX inherits its target species and assembly. Mapped initialization uses mapped accessible tokens only. Post-trained models use the full target vocabulary.',
+                 owner.TRAIN:'Fine-tune on observed accessibility. For EpiZooCancer select model_type=epizoo_cancer and human hg38 cells. Use an actual cancer observation field and selected labels. Start from official pretrained EpiZoo or reuse a selected accepted EpiZooCancer checkpoint and its label mapping. Leave unknown selections to Preparation.',
+                 owner.EMBED:'Extract cell embeddings using EpiAgent, EpiZoo or a selected EpiZooCancer or EpiZooX model. EpiZooCancer uses an observed cancer field or an explicitly shared trained label. EpiZooX inherits its target species and assembly. Mapped initialization uses mapped accessible tokens only. Post-trained models use the full target vocabulary.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
                  owner.PREDICT:'Predict query cell types with a trained classifier or official EpiAgent-B (brain) or NT (other human tissue).',
                  owner.DI:'Train a continuous accessibility imputation model on observed native TF-IDF and CCA.',

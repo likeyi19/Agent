@@ -31,6 +31,9 @@ def tool_spec():
         group_column=arg((str,), 'Exact observation grouping field.', scientific_parameter=True,
                          observation_source='dataset'),
         groups=arg((str, list, tuple), 'Exact selected observation values. Leave unspecified to offer observed groups.', **exact),
+        cancer_column=arg((str,), 'Exact observation field with trained cancer model labels. Independent of analysis groups.',
+                          observation_source='dataset', **exact),
+        cancer_label=arg((str,), 'Explicit common cancer model label for all selected reference cells.', **exact),
         species=arg((str,), 'Reference cellular and model species.', **exact),
         assembly=arg((str,), 'Assembly shared by model vocabulary, reference data and genomic SNVs.', **exact),
         model_resource_id=arg((str,), 'Explicit compatible installed EpiZoo resource.', **exact),
@@ -38,6 +41,8 @@ def tool_spec():
         seam_resource_id=arg((str,), 'Compatible pretrained SEAM resource.', **exact),
         matrix_semantics=arg((str,), 'Observed reference accessibility measurement.', choices=rep.MEASUREMENTS,
                              conversational_choice=True, **scientific),
+        maf_cancer_type=arg((str,), 'Explicit cancer or GDC project for a MAF without an observed project field.', **exact),
+        maf_deduplication=arg((bool,), 'Apply the original research MAF noncoding classes and deduplicate exact observations within cancer and classification.', **scientific),
         device=arg((str,), 'Native execution device.', **exact),
         eps=arg((float, int), 'Native log fold change pseudocount, default 1e-6.', **scientific),
         use_amp=arg((bool,), 'Native automatic mixed precision, default enabled on CUDA.', **scientific),
@@ -77,15 +82,17 @@ def tool_spec():
         application_inputs=frozenset(('variant_sha256', 'species', 'assembly', 'model_resource_id',
             'genome_resource_id', 'seam_resource_id', 'matrix_semantics', *owner.PLOT_SOURCE)),
         source_input_types={'dataset': ('h5ad',), 'variant_table': ('attachment',)},
-        source_encodings={'variant_table': ('vcf','tsv','csv')},
+        source_encodings={'variant_table': ('vcf','tsv','csv','maf')},
         result_contract=ResultContract(owner.TOOL, owner.RESULT_FIELDS, planning_fields={
             'manifest_path': _planning_result('Exact native variant-effect publication.', bindable=True, artifact=A.DNA_VARIANT_EFFECTS),
             'manifest_sha256': _planning_result('Exact variant-effect publication checksum.', bindable=True),
         }),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Score DNA variants in individual scATAC reference cells using native EpiZoo mutation inference.',
-            'Use supplied genomic SNVs (VCF, TSV, CSV or exact inline CHROM/POS/REF/ALT) or exact paired DNA with model cCRE identity. '
-            'Use the actual compatible pretrained EpiZoo, accepted fine-tuned EpiZoo, or post-trained single-species EpiZooX.',
+            'Use supplied genomic SNVs (MAF, VCF, TSV, CSV or exact inline CHROM/POS/REF/ALT) or exact paired DNA with model cCRE identity. '
+            'Use compatible pretrained EpiZoo, accepted fine-tuned EpiZoo or EpiZooCancer, or post-trained single-species EpiZooX. '
+            'For EpiZooCancer bind its trained cancer context independently of population grouping. '
+            'If both zero-shot and cancer scoring are requested, use two calls with the same cells, variants, resources and sampling settings.',
             'Bind the selected reference dataset, observed groups and matching resources. Evaluate each selected group independently '
             'unless explicitly combined. Leave unknown values for deterministic selection. Native score is magnitude; signed local '
             'effect distinguishes increases and decreases. Rank by descending directional LoA within each population. '

@@ -10,7 +10,8 @@ import time
 _scope = ContextVar('training_attempt', default=None)
 TRAINING_FUNCTIONS = {
     'epiagent': {'train.fine_tune_epiagent_for_' + task for task in ('UFE', 'SCA', 'RDI', 'OSP')},
-    'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train', 'train.EpiZooSeqTrainer.train'},
+    'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train',
+               'train.EpiZooSeqTrainer.train', 'train.EpiZooCancerTrainer.train'},
 }
 _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
            'saving_checkpoint', 'evaluating_reference', 'verifying_publication'}

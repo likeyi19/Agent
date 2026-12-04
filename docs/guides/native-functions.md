@@ -180,6 +180,32 @@ determine the final call status after the iteration budget has been reached.
 
 EpiZoo joint modeling exposes the native `build_ccre_map`, `build_joint_ccre_maps`, `get_joint_ccre_count`, `transfer_epizoox_joint_state_dict`, `CellDatasetJoint` and `InferenceCellDatasetJoint` interfaces. Use the returned maps and datasets when constructing the native post-training or inference objects. The EpiZooX trainer and cell-embedding function share their existing callable identities. The cross-species Harmony comparison and neighbor-vote transfer are composed AI Research operations. See the [EpiZooX lifecycle guide](epizoo-model-lifecycle.md).
 
+### EpiZooCancer objects
+
+Select `epizoo` and `train.EpiZooCancerTrainer.train`. Construct an
+`EpiZooCancer` from the official human resource with the exact training labels,
+or select an accepted Native Functions model. Use a tokenized input with
+`CellDatasetCancer` and its native collator. Bind an observed cancer column
+with its saved label mapping, or pass explicit native embedding indices.
+The trainer accepts the native training mode, sequence-embedding freeze
+setting and LoRA configuration. Saved models and datasets retain their
+label mappings when supplied. Saved datasets also retain their integer indices.
+
+Select the accepted model for `inference.embeddings.extract_cell_embeddings`
+or `inference.mutations.score_mutations_loa`. Construct a DataLoader with
+`InferenceCellDatasetCancer` and the same mapping. This uses the cancer-aware
+native forward and the existing SEAM and decoder interfaces.
+
 [Native GOATOOLS](gene-ontology-enrichment.md#native-functions) provides
 `GOEnrichmentStudyNS.run_study` over an explicit native population, study IDs,
 and installed ontology and annotation references.
+
+For downstream EpiZoo mutation analysis, Native Functions exposes
+`epizoo.inference.variant_prioritization.select_high_impact`,
+`nearest_genes`, `read_cgc_tier1`, `driver_gene_enrichment`,
+`compare_candidate_hits`, and `aggregate_driver_hit_loa`, as well as
+`scipy.stats.fisher_exact`. These functions take structured values or explicit
+managed files. `epizoo.data.variants.read_variants` also accepts MAF, with an
+optional file-level cancer label. `prepare_variants` offers the recovered
+noncoding MAF deduplication as an explicit parameter. The PyRanges gene
+association requires the EpiZoo `variant-prioritization` optional dependency.

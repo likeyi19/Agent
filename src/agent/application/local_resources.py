@@ -1670,14 +1670,15 @@ class LocalResourceAdmission:
         authorized = {}
         for role in binding.roles:
             port, _, _ = _group_port(registry, role['tool'], role['port'])
-            path = binding.members[int(role['source'].split('.')[1])]['source_path']
+            source = binding.members[int(role['source'].split('.')[1])]
+            path = source['source_path']
             authorized.setdefault((role['tool'], role['port']), set()).add(path)
             consumers = [s for s in steps if s.tool_name == role['tool'] and role_path(s, port) == path]
-            if len(consumers) != 1:
+            if not consumers:
                 raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-            arguments = consumers[0].resolved_arguments if resolved else consumers[0].arguments
-            for member in port.members[1:]:
-                if arguments.get(member.field_name) != binding.members[int(role['source'].split('.')[1])]['source_sha256']:
+            for consumer in consumers:
+                arguments = consumer.resolved_arguments if resolved else consumer.arguments
+                if any(arguments.get(member.field_name) != source['source_sha256'] for member in port.members[1:]):
                     raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
         selected_paths = {m['source_path'] for m in binding.members}
         for step in steps:

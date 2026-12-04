@@ -121,6 +121,9 @@ class ArtifactSemanticKind(str, Enum):
     MOTIF_ENRICHMENT = "motif_enrichment"
     GWAS_ENRICHMENT = "gwas_enrichment"
     DNA_VARIANTS = "dna_variants"
+    METASCAPE_REPORT = "metascape_report"
+    TF_TARGET_ENRICHMENT = "tf_target_enrichment"
+    VARIANT_PRIORITIZATION = "variant_prioritization"
     DNA_VARIANT_EFFECTS = "dna_variant_effects"
     ORDERED_CELL_IDS = "ordered_cell_ids"
     CLUSTERING_EVALUATION_REPORT = "clustering_evaluation_report"
@@ -2897,7 +2900,11 @@ def build_default_tool_registry() -> ToolRegistry:
     from .motif_enrichment_registry import tool_spec as motif_enrichment_tool_spec
     from .gwas_enrichment_registry import tool_spec as gwas_enrichment_tool_spec
     from .dna_variant_registry import tool_spec as dna_variant_tool_spec
+    from .variant_prioritization_registry import tool_specs as downstream_variant_specs
+    from .tf_target_registry import tool_spec as tf_target_tool_spec
     specs = (
+        tf_target_tool_spec(),
+        *downstream_variant_specs(),
         go_enrichment_tool_spec(),
         motif_enrichment_tool_spec(),
         gwas_enrichment_tool_spec(),

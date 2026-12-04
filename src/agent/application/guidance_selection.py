@@ -6,7 +6,7 @@ import json
 import re
 
 from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext
-from agent.orchestration.prior_outputs import binding_for_locator, validate_binding, matrix_dataset_binding
+from agent.orchestration.prior_outputs import binding_for_locator, validate_binding, companion_output_bindings
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import digest
 from .turn_decisions import IntentError, _shape, clauses
@@ -126,9 +126,8 @@ def execution_context(sessions, interaction, admitted):
     items, bindings = [], set()
     for _, binding in _bindings(state, app, selected):
         validate_binding(binding, store=app.run_store, registry=app.registry, integrity=True)
-        dataset = matrix_dataset_binding(binding, app.run_store, app.registry)
-        for offered in (binding, dataset):
-            if offered is not None and offered not in bindings:
+        for offered in (binding, *companion_output_bindings(binding, app.run_store, app.registry)):
+            if offered not in bindings:
                 items.append(ActiveContextItem(f'ctx.{len(items)}', offered)); bindings.add(offered)
     return ActivePlanningContext(state.session_id, interaction.base_revision_id,
                                  interaction.base_generation, tuple(items))

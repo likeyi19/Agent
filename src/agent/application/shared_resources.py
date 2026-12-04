@@ -274,7 +274,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -338,6 +338,10 @@ class ScientificResourceLibrary:
             from agent.tools.analysis import chromvar
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('pfm','metadata')}
             qualifier = lambda: chromvar.qualify_resource(resource)
+        elif kind == 'msbio':
+            from agent.tools.analysis import msbio
+            pins = msbio.resource_files(resource)
+            qualifier = lambda: msbio.qualify(resource)
         elif kind == 'gwas_catalog':
             from agent.tools.analysis import gwas_catalog as owner
             pins = owner.file_pins(resource)
@@ -370,6 +374,16 @@ class ScientificResourceLibrary:
             _sha(resource['file']['sha256'])
             pins = {resource['file']['path']: resource['file']['sha256']}
             qualifier = lambda: gene_relationships.qualify(resource)
+        elif kind == 'cosmic_gene_census':
+            from agent.tools.data.scatac_reference import _sha
+            from epizoo.inference.variant_prioritization import read_cgc_tier1
+            if set(resource) != {'species', 'assembly', 'file'} or set(resource['file']) != {'path', 'sha256'}:
+                _fail('Exact Cancer Gene Census TSV, species and assembly required.')
+            for key in ('species', 'assembly'):
+                _label(resource[key])
+            _sha(resource['file']['sha256'])
+            pins = {resource['file']['path']: resource['file']['sha256']}
+            qualifier = lambda: read_cgc_tier1(resource['file']['path'])
         elif kind in ('regions', 'gene_annotation'):
             # Exact operator-declared components. Native packages parse their
             # scientific content; installation does not qualify a whole bundle.
@@ -547,7 +561,7 @@ class ScientificResourceLibrary:
             if path.parent.resolve() != path.parent: _fail('Library manifest directory changed.')
             self._publish(path, raw)
             return dict(path=str(path), sha256=sha, size_bytes=len(raw))
-        if kind in ('regions', 'gene_annotation', 'gene_relationship', *go_resources.KINDS):
+        if kind in ('regions', 'gene_annotation', 'gene_relationship', 'cosmic_gene_census', *go_resources.KINDS):
             return dict(resource, file=copy(resource['file']))
         if kind == 'unified_marker_reference':
             return dict(resource, **{k: copy(resource[k]) for k in ('database', 'approved_hgnc')})
@@ -633,7 +647,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
             result.append(self.input_set(row))
         return tuple(result)
 

@@ -97,19 +97,63 @@ def test_admission_hashes_newly_selected_members_after_assigning_roles(sources):
     assert owner.bind_group(pool, [], verify_source=True).execution_attribution() is None
 
 
-@pytest.mark.parametrize('variant', ['unused', 'wrong_path', 'duplicate_consumer'])
+@pytest.mark.parametrize('variant', ['unused', 'wrong_path'])
 def test_selected_upload_must_be_consumed_by_its_declared_role(sources, variant):
     owner, records, pool, item, sessions = sources
     binding, submission, plan = selected(sources)
     if variant == 'unused':
         step = PlanStep('other', 'inspect_scATAC', dict(path=records[0].source_path))
         plan = replace(plan, steps=(step,))
-    elif variant == 'wrong_path':
-        plan = replace(plan, steps=(replace(plan.steps[0], arguments=dict(path='/not/selected')),))
     else:
-        plan = replace(plan, steps=plan.steps+(replace(plan.steps[0], step_id='repeat'),))
+        plan = replace(plan, steps=(replace(plan.steps[0], arguments=dict(path='/not/selected')),))
     with pytest.raises(ResourceAdmissionError, match='exact selected inputs'):
         owner.validate_plan(submission, plan)
+
+
+@pytest.mark.parametrize('with_variants', [False, True], ids=['foundation_models', 'variant_comparison'])
+def test_multiple_consumers_validate_the_same_bound_sources(sources, tmp_path, with_variants):
+    import anndata as ad
+    import numpy as np
+
+    owner, *_ = sources
+    data_path = tmp_path / 'reference.h5ad'
+    ad.AnnData(np.ones((1, 1))).write_h5ad(data_path)
+    data = owner.register('reference', data_path, input_type='h5ad', label='Reference', attribution='Test')
+    resources = [data.resource_id]
+    args = dict(input_path=data.source_path)
+    if with_variants:
+        variant_path = tmp_path / 'variants.vcf'
+        variant_path.write_text('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n')
+        variant = owner.register('variants', variant_path, input_type='attachment', label='Variants', attribution='Test')
+        resources.append(variant.resource_id)
+        roles = [dict(tool='score_dna_variants', port=port, source=f'source.{index}')
+                 for index, port in enumerate(('dataset', 'variant_table'))]
+        args.update(variant_path=variant.source_path, variant_sha256=variant.source_sha256)
+        steps = [(tool, args) for tool in ('score_dna_variants', 'score_dna_variants')]
+    else:
+        steps = [(tool, dict(args, method=method, species='human'))
+                 for tool in ('extract_cell_embeddings', 'fine_tune_foundation_model')
+                 for method in ('epiagent', 'epizoo')]
+        roles = [dict(tool=tool, port='dataset', source='source.0') for tool in dict(steps)]
+    pool = owner.compose_group(resources, attachment_candidates=True)
+    binding = owner.bind_group(pool, roles)
+    submission = dict(registered_input=binding.execution_attribution(), execution_inputs=_serialize(binding.execution_inputs))
+    plan = AgentPlan('plan', 'request', 'Evaluate two selected models',
+        tuple(PlanStep(f'step{i}', tool, arguments) for i, (tool, arguments) in enumerate(steps)))
+    owner.validate_plan(submission, plan)
+    for step in plan.steps:
+        owner.validate_group_consumer(submission, step, step.arguments)
+    last = plan.steps[-1]
+    bad = dict(variant_sha256='0'*64) if with_variants else dict(input_path='/wrong/dataset.h5ad')
+    corrupt = replace(last, arguments=dict(last.arguments, **bad))
+    with pytest.raises(ResourceAdmissionError, match='exact selected inputs'):
+        owner.validate_plan(submission, replace(plan, steps=(*plan.steps[:-1], corrupt)))
+    with pytest.raises(ResourceAdmissionError, match='exact selected inputs'):
+        owner.validate_group_consumer(submission, last, corrupt.arguments)
+    owner.validate_group_consumer(submission, plan.steps[0], plan.steps[0].arguments)
+    data_path.write_bytes(b'Changed between consumers')
+    with pytest.raises(ResourceAdmissionError):
+        owner.validate_group_consumer(submission, last, last.arguments)
 
 
 def test_candidate_empty_roles_never_pass_selected_group_validator(sources):

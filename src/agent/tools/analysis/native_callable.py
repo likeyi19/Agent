@@ -11,7 +11,7 @@ from agent.schemas.verification_authority import digest, AuthorityError
 from agent.tools._file_identity import file_closure
 from agent.tools._native_process import call, run, r_environment
 from agent.tools.data.authority_context import current
-from . import meme_suite
+from . import meme_suite, msbio
 from .native_publication import NativePublication
 from .sequence_prediction import write, read
 from .native_runtimes import R_RUNTIMES, rscript, macs3
@@ -56,7 +56,7 @@ def packages():
     # Existing trusted runtime configuration remains the package boundary.
     from .native_matrix import PACKAGES
     return {**{p.package: p for p in PACKAGES}, **{p: None for p in R_RUNTIMES}, 'MACS3': None, 'bedtools': None,
-            'epiagent': None, 'epizoo': None, 'scipy': None, 'numpy': None, 'faiss': None, 'goatools': None, meme_suite.PACKAGE: None}
+            'epiagent': None, 'epizoo': None, 'scipy': None, 'numpy': None, 'faiss': None, 'goatools': None, meme_suite.PACKAGE: None, msbio.PACKAGE: None}
 
 
 def executable(package):
@@ -64,6 +64,8 @@ def executable(package):
     if package in ('epiagent', 'epizoo', 'scipy', 'numpy', 'faiss', 'goatools'):
         import sys
         return Path(sys.executable)
+    if package == msbio.PACKAGE:
+        return Path(msbio.resolve()['resource']['files']['launcher']['path'])
     if package == meme_suite.PACKAGE:
         return meme_suite.runtime() / 'xstreme'
     if package == 'MACS3': return macs3()
@@ -104,6 +106,8 @@ def _discover(exe, package, name):
 
 
 def discover(package, function=None):
+    if package == msbio.PACKAGE:
+        return msbio.discover(function)
     if package == meme_suite.PACKAGE:
         executable(package)
         return meme_suite.discover(function)
@@ -123,7 +127,9 @@ def execute(values, execution_identity=None):
 
 def _execute(values, execution_identity):
     args = arguments(values)
-    exe = executable(args['package'])
+    msbio_entry = (msbio.resolve(args['parameters'].get('resource_id'))
+                   if args['package'] == msbio.PACKAGE else None)
+    exe = Path(msbio_entry['resource']['files']['launcher']['path']) if msbio_entry else executable(args['package'])
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()): raise ValueError('Native invocation destination is not empty; no automatic rerun')
     sources = []
@@ -160,8 +166,10 @@ def _execute(values, execution_identity):
             raise ValueError('Select a supported MEME Suite interface.')
         script = Path(meme_suite.__file__).resolve()
         exe = meme_suite.utility(exe.parent, args['function_name']) if args['function_name'] == 'iupac2meme' else exe.with_name(args['function_name'])
+    if msbio_entry:
+        script = Path(msbio.__file__).resolve()
     implementation = file_closure([script, exe.resolve()])
-    with tempfile.TemporaryDirectory(prefix='.invocation-', dir=root) as temp:
+    with tempfile.TemporaryDirectory(prefix='.msbio-' if msbio_entry else '.invocation-', dir=root) as temp:
         stage = Path(temp)
         request = dict(package=args['package'], function=args['function_name'], inputs=args['inputs'],
             parameters=args['parameters'], outputs=args.get('outputs', {}), stage=str(stage))
@@ -178,6 +186,8 @@ def _execute(values, execution_identity):
         runner = exe.parent / 'python' if args['package'] == 'MACS3' else sys.executable if cli else exe
         if is_meme:
             meme_suite.direct(request, stage, root)
+        elif msbio_entry:
+            msbio.direct(request, stage, root, msbio_entry)
         else:
             code = run([str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage / 'native.log', environment=r_environment())
             shutil.copyfile(stage / 'native.log', root.parent / 'native.log')

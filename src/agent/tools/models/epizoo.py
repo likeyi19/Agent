@@ -420,6 +420,7 @@ def load_model(
     *,
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
+    cancer_config=None,
 ) -> Any:
     """Load the fixed pretrained EpiZoo architecture with strict validation."""
 
@@ -431,7 +432,7 @@ def load_model(
     resolved_device = _resolve_device(device)
 
     backend = _get_backend()
-    cfg = _build_model_config(backend)
+    cfg = cancer_config if cancer_config is not None else _build_model_config(backend)
     _validate_config_values(cfg)
 
     checkpoint_snapshot = _resource_file_snapshot(checkpoint_path)
@@ -449,16 +450,25 @@ def load_model(
         # Meta construction avoids randomly initializing 2.6B parameters that are
         # immediately replaced by checkpoint tensors. `assign=True` materializes
         # the strictly matched CPU state before the deliberate dtype/device move.
+        model_class = backend.EpiZoo
+        missing = []
+        if cancer_config is not None:
+            from epizoo.models.epizoo_cancer import EpiZooCancer
+            model_class = EpiZooCancer
+            missing = ['cancer_emb.weight']
         with torch.device("meta"):
-            model = backend.EpiZoo(cfg=cfg)
-        incompatible = model.load_state_dict(state_dict, strict=True, assign=True)
-        if incompatible.missing_keys or incompatible.unexpected_keys:
+            model = model_class(cfg=cfg)
+        incompatible = model.load_state_dict(state_dict, strict=not missing, assign=True)
+        if incompatible.missing_keys != missing or incompatible.unexpected_keys:
             raise RuntimeError(
                 "Strict EpiZoo checkpoint loading returned incompatible keys: "
                 f"missing={incompatible.missing_keys}, "
                 f"unexpected={incompatible.unexpected_keys}."
             )
 
+        if cancer_config is not None:
+            model.cancer_emb.to_empty(device='cpu')
+            model.cancer_emb.reset_parameters()
         model = model.to(device=resolved_device, dtype=dtype)
         model.eval()
         _validate_model_structure(model)
@@ -474,6 +484,14 @@ def load_model(
     model._agent_checkpoint_unexpected_keys = tuple(incompatible.unexpected_keys)
     model._agent_synthesized_checkpoint_buffers = synthesized_buffers
     return model
+
+
+def initialize_cancer_model(checkpoint, num_cancer_types, device):
+    from epizoo.models.epizoo_cancer import EpiZooCancerConfig
+
+    cfg = EpiZooCancerConfig(**MODEL_CONFIG, num_cancer_types=num_cancer_types,
+                             use_flash_attn=torch.device(device).type == 'cuda')
+    return load_model(checkpoint, cancer_config=cfg)
 
 
 def _validate_adata(adata: Any, species_cfg: _SpeciesConfig) -> ad.AnnData:
@@ -727,6 +745,7 @@ def embed_cells(
     use_amp: bool = True,
     num_workers: int = 0,
     show_progress: bool = True,
+    cancer_type_ids=None,
 ) -> EpiZooEmbeddingResult:
     """Embed raw sparse scATAC cells with the validated EpiZoo pipeline."""
 
@@ -759,18 +778,14 @@ def embed_cells(
     input_obs_names = _obs_names_tuple(adata)
     cell_sentences, resources = prepare_sentences(adata, species_cfg, resources_dir)
     backend = _get_backend()
-    dataset = backend.InferenceCellDataset(
-        cell_sentences=cell_sentences,
-        species=[species_cfg.species_id] * len(input_obs_names),
-        max_length=max_length,
-        random_sample=bool(random_sample),
-    )
+    dataset, collate = inference_dataset(cell_sentences, species_cfg, max_length,
+                                         random_sample=random_sample, cancer_type_ids=cancer_type_ids)
     dataloader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=False,
         num_workers=0,
-        collate_fn=backend.inference_collate_fn,
+        collate_fn=collate,
     )
 
     resolved_device = (
@@ -857,14 +872,32 @@ def embed_cells(
 __all__ = ["EpiZooEmbeddingResult", "embed_cells", "load_model"]
 
 
-def build_trainer(model, loader, config, lora):
+def inference_dataset(sentences, species_cfg, max_length, *, random_sample=True, cancer_type_ids=None):
+    from epizoo.data.datasets import (InferenceCellDatasetCancer, inference_collate_fn_cancer)
+
+    backend = _get_backend()
+    species = [species_cfg.species_id] * len(sentences)
+    options = dict(max_length=max_length, random_sample=bool(random_sample))
+    if cancer_type_ids is not None:
+        return InferenceCellDatasetCancer(sentences, species, cancer_type_ids, **options), inference_collate_fn_cancer
+    return backend.InferenceCellDataset(sentences, species, **options), backend.inference_collate_fn
+
+
+def _expose_decoder_dimensions(model):
     from epizoo.models.lora import LoRALinear
-    from epizoo.train.finetune import EpiZooFinetuneTrainer
-    trainer = EpiZooFinetuneTrainer(model, loader, config, lora)
+
     # Native compute_signal_loss reads this public Linear dimension after wrapping.
-    for decoder in trainer.model.signal_decoder.decoders.values():
+    for decoder in model.signal_decoder.decoders.values():
         if isinstance(decoder, LoRALinear):
             decoder.out_features = decoder.linear.out_features
+
+
+def build_trainer(model, loader, config, lora):
+    from epizoo.train.cancer import CancerTrainConfig, EpiZooCancerTrainer
+    from epizoo.train.finetune import EpiZooFinetuneTrainer
+    trainer_class = EpiZooCancerTrainer if isinstance(config, CancerTrainConfig) else EpiZooFinetuneTrainer
+    trainer = trainer_class(model, loader, config, lora)
+    _expose_decoder_dimensions(trainer.model)
     # Native GradScaler calls this non-AMP-aware optimizer only on finite updates.
     trainer.optimizer_updates = 0
     def observed_update(optimizer, args, kwargs):
@@ -874,21 +907,27 @@ def build_trainer(model, loader, config, lora):
 
 
 def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device, batch_size,
-              max_length, lora, continuous=False, **parameters):
-    from epizoo.data.datasets import CellDataset, collate_fn
+              max_length, lora, continuous=False, cancer_type_ids=None, cca_alpha=1, **parameters):
+    from epizoo.data.datasets import CellDataset, CellDatasetCancer, collate_fn, collate_fn_cancer
+    from epizoo.train.cancer import CancerTrainConfig
     from epizoo.train.finetune import FineTuneConfig
     cfg = _normalize_species(species)
     sentences, prepared = prepare_sentences(data, cfg, resources_dir, continuous=continuous)
     dimensions = dict(human_num_ccres=model.cfg.human_vocab_size, mouse_num_ccres=model.cfg.mouse_vocab_size)
+    config_type, collate = FineTuneConfig, collate_fn
     if continuous:
         from epizoo.data.datasets import CellDatasetDI
         dataset = CellDatasetDI(prepared, sentences, cfg.species_id, max_length=max_length,
                                 cca_alpha=1, random_sample=True, **dimensions)
+    elif cancer_type_ids is not None:
+        config_type, collate = CancerTrainConfig, collate_fn_cancer
+        dataset = CellDatasetCancer(sentences, [cfg.species_id] * len(sentences), cancer_type_ids,
+                                    max_length=max_length, cca_alpha=cca_alpha, random_sample=True, **dimensions)
     else:
         dataset = CellDataset(sentences, [cfg.species_id] * len(sentences), max_length=max_length,
                               cca_alpha=1, random_sample=True, **dimensions)
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
-    config = FineTuneConfig(mode='sr_cca', max_steps=steps, output_dir=str(output_dir),
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate)
+    config = config_type(mode='sr_cca', max_steps=steps, output_dir=str(output_dir),
                             log_file=str(output_dir / 'training.csv'), device=device, **parameters)
     trainer = build_trainer(model, loader, config, lora)
     # Avoid a parameter-sized temporary tensor list in AdamW on single-GPU hosts.
@@ -904,24 +943,30 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     trainer.save_checkpoint('model.pth')
     from dataclasses import asdict
     trainer.model._agent_training_config = dict(asdict(config), output_dir='.', log_file='training.csv',
-        cca_alpha=1, optimizer_fused=trainer.device.type == 'cuda')
+        cca_alpha=cca_alpha, optimizer_fused=trainer.device.type == 'cuda')
     return trainer.model
 
 
-def load_trained_model(checkpoint, config, lora, device, *, continuous=False):
+def load_trained_model(checkpoint, config, lora, device, *, continuous=False, cancer=False):
     from epizoo.models.epizoo import EpiZoo, EpiZooConfig
     from epizoo.models.lora import apply_lora_to_embedding, apply_lora_to_transformer, apply_lora_to_decoder
     state = torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True)
     options = dict(r=lora.r, alpha=lora.alpha, dropout=lora.dropout)
     with torch.device('meta'):
         from epizoo.models.epizoo_di import EpiZooDI
-        model = (EpiZooDI if continuous else EpiZoo)(EpiZooConfig(**config))
+        if cancer:
+            from epizoo.models.epizoo_cancer import EpiZooCancer, EpiZooCancerConfig
+            model = EpiZooCancer(EpiZooCancerConfig(**dict(config,
+                use_flash_attn=torch.device(device).type == 'cuda')))
+        else:
+            model = (EpiZooDI if continuous else EpiZoo)(EpiZooConfig(**config))
         if lora.use_embedding:
             model = apply_lora_to_embedding(model, **options)
         if lora.use_transformer:
             model.encoder = apply_lora_to_transformer(model.encoder, **options)
         if lora.use_decoder:
             model.signal_decoder = apply_lora_to_decoder(model.signal_decoder, **options)
+            _expose_decoder_dimensions(model)
     model.load_state_dict(state, strict=True, assign=True)
     model._agent_checkpoint_validated = True
     model._agent_checkpoint_path = str(checkpoint)

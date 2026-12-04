@@ -11,7 +11,7 @@ from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS
 from agent.tools.data.authority_context import current
-from . import cross_species_cells as cross, knockout_study as ko, species_model as species_models
+from . import cancer_context as cancer, cross_species_cells as cross, knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -30,7 +30,7 @@ PT_TRAIN = 'train_pt_model'
 PT_PREDICT = 'predict_pt_response'
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
-MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), TRAIN: TRAIN, PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
 KINDS = {**cross.KINDS, **species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
@@ -76,6 +76,29 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         prepared = species_models.prepare(tool, arguments, context)
         if prepared is not None:
             return prepared
+    arguments = dict(arguments)
+    saved = arguments.get('trained_model_path')
+    cancer_parent = None
+    if tool in (TRAIN, EMBED) and saved:
+        accepted = context.existing(saved)
+        if accepted:
+            value, _ = OWNERS[TRAIN].load(accepted.path, accepted.sha256)
+            if cancer.is_cancer(value['training']):
+                cancer_parent = value['training']
+    cancer_model = cancer_parent or arguments.get('model_type') == cancer.MODEL_TYPE
+    if cancer_model:
+        for field, value in dict(method='epizoo', species='human', assembly='hg38').items():
+            if arguments.get(field) not in (None, value):
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'EpiZooCancer uses the official human hg38 EpiZoo vocabulary.')
+            arguments[field] = value
+        if tool == TRAIN:
+            if arguments.get('strategy') is not None or saved and not cancer_parent:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'EpiZooCancer training uses native full SR + CCA training from official EpiZoo or an accepted EpiZooCancer model.')
+    elif tool == TRAIN and saved:
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+            'Continued foundation-model training requires an accepted EpiZooCancer checkpoint.')
     if tool == PREDICT and 'rare_threshold' in arguments:
         try:
             _validate_rare_threshold(arguments['rare_threshold'])
@@ -136,6 +159,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             choices=('brain','other'), messages=('Select the human tissue scope for the official classifier.',)))
     applicable = representation_resources(catalog, method, species, arguments.get('assembly'),
                                           classifier=library_classifier, tissue=tissue)
+    if cancer_model:
+        applicable = {key: entry for key, entry in applicable.items() if cancer.official_resource(entry['resource'])}
     ids = tuple(applicable)
     chosen = arguments.get('model_resource_id')
     if library_classifier and chosen and chosen not in applicable:
@@ -250,6 +275,10 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 result['validation_matrix_semantics'] = validated['matrix_semantics']
     result = _prepare_measurement(arguments, context, result, rdi=tool == RDI,
                                   native_tfidf=tool in HUMAN_ONLY and tool not in ko.TOOLS)
+    if tool == TRAIN and cancer_model:
+        cancer.prepare_training(result, context, cancer_parent)
+    elif tool == EMBED and cancer_parent and result.get('input_path'):
+        cancer.prepare_inference(result, context.existing(result['input_path']), cancer_parent)
     if tool == ko.REFERENCE:
         if result.get('state_b_input_path'):
             result = _prepare_measurement(arguments,context,result, input_key='state_b_input_path',measurement_key='state_b_matrix_semantics')
@@ -471,6 +500,9 @@ def _owner(tool):
     if tool == PT_TRAIN:
         files.update({'ot_matches.tsv.gz': ('Per-gene control to measured cell matches','application/gzip'),
                       'decoder.tsv.gz': ('Frozen ordered cCRE decoder axis','application/gzip')})
+    if tool == TRAIN:
+        files.update({'training.csv': ('Native training loss history', 'text/csv'),
+                      'training.png': ('Native EpiZooCancer SR and CCA losses', 'image/png')})
     if tool == PT_PREDICT:
         files['changes.tsv.gz'] = ('Mean accessibility change by gene and cCRE','application/gzip')
     if tool == OSP_TRAIN:
@@ -502,11 +534,15 @@ def _owner(tool):
     titles = FIGURE_TITLES.get(tool, {})
     files.update({name:(title,'image/png') for name,title in titles.items()})
     figures = tuple((name,Path(name).stem) for name in titles)
+    if tool == TRAIN:
+        figures += (('training.png', 'training'),)
     if tool in HISTORICAL_FIGURES:
         figures += (HISTORICAL_FIGURES[tool],)
     old_profile = digest([kind, 'upstream representation learning v1'])
     profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
     def publication_files(value):
+        if tool == TRAIN and cancer.is_cancer(value['training']):
+            return {'model.pth', 'training.json', 'training.csv', 'training.png', *value['output_files']}
         if tool in cross.KINDS:
             info = value['provenance']
             required = {'cells.h5ad','metrics.json'}
@@ -642,13 +678,18 @@ def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_m
 
 
 def extract_cell_embeddings(input_path, output_dir, method=None, species=None, assembly=None, *, trained_model_path=None,
-                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0, dataset_role=None, model_dtype=None):
+                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4,
+                            max_length=8192, device='cuda', seed=0, dataset_role=None, model_dtype=None,
+                            cancer_column=None, cancer_label=None):
     return execute(EMBED, locals())
 
 
-def fine_tune_foundation_model(input_path, output_dir, method, species, assembly, steps, *,
-                               strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
-                               learning_rate=None, warmup_steps=None, log_steps=None):
+def fine_tune_foundation_model(input_path, output_dir, method=None, species=None, assembly=None, steps=None, *,
+                               strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=None,
+                               max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
+                               log_steps=None, model_type=None, trained_model_path=None, trained_model_sha256=None,
+                               cancer_column=None, cancer_labels=None, cca_alpha=None, use_amp=None,
+                               weight_decay=None, epoch_decay=None):
     return execute(TRAIN, locals())
 
 
@@ -787,6 +828,7 @@ def _execute(tool, args, execution_identity):
     effective.apply_defaults()
     options = effective.arguments
     method, species = options['method'], options['species']
+    cancer_model = options.get('model_type') == cancer.MODEL_TYPE
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
@@ -820,6 +862,13 @@ def _execute(tool, args, execution_identity):
         result = trained.verify_publication(path, expected_sha256=options['trained_model_sha256'])
         manifest, _ = trained.load(path, options['trained_model_sha256'])
         saved = manifest['training']
+        cancer_model = cancer.is_cancer(saved)
+        if tool == TRAIN and not cancer_model:
+            raise ValueError('Continued training requires an accepted EpiZooCancer checkpoint.')
+        if cancer_model:
+            method = method or saved['method']
+            species = species or saved['species']
+            options['assembly'] = options['assembly'] or saved['assembly']
         if saved['method'] != method or tool != EMBED and saved['species'] != species:
             raise ValueError('Selected model method differs from the trained checkpoint')
         sources.update([str(path), *(r['path'] for r in manifest['files'])])
@@ -828,6 +877,31 @@ def _execute(tool, args, execution_identity):
                 resource_id = saved['model_resource']
             if resource_id != saved['model_resource']:
                 raise ValueError('Selected preprocessing resource differs from the trained model')
+    if cancer_model:
+        method, species = method or 'epizoo', species or 'human'
+        options['assembly'] = options['assembly'] or 'hg38'
+        if (method, species, options['assembly']) != ('epizoo', 'human', 'hg38'):
+            raise ValueError('EpiZooCancer requires the official human hg38 EpiZoo vocabulary.')
+    if tool == TRAIN:
+        if options['batch_size'] is None:
+            options['batch_size'] = 4 if cancer_model else 2
+        if cancer_model:
+            if options['strategy'] is not None:
+                raise ValueError('EpiZooCancer uses full native SR + CCA training with frozen sequence embeddings.')
+            if options['steps'] is None:
+                options['steps'] = 1000
+            if options['warmup_steps'] is None:
+                options['warmup_steps'] = min(200, options['steps'] // 5)
+            for key, default in dict(learning_rate=5e-5, cca_alpha=1, log_steps=50,
+                                     use_amp=True, weight_decay=0.01, epoch_decay=0.9).items():
+                if options[key] is None:
+                    options[key] = default
+            options.update(model_type=cancer.MODEL_TYPE, method=method, species=species)
+        elif any(options[key] is not None for key in ('cancer_column', 'cancer_labels', 'cca_alpha',
+                                                     'use_amp', 'weight_decay', 'epoch_decay')):
+            raise ValueError('These settings require EpiZooCancer training.')
+        if type(options['steps']) is not int or options['steps'] <= 0:
+            raise ValueError('Positive training budget required')
     catalog = library()
     if not resource_id:
         raise ValueError('Prepare and select the representation model resource before execution')
@@ -842,6 +916,8 @@ def _execute(tool, args, execution_identity):
     if official and options['tissue_scope'] and options['tissue_scope'] != resource['tissue_scope']:
         raise ValueError('Selected classifier tissue scope differs')
     bindings = resource['files']
+    if cancer_model and not cancer.official_resource(resource):
+        raise ValueError('EpiZooCancer requires the official human EpiZoo resources.')
     if saved and saved['resources']['checkpoint']['sha256'] != bindings['checkpoint']['sha256']:
         raise ValueError('Prepared preprocessing resource belongs to a different base checkpoint')
     checkpoint = Path(result['model_path'] if saved else bindings['checkpoint']['path'])
@@ -892,7 +968,7 @@ def _execute(tool, args, execution_identity):
                 raise ValueError('Selected study publication changed during preparation')
         if any(pins[r['path']]!=r['sha256'] for r in bindings.values()):
             raise ValueError('Managed study model resources changed during preparation')
-    if tool in (QDM, OSP_PREDICT, PT_PREDICT) or tool in ko.TOOLS and saved:
+    if tool in (QDM, OSP_PREDICT, PT_PREDICT) or saved and (tool in ko.TOOLS or cancer_model):
         if saved is None or (pins[str(path)] != options['trained_model_sha256']
                 or any(pins[row['path']] != row['sha256'] for row in manifest['files'])):
             raise ValueError('Selected model publication or member differs from the accepted training output')
@@ -942,6 +1018,17 @@ def _execute(tool, args, execution_identity):
     provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
+    cancer_ids = None
+    if cancer_model:
+        if saved:
+            provenance['parent_model_sha256'] = options['trained_model_sha256']
+        if training:
+            data, cancer_ids, context = cancer.training_cells(data, options, saved)
+        else:
+            cancer_ids, context = cancer.inference_cells(data.obs, options, saved)
+        provenance.update(context, model_type=cancer.MODEL_TYPE)
+    elif tool == EMBED and any(options[key] is not None for key in cancer.CONTEXT_PARAMETERS):
+        raise ValueError('Cancer-context embeddings require a trained EpiZooCancer model.')
     from agent.tools.models import cell_prediction as prediction
     classifier = tool in (CLASSIFIER, PREDICT)
     continuous = tool in (DI, IMPUTE)
@@ -1033,7 +1120,9 @@ def _execute(tool, args, execution_identity):
     elif saved:
         from epizoo.train.finetune import LoRAConfig
         model = epizoo.load_trained_model(checkpoint, saved['architecture'], LoRAConfig(**saved['lora']),
-                                          device, continuous=continuous)
+                                          device, continuous=continuous, cancer=cancer_model)
+    elif cancer_model:
+        model = epizoo.initialize_cancer_model(checkpoint, len(provenance['cancer_label_mapping']), device)
     else:
         if precision is None:
             model = epizoo.load_model(checkpoint, device='cpu' if training else device)
@@ -1097,13 +1186,24 @@ def _execute(tool, args, execution_identity):
                 offload_optimizer_state=torch.device(device).type == 'cuda')
             trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
         else:
-            lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous else None))
+            lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous or cancer_model else None))
             record.update(architecture=asdict(model.cfg), lora=asdict(lora))
             if 'learning_rate' in kwargs:
                 kwargs['lr'] = kwargs.pop('learning_rate')
+            if cancer_model:
+                kwargs.update({key: options[key] for key in ('cca_alpha', 'use_amp', 'weight_decay', 'epoch_decay')})
             trained_model = epizoo.fine_tune(model, data, species, bindings, root, steps=options['steps'],
-                                             lora=lora, continuous=continuous, **common, **kwargs)
+                                             lora=lora, continuous=continuous, cancer_type_ids=cancer_ids,
+                                             **common, **kwargs)
             record['training_config'] = trained_model._agent_training_config
+            if cancer_model:
+                import pandas as pd
+                from agent.tools.models.epizoox import training_figure
+                observations = trained_model.training_observations
+                if not observations['optimizer_updates']:
+                    raise ValueError('EpiZooCancer training completed without a successful optimizer update.')
+                training_figure(root, pd.read_csv(root/'training.csv'), observations['optimizer_updates'],
+                                observations['executed_iterations'], title='EpiZooCancer training')
         if continuous:
             record.update(reconstruction_loss='MSELoss', reconstruction_target='observed_native_tfidf', cca_alpha=1)
         record.update(requested_iterations=options['steps'], **trained_model.training_observations)
@@ -1131,11 +1231,18 @@ def _execute(tool, args, execution_identity):
             values = epiagent.embed(model, sentences, **common)
         else:
             values = epizoo.embed_cells(model, data, species=species, resources_dir=bindings,
-                                        random_sample=True, random_seed=seed, show_progress=False, **common).embeddings
+                                        random_sample=True, random_seed=seed, show_progress=False,
+                                        cancer_type_ids=cancer_ids, **common).embeddings
         if values.shape != (data.n_obs, 512) or not np.isfinite(values).all():
             raise ValueError('Invalid ordered cell representation')
+        h5ad_provenance = dict(provenance)
+        if cancer_model:
+            mapping = h5ad_provenance.pop('cancer_label_mapping')
+            h5ad_provenance.pop('cancer_label_counts')
+            h5ad_provenance['cancer_labels_by_embedding_index'] = sorted(mapping, key=mapping.get)
+            h5ad_provenance['cancer_type_ids'] = np.asarray(cancer_ids)
         ad.AnnData(obs=data.obs.copy(), obsm={'X_'+method:values},
-                   uns={'representation':provenance}).write_h5ad(root/'embedding.h5ad')
+                   uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
     if training: phase('verifying_publication')

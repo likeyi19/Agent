@@ -253,7 +253,7 @@ def call(operation, arguments, local):
                     # Remove only unpublished task stages created by this call.
                     if cleanup_error is None and root is not None and root.is_dir():
                         for path in set(root.iterdir())-before:
-                            if path.name.startswith(('.matrix-attempt-', '.native-matrix-', '.native-snapatac2-', '.chromvar-', '.chromvar-function-', '.cicero-cds-')) and path.is_dir() and not path.is_symlink():
+                            if path.name.startswith(('.matrix-attempt-', '.native-matrix-', '.native-snapatac2-', '.chromvar-', '.chromvar-function-', '.cicero-cds-', '.msbio-')) and path.is_dir() and not path.is_symlink():
                                 shutil.rmtree(path)
                 if diagnostic is not None:
                     diagnostic.parent.mkdir(parents=True, exist_ok=True)

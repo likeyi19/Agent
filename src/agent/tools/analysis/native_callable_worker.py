@@ -32,9 +32,12 @@ def functions(package):
                                  'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
                      'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
         'epizoo': {'data.ccre': ('extract_dna_sequences','build_ccre_map','build_joint_ccre_maps','get_joint_ccre_count'),
-                   'data.datasets': ('CellDatasetJoint','InferenceCellDatasetJoint','SEAMDataset'),
+                   'data.datasets': ('CellDatasetJoint','InferenceCellDatasetJoint','SEAMDataset',
+                                     'CellDatasetCancer','InferenceCellDatasetCancer','encode_cancer_labels',
+                                     'collate_fn_cancer','inference_collate_fn_cancer'),
                    'models.epizoo_x': ('EpiZooXConfig','EpiZooX'),
                    'models.epizoo_seq': ('EpiZooSeqConfig','EpiZooSeq'),
+                   'models.epizoo_cancer': ('EpiZooCancerConfig','EpiZooCancer'),
                    'train.loss': ('CosineMSELogLoss',),
                    'inference.seq': ('predict_seq_accessibility', 'run_seq_attribution',
                                      'compute_base_attributions', 'extract_top_motifs_for_meme'),
@@ -45,6 +48,9 @@ def functions(package):
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
                    'data.variants': ('read_variants', 'prepare_variants'),
+                   'inference.variant_prioritization': ('select_high_impact', 'nearest_genes',
+                                                         'read_cgc_tier1', 'driver_gene_enrichment',
+                                                         'compare_candidate_hits', 'aggregate_driver_hit_loa'),
                    'inference.mutations': ('compute_seq_delta_embedding', 'predict_mutation_signals',
                                            'score_mutation_loa', 'score_mutations_loa'),
                    'metrics.loa': ('compute_mutation_metrics', 'summarize_mutation_effect'),
@@ -68,6 +74,8 @@ def functions(package):
             selected['models.EpiZooX.load_state_dict'] = EpiZooX.load_state_dict
             from epizoo.train.finetune import EpiZooFinetuneTrainer
             from epizoo.train.annotation import EpiZooAnnotationTrainer
+            from epizoo.train.cancer import EpiZooCancerTrainer
+            selected['train.EpiZooCancerTrainer.train'] = EpiZooCancerTrainer.train
             selected['train.EpiZooAnnotationTrainer.train'] = EpiZooAnnotationTrainer.train
             selected['train.EpiZooFinetuneTrainer.train'] = EpiZooFinetuneTrainer.train
         return selected
@@ -172,6 +180,10 @@ def metadata(name, function):
         for parameter in parameters:
             if parameter['name'] in ('path', 'fasta_path', 'fai_path'):
                 parameter['input_kind'] = 'file'
+    if name.startswith('inference.variant_prioritization.'):
+        for parameter in parameters:
+            if parameter['name'] in ('path', 'annotation_path'):
+                parameter['input_kind'] = 'file'
     if name.startswith('inference.mutations.'):
         for parameter in parameters:
             if parameter['name'] in ('cfg_path', 'seam_model'):
@@ -180,7 +192,7 @@ def metadata(name, function):
         next(p for p in parameters if p['name'] == 'cfg_path')['input_kind'] = 'seam_config'
     if name == 'models.epizoo_seq.EpiZooSeq':
         next(p for p in parameters if p['name'] == 'cfg')['input_kind'] = 'epizoo_seq_config'
-    if name == 'train.EpiZooFinetuneTrainer.train':
+    if name in ('train.EpiZooFinetuneTrainer.train', 'train.EpiZooCancerTrainer.train'):
         parameters[0].update(model_objects().training_dataset_dimensions())
     return dict(name=name, signature=str(signature), parameters=parameters,
         description=(inspect.getdoc(function) or '').split('\n\n')[0], limitation=None)
@@ -262,7 +274,8 @@ def preserve(value, root, name, figures=None):
         return dict(result, encoding='epizoo_seq_loss',
                     value=dict(max_weight=value.max_weight, multiplier=value.multiplier, reduction=value.reduction))
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
-                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM'):
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX',
+                    'epizoo.models.epizoo_cancer.EpiZooCancer','epizoo.models.seam.SEAM'):
         return model_objects().descriptor(value,root/(name+'.pth'))
     if typename in ('epiagent.dataset.CellDatasetForOSP', 'epiagent.dataset.TestCellDatasetForOSP'):
         fields = ('cell_sentences', 'condition', 'perturbation_labels', 'max_length', 'num_cCRE', 'is_random')
@@ -290,9 +303,25 @@ def preserve(value, root, name, figures=None):
         path.write_text(json.dumps(options))
         maps = {k:preserve(getattr(value,k),root,name+'-'+k) for k in ('ref_to_joint','new_to_joint')}
         return dict(result,encoding='joint_dataset',file=path.name,maps=maps)
+    if typename in ('epizoo.data.datasets.CellDatasetCancer','epizoo.data.datasets.InferenceCellDatasetCancer'):
+        fields = ['cell_sentences', 'species', 'max_length', 'random_sample']
+        if hasattr(value, 'cca_alpha'):
+            fields.extend(('cca_alpha', 'human_num_ccres', 'mouse_num_ccres'))
+        path = root / (name + '-sentences.json')
+        options = {key: getattr(value, key) for key in fields}
+        options['cancer_type'] = [int(index) if isinstance(index, np.integer) else index
+                                  for index in value.cancer_type]
+        path.write_text(json.dumps(options))
+        mapping = getattr(value, '_agent_cancer_label_mapping', None)
+        if mapping is not None:
+            result['cancer_label_mapping'] = mapping
+        return dict(result, encoding='cancer_dataset', file=path.name)
     if typename == 'epizoo.models.epizoo_x.EpiZooXConfig':
         from dataclasses import asdict
         return dict(result, encoding='epizoox_config', value=asdict(value))
+    if typename == 'epizoo.models.epizoo_cancer.EpiZooCancerConfig':
+        from dataclasses import asdict
+        return dict(result, encoding='epizoo_cancer_config', value=asdict(value))
     if typename == 'scipy.stats._stats_py.SignificanceResult':
         return dict(result, encoding='scipy_significance',
                     statistic=preserve(value.statistic, root, name + '-statistic', figures),
@@ -427,6 +456,16 @@ def restore(descriptor, root):
         kind = CellDatasetJoint if descriptor['type'].endswith('.CellDatasetJoint') else InferenceCellDatasetJoint
         maps = {k:restore(v,root) for k,v in descriptor['maps'].items()}
         return kind(**json.loads(path.read_text()),**maps)
+    if encoding == 'cancer_dataset':
+        from epizoo.data.datasets import CellDatasetCancer, InferenceCellDatasetCancer
+        kind = CellDatasetCancer if descriptor['type'].endswith('.CellDatasetCancer') else InferenceCellDatasetCancer
+        dataset = kind(**json.loads(path.read_text()))
+        if 'cancer_label_mapping' in descriptor:
+            dataset._agent_cancer_label_mapping = descriptor['cancer_label_mapping']
+        return dataset
+    if encoding == 'epizoo_cancer_config':
+        from epizoo.models.epizoo_cancer import EpiZooCancerConfig
+        return EpiZooCancerConfig(**descriptor['value'])
     if encoding == 'osp_dataset':
         from epiagent.dataset import CellDatasetForOSP, TestCellDatasetForOSP
         options = json.loads(path.read_text())
@@ -473,6 +512,8 @@ def restore(descriptor, root):
             architecture=descriptor.get('architecture'), classes=descriptor.get('classes'), from_backbone=False)
         model.training_observations = descriptor.get('training_observations')
         model._agent_native_lora = descriptor['lora']
+        if descriptor.get('architecture') == 'EpiZooCancer':
+            model._agent_cancer_label_mapping = descriptor.get('cancer_label_mapping')
         return model.train(descriptor['training'])
     if encoding == 'index_map':
         return dict(np.load(path,allow_pickle=False).tolist())
@@ -573,7 +614,8 @@ def construct(binding, work):
     if adapter == 'trainer':
         return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
                                              binding['config'],binding['lora'],work,binding.get('optimizer_options'),
-                posttraining=binding.get('posttraining',False), annotation=binding.get('annotation',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
+                posttraining=binding.get('posttraining',False), annotation=binding.get('annotation',False),
+                cancer=binding.get('cancer',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
     if adapter == 'accepted':
         descriptor = selected_descriptor(binding)
         if descriptor['encoding'] == 'file':
@@ -602,7 +644,8 @@ def construct(binding, work):
                 model = epizoo_sequence.build_model(binding['embeddings'], binding['config'], seam=path)
             return model.to(binding.get('device', 'cpu'))
         return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'),
-            architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'), from_backbone=binding.get('from_backbone',True))
+            architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'),
+            from_backbone=binding.get('from_backbone',True), cancer_labels=binding.get('cancer_labels'))
     if adapter == 'cell_loader':
         return model_objects().build_loader(ad.read_h5ad(path), package=binding['package'], **binding['options'])
     if adapter == 'anndata': return ad.read_h5ad(path)
@@ -654,10 +697,12 @@ def fingerprint(value, root, name):
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
     if typename == 'torch.utils.data.dataloader.DataLoader':
         return id(value.dataset)
-    if typename in ('epizoo.train.seq.EpiZooSeqTrainer','epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer','epizoo.train.posttrain.EpiZooXPostTrainer'):
+    if typename in ('epizoo.train.seq.EpiZooSeqTrainer','epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer',
+                    'epizoo.train.posttrain.EpiZooXPostTrainer','epizoo.train.cancer.EpiZooCancerTrainer'):
         return value.global_step
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
-                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM','epizoo.models.epizoo_seq.EpiZooSeq'):
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX',
+                    'epizoo.models.seam.SEAM','epizoo.models.epizoo_seq.EpiZooSeq','epizoo.models.epizoo_cancer.EpiZooCancer'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
     directory.mkdir()
@@ -810,6 +855,8 @@ def invoke(request):
     if attempt is not None:
         with training_progress.scope(attempt):
             training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
+    if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
+        model_objects().check_cancer_loader(inputs['model'], inputs['dataloader'])
     result = function(*bound.args, **bound.kwargs)
     if attempt is not None:
         with training_progress.scope(attempt):
@@ -819,7 +866,8 @@ def invoke(request):
     if package == 'epiagent' and name == 'model.EpiAgent_BC':
         result._agent_rdi_config = {k:v for k,v in bound.arguments.items() if not k.startswith('pos_weight')}
     trainer = inputs.get('self')
-    if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train'):
+    if package == 'epizoo' and name in ('train.EpiZooFinetuneTrainer.train','train.EpiZooAnnotationTrainer.train',
+                                      'train.EpiZooXPostTrainer.train','train.EpiZooCancerTrainer.train'):
         result.training_observations = dict(executed_iterations=trainer.global_step,
             optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
     receipt = dict(native_execution='succeeded', package=package, function=name,

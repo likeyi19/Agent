@@ -323,6 +323,23 @@ def matrix_dataset_binding(binding, store, registry):
     return bind_output(store,registry,binding.run_id,binding.step_id,'dataset') if ports and step.result.get('matrix_path') is not None else None
 
 
+def candidate_genes_binding(binding, store, registry):
+    """Offer the candidate table of the exact published variant analysis."""
+    if (binding.verification_mode != 'scientific-authority.v2' or binding.source_port != 'analysis'
+            or binding.tool_name not in ('analyze_variant_prioritization', 'analyze_driver_gene_enrichment')):
+        return None
+    stored = validate_binding(binding, store=store, registry=registry)
+    if stored.result.get('genes_path') is None or stored.result.get('genes_sha256') is None:
+        return None
+    return bind_output(store, registry, binding.run_id, binding.step_id, 'candidate_genes')
+
+
+def companion_output_bindings(binding, store, registry):
+    """Exact producer projections of the same accepted result."""
+    return tuple(view for project in (matrix_dataset_binding, candidate_genes_binding)
+                 if (view := project(binding, store, registry)) is not None)
+
+
 def qualified_dependencies_for_locator(locator, store, registry):
     """Exact accepted argument lineage, independent of display selections.
 

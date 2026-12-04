@@ -25,7 +25,8 @@ def catalog(library=None):
         dict(id=e['id'], label=e['label'], assembly=e['resource']['assembly'])
         for e in library.entries() if e['kind'] == 'genome'
     ]
-    return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE) else 'Python') for name in owner.packages()])
+    return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE, owner.msbio.PACKAGE) else 'Python') for name in owner.packages()
+        if name != owner.msbio.PACKAGE or library is not None and owner.msbio.entries(library)])
 
 
 def _accepted(app, session_id, revision_id):
@@ -153,10 +154,11 @@ def bind(app, session_id, payload):
             if validation and (not annotation or validation.get('adapter') != 'cell_loader'):
                 raise ValueError('Select a validation DataLoader for the annotation trainer')
             return dict(adapter=adapter, annotation=annotation, posttraining=function == 'train.EpiZooXPostTrainer.train',
+                        cancer=function == 'train.EpiZooCancerTrainer.train',
                         val_loader=model_object(validation,key) if validation else None, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         if adapter == 'model':
-            if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num','group_embeddings','config'}:
+            if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num','group_embeddings','config','cancer_labels'}:
                 raise ValueError('Select an installed model resource')
             record = app.resources.library.get(entry['model_resource_id'])
             if package == 'epizoo' and (record['kind'] == 'sequence_predictor'
@@ -180,6 +182,17 @@ def bind(app, session_id, payload):
             resource = app.resources.library.check(record)
             checkpoint = resource['files']['checkpoint']
             config = {k:entry[k] for k in ('architecture','classes') if k in entry}
+            if config.get('architecture') == 'EpiZooCancer':
+                from agent.tools.analysis.cancer_context import official_resource
+                labels = entry.get('cancer_labels')
+                if (not official_resource(resource)
+                        or not isinstance(labels, list) or not labels
+                        or any(not isinstance(label, str) or not label for label in labels)
+                        or len(set(labels)) != len(labels)):
+                    raise ValueError('Select the official human EpiZoo resource and exact distinct cancer labels.')
+                config['cancer_labels'] = labels
+            elif 'cancer_labels' in entry:
+                raise ValueError('Cancer labels require the EpiZooCancer architecture.')
             if 'batch_num' in entry:
                 if config.get('architecture') != 'EpiAgent_BC' or type(entry['batch_num']) is not int or entry['batch_num'] < 1:
                     raise ValueError('Select a positive EpiAgent_BC batch count')
@@ -197,7 +210,7 @@ def bind(app, session_id, payload):
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) == {'adapter','source','options'} and entry['source'].get('adapter') == 'accepted':
             source = accepted_input(key,entry['source'])
-            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset', 'joint_dataset', 'list'):
+            if source['descriptor']['encoding'] not in ('anndata', 'osp_dataset', 'joint_dataset', 'cancer_dataset', 'list'):
                 raise ValueError('Select a tokenized AnnData or an accepted native Dataset')
             return dict(adapter=adapter,package=package,source=source,options=entry['options'])
         if set(entry) != {'adapter','resource_id','options'}:

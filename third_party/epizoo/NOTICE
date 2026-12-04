@@ -1,7 +1,7 @@
 Agent-managed EpiZoo source snapshot
 
 Upstream: https://github.com/likeyi19/EpiZoo
-Revision: eaf6a9dcc4f408d6cdc5f40295c87ab00162b0c8
+Revision: 252d6847470146ad3c586f4dfa9faa2c680f0321
 SOURCE.json records every original and included file hash, the exact source and
 snapshot identities, and the scientific provenance of the Figure 6e–h interfaces.
 
@@ -16,6 +16,9 @@ integration changes listed in SOURCE.json:
   These pins record the qualified environment's NumPy and AnnData versions.
 - The optional native mapping test takes the explicit AGENT_TEST_LIFTOVER path
   instead of an old developer-home path. Its scientific assertions are unchanged.
+- The training observers preserve Agent's record of native progress and
+  optimizer updates. The upstream training and inference interfaces are
+  recorded in SOURCE.json alongside these local amendments.
 
 Included: the complete epizoo Python package, install metadata, dependency
 requirements, licenses/readmes, required SEAM runtime configuration and upstream

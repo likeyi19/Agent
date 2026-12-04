@@ -21,7 +21,7 @@ from typing import Literal, Mapping
 from agent.report.evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE, ANALYSIS_EVIDENCE_FILENAME,
     ANALYSIS_EVIDENCE_SCHEMA_VERSION, RDI_REPRESENTATION_MEANINGS, _TOOL_PROJECTIONS,
-    _reject_duplicate_keys, _reject_constant,
+    _reject_duplicate_keys, _reject_constant, tool_projection,
 )
 from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
@@ -58,8 +58,9 @@ RESULT_LIMITATIONS = {
     'prepare_scatac_regulatory_sequences': 'Observed scATAC region selection and exact reference extraction, without model inference. Detection fractions and differences are descriptive, never statistical significance or FDR. DA statistics retain the actual group and numerator-versus-denominator condition contrast, never inferred cell-type comparisons. Source peaks and real extracted windows are distinct. Midpoint anchors are not measured summits. Unstranded regions use reference plus orientation. Exact FASTA, BED and evidence downloads are available. An annotation is not automatically a supported model target; model predictions and observed ATAC remain separate, with no enhancer-function or experimental-validation claim.',
     'generate_regulatory_sequences': 'Synthetic regulatory DNA candidates, not verified enhancers or functional cCREs. Exact condition is a training label, not predicted or measured activity. GC fractions, entropy in bits (maximum 2), homopolymers and all-pairs position-wise Hamming describe batch composition; they do not establish training novelty, repeat-family annotation or biological diversity. Duplicate sequences are retained; duplicate_sequences is total minus unique. Compare sets only using pinned descriptors with exact result attribution. Optional DHS64 predictions are separate padded in silico evidence, not generator validation. Never fabricate genomic coordinates or flanks.',
     'optimize_regulatory_sequences': 'DeepPBMC predicts human PBMC peak accessibility, not enhancer activity or gene expression. Native weighted difference is target minus the weighted comparison sum divided by seven, even with a single comparison condition. It penalizes comparison score increases and rewards decreases; it does not bound absolute changes. Use recorded comparison_scores directly when available, never mistake the scaled penalty for the comparison score. Actual changed bases differ from iterations. Improved model objective is not biological validation. Exact candidate examples contain original and candidate scores, actual substitutions, protected-region satisfaction and non-improving steps. Never compare these scores numerically to DHS64 scores.',
-    'predict_regulatory_sequences': 'DHS64 predicts human DNase accessibility. Continuous scores are transformed signal and may be negative; sigmoid scores predict peak calls, not enhancer functionality. Fold spread is disagreement, not calibrated uncertainty. Sequences are not cells. Scores are not measured biology or gene expression. All values and examples retain exact sequence/condition identity.',
-    'evaluate_regulatory_predictions': 'Metrics compare only exact matched supplied observations in the native DNase measurement and transform. No inferred assay equivalence, training independence or experimental validation.',
+    'train_regulatory_sequence_model': 'EpiZooSeq fits observed group-level accessibility using fixed EpiZoo group embeddings and DNA. Interpret losses and optimizer updates as training observations. Preserve the recorded measurement and held-out partitions.',
+    'predict_regulatory_sequences': 'EpiZooSeq returns nonnegative continuous accessibility in its fixed trained cell-group context. The queried DNA species can differ from the model cell-context species. DHS64 predicts human DNase accessibility. Continuous scores are transformed signal and may be negative; sigmoid scores predict peak calls, not enhancer functionality. Fold spread is disagreement, not calibrated uncertainty. Sequences are not cells. Scores are not measured biology or gene expression. All values and examples retain exact sequence/condition identity.',
+    'evaluate_regulatory_predictions': 'Metrics compare exactly matched supplied observations in the prediction target measurement. EpiZooSeq uses log1p(1000 × max(x, 0)) for peak/window PCC. Genomic-position track evaluation uses log1p(x) per matched group. DHS64 reports head-specific DNase metrics. No inferred assay equivalence, training independence or experimental validation.',
     'annotate_scATAC_cell_types': 'Cell-type assignments are computational predictions, not independently validated biological identities or calibrated confidence.',
     'build_scATAC_cell_by_ccre': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
     'build_scATAC_cell_by_features': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
@@ -317,7 +318,7 @@ def _accepted_run(sessions, state, run_id):
 
 def _step_summary(sessions, run, step, planned, value):
     """Read one exact accepted step summary, including a named same-run source."""
-    projection = _TOOL_PROJECTIONS.get(step.tool_name)
+    projection = tool_projection(step.tool_name, step.result)
     if projection is None:
         raise _Unsupported('unsupported_tool')
     spec = sessions._application.registry.get(step.tool_name)

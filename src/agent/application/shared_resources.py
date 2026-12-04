@@ -286,12 +286,25 @@ class ScientificResourceLibrary:
     def sequence_models(self):
         """Installed model metadata, without file locators or execution authority."""
         entries = self.entries()
-        return [dict(family=e['resource']['family'], kind=e['kind'],
-            conditions=e['resource']['conditions'],
-            measurement=e['resource'].get('measurements',
-                {'output': 'synthetic regulatory DNA candidates; no activity measurement'}),
-            genome_assemblies=[g['resource']['assembly'] for g in entries if g['kind'] == 'genome'])
-            for e in entries if e['kind'] in ('sequence_predictor', 'sequence_generator')]
+        assemblies = [entry['resource']['assembly'] for entry in entries if entry['kind'] == 'genome']
+        models = []
+        for entry in entries:
+            if entry['kind'] not in ('sequence_predictor', 'sequence_generator'):
+                continue
+            resource = entry['resource']
+            if resource['family'] == 'EpiZooSeq':
+                from agent.tools.models.epizoo_sequence import bundle_metadata
+
+                metadata = bundle_metadata(resource['bundle']['path'])
+                models.append(dict(family='EpiZooSeq', kind=entry['kind'], label=entry['label'],
+                    conditions=metadata['groups'], measurement={'output': metadata['measurement']},
+                    cell_context_species=metadata['cell_context_species'], genome_assemblies=assemblies))
+            else:
+                models.append(dict(family=resource['family'], kind=entry['kind'], conditions=resource['conditions'],
+                    measurement=resource.get('measurements',
+                        {'output': 'synthetic regulatory DNA candidates; no activity measurement'}),
+                    genome_assemblies=assemblies))
+        return models
 
     def check(self, entry):
         from agent.tools.data.authority_context import VerificationContext, current
@@ -334,10 +347,14 @@ class ScientificResourceLibrary:
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('checkpoint','config','metadata')}
             qualifier = lambda: sequence_generation.qualify_resource(resource)
         elif kind == 'sequence_predictor':
-            from agent.tools.analysis import sequence_prediction, sequence_optimization
-            qualify_resource = (sequence_optimization.qualify_resource if resource.get('schema') == sequence_optimization.RESOURCE else sequence_prediction.qualify_resource)
-            pins = {r['path']: r['sha256'] for r in [*resource['checkpoints'], resource['metadata']]}
-            qualifier = lambda: qualify_resource(resource)
+            from agent.tools.analysis import epizoo_sequence, sequence_prediction, sequence_optimization
+            if resource.get('schema') == epizoo_sequence.RESOURCE:
+                pins = {resource['bundle']['path']: resource['bundle']['sha256']}
+                qualifier = lambda: epizoo_sequence.qualify_resource(resource)
+            else:
+                owner = sequence_optimization if resource.get('schema') == sequence_optimization.RESOURCE else sequence_prediction
+                pins = {r['path']: r['sha256'] for r in [*resource['checkpoints'], resource['metadata']]}
+                qualifier = lambda: owner.qualify_resource(resource)
         elif kind in go_resources.KINDS:
             from agent.tools.data.scatac_reference import _sha
             if set(resource['file']) != {'path', 'sha256'}:
@@ -575,6 +592,13 @@ class ScientificResourceLibrary:
             destination_species=destination['species'], destination_assembly=destination['assembly'],
             input_fai=fai(source), destination_fai=fai(destination), source=metadata['provenance'], usage=metadata['usage'])
         return self.install('liftover_chain', resource, **metadata)
+
+    def install_epizoo_sequence_model(self, bundle, **metadata):
+        from agent.tools.analysis.epizoo_sequence import RESOURCE
+        from agent.tools._file_identity import file_closure
+
+        pin, = file_closure([Path(bundle).resolve()])
+        return self.install('sequence_predictor', dict(schema=RESOURCE, family='EpiZooSeq', bundle=pin), **metadata)
 
     def install_seam(self, checkpoint, **metadata):
         from agent.tools._file_identity import file_closure

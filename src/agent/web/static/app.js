@@ -4182,6 +4182,7 @@ async function selectAgentMode(mode) {
       const catalog = await api('/native/packages');
       nativeView.models = catalog.models || [];
       nativeView.goReferences = catalog.go_references || [];
+      nativeView.genomes = catalog.genomes || [];
       for (const p of catalog.packages) { const option = nativeOption(p.name, p.name); option.dataset.language = p.language; element('native-package').append(option); }
     }
   } catch (error) { nativeError(error); }
@@ -4242,6 +4243,13 @@ function nativeField(spec) {
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   const construction = {model:'Model from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
   const goStudy = spec.input_kind === 'goea_study';
+  const genomeInput = spec.input_kind === 'genome_reference';
+  if (genomeInput) mode.replaceChildren(nativeOption('library_genome', 'Indexed reference genome'));
+  const sequenceConfig = ['seam_config', 'epizoo_seq_config'].includes(spec.input_kind);
+  if (sequenceConfig) {
+    mode.append(nativeOption('construction', 'Pinned SEAM configuration'));
+    mode.value = 'construction';
+  }
   if (goStudy) {
     mode.replaceChildren(nativeOption('goea_study', 'GOEnrichmentStudyNS from library references'));
     mode.value = 'goea_study';
@@ -4276,6 +4284,13 @@ function nativeField(spec) {
   modelChoice.setAttribute('aria-label', 'Pretrained model');
   for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value))
     modelChoice.append(nativeOption(model.id, model.label));
+  const genomeChoice = document.createElement('select');
+  genomeChoice.hidden = !genomeInput;
+  if (genomeInput) {
+    genomeChoice.setAttribute('aria-label', 'Reference genome');
+    genomeChoice.append(nativeOption('', 'Select reference genome…'),
+      ...(nativeView.genomes || []).map(genome => nativeOption(genome.id, genome.label + ' · ' + genome.assembly)));
+  }
   const goOntology = document.createElement('select');
   const goAnnotation = document.createElement('select');
   for (const [field, kind, label] of [[goOntology, 'go_ontology', 'GO ontology'], [goAnnotation, 'go_annotation', 'GO annotation']]) {
@@ -4301,11 +4316,20 @@ function nativeField(spec) {
     const rdi = fn.endsWith('for_RDI');
     const osp = fn.endsWith('for_OSP');
     const sca = annotationTrainer || fn.endsWith('for_SCA');
+    const sequenceModel = ['inference.seq.predict_seq_accessibility','inference.track.predict_genomic_track'].includes(fn) || fn.includes('EpiZooSeqTrainer');
+    if (constructing && sequenceConfig && !value.value)
+      value.value = JSON.stringify({adapter:spec.input_kind, config:{}});
     if (constructing && !value.value && spec.name === 'model') {
-      value.value = JSON.stringify(osp ? {architecture:'EpiAgent_OSP'} : rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
+      value.value = JSON.stringify(sequenceModel ? {architecture:'EpiZooSeq'} : osp ? {architecture:'EpiAgent_OSP'} : rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
       value.title = 'Model construction options. Select EpiAgent_MSE or EpiZooDI for continuous reconstruction.';
     }
-    if (constructing && !value.value && spec.name !== 'model') {
+    if (constructing && sequenceModel && !sequenceConfig && !value.value && spec.name !== 'model') {
+      const loader = {adapter:'sequence_loader',sequences:[],options:{batch_size:1}};
+      value.value = JSON.stringify(spec.name === 'self'
+        ? {adapter:'sequence_trainer',model:{adapter:'model',architecture:'EpiZooSeq',
+             model_resource_id:modelChoice.value,group_embeddings:[]},loader,config:{}} : loader, null, 2);
+    }
+    if (constructing && !value.value && spec.name !== 'model' && !sequenceConfig) {
       const joint = element('native-package').value === 'epizoo';
       const training = element('native-function').value.includes('train.');
       const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
@@ -4337,7 +4361,7 @@ function nativeField(spec) {
         {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
     }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file','state_dict'].includes(mode.value);
-    const loaderFile = constructing && spec.name !== 'model';
+    const loaderFile = constructing && spec.name !== 'model' && !sequenceConfig && !sequenceModel;
     source.hidden = upload.hidden = !file && !loaderFile;
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
     orientation.hidden = mode.value !== 'r_matrix';
@@ -4370,9 +4394,9 @@ function nativeField(spec) {
     } catch (error) { nativeError(error); }
     finally { element('native-run').disabled = false; }
   });
-  controls.append(goOntology, goAnnotation, goOptions, mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice); row.append(controls);
+  controls.append(goOntology, goAnnotation, goOptions, genomeChoice, mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice); row.append(controls);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, enabled, mode, value, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
+  return {spec, enabled, mode, value, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
 function nativeRefreshSources() {
   for (const row of nativeView.fields) {
@@ -4404,6 +4428,10 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'value') body.parameters[key] = nativeValue(row);
       else if (mode === 'output') body.outputs[key] = row.value.value;
       else if (mode === 'array') body.inputs[key] = {adapter:mode, value:JSON.parse(row.value.value)};
+      else if (mode === 'library_genome') {
+        if (!row.genomeChoice.value) throw new Error('Choose the indexed reference genome');
+        body.inputs[key] = {adapter:mode, resource_id:row.genomeChoice.value};
+      }
       else if (mode === 'library_state_dict') body.inputs[key] = {adapter:mode, model_resource_id:row.modelChoice.value};
       else if (mode === 'goea_study') body.inputs[key] = {adapter:mode,
         ontology_resource:row.goOntology.value, annotation_resource:row.goAnnotation.value,

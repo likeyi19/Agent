@@ -1376,7 +1376,7 @@ class InteractiveAgentApplication:
                             continue
                     items.extend(accepted_artifacts(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+                elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
                     from .sequence_delivery import accepted_sequences
                     items.extend(accepted_sequences(self, session_id, revision, origin,
                         None if output.run_id == origin.run_id else output, step_id=output.step_id))
@@ -1408,7 +1408,7 @@ class InteractiveAgentApplication:
                 elif self._application.registry.get(planned.tool_name).scientific_delivery is not None:
                     from .native_delivery import accepted_artifacts
                     items.extend(accepted_artifacts(self, session_id, revision, origin, None, step_id=planned.step_id))
-                elif planned.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+                elif planned.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
                     from .sequence_delivery import accepted_sequences
                     items.extend(accepted_sequences(self, session_id, revision, origin, None, step_id=planned.step_id))
                 elif planned.tool_name == 'annotate_scATAC_cell_types':

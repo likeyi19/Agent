@@ -1,0 +1,112 @@
+# EpiZooSeq regulatory sequence accessibility
+
+Use `train_regulatory_sequence_model` to fit EpiZooSeq to group-level
+accessibility, `predict_regulatory_sequences` to reuse a trained predictor, and
+`evaluate_regulatory_predictions` to compare accepted predictions with
+observations. EpiZooSeq predicts nonnegative continuous accessibility in the
+cell-group context stored in the selected model. Existing DHS64 predictions
+retain their DNase heads and evaluation measurements.
+
+## Train with measured accessibility
+
+Attach a peak-count H5AD and select its biological grouping field and groups.
+Agent extracts EpiZoo cell embeddings with the applicable official model or a
+selected accepted representation model. It can also reuse accepted EpiZoo
+embeddings from the same measured cells. The mean uses the native
+`compute_cell_type_embeddings` with an explicit group order.
+
+For ordinary peak counts, Agent sums raw counts over selected cells and divides
+each group by its total counts across the original measured feature axis. It then
+multiplies by one million. The count denominator is calculated before region
+selection and splitting. The EpiZoo representation branch retains the
+representation model's own cCRE vocabulary and preprocessing. The sequence
+target branch retains the independent measured peak axis. For a prepared
+group-by-peak H5AD, select the measurement and corresponding groups. Agent
+uses those observed signal values directly. An explicit native CREsted
+normalization request requires unnormalized, suitable signals and the installed
+CREsted runtime.
+
+Declare the reference assembly and use the exact coordinates in the source
+matrix. Agent accepts a split annotation such as `var['split']` or explicit
+validation and test chromosomes. A request can explicitly train on all supplied
+regions. Each held-out designation remains in the downloadable training table.
+The BICCN2 demonstration uses chromosomes 8 and 10 for validation and
+chromosomes 9 and 18 for testing.
+
+Standard training uses 20 epochs, a one-epoch frozen SEAM warm-up, head learning
+rates of 0.0001, and a joint SEAM learning rate of 0.00001. Training initializes
+the native model's SEAM from the installed official checkpoint. The native
+trainer owns the loss, AMP, schedule and optimizer. Optional specialization
+uses a selected annotation on training peaks or a separately supplied group
+accessibility H5AD and an explicit epoch count. It starts another native trainer
+from the trained weights with a fresh optimizer and zero warm-up epochs.
+
+The downloadable model bundle contains the native state dictionary, fixed
+ordered group embeddings, architecture, pinned tokenizer files and the model's
+measurement. The training result records the original source, groups and
+memberships, peak identities, losses and completed optimizer steps. Select an
+accepted trained model to predict or continue training. Operators can package
+compatible external checkpoint and embedding files using
+`agent.tools.models.epizoo_sequence.write_bundle` and register the bundle
+through `ScientificResourceLibrary.install_epizoo_sequence_model`.
+
+## Predict and evaluate
+
+Select EpiZooSeq and the trained model, then supply exact DNA, FASTA, BED or a
+selected accepted DNA result. For genomic inputs, declare the queried assembly
+and choose the compatible installed reference. The queried DNA may come from a
+different species than the fixed cell context. The prediction metadata records
+both. Choose all groups or an exact ordered subset. The native default is 512
+**tokens**. Results include each sequence's original and used token counts.
+
+For a continuous genomic track, supply a zero-based half-open
+`chrom:start-end` interval and the assembly. Agent binds its indexed genome
+and invokes `epizoo.inference.track.predict_genomic_track`. The Figure 6e–f
+method uses 2,114-base windows centered every 100 bases starting at the first
+requested base. It pads contig-edge windows with N, averages separate
+forward and reverse-complement predictions, then adds each mean to a
+half-open slice around its center. The default radius is `window_size // 4`
+(528 bases at the default width). At every requested genomic position the
+native output divides the accumulated signal by the local window count.
+Positions with zero covering windows have signal zero. Window width, center
+step, coverage radius and data-loader settings can be supplied explicitly.
+
+The genomic figure and genomic-position TSV/NPZ show that aggregated signal
+and coverage. Separate downloads retain the averaged window result and both
+orientations, including the exact nominal window coordinates, padded DNA,
+raw predictions and token counts. Discrete DNA, FASTA and BED use ordinary
+native sequence prediction.
+
+To evaluate an accepted EpiZooSeq prediction, attach group-by-region H5AD with
+matching assembly, coordinates, group identities and measurement semantics.
+Alternatively attach TSV containing `condition`, `measurement`, `value`
+and `provenance`, plus either `sequence_id` and `sequence_sha256`, or
+`chrom`, `start`, `end` and `assembly`. Coordinates in the TSV are
+zero-based and half-open. Use `peak_set` in TSV or choose the actual H5AD
+peak-set field to report separate benchmark populations.
+
+For a genomic-position comparison, attach a TSV with `chrom`, `position`,
+`value`, `assembly`, `condition` and `measurement`, or a BigWig with its
+reference assembly, measured signal and matching model group. The original
+Figure 6e–f comparison uses Pearson on `log1p(x)` per matched group. Missing
+BigWig bases are zero as in the notebook. The TSV compares only its explicitly
+matched bases. The result records the observed and predicted measurements.
+BigWig support uses the optional [sequence requirements](../../requirements/sequence.txt).
+The [EpiZoo source manifest](../../third_party/epizoo/SOURCE.json) records the
+official upstream revision for these native track interfaces and their original
+Figure 6e–f notebook source.
+
+Window and peak evaluation calculates global, per-group and per-peak PCC with
+`log1p(1000 × max(x, 0))`. Undefined PCC values remain null and retain the
+number of matched observations. The native density scatter uses
+`log1p(max(x, 0))` and displays positive observed values. Read-only use and
+downloads consume the accepted figures and statistics.
+
+## Native Functions
+
+The EpiZoo package exposes native model/configuration construction,
+`compute_cell_type_embeddings`, `EpiZooSeqTrainer.train`,
+`predict_seq_accessibility`, `predict_genomic_track`, `compare_genomic_track` and `pearson_corr_log`. For a direct track call, select an indexed library reference and a trained model, then enter the contig and half-open position range. Select native model and
+sequence DataLoader construction, or reuse an accepted native object. Native
+Functions calls the selected installed interface directly with zero model
+provider calls.

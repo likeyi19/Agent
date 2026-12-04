@@ -113,6 +113,8 @@ def tool_specs():
                 request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
                 accepted_upstream_types=(owner.OWNERS[species_models.POSTTRAIN].CONTRACT,)))
         if name == owner.EMBED:
+            optional['model_dtype'] = arg((str,), 'Explicit weight precision for official EpiZoo embedding extraction.',
+                                         choices=('float16', 'float32'), **direct_choice)
             optional['dataset_role'] = arg((str,), 'Species role of cells in a joint model, if assembly is unspecified.',
                 choices=('anchor','partner'), **direct_choice)
         if name == species_models.POSTTRAIN:

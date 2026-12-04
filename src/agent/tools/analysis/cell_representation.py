@@ -62,6 +62,14 @@ def researcher_resource(arguments, field, context):
     return None
 
 
+def representation_resources(catalog, method, species, assembly, *, classifier=False, tissue=None):
+    return {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
+            and ('classes' in e['resource'].get('files', {})) == classifier
+            and (not classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
+            and e['resource']['method'] == method and e['resource']['species'] == species
+            and (not assembly or e['resource']['assembly'] == assembly)}
+
+
 def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     if tool in species_models.MODELS or tool == EMBED and arguments.get('method') in (None,'epizoo') and arguments.get('trained_model_path'):
@@ -126,11 +134,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if library_classifier and not tissue and not explicit:
         raise ScientificInputRequired(ScientificInputRequirement('tissue_scope','tissue_scope','scalar',
             choices=('brain','other'), messages=('Select the human tissue scope for the official classifier.',)))
-    applicable = {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
-                and ('classes' in e['resource'].get('files',{})) == library_classifier
-                and (not library_classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
-                and e['resource']['method'] == method and e['resource']['species'] == species
-                and (not arguments.get('assembly') or e['resource']['assembly'] == arguments['assembly'])}
+    applicable = representation_resources(catalog, method, species, arguments.get('assembly'),
+                                          classifier=library_classifier, tissue=tissue)
     ids = tuple(applicable)
     chosen = arguments.get('model_resource_id')
     if library_classifier and chosen and chosen not in applicable:
@@ -637,7 +642,7 @@ def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_m
 
 
 def extract_cell_embeddings(input_path, output_dir, method=None, species=None, assembly=None, *, trained_model_path=None,
-                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0, dataset_role=None):
+                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4, max_length=8192, device='cuda', seed=0, dataset_role=None, model_dtype=None):
     return execute(EMBED, locals())
 
 
@@ -759,6 +764,8 @@ def _execute(tool, args, execution_identity):
         return cross.execute(tool, args, execution_identity)
     if tool in species_models.MODELS or tool == EMBED and args.get('method') in (None,'epizoo') and species_models.parent_operation(
             args.get('trained_model_path'), args.get('trained_model_sha256')):
+        if args.get('model_dtype') is not None:
+            raise ValueError('Explicit model precision applies to official EpiZoo embedding extraction')
         return species_models.execute(tool, args, execution_identity)
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT):
         # Set before the isolated worker first creates a CUDA BLAS handle.
@@ -799,6 +806,10 @@ def _execute(tool, args, execution_identity):
         if tool == ko.SIMULATE and options['query_kind']=='synthetic' and 'reference' not in publications:
             raise ValueError('Select an accepted reference for a synthetic Query')
     sources.update(str(options[k]) for k in ('label_table_path','validation_path','state_b_input_path') if options.get(k))
+    precision = options.get('model_dtype')
+    if precision is not None and (tool != EMBED or method != 'epizoo' or args.get('trained_model_path')
+                                  or precision not in ('float16', 'float32')):
+        raise ValueError('Select float16 or float32 for official EpiZoo embedding extraction')
     resource_id = options.get('model_resource_id')
     saved = None
     if options.get('trained_model_path') or options.get('trained_model_sha256'):
@@ -1024,7 +1035,11 @@ def _execute(tool, args, execution_identity):
         model = epizoo.load_trained_model(checkpoint, saved['architecture'], LoRAConfig(**saved['lora']),
                                           device, continuous=continuous)
     else:
-        model = epizoo.load_model(checkpoint, device='cpu' if training else device)
+        if precision is None:
+            model = epizoo.load_model(checkpoint, device='cpu' if training else device)
+        else:
+            model = epizoo.load_model(checkpoint, device=device, dtype=getattr(torch, precision))
+            provenance['model_dtype'] = precision
         if classifier:
             model = epizoo.supervised_from_backbone(model, len(classes))
         elif continuous:

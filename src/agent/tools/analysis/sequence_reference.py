@@ -10,23 +10,24 @@ from .sequence_prediction import library
 
 def genome_species_names(identity):
     names = {str(value) for value in identity.values()}
-    names.update({9606:('human',),10090:('mouse',),7955:('zebrafish',)}.get(identity['taxonomy_id'], ()))
+    names.update({9606:('human',),10090:('mouse',),7955:('zebrafish',),9031:('chicken',)}.get(identity['taxonomy_id'], ()))
     return names
 
 
-def matching_genome_entries(entries, assembly, species=None):
+def matching_genome_entries(entries, assembly, species=None, resource=None):
     """The same exact assembly/species matching for preparation and execution."""
-    matches=[e for e in entries if e['kind']=='genome' and e['resource']['assembly']==assembly]
+    matches=[e for e in entries if e['kind']=='genome' and e['resource']['assembly']==assembly
+             and (resource is None or resource in (e['id'], e['label']))]
     if len(matches)!=1:raise ValueError('An explicit assembly with a unique qualified matching genome is required')
     names=genome_species_names(matches[0]['resource']['species'])
     if species is not None and species not in names:raise ValueError('Declared species differs from the qualified reference genome')
     return matches[0]
 
 
-def resolve_genome(assembly, species=None):
+def resolve_genome(assembly, species=None, resource=None):
     from .sequence_prediction import library
     lib = library()
-    entry=matching_genome_entries(lib.entries(),assembly,species)
+    entry=matching_genome_entries(lib.entries(),assembly,species,resource)
     return lib.check(entry),entry
 
 

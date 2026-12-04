@@ -105,7 +105,7 @@ def resolve_model():
 
 
 def arguments(values):
-    values = dict(values)
+    values = _serialize(values)
     for key, value in values.items():
         if key.endswith('_path') or key == 'output_dir':
             values[key] = str(value); matrix.absolute_path(values[key])
@@ -116,7 +116,7 @@ def arguments(values):
     return values
 
 
-def records(args, *, context_bases=500, exact_length=False, max_records=10000):
+def records(args, *, context_bases=500, exact_length=False, max_records=10000, epizoo=False):
     """Preserve original labels, order, source bytes and exact extraction semantics."""
     from Bio import SeqIO
     rows, sources, reference = [], [], None
@@ -129,7 +129,7 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
             raise ValueError('Inline DNA does not accept a file identity')
         rows = [dict(original_header='inline sequence', original_sequence=inline, sequence=inline)]
     else:
-        if Path(path).stat().st_size > 32 * 1024**2:
+        if not epizoo and Path(path).stat().st_size > 32 * 1024**2:
             raise ValueError('Sequence input exceeds the 32 MiB execution bound')
         sources = file_closure([path])
         if sources[0]['sha256'] != args.get('sequence_sha256'):
@@ -147,8 +147,9 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
             if not args.get('assembly'):
                 raise ValueError('BED coordinates require an explicit genome assembly')
             from .sequence_reference import resolve_genome, extract
-            genome, genome_entry = resolve_genome(args['assembly'])
-            if genome['species']['taxonomy_id'] != 9606:
+            genome, genome_entry = resolve_genome(args['assembly'], args.get('species') if epizoo else None,
+                                                   args.get('genome_resource') if epizoo else None)
+            if not epizoo and genome['species']['taxonomy_id'] != 9606:
                 raise ValueError('This model is qualified for human conditions; nonhuman BED input is not supported')
             reference = genome
             sources += genome_entry['files']
@@ -163,7 +164,7 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
                     if (strand not in ('+', '-') or chrom not in fasta.references
                             or not 0 <= start < end <= fasta.get_reference_length(chrom)):
                         raise ValueError('Invalid BED strand or out-of-bounds interval; no clipping or liftOver is performed')
-                    if end - start > context_bases:
+                    if not epizoo and end - start > context_bases:
                         raise ValueError(f'This model accepts at most {context_bases} bases per interval; select an explicit compatible interval')
                     seq = extract(fasta, chrom, start, end, strand)
                     rows.append(dict(original_header=r[3] if len(r) >= 4 else f'{chrom}:{start}-{end}',
@@ -181,6 +182,7 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
     # proof context. A FASTA port does not erase a known nonhuman origin.
     context = current()
     accepted_sequence_source = False
+    accepted_records = {}
     if path and context is not None:
         manifests = [p.description.get('manifest', {}) for p in context.proofs.values()]
         manifests += [a['record'].get('resources', {}).get('manifest_identity', {}) for a in context.accepted.values()]
@@ -189,14 +191,24 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
                 accepted_sequence_source = True
                 ref = manifest.get('provenance', {}).get('reference')
                 if ref is not None:
-                    if ref['species']['taxonomy_id'] != 9606:
+                    if not epizoo and ref['species']['taxonomy_id'] != 9606:
                         raise ValueError('This sequence model is qualified for human DNA; accepted nonhuman genomic ancestry is incompatible')
                     reference = _serialize(ref)
+                if epizoo:
+                    pin = next((pin for pin in manifest['files']
+                                if Path(pin['path']).name == 'sequence-records.json'), None)
+                    if pin:
+                        accepted_records = {record['sequence_id']: record
+                                            for record in read(pin['path'], pin['sha256'])}
+                break
     for i, row in enumerate(rows):
         seq = row['sequence'].upper()
         # One model-specific guard against the native encoder's silent truncation
         # and unknown-base zero vectors. Other future models own their own policy.
-        if not (context_bases if exact_length else 1) <= len(seq) <= context_bases or set(seq) - set('ACGT'):
+        if epizoo:
+            if not seq or set(seq) - set('ACGTRYSWKMBDHVN'):
+                raise ValueError('Supply nonempty DNA using the IUPAC DNA alphabet')
+        elif not (context_bases if exact_length else 1) <= len(seq) <= context_bases or set(seq) - set('ACGT'):
             raise ValueError(f'This model requires {context_bases if exact_length else str(1)+"–"+str(context_bases)} A/C/G/T bases; ambiguous bases need resolved sequence; inputs are never padded with invented flanks or truncated')
         sequence_id = f'sequence-{index if index is not None else i + 1}'
         if accepted_sequence_source:
@@ -206,7 +218,20 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000):
                 sequence_id = source_id
         row.update(sequence=seq, sequence_id=sequence_id,
                    sequence_sha256=hashlib.sha256(seq.encode('ascii')).hexdigest(),
-                   ordinal=i + 1, native_zero_padding=context_bases - len(seq))
+                   ordinal=i + 1)
+        if not epizoo:
+            row['native_zero_padding'] = context_bases - len(seq)
+        elif sequence_id in accepted_records:
+            parent = accepted_records[sequence_id]
+            if parent['sequence_sha256'] != row['sequence_sha256']:
+                raise ValueError('Accepted sequence bytes differ from the sequence record')
+            if 'interval' in parent:
+                row['interval'] = _serialize(parent['interval'])
+            elif 'window_start' in parent:
+                row['interval'] = dict(chrom=parent['chrom'], start=parent['window_start'],
+                                       end=parent['window_end'], strand=parent['strand'])
+            if 'feature_id' in parent:
+                row['original_header'] = parent['feature_id']
     return rows, sorted(sources, key=lambda r: r['path']), reference
 
 
@@ -252,6 +277,13 @@ def native_predict(resource, rows, stage):
 
 def execute(values, execution_identity=None):
     args = arguments(values)
+    if epizoo_selected(args):
+        from . import epizoo_sequence
+        return epizoo_sequence.execute(epizoo_sequence.PREDICT_KIND, args, execution_identity)
+    if any(args.get(name) is not None for name in (
+            'sequence_model_path', 'sequence_model_resource', 'region', 'groups', 'window_size', 'step_size',
+            'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius')):
+        raise ValueError('The supplied sequence-model settings require EpiZooSeq')
     resource, entry = resolve_model()
     head = args.get('head', 'continuous')
     if head not in MEASUREMENTS:
@@ -331,6 +363,9 @@ def publication_type(kind):
         return dict(contract=CONTRACT if kind == KIND else EVAL_CONTRACT, profile=PROFILE,
                     tool=TOOL if kind == KIND else EVALUATE, names=names,
                     outputs=(('sequences','sequences.fasta'),('scores','scores.tsv')) if kind == KIND else (('metrics','metrics.json'),))
+    from . import epizoo_sequence
+    if kind in epizoo_sequence.PUBLICATIONS:
+        return epizoo_sequence.publication_type(kind)
     from . import sequence_optimization as optimization
     from . import sequence_generation as generation
     from . import scatac_regulatory_sequences as preparation
@@ -341,13 +376,18 @@ def publication_type(kind):
     raise AuthorityError('Unknown sequence publication')
 
 
+def authority_kind(kind):
+    from . import epizoo_sequence
+    return {epizoo_sequence.PREDICT_KIND: KIND, epizoo_sequence.TRACK_KIND: KIND, epizoo_sequence.EVAL_KIND: EVAL_KIND}.get(kind, kind)
+
+
 def publish(args, execution_identity, kind, contract, summary, sources, names, provenance):
     root = Path(args['output_dir'])
     value = dict(contract=contract, kind=kind, profile=publication_type(kind)['profile'], arguments=args,
         execution_identity=execution_identity, result=summary,
         files=file_closure(root / name for name in names), sources=sources, provenance=provenance)
     path = root / 'manifest.json'; sha = write(path, value)
-    if current() is not None: current().register_execution(kind, root, execution_identity)
+    if current() is not None: current().register_execution(authority_kind(kind), root, execution_identity)
     return verifier(kind)(path, expected_sha256=sha)
 
 
@@ -396,6 +436,9 @@ def verify_evaluation(path, *, expected_sha256):
 def verifier(kind):
     if kind == KIND: return verify_prediction
     if kind == EVAL_KIND: return verify_evaluation
+    from . import epizoo_sequence
+    if kind in epizoo_sequence.VERIFIERS:
+        return epizoo_sequence.VERIFIERS[kind]
     from . import sequence_optimization, sequence_generation, scatac_regulatory_sequences
     if kind == sequence_optimization.KIND: return sequence_optimization.verify_optimization
     if kind == sequence_generation.KIND: return sequence_generation.verify_generation
@@ -418,8 +461,11 @@ def recover(args, execution_identity):
 
 
 def predict_regulatory_sequences(output_dir, sequence_path=None, sequence_sha256=None, sequence=None,
-                                  condition=None, head=None, assembly=None, sequence_index=None):
-    return execute({k:v for k,v in locals().items() if v is not None})
+                                  condition=None, head=None, assembly=None, sequence_index=None, method=None,
+                                  sequence_model_path=None, sequence_model_sha256=None, sequence_model_resource=None,
+                                  species=None, region=None, window_size=None, step_size=None, groups=None, genome_resource=None,
+                                  max_tokens=None, batch_size=None, device=None, use_amp=None, coverage_radius=None):
+    return execute({k: v for k, v in locals().items() if v is not None})
 
 
 def describe(path, sha, context):
@@ -427,9 +473,10 @@ def describe(path, sha, context):
     files = context.files([path, *(r['path'] for r in value['files'])])
     if [r for r in files if r['path'] != str(path)] != value['files']:
         raise AuthorityError('Sequence artifact integrity changed')
-    identity = dict(kind=value['kind'], manifest=value, files=files, historical_sources=value['sources'],
-        execution_identity=context.execution_for(value['kind'], path), profile=value['profile'], verifier=VERIFIER)
-    return dict(kind=value['kind'], manifest_path=str(path), manifest_sha256=actual, manifest=value,
+    kind = authority_kind(value['kind'])
+    identity = dict(kind=kind, manifest=value, files=files, historical_sources=value['sources'],
+        execution_identity=context.execution_for(kind, path), profile=value['profile'], verifier=VERIFIER)
+    return dict(kind=kind, manifest_path=str(path), manifest_sha256=actual, manifest=value,
         proof_identity=identity, files=files, historical_sources=value['sources'], upstream={},
         profile=value['profile'], verifier=VERIFIER, qualification={})
 
@@ -448,8 +495,8 @@ def publication_record(context, tool_name, args, output, execution_identity, res
             or value['execution_identity'] != execution_identity or value['arguments'] != arguments(args)
             or _serialize(result_metadata) != _serialize(output) or result(value, output['manifest_path'], sha) != _serialize(output)):
         raise AuthorityError('Sequence publication lacks its exact producing execution')
-    description, key = context.describe(value['kind'], Path(output['manifest_path']), sha)
-    return VerifiedArtifactAuthority(dict(schema_version=2, artifact_type='agent.'+value['kind'],
+    description, key = context.describe(authority_kind(value['kind']), Path(output['manifest_path']), sha)
+    return VerifiedArtifactAuthority(dict(schema_version=2, artifact_type='agent.'+authority_kind(value['kind']),
         artifact_contract=value['contract'], publication_path=output['manifest_path'], manifest_sha256=sha,
         files=description['files'], execution_identity=execution_identity, arguments_sha256=digest(arguments(args)),
         receipt_sha256=sha, upstream={'producer_inputs':digest(description['proof_identity'])},
@@ -461,6 +508,12 @@ def publication_record(context, tool_name, args, output, execution_identity, res
 
 def execute_evaluation(values, execution_identity=None):
     args = arguments(values)
+    prior, _ = load(args['prediction_manifest_path'], args['prediction_manifest_sha256'])
+    if prior['kind'] != KIND:
+        from . import epizoo_sequence
+        if prior['kind'] not in (epizoo_sequence.PREDICT_KIND, epizoo_sequence.TRACK_KIND):
+            raise ValueError('Select an accepted regulatory prediction')
+        return epizoo_sequence.execute(epizoo_sequence.EVAL_KIND, args, execution_identity)
     prediction = verify_prediction(args['prediction_manifest_path'], expected_sha256=args['prediction_manifest_sha256'])
     truth_path = args['observations_path']
     sources = file_closure([args['prediction_manifest_path'], prediction['scores_path'], truth_path])
@@ -520,8 +573,10 @@ def execute_evaluation(values, execution_identity=None):
 
 
 def evaluate_regulatory_predictions(prediction_manifest_path, prediction_manifest_sha256,
-                                    observations_path, observations_sha256, output_dir):
-    return execute_evaluation(locals())
+                                    observations_path, observations_sha256, output_dir,
+                                    observed_assembly=None, observed_measurement=None, observed_group_key=None,
+                                    observed_peak_set_key=None, observed_coordinate_system=None, observed_group=None):
+    return execute_evaluation({k: v for k, v in locals().items() if v is not None})
 
 
 def preparation_model(family, kind):
@@ -539,7 +594,7 @@ def preparation_model(family, kind):
     return selected[0]['resource']
 
 
-def prepare_sequence_input(arguments, context):
+def prepare_sequence_input(arguments, context, *, epizoo=False):
     """Conditional DNA source and BED declarations, without sequence extraction."""
     from agent.orchestration.scientific_inputs import ScientificInputRequired,ScientificDiagnostic,parameter_requirements
     inline=arguments.get('sequence') is not None;source=arguments.get('sequence_path') is not None
@@ -559,6 +614,9 @@ def prepare_sequence_input(arguments, context):
             if not arguments.get('assembly'):
                 raise ScientificInputRequired(*parameter_requirements(context.tool,('assembly',)))
             from .sequence_reference import matching_genome_entries,qualified_genome_entries
+            if epizoo:
+                from .epizoo_sequence import prepare_genome
+                return prepare_genome(arguments, context, arguments.get('species'))
             try:entry=matching_genome_entries(qualified_genome_entries(),arguments['assembly'])
             except ValueError as exc:raise ScientificDiagnostic('SEQUENCE_REFERENCE_REQUIRED',str(exc)) from exc
             if entry['resource']['species']['taxonomy_id']!=9606:
@@ -566,7 +624,15 @@ def prepare_sequence_input(arguments, context):
     return arguments
 
 
+def epizoo_selected(arguments):
+    return arguments.get('method') == 'epizooseq' or (arguments.get('method') is None and
+                any(arguments.get(field) is not None for field in ('sequence_model_path', 'sequence_model_resource')))
+
+
 def prepare_operation(arguments, context):
+    if epizoo_selected(arguments):
+        from .epizoo_sequence import prepare_prediction
+        return prepare_prediction(arguments, context)
     values=prepare_sequence_input(arguments,context)
     model=preparation_model('DHS64','sequence_predictor')
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
@@ -577,8 +643,9 @@ def prepare_operation(arguments, context):
 
 def prediction_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
+    measurement = 'model_predicted_accessibility' if epizoo_selected(arguments) else 'model_predicted_DNase'
     return ScientificContract(parameters={'source_alternatives':('literal','fasta','qualified_intervals')},
-        outputs={'predictions':{'measurement':'model_predicted_DNase'},
+        outputs={'predictions':{'measurement':measurement},
                  'sequences':{'sequence_origin':'supplied_or_reference'}},effects={'sequence_order':'preserve'})
 
 

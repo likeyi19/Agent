@@ -13,14 +13,19 @@ from .shared_resources import scientific_resource_scope
 
 
 def catalog(library=None):
-    models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] == 'seam' else e['resource']['method'])
-        for e in library.entries() if e['kind'] in ('representation_model', 'seam')]
+    models = [] if library is None else [dict(id=e['id'],label=e['label'],package='epizoo' if e['kind'] in ('seam', 'sequence_predictor') else e['resource']['method'])
+        for e in library.entries() if e['kind'] in ('representation_model', 'seam') or
+        e['kind'] == 'sequence_predictor' and e['resource']['family'] == 'EpiZooSeq']
     from agent.tools.data import go_resources
     references = [] if library is None else [
         dict(id=e['id'], kind=e['kind'], label=e['label'], version=e['version'])
         for e in library.entries() if e['kind'] in (go_resources.ONTOLOGY, go_resources.ANNOTATION)
     ]
-    return dict(models=models, go_references=references, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE) else 'Python') for name in owner.packages()])
+    genomes = [] if library is None else [
+        dict(id=e['id'], label=e['label'], assembly=e['resource']['assembly'])
+        for e in library.entries() if e['kind'] == 'genome'
+    ]
+    return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE) else 'Python') for name in owner.packages()])
 
 
 def _accepted(app, session_id, revision_id):
@@ -70,7 +75,7 @@ def bind(app, session_id, payload):
     specs = {p['name']: p for p in function_metadata['parameters']}
     def file_parameter(key):
         annotation = specs[key]['annotation'].lower()
-        return (specs[key].get('input_kind') == 'file' or 'path' in annotation or any(part in key.lower() for part in ('filename', 'directory', 'filepath', 'outdir', 'cache_dir', 'url'))
+        return (specs[key].get('input_kind') in ('file', 'genome_reference') or 'path' in annotation or any(part in key.lower() for part in ('filename', 'directory', 'filepath', 'outdir', 'cache_dir', 'url'))
             or key.lower() in ('file', 'output', 'path', 'save_dir'))
     parameters = payload.get('parameters', {})
     bindings = payload.get('inputs', {})
@@ -114,6 +119,27 @@ def bind(app, session_id, payload):
             raise ValueError('Choose a model package for this native object')
         if adapter == 'accepted':
             return accepted_input(key,entry)
+        if adapter == 'sequence_trainer':
+            if package != 'epizoo' or function != 'train.EpiZooSeqTrainer.train' or set(entry) - {
+                    'adapter','model','loader','config','criterion'}:
+                raise ValueError('Select the native EpiZooSeq trainer model, loader and options')
+            config = entry.get('config', {})
+            if set(config) & {'output_dir', 'log_file'}:
+                raise ValueError('The native training destination is managed by Agent')
+            if entry['loader']['adapter'] != 'sequence_loader':
+                raise ValueError('Select a native SEAM sequence DataLoader')
+            criterion = entry.get('criterion')
+            return dict(adapter=adapter, model=model_object(entry['model'], key),
+                        loader=model_object(entry['loader'], key), config=config,
+                        criterion=accepted_input(key, criterion) if criterion else None)
+        if adapter == 'sequence_loader':
+            if package != 'epizoo' or set(entry) - {'adapter','sequences','options'}:
+                raise ValueError('Select exact native SEAM sequences and DataLoader options')
+            options = entry.get('options', {})
+            if set(options) - {'targets','max_tokens','batch_size','shuffle','seed'}:
+                raise ValueError('Unknown native sequence loader option')
+            return dict(adapter=adapter, sequences=entry['sequences'],
+                        options=dict(batch_size=1) | options)
         if adapter == 'trainer':
             if package != 'epizoo' or set(entry) - {'adapter','model','loader','config','lora','optimizer_options','val_loader'}:
                 raise ValueError('Invalid EpiZoo trainer construction')
@@ -130,9 +156,20 @@ def bind(app, session_id, payload):
                         val_loader=model_object(validation,key) if validation else None, optimizer_options=options, model=model_object(entry['model'],key), loader=model_object(entry['loader'],key),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         if adapter == 'model':
-            if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num'}:
+            if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num','group_embeddings','config'}:
                 raise ValueError('Select an installed model resource')
             record = app.resources.library.get(entry['model_resource_id'])
+            if package == 'epizoo' and (record['kind'] == 'sequence_predictor'
+                    and record['resource']['family'] == 'EpiZooSeq' or
+                    record['kind'] == 'seam' and entry.get('architecture') == 'EpiZooSeq'):
+                bundle = record['kind'] == 'sequence_predictor'
+                resource = app.resources.library.check(record)
+                pin = resource['bundle' if bundle else 'checkpoint']
+                return dict(adapter=adapter, package=package, architecture='EpiZooSeq', bundle=bundle,
+                            path=pin['path'], sha256=pin['sha256'], device=entry.get('device', 'cpu'),
+                            embeddings=entry.get('group_embeddings'), config=entry.get('config', {}))
+            if set(entry) & {'group_embeddings','config'}:
+                raise ValueError('Fixed group embeddings and sequence configuration apply to EpiZooSeq only')
             if package == 'epizoo' and record['kind'] == 'seam':
                 resource = app.resources.library.check(record)
                 checkpoint = resource['checkpoint']
@@ -195,6 +232,15 @@ def bind(app, session_id, payload):
             bound[key] = dict(adapter=adapter, population=population, options=options,
                 ontology=refs[0]['resource'], annotation=refs[1]['resource'],
                 files=[f for ref in refs for f in ref['files']], resource_ids=[ref['id'] for ref in refs])
+        elif adapter == 'library_genome':
+            if package != 'epizoo' or specs[key].get('input_kind') != 'genome_reference' or set(entry) != {
+                    'adapter', 'resource_id'}:
+                raise ValueError('Select a managed native reference genome')
+            entry = app.resources.library.get(entry['resource_id'])
+            if entry['kind'] != 'genome':
+                raise ValueError('Select the installed genome with the queried assembly')
+            genome = entry['resource']['genome']
+            bound[key] = dict(adapter=adapter, reference=[genome['fasta'], genome['fai']], files=entry['files'])
         elif adapter == 'library_state_dict':
             if package != 'epizoo' or key != 'state_dict' or set(entry) != {'adapter', 'model_resource_id'}:
                 raise ValueError('Select an installed EpiZoo checkpoint for state_dict.')
@@ -203,7 +249,14 @@ def bind(app, session_id, payload):
                 raise ValueError('Select an EpiZoo representation checkpoint.')
             checkpoint = app.resources.library.check(record)['files']['checkpoint']
             bound[key] = dict(adapter='state_dict', path=checkpoint['path'], sha256=checkpoint['sha256'])
-        elif adapter in ('model','cell_loader','trainer'):
+        elif adapter in ('seam_config','epizoo_seq_config'):
+            if package != 'epizoo' or specs[key].get('input_kind') != adapter or set(entry) - {'adapter','config'}:
+                raise ValueError('Canonical SEAM configuration is required for this constructor')
+            config = entry.get('config', {})
+            if set(config) - {'seq_emb_dim','hidden_dim','dropout','trust_remote_code'}:
+                raise ValueError('Unknown EpiZooSeq architecture option')
+            bound[key] = dict(adapter=adapter, config=config)
+        elif adapter in ('model','cell_loader','trainer','sequence_loader','sequence_trainer'):
             bound[key] = model_object(entry,key)
         elif adapter in ('value', 'array'):
             if file_parameter(key):
@@ -211,8 +264,12 @@ def bind(app, session_id, payload):
             if set(entry) != {'adapter', 'value'}: raise ValueError('Invalid inline object construction')
             bound[key] = dict(entry)
         elif adapter == 'accepted':
+            if specs[key].get('input_kind') == 'genome_reference':
+                raise ValueError('Use the selected installed indexed genome reference')
             bound[key] = accepted_input(key, entry)
         else:
+            if specs[key].get('input_kind') == 'genome_reference':
+                raise ValueError('Use the selected installed indexed genome reference')
             if adapter not in ('anndata', 'dataframe', 'column', 'matrix', 'sparse', 'numpy', 'file', 'state_dict', 'r_matrix'):
                 raise ValueError('No input adapter for ' + adapter)
             allowed = {'adapter', 'resource_id', 'separator', 'column', 'format', 'options', 'orientation'}

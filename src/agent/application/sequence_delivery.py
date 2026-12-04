@@ -4,11 +4,12 @@ import io
 from pathlib import Path
 
 from agent.schemas.orchestration import _serialize
-from agent.tools.analysis import sequence_prediction as owner
+from agent.tools.analysis import epizoo_sequence as epizoo, sequence_prediction as owner
 from .session_state import digest
 from agent.tools.analysis import sequence_optimization, sequence_generation, scatac_regulatory_sequences
 
-CONTRACTS = (owner.CONTRACT, owner.EVAL_CONTRACT, sequence_optimization.CONTRACT, sequence_generation.CONTRACT, scatac_regulatory_sequences.CONTRACT)
+CONTRACTS = (owner.CONTRACT, owner.EVAL_CONTRACT, sequence_optimization.CONTRACT, sequence_generation.CONTRACT, scatac_regulatory_sequences.CONTRACT,
+             *(definition[1] for definition in epizoo.PUBLICATIONS.values()))
 
 FILES = {
     'regions.bed': ('Selected source peak intervals', 'text/plain; charset=utf-8'),
@@ -26,7 +27,26 @@ FILES = {
     'metadata.json': ('Sequence model and measurement metadata', 'application/json'),
     'scores.png': ('DNase score comparison', 'image/png'),
     'metrics.json': ('Matched DNase evaluation', 'application/json'),
+    'model.zip': ('Complete trained EpiZooSeq model', 'application/zip'),
+    'training-log.tsv': ('EpiZooSeq native training loss', 'text/tab-separated-values; charset=utf-8'),
+    'training-regions.tsv': ('Training and held-out genomic regions', 'text/tab-separated-values; charset=utf-8'),
+    'training.png': ('EpiZooSeq loss by training phase', 'image/png'),
+    'accessibility.tsv': ('Predicted accessibility by sequence and group', 'text/tab-separated-values; charset=utf-8'),
+    'accessibility.png': ('EpiZooSeq predicted accessibility', 'image/png'),
+    'sequence-records.json': ('Sequence identities, coordinates and token counts', 'application/json'),
+    'predictions.npz': ('Complete predicted accessibility matrix', 'application/octet-stream'),
+    'epizoo-metrics.json': ('Matched accessibility PCC statistics', 'application/json'),
+    'matched-accessibility.tsv': ('Matched predicted and observed accessibility', 'text/tab-separated-values; charset=utf-8'),
+    'genomic-track.tsv': ('Aggregated accessibility at each genomic position', 'text/tab-separated-values; charset=utf-8'),
+    'genomic-track.npz': ('Complete genomic accessibility and coverage arrays', 'application/octet-stream'),
+    'window-orientations.npz': ('Window DNA, forward and reverse-complement predictions', 'application/octet-stream'),
+    'evaluation.png': ('Accessibility density and PCC distributions', 'image/png'),
 }
+
+PROJECTED_ROLES = frozenset({
+    'scores.tsv', 'selection.tsv', 'accessibility.tsv', 'matched-accessibility.tsv', 'training-regions.tsv', 'genomic-track.tsv',
+    'sequences.fasta', 'originals.fasta', 'metadata.json', 'sequence-records.json', 'epizoo-metrics.json',
+})
 
 
 def _accepted_publication(app, revision, origin, output, *, step_id=None):
@@ -63,7 +83,10 @@ def accepted_sequences(app, session_id, revision, origin, output, *, step_id=Non
     items = []
     for pin in manifest['files']:
         payload = Path(pin['path']); name = payload.name
-        if name not in FILES: continue
+        if name not in FILES:
+            continue
+        if name in ('sequence-records.json', 'predictions.npz') and manifest['kind'] not in (epizoo.PREDICT_KIND, epizoo.TRACK_KIND):
+            continue
         payload.relative_to(root)
         if pin not in record['files']: raise ValueError('Sequence payload is not authority-bound')
         identity = dict(session_id=session_id, revision_id=revision.revision_id, turn_id=origin.turn_id,
@@ -99,6 +122,18 @@ def prepare(stream, role):
         writer = csv.DictWriter(target,fieldnames=fields,delimiter='\t')
         writer.writeheader(); writer.writerows(rows)
         raw = target.getvalue().encode()
+    elif role in ('accessibility.tsv', 'matched-accessibility.tsv', 'training-regions.tsv', 'genomic-track.tsv'):
+        reader = csv.DictReader(io.StringIO(raw.decode()), delimiter='\t')
+        target = io.StringIO()
+        writer = csv.DictWriter(target, fieldnames=reader.fieldnames, delimiter='\t')
+        writer.writeheader()
+        for row in reader:
+            for key in ('original_header', 'region_id', 'condition', 'group', 'provenance'):
+                value = row.get(key)
+                if value and (_unsafe_fact_value(value) or value.startswith(('=', '+', '-', '@'))):
+                    row[key] = '[private label omitted]'
+            writer.writerow(row)
+        raw = target.getvalue().encode()
     elif role in ('sequences.fasta','originals.fasta'):
         from Bio import SeqIO
         records = list(SeqIO.parse(io.StringIO(raw.decode()), 'fasta'))
@@ -106,7 +141,7 @@ def prepare(stream, role):
         import re
         raw = ''.join('>' + (r.id if re.fullmatch(r'sequence-\d+', r.id) else f'sequence-{i+1}') + ('' if _unsafe_fact_value(r.description) else ' '+r.description)
                       + '\n' + str(r.seq) + '\n' for i,r in enumerate(records)).encode()
-    elif role == 'metadata.json':
+    elif role in ('metadata.json', 'sequence-records.json', 'epizoo-metrics.json'):
         import json
         raw = metadata_bytes(json.loads(raw))
     elif role not in FILES:
@@ -152,12 +187,23 @@ def accepted_figures(sessions, turn, revision):
         seen.add(key)
         run = sessions._application.run_store.load(output.run_id)
         step = next(s for s in run.steps if s.step_id == output.step_id)
-        if step.tool_name not in (owner.TOOL, sequence_optimization.TOOL, sequence_generation.TOOL): continue
+        if step.tool_name not in (owner.TOOL, owner.EVALUATE, epizoo.TRAIN,
+                                   sequence_optimization.TOOL, sequence_generation.TOOL):
+            continue
         store, run_id, step_id, step, authority, anchor, root, manifest, sha, record = _accepted_publication(
             sessions, revision, turn, output)
-        name, figure_kind = {owner.TOOL: ('scores.png','dnase_score_heatmap'),
-            sequence_optimization.TOOL: ('design.png','sequence_optimization_trajectory'),
-            sequence_generation.TOOL: ('composition.png','sequence_generation_composition')}[step.tool_name]
+        figure = {
+            owner.KIND: ('scores.png','dnase_score_heatmap'),
+            sequence_optimization.KIND: ('design.png','sequence_optimization_trajectory'),
+            sequence_generation.KIND: ('composition.png','sequence_generation_composition'),
+            epizoo.TRAIN_KIND: ('training.png', 'epizoo_sequence_training'),
+            epizoo.PREDICT_KIND: ('accessibility.png', 'epizoo_sequence_accessibility'),
+            epizoo.TRACK_KIND: ('accessibility.png', 'epizoo_genomic_accessibility_track'),
+            epizoo.EVAL_KIND: ('evaluation.png', 'epizoo_sequence_evaluation'),
+        }.get(manifest['kind'])
+        if figure is None:
+            continue
+        name, figure_kind = figure
         pin = next(p for p in manifest['files'] if Path(p['path']).name == name)
         path = Path(pin['path']); path.relative_to(root)
         if pin not in record['files'] or owner.file_closure([path]) != [pin]:

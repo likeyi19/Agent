@@ -52,6 +52,10 @@ The [regulatory sequence guide](guides/regulatory-sequence-prediction.md) covers
 native DHS64 FASTA/direct DNA/BED prediction, exact biosample conditions, accepted
 sequence reuse, independent matched-observation evaluation and the isolated runtime.
 
+The [EpiZooSeq guide](guides/epizoo-sequence-accessibility.md) covers group-level
+accessibility model training, continuous and cross-species prediction, held-out
+evaluation, and portable model files.
+
 The [sequence optimization guide](guides/regulatory-sequence-optimization.md) covers
 independent native DeepPBMC editing, exact constraints, comparison outputs and
 the academic research runtime/license scope.

@@ -658,6 +658,7 @@ class MatrixDownloadPreparer:
         native_projection = native is not None and artifact.role in native.projected_roles
         native_text = native_projection and artifact.role.endswith(('.tsv', '.xls'))
         sequence = artifact.contract in sequence_delivery.CONTRACTS and getattr(artifact, 'role', None) in sequence_delivery.FILES
+        sequence_projection = sequence and artifact.role in sequence_delivery.PROJECTED_ROLES
         statistical = artifact.contract == statistical_delivery.CONTRACT and getattr(artifact, 'role', None) == statistical_delivery.ROLE
         model_role = getattr(artifact, 'role', None)
         compact = (artifact.contract == analysis_delivery.CONTRACT
@@ -707,7 +708,7 @@ class MatrixDownloadPreparer:
         limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
         if size > limit:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
-        if not checkpoint and not export and not sequence and not native_projection and size > self.policy.delivered_bytes:
+        if not checkpoint and not export and not sequence_projection and not native_projection and size > self.policy.delivered_bytes:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
         if type(artifact.sha256) is not str or re.fullmatch('[0-9a-f]{64}', artifact.sha256) is None:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
@@ -808,7 +809,7 @@ class MatrixDownloadPreparer:
                     raise ValueError('Empty scientific export.')
                 snapshot.close()
                 snapshot, derivative = derivative, None
-            elif sequence or native_projection:
+            elif sequence_projection or native_projection:
                 data = (native if native is not None else sequence_delivery).prepare(snapshot, artifact.role)
                 if len(data) > self.policy.delivered_bytes:
                     raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
@@ -822,15 +823,15 @@ class MatrixDownloadPreparer:
                         reservation += growth
                 snapshot.seek(0); snapshot.truncate(); snapshot.write(data); snapshot.flush()
                 delivered_size = len(data); checksum = hashlib.sha256(data)
-            elif native is not None:
-                pass  # Exact accepted binary bytes already pinned in the private snapshot.
+            elif sequence or native is not None:
+                pass  # Exact accepted bytes are already pinned in the private snapshot.
             else:
                 from .table_delivery import validate_scientific_table
                 validate_scientific_table(snapshot, artifact.contract, artifact.role, artifact.manifest)
             snapshot.seek(0)
             resource = VerifiedMatrixSnapshot(snapshot,
-                size_bytes=delivered_size if export or sequence or native_projection else size,
-                sha256=checksum.hexdigest() if export or sequence or native_projection else artifact.sha256,
+                size_bytes=delivered_size if export or sequence_projection or native_projection else size,
+                sha256=checksum.hexdigest() if export or sequence_projection or native_projection else artifact.sha256,
                 source_sha256=artifact.sha256, release=lambda: self._release(reservation),
                 filename=filename, content_type=content_type)
             snapshot, reserved = None, False

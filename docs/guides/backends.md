@@ -29,11 +29,17 @@ AGENT_DELIVERY_TEMPORARY_BYTES to accommodate the full checkpoint snapshot.
 
 Each snapshot's `SOURCE.json` records its upstream revision, original and included
 file hashes, exclusions and packaging/test amendments. EpiZoo is pinned to
-`029cd631d0f9806a646c4a3b42ce10b958f2b67f`; EpiAgent is pinned to
+`487b234cdae554c54b1b923ef7d2a547954ec05c`; EpiAgent is pinned to
 `9c4b7902537b14871bdb13d2fad43bff9974310a`. SWC-3 adds an optional observation
 callback to native EpiZoo `build_ccre_map()` before temporary mapping files are
 removed; its algorithm and numerical defaults remain unchanged. `SOURCE.json`
-records this exact amendment and preserves original upstream hashes. EpiAgent's native UFE trainer supports exact partial epochs, fused AdamW and CPU staging of optimizer state.
+records this exact amendment and preserves original upstream hashes.
+The EpiZoo revision includes the Figure 6e–f genomic-track implementation and
+its native regression. The vendored copies match that upstream revision byte
+for byte. `SOURCE.json` records the original research notebook, its hash and
+the synchronized file identities. EpiZoo declares `pyBigWig` in its `sequence`
+and `full` extras. EpiAgent's native UFE trainer supports exact partial epochs,
+fused AdamW and CPU staging of optimizer state.
 Original MIT licenses and attribution remain; EpiZoo's SEAM configuration also
 retains its Apache-2.0 notice and DNABERT-2/MosaicBERT attribution. See
 [EpiZoo NOTICE](../../third_party/epizoo/NOTICE) and

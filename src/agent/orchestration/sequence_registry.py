@@ -1,6 +1,8 @@
-"""Sequence records and DNase predictions are distinct scientific semantic ports."""
+"""Semantic ports for sequence input, accessibility models and prediction evidence."""
 from pathlib import Path
-from agent.tools.analysis import sequence_prediction as owner
+from agent.tools.analysis import epizoo_sequence as seq, sequence_prediction as owner
+from agent.tools.analysis.epizoo_sequence_inputs import RAW_PEAK_MEASUREMENTS
+from functools import partial
 
 
 def classify(exception):
@@ -31,21 +33,50 @@ def tool_specs():
             accepted_upstream_types=upstream)
         return args, source
 
+    def exact(description):
+        return argument((str,), description, scientific_parameter=True, conversational_exact_string=True)
+
+    def number(types, description, minimum=0):
+        return argument(types, description, scientific_parameter=True, minimum=minimum)
+
+    def listed(description):
+        return argument((str, list, tuple), description + ' Exact comma-separated values or a structured list.',
+                        scientific_parameter=True, conversational_exact_string=True)
+
+    model, model_port = bundle('sequence_model', 'sequence_model', A.EPIZOO_CHECKPOINT,
+                               upstream=(seq.MODEL_TYPE,))
+    library_model = dict(sequence_model_resource=exact('Exact installed complete EpiZooSeq model name or ID.'))
+    run_options = dict(
+        batch_size=number((int,), 'Native DataLoader batch size.', minimum=1),
+        max_tokens=number((int,), 'Maximum tokenizer tokens, including special tokens.', minimum=2),
+        device=exact('Native torch device; omit to follow the available runtime.'))
     sequences, source = bundle('sequences','sequence',A.DNA_SEQUENCES,upstream=('dna_sequences.v1',))
     optional = dict(sequences)
     for name, description in (
         ('sequence', 'One DNA sequence quoted exactly from the researcher utterance. Never invent, truncate or rewrite bases; no upload is needed. Model-specific normalization belongs to the scientific owner.'),
-        ('condition', 'Exact DHS64 biosample name from the qualified resource. Omit for all 64 conditions. Never substitute a nearest cell type.'),
+        ('condition', 'One exact DHS64 biosample or EpiZooSeq model group. Omit for the complete ordered output axis.'),
         ('assembly', 'Explicit assembly of BED coordinates, matching a qualified library genome. Not required for supplied DNA/FASTA.')):
         optional[name] = argument((str,), description, scientific_parameter=True, conversational_exact_string=True)
     optional['head'] = argument((str,), 'Omit for continuous transformed DNase signal. Binary is the distinct sigmoid peak-call task, not enhancer functionality.',
         choices=('continuous','binary'), scientific_parameter=True, conversational_choice=True)
     optional['sequence_index'] = argument((int,), 'Select one 1-based candidate from the exact source sequence order. Omit to consume all records.', scientific_parameter=True)
+    optional.update(model, **library_model, **run_options,
+        method=argument((str,), 'Select native DHS64 (default) or a trained EpiZooSeq model.',
+                        choices=('dhs64', 'epizooseq'), scientific_parameter=True, planner_choice=True),
+        species=exact('Species providing queried DNA, independent of the model cell context.'),
+        genome_resource=exact('Installed genome resource when more than one reference matches the assembly.'),
+        groups=listed('Exact ordered subset of the trained model group names.'),
+        region=exact('Exact zero-based half-open chrom:start-end interval for the aggregated native genomic track.'),
+        window_size=number((int,), 'Size of each centered sequence window in bases. Native default 2114.', minimum=1),
+        step_size=number((int,), 'Distance between window centers in bases. Native default 100.', minimum=1),
+        coverage_radius=number((int,), 'Window contribution radius in bases. Native default is floor(window size / 4).'),
+        use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', scientific_parameter=True))
     output = argument((str,Path), 'Managed result destination.')
 
     def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract):
         result_artifact = (A.SCATAC_REGULATORY_REGIONS if kind == 'scatac_regulatory_sequences' else
-                           A.SEQUENCE_GENERATION if kind == 'regulatory_sequence_generation' else A.SEQUENCE_PREDICTIONS)
+                           A.SEQUENCE_GENERATION if kind == 'regulatory_sequence_generation' else
+                           A.EPIZOO_CHECKPOINT if kind == seq.TRAIN_KIND else A.SEQUENCE_PREDICTIONS)
         return ToolSpec(scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings or {}, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
             result_contract=ResultContract('RegulatorySequenceResult', fields,
                 planning_fields={k:_planning_result('Exact sequence publication and model-specific scientific result.',
@@ -61,23 +92,114 @@ def tool_specs():
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=tuple(producers)))
 
     predict = spec(owner.TOOL, owner.predict_regulatory_sequences, {'output_dir':output}, optional,
-        owner.RESULT_FIELDS, [source, scalar('output_dir',required=True),
-            *(scalar(k,required=False) for k in ('sequence','condition','head','assembly','sequence_index'))],
+        seq.PREDICT_FIELDS, [source, model_port, scalar('output_dir',required=True),
+            *(scalar(k,required=False) for k in optional if k not in sequences and k not in model)],
         [Producer('sequences','dna_sequences.v1',(member('path','sequences_path'),member('sha256','sequences_sha256'))),
          Producer('predictions','regulatory_predictions.v1',(member('path','manifest_path'),member('sha256','manifest_sha256')))],
-        owner.KIND,owner.execute,'Predict human DNase accessibility from DNA sequences using released DHS64 folds 0, 1 and 3.',
-        ('Supply exactly one sequence string or sequences source: ordinary FASTA or BED3–6 with explicit qualified assembly. Accepted sequences are reusable; no H5AD, cells or embeddings are involved.',
-         'Default continuous-head arithmetic fold mean; retain all fold values and disagreement. ACGT only, 1–500 bases, native trailing zero padding, no clipping or invented genomic context. This is not enhancer activity, expression, MPRA or ATAC prediction.',
-         'Prediction needs no observed truth. Use evaluate_regulatory_predictions separately only for supplied compatible observed DNase measurements.'), scientific_contract=owner.prediction_contract,  preparation_owner=owner.prepare_operation, application_inputs=frozenset({'assembly'}), source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
+        owner.KIND, owner.execute, 'Predict regulatory DNA accessibility with native DHS64 or a selected trained EpiZooSeq model.',
+        ('DHS64 uses released human DNase models, uppercase ACGT, 1–500 bases and native trailing zero padding. Continuous predictions are fold means; binary peak calls are a separate head.',
+         'EpiZooSeq returns nonnegative continuous accessibility for its fixed cell groups. Reuse a trained model and preserve the tokenizer limit in tokens. Supply DNA, FASTA or BED for discrete scores. A genomic interval invokes bidirectional native aggregation. Omit window size, step and radius to use their native defaults. Admit these settings as numeric declarations only if explicitly given. The DNA species can differ from the model cell context.',
+         'Prediction needs no observations. Use evaluate_regulatory_predictions independently with compatible measurements.'),
+        scientific_contract=owner.prediction_contract, preparation_owner=owner.prepare_operation,
+        application_inputs=frozenset({'assembly', 'species'}),
+        source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
+
     prediction, prior = bundle('predictions','prediction_manifest',A.SEQUENCE_PREDICTIONS,True,('regulatory_predictions.v1',))
     observed, truth = bundle('observations','observations',A.SEQUENCE_OBSERVATIONS,True)
+    evaluation_options = {field: exact(description) for field, description in (
+        ('observed_assembly', 'Exact assembly of observed coordinates. Omit when recorded in the observed H5AD.'),
+        ('observed_measurement', 'Exact signal measurement for a BigWig or when absent from the observed table. Use the stored measurement when available.'),
+        ('observed_group', 'One actual trained model group corresponding to an observed genomic track.'),
+        ('observed_group_key', 'Actual field identifying observed H5AD groups. Omit to use its index.'),
+        ('observed_peak_set_key', 'Optional field identifying peak sets in the observed H5AD.'),
+        ('observed_coordinate_system', 'The observed H5AD coordinate convention.'))}
     evaluate = spec(owner.EVALUATE, owner.evaluate_regulatory_predictions,
-        dict(prediction,**observed,output_dir=output),{},owner.EVAL_FIELDS,
-        [prior,truth,scalar('output_dir',required=True)],
+        dict(prediction, **observed, output_dir=output), evaluation_options, owner.EVAL_FIELDS,
+        [prior, truth, scalar('output_dir',required=True),
+         *(scalar(k,required=False) for k in evaluation_options)],
         [Producer('evaluation','regulatory_prediction_evaluation.v1',(member('path','manifest_path'),member('sha256','manifest_sha256')))],
-        owner.EVAL_KIND,owner.execute_evaluation,'Evaluate accepted DHS64 predictions against explicitly supplied compatible observed DNase measurements.',
-        ('Never rerun prediction for evaluation. TSV columns: sequence_id, condition, measurement, value, provenance (optional sequence_sha256); exact identity, condition and native transform are required. Correspondence is never inferred from row count.',
-         'Continuous: RMSE, MAE, Pearson and Spearman; binary peak calls: AUROC, average precision, Brier and log loss. MPRA, ATAC and gene expression are not DNase ground truth. Undefined metrics are null.'), scientific_contract=owner.evaluation_contract,  source_input_types={'observations':('attachment','h5ad')}, source_encodings={'observations':('tsv',)})
+        owner.EVAL_KIND, owner.execute_evaluation, 'Evaluate accepted regulatory predictions against measured accessibility with exact sequence and group correspondence.',
+        ('Reuse accepted predictions without inference. For DHS64 use an identified DNase TSV and the actual continuous or binary measurement.',
+         'EpiZooSeq uses group-by-region H5AD or identified TSV for window/peak PCC. For accepted genomic tracks, use a base-position TSV or BigWig with the exact assembly, observed signal and matching group. Track Pearson uses log1p on matched positions.'),
+        scientific_contract=owner.evaluation_contract, source_input_types={'observations':('attachment','h5ad')},
+        source_encodings={'observations':('tsv','h5ad','bw','bigwig')})
+
+    measured = dict(input_path=argument((str,Path), 'Original measured scATAC count H5AD.',
+                                  artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT))
+    measured_port = Consumer('dataset', (member('dataset','input_path'),), False,
+        request_sources=(request('input_path', rm('dataset','input_path')),),
+        accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1',
+                                 'scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))
+    accessibility, accessibility_port = bundle('accessibility','accessibility',A.SEQUENCE_OBSERVATIONS)
+    specialization, specialization_port = bundle('specialization','specialization',A.SEQUENCE_OBSERVATIONS)
+    embedding = dict(embedding_path=argument((str,Path),'Accepted native EpiZoo cell embedding result.',
+                                  artifacts=(A.CELL_EMBEDDING,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT))
+    embedding_port = Consumer('embedding', (member('dataset','embedding_path'),), False,
+                             accepted_upstream_types=('cell_embedding_h5ad.v1',))
+    from agent.tools.analysis import cell_representation as rep
+    representation, representation_port = bundle('representation_model','representation_trained_model',
+        A.EPIZOO_CHECKPOINT, upstream=tuple(rep.OWNERS[k].CONTRACT for k in (rep.TRAIN, *rep.species_models.MODELS)))
+    train_options = dict(measured, **accessibility, **specialization, **embedding, **model, **library_model,
+                         **representation, **run_options)
+    train_options.update({key: exact(description) for key, description in (
+        ('group_key','Actual cell observation field shared by the embedding and peak-count branches.'),
+        ('accessibility_group_key','Prepared matrix group identity field; default is observation index.'),
+        ('measurement','Exact prepared signal measurement. Ordinary peak counts use pseudobulk CPM.'),
+        ('matrix_semantics','Actual source matrix measurement, such as peak_counts for ordinary scATAC.'),
+        ('count_slot','Measured matrix slot, X by default, or a named count layer.'),
+        ('species','Species of cells supplying EpiZoo embeddings.'),
+        ('assembly','Genome assembly of the accessibility peak axis.'),
+        ('sequence_species','Species providing the training region reference DNA, if explicitly declared.'),
+        ('coordinate_system','Region coordinate convention; defaults to zero_based_half_open.'),
+        ('feature_chrom_key','Explicit chromosome column.'), ('feature_start_key','Explicit start column.'),
+        ('feature_end_key','Explicit end column.'), ('split_key','Actual split annotation field; defaults to split.'),
+        ('specialization_key','Feature annotation selecting group-specific training peaks.'),
+        ('seam_resource','Exact qualified pretrained SEAM name or ID.'),
+        ('representation_model_resource_id','Optional explicit override. Omit for the applicable installed official EpiZoo model. Do not request an identifier for the default.'),
+        ('representation_device','Device for the representation branch; default uses CUDA for native EpiZoo.'),
+        ('representation_model_dtype','Explicit official EpiZoo model weight precision: float32 or float16.'))})
+    train_options['matrix_semantics'] = argument((str,), 'Declare the source matrix measurement. Ordinary inputs use raw peak_counts.',
+        choices=RAW_PEAK_MEASUREMENTS, scientific_parameter=True, conversational_choice=True)
+    train_options.update({key: listed(description) for key, description in (
+        ('groups','Exact ordered groups participating in both branches.'),
+        ('validation_chromosomes','Chromosomes assigned to validation.'),
+        ('test_chromosomes','Chromosomes assigned to test.'),
+        ('region_ids','Exact ordered subset of measured regions after calculating the full count denominator.'))})
+    train_options.update({key: number((int,), description, minimum=minimum) for key, description, minimum in (
+        ('epochs','Standard native training epochs; default 20.',1), ('warmup_epochs','Frozen SEAM epochs; default 1.',0),
+        ('specialization_epochs','Additional native training epochs for the explicitly selected peaks.',1),
+        ('seed','Native random seed.',0), ('representation_batch_size','EpiZoo embedding batch size.',1),
+        ('representation_max_length','EpiZoo cell sentence limit in tokens.',2))})
+    train_options.update({key: number((int,float), description) for key, description in (
+        ('lr_head_warmup','Head warm-up learning rate; default 1e-4.'), ('lr_head','Head learning rate; default 1e-4.'),
+        ('lr_backbone','Joint SEAM learning rate; default 1e-5.'))})
+    train_options.update(
+        genome_resource=optional['genome_resource'],
+        split_mode=argument((str,), 'Use provided annotations, named held-out chromosomes, or explicitly use all regions.',
+            choices=('annotated','chromosome','all'), scientific_parameter=True, conversational_choice=True),
+        coordinate_source=argument((str,), 'Choose explicit feature names or coordinate columns.',
+            choices=('feature_names','var_columns'), scientific_parameter=True, conversational_choice=True),
+        specialization_value=argument((str, int, float, bool), 'Exact selected specialization annotation value.',
+                                      scientific_parameter=True),
+        normalize_peaks=argument((bool,), 'Explicitly request native CREsted peak normalization.', scientific_parameter=True),
+        shuffle=argument((bool,), 'Shuffle training samples in the native DataLoader.', scientific_parameter=True),
+        training_options=argument((dict,), 'Explicit advanced EpiZooSeqTrainConfig fields.',
+                                  scientific_parameter=True, conversational_json_object=True))
+    bound = set(measured) | set(accessibility) | set(specialization) | set(embedding) | set(model) | set(representation)
+    training = spec(seq.TRAIN, seq.train_regulatory_sequence_model, {'output_dir':output}, train_options,
+        seq.TRAIN_FIELDS, [measured_port, accessibility_port, specialization_port, embedding_port, model_port, representation_port,
+                           scalar('output_dir',required=True),
+                           *(scalar(k,required=False) for k in train_options if k not in bound)],
+        [Producer('model',seq.MODEL_TYPE,(member('path','manifest_path'),member('sha256','manifest_sha256')))],
+        seq.TRAIN_KIND, partial(seq.execute, seq.TRAIN_KIND),
+        'Train native EpiZooSeq to predict continuous group-level accessibility from regulatory DNA.',
+        ('Use an accepted EpiZoo embedding or extract from the original scATAC source. Omit the representation model resource ID for the installed official model. Use one observation field and group selection for both branches.',
+         'Use measured group-level targets as supplied, or sparse pseudobulk peak counts normalized to CPM before region splits. Use exact reference DNA. Holdouts come from existing annotations or declared chromosomes. Train on all only if requested.',
+         'Native warm-up and joint training start from installed SEAM. Optional specialization uses selected training peaks. The reusable output includes the fixed group embeddings and checkpoint.'),
+        scientific_contract=seq.training_contract, preparation_owner=seq.prepare_training,
+        application_inputs=frozenset({'assembly','species','representation_model_resource_id'}),
+        source_input_types={'dataset':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)},
+        source_encodings={'dataset':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)})
     from agent.tools.analysis import sequence_optimization as design
     options = dict(sequences)
     options['sequence_index'] = optional['sequence_index']
@@ -121,4 +243,4 @@ def tool_specs():
          'Return exact count, GC, entropy, homopolymers, duplicates, pairwise Hamming diversity, model/condition/sampling provenance, FASTA and figure. These descriptors do not establish biological function or training-set novelty.',
          'Retain sequences and generation results for later comparison and reuse. Optional explicitly requested DHS64 prediction can consume these 200-base sequences with its own native 500-position padding and actual conditions. Never invent 2114-base context for DeepPBMC.'), scientific_contract=generation.scientific_contract, policy=generation.POLICY, preparation_owner=generation.prepare_operation)
     from .scatac_sequence_registry import tool_spec
-    return predict,evaluate,optimize,generate,tool_spec(spec, output)
+    return predict,evaluate,training,optimize,generate,tool_spec(spec, output)

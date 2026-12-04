@@ -32,15 +32,19 @@ def functions(package):
                                  'CellDatasetForRDI','TestCellDatasetForRDI','collate_fn_for_RDI','collate_fn_for_RDI_test'),
                      'inference': ('infer_cell_embeddings_for_RDI','infer_cell_embeddings','infer_cell_types','filter_rare_cell_types','infer_reconstructed_signals'), 'train': ('fine_tune_epiagent_for_OSP','fine_tune_epiagent_for_RDI','fine_tune_epiagent_for_UFE','fine_tune_epiagent_for_SCA')},
         'epizoo': {'data.ccre': ('extract_dna_sequences','build_ccre_map','build_joint_ccre_maps','get_joint_ccre_count'),
-                   'data.datasets': ('CellDatasetJoint','InferenceCellDatasetJoint'),
+                   'data.datasets': ('CellDatasetJoint','InferenceCellDatasetJoint','SEAMDataset'),
                    'models.epizoo_x': ('EpiZooXConfig','EpiZooX'),
+                   'models.epizoo_seq': ('EpiZooSeqConfig','EpiZooSeq'),
+                   'train.loss': ('CosineMSELogLoss',),
+                   'inference.seq': ('predict_seq_accessibility',),
+                   'inference.track': ('predict_genomic_track', 'compare_genomic_track'),
                    'models.transfer': ('transfer_epizoox_state_dict','transfer_epizoox_state_dict_with_map','transfer_epizoox_joint_state_dict'),
                    'data.processing': ('compute_document_frequency','compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
                    'metrics.classification': ('compute_classification_metrics',),
-                   'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson'),
-                   'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings')},
+                   'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson','pearson_corr_log','compute_seq_correlations'),
+                   'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings','compute_cell_type_embeddings')},
     }
     if package == 'goatools':
         from goatools.goea.go_enrichment_ns import GOEnrichmentStudyNS
@@ -50,6 +54,8 @@ def functions(package):
             getattr(importlib.import_module('.'.join(filter(None, (package, namespace)))), name)
                 for namespace, names in scientific[package].items() for name in names}
         if package == 'epizoo':
+            from epizoo.train.seq import EpiZooSeqTrainer
+            selected['train.EpiZooSeqTrainer.train'] = EpiZooSeqTrainer.train
             from epizoo.train.posttrain import EpiZooXPostTrainer
             from epizoo.models.epizoo_x import EpiZooX
             selected['train.EpiZooXPostTrainer.train'] = EpiZooXPostTrainer.train
@@ -148,6 +154,12 @@ def metadata(name, function):
     if name == 'goea.go_enrichment_ns.GOEnrichmentStudyNS.run_study':
         parameters[0]['input_kind'] = 'goea_study'
         parameters[1]['kind'] = 'list'
+    if name == 'inference.track.predict_genomic_track':
+        next(p for p in parameters if p['name'] == 'reference')['input_kind'] = 'genome_reference'
+    if name in ('data.datasets.SEAMDataset', 'models.epizoo_seq.EpiZooSeqConfig'):
+        next(p for p in parameters if p['name'] == 'cfg_path')['input_kind'] = 'seam_config'
+    if name == 'models.epizoo_seq.EpiZooSeq':
+        next(p for p in parameters if p['name'] == 'cfg')['input_kind'] = 'epizoo_seq_config'
     if name == 'train.EpiZooFinetuneTrainer.train':
         parameters[0].update(model_objects().training_dataset_dimensions())
     return dict(name=name, signature=str(signature), parameters=parameters,
@@ -201,6 +213,34 @@ def preserve(value, root, name, figures=None):
     result = dict(type=typename)
     if figures is None:
         figures = {}
+    if typename == 'epizoo.models.epizoo_seq.EpiZooSeq':
+        import torch
+
+        checkpoint = root / (name + '.pth')
+        embeddings = root / (name + '-group-embeddings.npy')
+        torch.save(value.state_dict(), checkpoint)
+        np.save(embeddings, value.cell_type_emb.detach().cpu().numpy(), allow_pickle=False)
+        from dataclasses import asdict
+        config = asdict(value.cfg)
+        config.pop('cfg_path')
+        return dict(result, encoding='epizoo_seq_model', file=checkpoint.name,
+                    embeddings=embeddings.name, config=config, training=value.training)
+    if typename == 'epizoo.models.epizoo_seq.EpiZooSeqConfig':
+        from dataclasses import asdict
+
+        config = asdict(value)
+        config.pop('cfg_path')
+        return dict(result, encoding='epizoo_seq_config', value=config)
+    if typename == 'epizoo.data.datasets.SEAMDataset':
+        payload = root / (name + '-sequences.json')
+        payload.write_text(json.dumps(dict(sequences=value.sequences, max_length=value.max_length,
+                                           return_index=value.return_index)))
+        signals = preserve(value.signals, root, name + '-signals', figures)
+        return dict(result, encoding='seam_dataset', file=payload.name, signals=signals,
+                    length=len(value))
+    if typename == 'epizoo.train.loss.CosineMSELogLoss':
+        return dict(result, encoding='epizoo_seq_loss',
+                    value=dict(max_weight=value.max_weight, multiplier=value.multiplier, reduction=value.reduction))
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
                     'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM'):
         return model_objects().descriptor(value,root/(name+'.pth'))
@@ -385,6 +425,23 @@ def restore(descriptor, root):
     if encoding == 'state_load_result':
         from torch.nn.modules.module import _IncompatibleKeys
         return _IncompatibleKeys(descriptor['missing_keys'], descriptor['unexpected_keys'])
+    if encoding in ('epizoo_seq_model', 'epizoo_seq_config', 'seam_dataset', 'epizoo_seq_loss'):
+        _repository_imports()
+        from agent.tools.models import epizoo_sequence
+        from epizoo.data.datasets import SEAMDataset
+        from epizoo.models.epizoo_seq import EpiZooSeqConfig
+        from epizoo.train.loss import CosineMSELogLoss
+
+        if encoding == 'epizoo_seq_model':
+            embeddings = np.load(root / descriptor['embeddings'], allow_pickle=False)
+            model = epizoo_sequence.build_model(embeddings, descriptor['config'], checkpoint=path)
+            return model.train(descriptor['training'])
+        if encoding == 'epizoo_seq_config':
+            return EpiZooSeqConfig(str(epizoo_sequence.config_directory()), **descriptor['value'])
+        if encoding == 'epizoo_seq_loss':
+            return CosineMSELogLoss(**descriptor['value'])
+        return SEAMDataset(cfg_path=str(epizoo_sequence.config_directory()),
+                           signals=restore(descriptor['signals'], root), **json.loads(path.read_text()))
     if encoding == 'epizoox_config':
         from epizoo.models.epizoo_x import EpiZooXConfig
         return EpiZooXConfig(**descriptor['value'])
@@ -449,6 +506,8 @@ def construct(binding, work):
     adapter = binding['adapter']
     if adapter == 'value': return binding['value']
     if adapter == 'array': return np.asarray(binding['value'])
+    if adapter == 'library_genome':
+        return tuple(pin['path'] for pin in binding['reference'])
     if adapter == 'goea_study':
         from tempfile import TemporaryDirectory
         _repository_imports()
@@ -468,6 +527,22 @@ def construct(binding, work):
             raise ValueError('Select native BP, MF or CC.')
         return GOEnrichmentStudyNS(binding['population'], {ns: assoc[ns] for ns in namespaces if assoc[ns]},
                                    dag, **options)
+    if adapter in ('seam_config','epizoo_seq_config','sequence_loader','sequence_trainer'):
+        _repository_imports()
+        from agent.tools.models import epizoo_sequence
+        from epizoo.models.epizoo_seq import EpiZooSeqConfig
+        from epizoo.train.seq import EpiZooSeqTrainConfig, EpiZooSeqTrainer
+
+        if adapter == 'seam_config':
+            return str(epizoo_sequence.config_directory())
+        if adapter == 'epizoo_seq_config':
+            return EpiZooSeqConfig(str(epizoo_sequence.config_directory()), **binding['config'])
+        if adapter == 'sequence_loader':
+            return epizoo_sequence.loader(binding['sequences'], **binding['options'])
+        config = EpiZooSeqTrainConfig(output_dir=str(work / 'sequence-checkpoints'), **binding['config'])
+        criterion = construct(binding['criterion'], work) if binding.get('criterion') else None
+        return EpiZooSeqTrainer(construct(binding['model'], work), construct(binding['loader'], work),
+                               config, criterion=criterion)
     if adapter == 'trainer':
         return model_objects().build_trainer(construct(binding['model'],work),construct(binding['loader'],work),
                                              binding['config'],binding['lora'],work,binding.get('optimizer_options'),
@@ -487,6 +562,18 @@ def construct(binding, work):
         import torch
         return torch.load(path,map_location='cpu',weights_only=True,mmap=True)
     if adapter == 'model':
+        if binding.get('architecture') == 'EpiZooSeq':
+            _repository_imports()
+            from agent.tools.models import epizoo_sequence
+
+            if binding.get('bundle'):
+                scratch = work / ('epizoo-seq-' + str(len(list(work.iterdir()))))
+                scratch.mkdir()
+                model = epizoo_sequence.load_bundle(path, scratch, epizoo_sequence.bundle_metadata(path))
+                scratch.rmdir()
+            else:
+                model = epizoo_sequence.build_model(binding['embeddings'], binding['config'], seam=path)
+            return model.to(binding.get('device', 'cpu'))
         return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'),
             architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'), from_backbone=binding.get('from_backbone',True))
     if adapter == 'cell_loader':
@@ -538,10 +625,10 @@ def fingerprint(value, root, name):
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
     if typename == 'torch.utils.data.dataloader.DataLoader':
         return id(value.dataset)
-    if typename in ('epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer','epizoo.train.posttrain.EpiZooXPostTrainer'):
+    if typename in ('epizoo.train.seq.EpiZooSeqTrainer','epizoo.train.finetune.EpiZooFinetuneTrainer','epizoo.train.annotation.EpiZooAnnotationTrainer','epizoo.train.posttrain.EpiZooXPostTrainer'):
         return value.global_step
     if typename in ('epiagent.model.EpiAgent_OSP','epiagent.model.EpiAgent_BC','epiagent.model.classifier','epiagent.model.EpiAgent', 'epizoo.models.epizoo.EpiZoo','epiagent.model.EpiAgent_supervised',
-                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM'):
+                    'epizoo.models.epizoo_anno.EpiZooAnno','epizoo.models.epizoo_di.EpiZooDI','epizoo.models.epizoo_x.EpiZooX','epizoo.models.seam.SEAM','epizoo.models.epizoo_seq.EpiZooSeq'):
         return tuple((p._version, str(p.device)) for p in value.parameters()), value.training
     directory = root / name
     directory.mkdir()

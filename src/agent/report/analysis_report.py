@@ -14,6 +14,7 @@ from agent.tools.analysis.motifmatchr import FACT_FIELDS as _MATCH_FACTS
 from agent.tools.analysis.chromvar import FACT_FIELDS as _MOTIF_FACTS
 
 from agent.tools.analysis.scatac_regulatory_sequences import FACT_FIELDS as _REGION_SEQUENCE_FACTS
+from agent.tools.analysis.epizoo_sequence import PREDICT_FACTS as _EPI_SEQUENCE_FACTS, TRACK_FACTS as _EPI_TRACK_FACTS
 
 from dataclasses import dataclass
 import hashlib
@@ -596,6 +597,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "prepare_scatac_regulatory_sequences": _REGION_SEQUENCE_FACTS,
     "generate_regulatory_sequences": ("n_sequences", "requested_sequences", "condition", "checkpoint_label", "condition_index", "sequence_length", "valid_alphabet", "unique_sequences", "duplicate_sequences", "gc_fraction", "entropy_bits", "longest_homopolymer", "pairwise_hamming", "seed", "guidance_scale", "sampling_schedule", "candidate_examples", "examples_omitted", "model_release", "limitations"),
     "optimize_regulatory_sequences": ("n_sequences", "target_condition", "comparison_conditions", "measurement", "iterations", "max_changes", "edit_region", "protected_ranges", "comparison_weight", "candidate_examples", "examples_omitted", "improved_candidates", "constraints_satisfied", "model_release", "limitations"),
+    "train_regulatory_sequence_model": ("groups", "measurement", "n_sequences", "phases", "runtime_seconds"),
     "predict_regulatory_sequences": ("n_sequences", "n_conditions", "conditions", "head", "measurement", "folds", "score_min", "score_max", "score_examples", "examples_omitted", "model_release", "normalization", "limitations"),
     "evaluate_regulatory_predictions": ("n_observations", "measurement", "metrics", "limitations"),
     "annotate_scATAC_cell_types": _ANNOTATION_REPORT_FIELDS,
@@ -771,8 +773,9 @@ _TOOL_TITLES: Mapping[str, str] = {
     "prepare_scatac_regulatory_sequences": "scATAC regions and exact genomic DNA",
     "generate_regulatory_sequences": "De novo synthetic regulatory DNA generation",
     "optimize_regulatory_sequences": "Constrained PBMC accessibility sequence optimization",
-    "predict_regulatory_sequences": "DNA sequence DNase predictions",
-    "evaluate_regulatory_predictions": "Matched DNase prediction evaluation",
+    "train_regulatory_sequence_model": "EpiZooSeq sequence model training",
+    "predict_regulatory_sequences": "Regulatory DNA accessibility predictions",
+    "evaluate_regulatory_predictions": "Matched accessibility prediction evaluation",
     'inspect_scATAC_fragments': 'Bounded fragment structure inspection',
 
     "compute_scATAC_qc": "Observed-barcode scATAC QC",
@@ -1023,7 +1026,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("native_chromvar_statistics", "Native chromVAR function results", frozenset({"run_chromvar"})),
     ("native_motif_matches", "Native sequence motif matches", frozenset({"run_motifmatchr"})),
     ("motif_accessibility", "Motif-associated accessibility", frozenset({"compute_motif_accessibility"})),
-    ("regulatory_sequence", "Regulatory sequence analysis and design", frozenset({"predict_regulatory_sequences", "evaluate_regulatory_predictions", "optimize_regulatory_sequences", "generate_regulatory_sequences", "prepare_scatac_regulatory_sequences"})),
+    ("regulatory_sequence", "Regulatory sequence analysis and design", frozenset({"predict_regulatory_sequences", "evaluate_regulatory_predictions", "train_regulatory_sequence_model", "optimize_regulatory_sequences", "generate_regulatory_sequences", "prepare_scatac_regulatory_sequences"})),
     ("fragment_features", "Fragment-derived regulatory-feature matrix", frozenset({"build_scATAC_cell_by_features"})),
     ("primary_cell_type_annotation", "Hierarchical cell-type annotation", frozenset({"annotate_scATAC_cell_types"})),
     ("bam_fragments", "BAM Fragment Preparation", frozenset({"prepare_scATAC_bam_fragments"})),
@@ -1081,6 +1084,7 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     "prepare_scatac_regulatory_sequences": ("selection_method", "window_policy", "limitations"),
     "generate_regulatory_sequences": ("model_release", "limitations"),
     "optimize_regulatory_sequences": ("measurement", "model_release", "limitations"),
+    "train_regulatory_sequence_model": ("measurement",),
     "predict_regulatory_sequences": ("measurement", "folds", "model_release", "normalization"),
     "evaluate_regulatory_predictions": ("measurement", "limitations"),
     'inspect_scATAC_fragments': ('record_limit', 'reached_eof', 'index_status', 'limitations'),
@@ -1156,6 +1160,11 @@ def report_fact_fields(tool_name, raw_facts):
     gain no new meaning; optional extensions are selected by their recorded keys.
     """
     fields = _REPORT_FIELDS.get(tool_name, ())
+    if tool_name == 'predict_regulatory_sequences' and raw_facts.get('model_family') == 'EpiZooSeq':
+        fields = ('n_sequences', 'n_conditions', 'conditions', 'measurement', 'score_min', 'score_max',
+                  *_EPI_SEQUENCE_FACTS, *(key for key in _EPI_TRACK_FACTS if key in raw_facts), 'limitations')
+    if tool_name == 'evaluate_regulatory_predictions' and 'evaluation_level' in raw_facts:
+        fields = (*fields, 'evaluation_level')
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
                                          'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
@@ -1581,7 +1590,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
+    if step.tool_name in (go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences'):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1753,8 +1762,9 @@ def _render_summary(
         "prepare_scatac_regulatory_sequences": "Observed regions and actual reference DNA prepared; no model inference or functional validation",
         "generate_regulatory_sequences": "Native pretrained generation completed; synthetic candidate composition is not biological validation",
         "optimize_regulatory_sequences": "Native constrained DeepPBMC editing completed; inspect actual objective improvement and constraints",
-        "predict_regulatory_sequences": "Native DHS64 DNase predictions completed; no biological validation implied",
-        "evaluate_regulatory_predictions": "Matched supplied DNase observation metrics completed",
+        "train_regulatory_sequence_model": "Native EpiZooSeq training and complete model publication succeeded",
+        "predict_regulatory_sequences": "Native regulatory sequence prediction completed",
+        "evaluate_regulatory_predictions": "Matched observed accessibility evaluation completed",
         "annotate_scATAC_cell_types": "Primary marker-based cell-type annotation and annotated H5AD published",
         "prepare_scATAC_bam_fragments": "BAM fragment preparation succeeded; source, Agent transformation and output were independently verified",
         "compute_scATAC_qc": "Observed-barcode QC succeeded; no calling or selection was applied",

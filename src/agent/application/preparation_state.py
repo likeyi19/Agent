@@ -239,6 +239,9 @@ def question_text(requirement, language=None):
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
         return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if requirement.get('tool_name') == 'train_regulatory_sequence_model' and name == 'groups':
+            return ('请选择同时用于细胞嵌入和峰可及性的群体。' if language == 'zh'
+                    else 'Select the groups that contribute to both the embeddings and peak accessibility.')
         if name in ('go_clusters', 'go_species', 'go_directions'):
             return f'请选择要分析的{label}。' if language == 'zh' else f'Select one or more {label} for GO enrichment.'
         if name == 'clusters':

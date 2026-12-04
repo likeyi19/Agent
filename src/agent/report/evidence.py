@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import Counter
 import hashlib
 import json
@@ -28,6 +28,8 @@ from agent.tools.analysis.motifmatchr import RESULT_FIELDS as _MATCH_FIELDS, FAC
 from agent.tools.analysis.chromvar import RESULT_FIELDS as _MOTIF_FIELDS, FACT_FIELDS as _MOTIF_FACTS
 from agent.tools.analysis.scatac_regulatory_sequences import RESULT_FIELDS as _REGION_SEQUENCE_FIELDS
 from agent.tools.analysis.sequence_prediction import RESULT_FIELDS as _SEQUENCE_FIELDS, EVAL_FIELDS as _SEQUENCE_EVAL_FIELDS
+from agent.tools.analysis.epizoo_sequence import (PREDICT_FACTS as _EPI_SEQUENCE_FACTS,
+    PREDICT_FIELDS as _SEQUENCE_SHARED_FIELDS, TRACK_FACTS as _EPI_TRACK_FACTS)
 from agent.tools.data.fragment_inspection import RESULT_FIELDS as _FRAGMENT_INSPECTION_FIELDS
 from .fragments import CONTRACT_FIELDS as _FRAGMENTS_FIELDS, FACT_FIELDS as _FRAGMENTS_FACT_FIELDS
 from .bam_fragments import CONTRACT_FIELDS as _BAM_FRAGMENTS_FIELDS, FACT_FIELDS as _BAM_FRAGMENTS_FACT_FIELDS
@@ -413,8 +415,15 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
             _ArtifactProjection("sequences_path", "dna_sequences_fasta", ("exact_ordered_candidates", "full_artifact_sha256"), digest_field="sequences_sha256"),
             _ArtifactProjection("scores_path", "accessibility_design_scores", ("same_model_original_candidate", "full_artifact_sha256"), digest_field="scores_sha256"),
             _ArtifactProjection("mutations_path", "actual_sequence_substitutions", ("actual_final_edit_distance", "protected_positions", "full_artifact_sha256"), digest_field="mutations_sha256"))),
+    "train_regulatory_sequence_model": _ToolProjection(
+        frozenset(("status", "contract_version", "manifest_path", "manifest_sha256", "model_path", "model_sha256",
+                   "groups", "measurement", "n_sequences", "phases", "runtime_seconds")),
+        ("groups", "measurement", "n_sequences", "phases", "runtime_seconds"),
+        "regulatory-sequence-native-v1", (
+            _ArtifactProjection("manifest_path", "sequence_model_training_manifest", ("native_training_completion", "full_artifact_sha256"), digest_field="manifest_sha256"),
+            _ArtifactProjection("model_path", "epizoo_sequence_model_bundle", ("native_weights_and_ordered_group_embeddings", "full_artifact_sha256"), digest_field="model_sha256"))),
     "predict_regulatory_sequences": _ToolProjection(
-        frozenset(_SEQUENCE_FIELDS), tuple(k for k in _SEQUENCE_FIELDS if not k.endswith('_path')),
+        frozenset(_SEQUENCE_SHARED_FIELDS), tuple(k for k in _SEQUENCE_FIELDS if not k.endswith('_path')),
         "regulatory-sequence-native-v1", (
             _ArtifactProjection("manifest_path", "regulatory_sequence_manifest_json", ("native_completion", "full_artifact_sha256"), digest_field="manifest_sha256"),
             _ArtifactProjection("sequences_path", "dna_sequences_fasta", ("exact_ordered_sequences", "full_artifact_sha256"), digest_field="sequences_sha256"),
@@ -704,6 +713,26 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
         ),
     ),
 }
+
+
+def tool_projection(tool_name, result):
+    projection = _TOOL_PROJECTIONS.get(tool_name)
+    if tool_name == 'predict_regulatory_sequences':
+        version = result.get('contract_version')
+        if version in ('epizoo-sequence-prediction.v1', 'epizoo-genomic-track.v1'):
+            fields = tuple(key for key in (*_SEQUENCE_SHARED_FIELDS, *_EPI_SEQUENCE_FACTS)
+                           if not key.endswith('_path'))
+            artifacts = (*projection.artifacts[:2], _ArtifactProjection(
+                'scores_path', 'epizoo_sequence_accessibility_tsv',
+                ('exact_sequence_and_group_axes', 'full_artifact_sha256'), digest_field='scores_sha256'))
+            if version == 'epizoo-genomic-track.v1':
+                fields += _EPI_TRACK_FACTS
+                artifacts += (_ArtifactProjection('track_path', 'epizoo_genomic_track_tsv',
+                    ('native_aggregated_genomic_positions', 'full_artifact_sha256'), digest_field='track_sha256'),)
+            return replace(projection, fact_fields=fields, artifacts=artifacts)
+    if tool_name == 'evaluate_regulatory_predictions' and result.get('evaluation_level') == 'genomic_position':
+        return replace(projection, fact_fields=(*projection.fact_fields, 'evaluation_level'))
+    return projection
 
 
 def _plain_json(value: object, path: str = "value") -> JsonValue:
@@ -1075,6 +1104,8 @@ def _prepare_evidence(
                 "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
                 "Fresh source-step verification failed.",
             )
+
+        projection = tool_projection(step.tool_name, step_result.result)
 
         for member in executor.unit_members(unit, step_result):
             if member != by_id[member.step_id][0]:

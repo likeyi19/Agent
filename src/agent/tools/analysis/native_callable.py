@@ -129,8 +129,10 @@ def _execute(values, execution_identity):
     sources = []
     bindings = list(args['inputs'].values())
     for binding in bindings:
-        if binding['adapter'] == 'trainer':
+        if binding['adapter'] in ('trainer', 'sequence_trainer'):
             bindings.extend([binding['model'],binding['loader']])
+            if binding.get('criterion'):
+                bindings.append(binding['criterion'])
             if binding.get('val_loader'):
                 bindings.append(binding['val_loader'])
         if binding['adapter'] == 'cell_loader' and 'source' in binding:
@@ -142,7 +144,7 @@ def _execute(values, execution_identity):
             if binding['adapter'] == 'anndata' or binding['adapter'] == 'r_matrix' and binding.get('format') == 'h5ad':
                 from .peak_h5ad import inspect as inspect_h5ad
                 inspect_h5ad(binding['path'], require_matrix=False, max_logical_bytes=None)
-        elif binding['adapter'] in ('accepted', 'goea_study'):
+        elif binding['adapter'] in ('accepted', 'goea_study', 'library_genome'):
             for pin in binding['files']:
                 if file_closure([pin['path']])[0] != pin: raise AuthorityError('Accepted input bytes changed')
                 sources.append(pin)

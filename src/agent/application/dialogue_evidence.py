@@ -69,6 +69,7 @@ RESULT_LIMITATIONS = {
     'build_scATAC_cell_by_features': 'Matrix dimensions and count summaries describe structure and value semantics, not biological quality.',
     'extract_ccre_embeddings': 'Observations are unique joint cCRE tokens. The vectors are learned identity checkpoint rows, excluding special tokens. A shared token may represent several original genomic intervals.',
     'analyze_ccre_evolution': 'Shared and species-specific refer to the accepted joint coordinate map. Each token contributes once to composition. Promoter fractions use shared-token and all-token denominators. A cluster without shared tokens has an undefined shared-token fraction.',
+    'score_dna_variants': 'Native score is the absolute mean local log2 fold change among cells selected by full-decoder global impact. Signed local effect gives accessibility direction. Directional LoA is its negative. Use the recorded summary ranking_metric: directional_loa ranks descending within each population; historical summaries without this field ranked by absolute score. Effective inputs marked identical cannot distinguish the two sequences in SEAM. Coverage describes which altered bases reached informative tokens. A zero effect with represented input remains a model prediction. Each population selects sensitive cells independently.',
     'analyze_gwas_enrichment': 'N and n count original reference and target intervals; K and O count intervals intersecting at least one trait-associated locus. Catalog inputs are curated association sites, not independently revalidated molecular SNP types. Expected overlap is the mean of stored equal-size null draws. Empirical P is the upper tail with the plus-one correction; BH applies only to the recorded family of valid tests. No risk, causal mechanism, or difference between independently tested groups is established.',
     'analyze_motif_enrichment': 'MEME Suite XSTREME analyzes the exact sequence groups. Separate common-panel SEA evidence is comparable by exact accession and version. Tomtom q-values measure matrix similarity. Independent enrichment values do not test group differences. Motifs provide sequence evidence without demonstrated TF binding, activity, or functional conservation. Report any partial or empty outcome explicitly.',
     'enrich_gene_ontology': 'GOATOOLS classic two-sided Fisher tests with BH correction separately within each gene set and namespace. Use exact annotated or custom denominators and retain depleted and non-significant terms. Independent species results do not test between-species differences.',
@@ -466,6 +467,8 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 source = _one([i for i in state.interactions if i.turn_id == source.admitted['scope_selection']])
                 if source not in scope_origins:
                     scope_origins.append(source)
+            if not fields and source is not current:
+                fields = _argument_fields(sessions._application.registry, source, declarations=arguments)
             # Validate each original declaration without rebinding siblings into
             # one flat input map. The shared binder owns their distinct scopes.
             for declaration in arguments:
@@ -1381,6 +1384,7 @@ RESULT_SUMMARY_FIELDS = {
     'analyze_ccre_evolution': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
     'merge_clusters': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
     'analyze_motif_enrichment': ('status', 'n_groups', 'completed_groups', 'motif_groups', 'panel_rows', 'similarity_matches'),
+    'score_dna_variants': ('status', 'n_variants', 'n_matches', 'n_unscored', 'n_cells', 'summary'),
     'analyze_gwas_enrichment': ('status', 'n_tests', 'n_valid_tests', 'summary'),
     'enrich_gene_ontology': ('n_groups', 'tested_terms', 'go_groups', 'correction_scope'),
     'identify_macro_ccres': ('species', 'n_comparisons', 'pair_comparisons'),

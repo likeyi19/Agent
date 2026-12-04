@@ -1,0 +1,697 @@
+"""Prepare reference populations and publish native EpiZoo variant effects."""
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+from collections import Counter
+import csv
+import gzip
+import re
+
+from agent.schemas import StepOutputRef
+from agent.schemas.orchestration import _serialize
+from agent.schemas.verification_authority import digest
+from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._native_process import call
+from agent.tools.data.authority_context import current
+from . import categorical, cell_representation as representation, species_model
+from .native_publication import NativePublication
+from .sequence_prediction import library, write
+
+TOOL = 'score_dna_variants'
+KIND = 'dna_variant_effects'
+CONTRACT = KIND + '.v1'
+VERIFIER = dict(id='agent.' + KIND, compatibility_version='1')
+D1_PROFILE = digest([CONTRACT, 'native EpiZoo mutation scoring'])
+PROFILE = digest([CONTRACT, 'native EpiZoo directional ranking and encoding evidence'])
+RANKING_METRIC = 'directional_loa'
+PLOT_PARAMETERS = frozenset({'figure_match', 'figure_limit'})
+PLOT_SOURCE = ('plot_source_path', 'plot_source_sha256')
+FIGURES = tuple((name + '.png', name) for name in ('sequence', 'ranking', 'populations', 'genomic', 'cells'))
+DELIVERY_FILES = {
+    'variant-effects.tsv.gz': ('Ranked variant–cCRE effects by population', 'application/gzip'),
+    'variant-evidence.json': ('Variant and sequence evidence, including unscored records', 'application/json'),
+    'cell-effects.h5': ('Cell metrics, sensitive-cell indices and sequence deltas', 'application/x-hdf5'),
+    'predictions.h5': ('Reference and alternative predicted accessibility', 'application/x-hdf5'),
+    'sequence.png': ('Reference and alternative sequence comparison', 'image/png'),
+    'ranking.png': ('Variant effect distribution and ranking', 'image/png'),
+    'populations.png': ('Signed effects across populations', 'image/png'),
+    'genomic.png': ('Directional effects by genomic position', 'image/png'),
+    'cells.png': ('Local mutation effects in individual cells', 'image/png'),
+}
+REQUIRED = {'variant-effects.tsv.gz', 'variant-evidence.json', 'cell-effects.h5'}
+FACT_FIELDS = ('status', 'n_variants', 'n_matches', 'n_unscored', 'n_cells', 'summary')
+RESULT_FIELDS = dict(status=(str,), n_variants=(int,), n_matches=(int,), n_unscored=(int,), n_cells=(int,),
+                     summary=(dict,), runtime_seconds=(float,), manifest_path=(str,), manifest_sha256=(str,),
+                     table_path=(str,), table_sha256=(str,))
+TABLE_FIELDS = ('match', 'input_index', 'id', 'chrom', 'pos', 'assembly', 'ref', 'alt', 'ccre', 'mut_idx',
+                'population', 'model_sha256', 'score', 'signed_mean_local_log2_fold_change',
+                'directional_loa', 'direction', 'n_cells', 'n_sensitive', 'rank', 'resolved_chrom',
+                'reference_ccre', 'encoding_status', 'effective_inputs_identical')
+
+
+def publication_files(value):
+    names = set(value['output_files'])
+    if not REQUIRED <= names <= DELIVERY_FILES.keys() or len(names) != len(value['output_files']):
+        raise ValueError('Invalid variant result membership.')
+    return names
+
+
+def delivery_files(value):
+    return {name: DELIVERY_FILES[name] for name in publication_files(value)}
+
+
+publication = NativePublication(tool=TOOL, kind=KIND, contract=CONTRACT, profile=PROFILE, verifier=VERIFIER,
+    files=publication_files, arguments=_serialize, outputs={'table': 'variant-effects.tsv.gz'},
+    historical_profiles=(D1_PROFILE,))
+arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
+
+
+def scientific_contract(args):
+    from agent.orchestration.scientific_inputs import ScientificContract
+    return ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
+        outputs={'effects': {'measurement': 'native_epizoo_mutation_effect'}},
+        selection={'preparation_parameters': ('population_scope', 'group_column', 'groups',
+                                              'model_resource_id', 'genome_resource_id', 'seam_resource_id')})
+
+
+def _select(args, key, candidates, question, *, default_single=False):
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
+
+    selected = args.get(key)
+    if selected is None and default_single and len(candidates) == 1:
+        selected, = candidates
+    if selected in candidates:
+        args[key] = selected
+        return selected
+    if selected is not None or not candidates:
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', question + ' No compatible selection was bound.')
+    raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar', choices=tuple(candidates),
+        messages=(question,)), bindings=args)
+
+
+def _resource(args, catalog, key, entries, message):
+    offers = {entry['id']: entry for entry in entries}
+    if args.get(key) is not None and args[key] not in offers:
+        requested = str(args[key]).casefold()
+        labels = [entry['id'] for entry in entries if entry['label'].casefold() == requested]
+        if not labels and key == 'model_resource_id':
+            # The words identifying the installed pretrained species branch
+            # retain their meaning when reordered in ordinary language.
+            words = sorted(word for word in requested.split() if word != 'official')
+            labels = [entry['id'] for entry in entries if sorted(entry['label'].casefold().split()) == words]
+        if len(labels) == 1:
+            args[key] = labels[0]
+    if args.get(key) is None and len(offers) > 1:
+        from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
+        options = tuple(dict(handle=entry['id'], label=entry['label'], parameter_change={key: entry['id']})
+                        for entry in entries)
+        raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=options,
+                                      messages=(message,)), bindings=args)
+    identity = _select(args, key, offers, message, default_single=True)
+    return catalog.check(offers[identity])
+
+
+def _model_record(path, sha, *, verify=False):
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+
+    owner = species_model.parent_operation(path, sha) or representation.OWNERS[representation.TRAIN]
+    value, _ = owner.load(path, sha)
+    record = value['training']
+    if (record.get('method') != 'epizoo' or record.get('vocabulary_kind') == 'joint'
+            or owner.TOOL not in (representation.TRAIN, species_model.POSTTRAIN)
+            or owner.TOOL == species_model.POSTTRAIN and record.get('model_state') != 'posttrained'):
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+            'Select an ordinary trained EpiZoo or post-trained single-species EpiZooX model with one genomic decoder axis.')
+    if verify:
+        owner.publication.verify_publication(path, expected_sha256=sha)
+    return record, owner.TOOL == species_model.POSTTRAIN, value['files']
+
+
+def _variants(args):
+    from epizoo.data.variants import read_variants
+
+    if args.get('variant_path'):
+        if args.get('variants'):
+            raise ValueError('Choose one variant table or inline variant records.')
+        return read_variants(args['variant_path'])
+    value = args.get('variants')
+    if isinstance(value, Mapping):
+        value = value.get('variants', [value])
+    if not isinstance(value, (list, tuple)) or not value or any(not isinstance(row, Mapping) for row in value):
+        raise ValueError('Supply a variant table or one or more explicit variant records.')
+    return list(value)
+
+
+def _needs_reference(variants):
+    return any(not {'ccre', 'ref_sequence', 'alt_sequence'}.intersection(row) for row in variants)
+
+
+def _choices(values):
+    return tuple(sorted({str(v) for v in values.dropna() if str(v)}))
+
+
+def _group_selection(value, choices):
+    if value is None and len(choices) == 1:
+        return choices
+    if value == 'all' and value not in choices:
+        return choices
+    if isinstance(value, str):
+        value = (value,) if value in choices else tuple(v.strip() for v in value.split(','))
+    if not value or len(set(value)) != len(value) or set(value) - set(choices):
+        raise ValueError('Select distinct observed values from the reference grouping field.')
+    return tuple(value)
+
+
+def _variant_assembly_observations(path, entries):
+    from epizoo.data.variants import variant_reference_metadata
+
+    installed = {entry['resource']['assembly'] for entry in entries if entry['kind'] == 'genome'}
+    rows = []
+    for origin, value in variant_reference_metadata(path):
+        value = value.strip().strip('"')
+        label = value
+        if origin == 'reference':
+            # A known assembly component in a reference locator is evidence.
+            # Do not dereference the locator or use generic reference filenames.
+            label = re.split(r'[/\\]', value.partition('?')[0].partition('#')[0])[-1]
+            label = re.sub(r'\.(?:fa|fasta|fna)(?:\.gz)?$', '', label, flags=re.IGNORECASE)
+            if label not in installed and not re.fullmatch(
+                    r'(?:GRCh|GRCm|hg|mm|danRer|macFas)\d+(?:\.p\d+)?|GC[AF]_\d+\.\d+', label):
+                continue
+        if (label.casefold() not in {'unknown', 'unspecified', 'none', 'na'}
+                and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', label)):
+            rows.append(dict(origin='vcf.' + origin, values=[label], complete=True))
+    return rows
+
+
+def _reconcile_assembly(args, entries, source, variant_observations):
+    from .sequence_reference import assembly_observations, reconcile_assembly
+
+    declared = args.get('assembly')
+    observed = assembly_observations(*source) if source else {'observations': []}
+    source_assembly = reconcile_assembly(observed, declared, entries=entries)
+    assembly = reconcile_assembly({'observations': observed['observations'] + variant_observations},
+                                  source_assembly, entries=entries)
+    if assembly:
+        args['assembly'] = assembly
+
+
+def _matches_assembly(label, expected, entries):
+    from .sequence_reference import assembly_labels_match
+
+    return label is None or assembly_labels_match((label, expected), entries)
+
+
+def _model_options(args, catalog, entries, training, adapted):
+    from .sequence_reference import genome_species_names
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+
+    if training:
+        for key in ('species', 'assembly'):
+            if key == 'assembly' and _matches_assembly(args.get(key), training[key], entries):
+                args[key] = args.get(key) or training[key]
+                continue
+            if args.get(key) not in (None, training[key]):
+                genome_id = training.get('genome_resource')
+                compatible_name = (key == 'species' and genome_id and
+                    args[key] in genome_species_names(catalog.get(genome_id)['resource']['species']))
+                if not compatible_name:
+                    raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                                               'Selected model and declared reference ' + key + ' differ.')
+            args[key] = training[key]
+    resource = None
+    if not adapted:
+        choices = [entry for entry in entries if entry['kind'] == 'representation_model'
+                   and entry['resource']['method'] == 'epizoo'
+                   and 'classes' not in entry['resource']['files']
+                   and args.get('species') in (None, entry['resource']['species'])
+                   and _matches_assembly(args.get('assembly'), entry['resource']['assembly'], entries)]
+        if training:
+            if args.get('model_resource_id') not in (None, training['model_resource']):
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                                           'The selected trained model binds its preprocessing resource.')
+            args['model_resource_id'] = training['model_resource']
+        if args.get('model_resource_id') is None and len(choices) > 1:
+            labels = tuple(dict.fromkeys(entry['resource']['species'] for entry in choices))
+            if len(labels) > 1:
+                species = _select(args, 'species', labels, 'Select the reference dataset species.')
+                choices = [entry for entry in choices if entry['resource']['species'] == species]
+        resource = _resource(args, catalog, 'model_resource_id', choices, 'Select the compatible EpiZoo model.')
+        args.update(species=resource['species'], assembly=args.get('assembly') or resource['assembly'])
+    if adapted:
+        for key, recorded in (('seam_resource_id', 'seam_resource'), ('genome_resource_id', 'genome_resource')):
+            if training.get(recorded) and (key != 'genome_resource_id' or args.get(key) is not None):
+                if args.get(key) not in (None, training[recorded]):
+                    raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                                               'Selected resource differs from the accepted model resource.')
+                args[key] = training[recorded]
+    seam = _resource(args, catalog, 'seam_resource_id', [e for e in entries if e['kind'] == 'seam'],
+                     'Select the compatible SEAM checkpoint.')
+    return resource, seam
+
+
+def _genome(args, catalog, entries, training, observations=()):
+    from .sequence_reference import assembly_labels_match, genome_species_names
+
+    if training and training.get('genome_resource') and not args.get('genome_resource_id'):
+        args['genome_resource_id'] = training['genome_resource']
+    by_identity = {}
+    for entry in entries:
+        if entry['kind'] != 'genome' or args['species'] not in genome_species_names(entry['resource']['species']):
+            continue
+        genome = entry['resource']['genome']
+        identity = tuple(genome[key]['sha256'] for key in ('fasta', 'fai'))
+        by_identity.setdefault(identity, []).append(entry)
+    labels = {args['assembly'], *(value for row in observations for value in row['values'])}
+    choices = []
+    for equivalents in by_identity.values():
+        applicable = [entry for entry in equivalents if assembly_labels_match(
+            labels | {entry['resource']['assembly']}, equivalents)]
+        if args.get('genome_resource_id') is None and applicable:
+            # Different names of the exact same FASTA/FAI are a single choice.
+            applicable = [next((entry for entry in applicable
+                                if entry['resource']['assembly'] == args['assembly']), applicable[0])]
+        choices.extend(applicable)
+    return _resource(args, catalog, 'genome_resource_id', choices, 'Select the indexed reference genome for the SNVs.')
+
+
+def prepare_operation(arguments, context):
+    from agent.orchestration.scientific_inputs import (
+        ScientificDiagnostic, ScientificInputRequired, parameter_requirements,
+    )
+
+    args = dict(arguments)
+    for key in ('model_resource_id', 'genome_resource_id', 'seam_resource_id', 'matrix_semantics'):
+        accepted = context.answers.get(key, {}).get('parameter_change', {})
+        if key in accepted:
+            args[key] = accepted[key]
+    if args.get('plot_source_path'):
+        return args
+    if not args.get('input_path'):
+        return args
+    catalog = library()
+    entries = catalog.entries()
+    source = context.existing(args['input_path'])
+    variant_source = context.existing(args['variant_path']) if args.get('variant_path') else None
+    observations = _variant_assembly_observations(variant_source.path, entries) if variant_source else []
+    _reconcile_assembly(args, entries, (source.path, source.sha256) if source else None, observations)
+    training, adapted = None, False
+    if args.get('trained_model_path'):
+        model = context.existing(args['trained_model_path'])
+        if model:
+            training, adapted, _ = _model_record(model.path, model.sha256)
+        elif isinstance(args['trained_model_path'], StepOutputRef):
+            producer = context.selected.get(args['trained_model_path'].step_id)
+            if producer and producer[0] == species_model.POSTTRAIN:
+                # Its published result will bind the decoder, frequency and SEAM.
+                adapted = True
+    if not args.get('variants') and not args.get('variant_path'):
+        raise ScientificInputRequired(*parameter_requirements(context.tool, ('variant_path',)), bindings=args)
+    if adapted and training is None:
+        return _prepare_population(_prepare_measurement(args, context), context, source)
+    _model_options(args, catalog, entries, training, adapted)
+    visible = dict(args, variant_path=variant_source.path) if variant_source else args
+    try:
+        if args.get('variants') or variant_source:
+            if _needs_reference(_variants(visible)):
+                _genome(args, catalog, entries, training if adapted else None, observations)
+    except (ValueError, OSError) as exc:
+        if isinstance(exc, (ScientificInputRequired, ScientificDiagnostic)):
+            raise
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
+    return _prepare_population(_prepare_measurement(args, context), context, source)
+
+
+def _prepare_measurement(args, context):
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
+
+    try:
+        return representation._prepare_measurement(args, context, args)
+    except ScientificInputRequired as exc:
+        requirement, = exc.requirements
+        key = requirement.argument
+        offers = tuple(dict(handle=value, label=value, parameter_change={key: value})
+                       for value in requirement.choices)
+        raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=offers,
+                                      messages=requirement.messages), bindings=args) from exc
+
+
+def _prepare_population(args, context, source):
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
+
+    scope = args.get('population_scope')
+    if scope is None and (args.get('group_column') or args.get('groups')):
+        scope = 'groups'
+    if scope is None:
+        scope = _select(args, 'population_scope', ('all', 'groups', 'combined'),
+                        'Select all reference cells, separate groups, or one combined group.')
+    if scope != 'all' and source:
+        field = _select(args, 'group_column', source.fields('obs'),
+                        'Select the reference observation field for grouping.')
+        _, values = categorical.observations(source.path, source.sha256, field)
+        choices = _choices(values)
+        if args.get('groups') is None and len(choices) > 1:
+            requirement, = parameter_requirements(context.tool, ('groups',))
+            raise ScientificInputRequired(replace(requirement,
+                applicability={**requirement.applicability,
+                    'multiple_selection': tuple(dict(value=value, label=value) for value in choices),
+                    'select_all': False, 'offer_select_all': True},
+                messages=('Select the observed reference groups to evaluate.',)), bindings=args)
+        _group_selection(args.get('groups'), choices)
+    return args
+
+
+def score_dna_variants(input_path, output_dir, *, variants=None, variant_path=None, variant_sha256=None,
+        trained_model_path=None, trained_model_sha256=None, species=None, assembly=None, model_resource_id=None,
+        genome_resource_id=None, seam_resource_id=None, matrix_semantics=None, population_scope=None,
+        group_column=None, groups=None, device=None, batch_size=8, cell_max_length=8192, max_length=512,
+        top_k=200, eps=1e-6, window_size=10, seed=0, use_amp=True, return_predictions=False,
+        figure_limit=30, figure_match=1, plot_source_path=None, plot_source_sha256=None):
+    return execute({key: value for key, value in locals().items() if value is not None})
+
+
+def execute(values, execution_identity=None):
+    args = arguments(values)
+    return call('dna_variants', dict(values=args, execution_identity=execution_identity),
+                lambda: _execute(args, execution_identity))
+
+
+def _populations(obs, scope, column, groups):
+    import numpy as np
+
+    if not len(obs) or not obs.index.is_unique:
+        raise ValueError('The reference needs nonempty, unique ordered cell identities.')
+    if scope == 'all':
+        if column or groups:
+            raise ValueError('Grouped selections require separate or combined population scope.')
+        return np.arange(len(obs)), {'All cells': np.arange(len(obs))}
+    if scope not in ('groups', 'combined') or column not in obs:
+        raise ValueError('Select an observed reference grouping field.')
+    labels = obs[column].map(str).where(obs[column].notna())
+    groups = _group_selection(groups, _choices(obs[column]))
+    indices = np.flatnonzero(labels.isin(groups))
+    if scope == 'combined':
+        return indices, {'Combined groups': np.arange(len(indices))}
+    selected = labels.iloc[indices].to_numpy()
+    return indices, {group: np.flatnonzero(selected == group) for group in groups}
+
+
+def _score(args, options, records, pins, genome, seam, resource, training, adapted, saved):
+    import numpy as np
+    import torch
+    from epizoo.data.datasets import (InferenceCellDataset, InferenceCellDatasetX,
+                                      inference_collate_fn, inference_collate_fn_x)
+    from epizoo.data.variants import prepare_variants
+    from epizoo.inference.mutations import score_mutations_loa
+    from epizoo.inference.utils import get_device
+    from epizoo.models.seam import SEAM, SEAMConfig
+    from epizoo.train.finetune import LoRAConfig
+    from agent.tools.data.model_ccre_matrix import _vocabulary, measured_input
+    from agent.tools.models import epizoo, epizoo_sequence, epizoox
+
+    source = args['input_path']
+    assembly, species = options['assembly'], options['species']
+    bindings = resource['files'] if resource else saved
+    vocabulary = bindings['vocabulary.bed' if adapted else 'vocabulary']
+    _, full_axis = _vocabulary(vocabulary['path'])
+    species_cfg = None if adapted else epizoo._normalize_species(species)
+    if adapted:
+        decoder_axis = full_axis
+    else:
+        retained = epizoo._load_resources(species_cfg, bindings)
+        decoder_axis = full_axis.take(retained.filter_indices)
+        if not np.array_equal(decoder_axis, retained.retained_names):
+            raise ValueError('Ordered model vocabulary differs from the retained decoder axis.')
+    prepared = prepare_variants(records, decoder_axis,
+        fasta_path=genome['genome']['fasta']['path'] if genome else None,
+        fai_path=genome['genome']['fai']['path'] if genome else None)
+    matches = prepared['scored_candidates']
+    if not matches:
+        return prepared, [], [], {}, None, dict(decoder_features=len(decoder_axis)), None
+
+    data, route, origin, origin_sha = measured_input(source, pins[source], vocabulary,
+        context=current(), assembly=assembly, reference_assembly=assembly,
+        declared_measurement=options['matrix_semantics'], in_memory_counts=True)
+    indices, populations = _populations(data.obs, options['population_scope'], options['group_column'], options['groups'])
+    device = get_device(options['device'])
+    np.random.seed(options['seed'])
+    torch.manual_seed(options['seed'])
+    if adapted:
+        model = epizoox.reload(saved['model.pth']['path'], training['architecture'])
+        sentences, _, _ = epizoox.sentences(data, np.load(saved['df.npy']['path'], allow_pickle=False),
+                                           training['df_corpus_cells'])
+        dataset = InferenceCellDatasetX([sentences[i] for i in indices], max_length=options['cell_max_length'])
+        collate = inference_collate_fn_x
+        decoder_size = model.signal_decoder.out_features
+    else:
+        if training:
+            model = epizoo.load_trained_model(Path(saved['model.pth']['path']), training['architecture'],
+                                             LoRAConfig(**training['lora']), device)
+        else:
+            model = epizoo.load_model(bindings['checkpoint']['path'], device=device)
+        sentences, _ = epizoo.prepare_sentences(data, species_cfg, bindings)
+        dataset = InferenceCellDataset(sentences[indices], [species_cfg.species_id] * len(indices),
+                                       max_length=options['cell_max_length'])
+        collate = inference_collate_fn
+        decoder_size = model.signal_decoder.vocab_sizes[species]
+    if decoder_size != len(decoder_axis):
+        raise ValueError('The bound cCRE axis differs from the actual signal decoder.')
+    loader = torch.utils.data.DataLoader(dataset, batch_size=options['batch_size'], shuffle=False, collate_fn=collate)
+    config = epizoo_sequence.config_directory()
+    seam_model = SEAM(SEAMConfig(cfg_path=str(config)))
+    seam_model.load_state_dict(torch.load(seam['checkpoint']['path'], map_location='cpu', weights_only=True))
+    scores = score_mutations_loa(model, seam_model, loader, matches, str(config), device=device,
+        **{key: options[key] for key in ('max_length', 'window_size', 'top_k', 'eps', 'use_amp', 'return_predictions')},
+        show_progress=False, populations=populations, return_encoding=True)
+    # Peak-to-vocabulary projection can drop obsm. Read the selected source's
+    # existing coordinates, whose ordered observations measured_input preserves.
+    import h5py
+    from anndata.io import read_elem
+    from .peak_h5ad import metadata_item
+
+    umap = None
+    with h5py.File(source, 'r') as handle:
+        item = metadata_item(handle, 'obsm/X_umap')
+        if isinstance(item, h5py.Dataset) and item.shape == (data.n_obs, 2) and item.dtype.kind in 'fi':
+            coordinates = read_elem(item)[indices]
+            if np.isfinite(coordinates).all():
+                umap = coordinates
+    return (prepared, scores, data.obs_names[indices].tolist(), populations, umap,
+            dict(preparation=route, measured_source_sha256=origin_sha, decoder_features=len(decoder_axis),
+                 device=str(device), seam_config=epizoo_sequence.config_identity(config)), (origin, origin_sha))
+
+
+def _encoding_status(encoding):
+    if not encoding:
+        return 'not_recorded'
+    if encoding['effective_inputs_identical']:
+        return 'identical_effective_inputs'
+    statuses = {encoding[allele]['alteration_status'] for allele in ('reference', 'alternative')}
+    if len(statuses) == 1:
+        return next(iter(statuses))
+    return 'mixed_coverage'
+
+
+def _rank_rows(rows):
+    ranks = Counter()
+    ordered = sorted(rows, key=lambda row: (row['population'], -float(row[RANKING_METRIC]), int(row['match'])))
+    for row in ordered:
+        ranks[row['population']] += 1
+        row['rank'] = ranks[row['population']]
+    return ordered
+
+
+def _write_effects(path, rows, fields=TABLE_FIELDS):
+    with gzip.open(path, 'wt', encoding='utf-8', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, delimiter='\t', extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _leading_effects(rows):
+    fields = TABLE_FIELDS
+    leading = sorted(rows, key=lambda row: (row['rank'], row['population']))[:20]
+    return [{key: row[key] for key in fields if key in row} for row in leading]
+
+
+def _store(root, prepared, scores, cells, populations, umap, provenance, predictions):
+    import h5py
+    import numpy as np
+
+    matches = prepared['scored_candidates']
+    rows = []
+    string = h5py.string_dtype('utf-8')
+    with h5py.File(root/'cell-effects.h5', 'w') as output:
+        output.create_dataset('cell_id', data=cells, dtype=string, compression='gzip')
+        if umap is not None:
+            output.create_dataset('X_umap', data=umap, compression='gzip')
+        for index, (label, positions) in enumerate(populations.items()):
+            group = output.create_group(f'populations/{index}')
+            group.attrs['label'] = label
+            group.create_dataset('cell_indices', data=positions, compression='gzip')
+        for match_id, (mutation, score) in enumerate(zip(matches, scores), 1):
+            encoding = score['encoding_evidence']
+            mutation['encoding_evidence'] = encoding
+            mutation['encoding_status'] = _encoding_status(encoding)
+            mutation['effective_inputs_identical'] = encoding['effective_inputs_identical']
+            group = output.create_group(f'matches/{match_id}')
+            group.create_dataset('delta_embedding', data=score['delta_embedding'], compression='gzip')
+            for metric, values in score['metrics'].items():
+                if not np.isfinite(values).all():
+                    raise ValueError('Native mutation scoring produced nonfinite cell metrics.')
+                group.create_dataset(metric, data=values, compression='gzip')
+            for index, (label, positions) in enumerate(populations.items()):
+                summary = dict(score['populations'][label])
+                sensitive = summary.pop('sensitive_indices')
+                group.create_dataset(f'sensitive/{index}', data=sensitive, compression='gzip')
+                rows.append(dict(mutation, **summary, match=match_id, population=label,
+                    n_cells=len(positions), n_sensitive=len(sensitive), assembly=provenance['assembly'],
+                    model_sha256=provenance['checkpoint_sha256']))
+    rows = _rank_rows(rows)
+    _write_effects(root/'variant-effects.tsv.gz', rows)
+    write(root/'variant-evidence.json', prepared)
+    if predictions and scores:
+        with h5py.File(root/'predictions.h5', 'w') as output:
+            output.create_dataset('reference', data=scores[0]['ref_pred'], compression='gzip')
+            for index, score in enumerate(scores, 1):
+                output.create_dataset(f'alternative/{index}', data=score['alt_pred'], compression='gzip')
+    return rows
+
+
+def _execute(args, identity):
+    import inspect
+    from agent.tools.models import epizoo_sequence
+    from .dna_variant_figures import render
+
+    start = monotonic()
+    bound = inspect.signature(score_dna_variants).bind(**args)
+    bound.apply_defaults()
+    options = bound.arguments
+    root = Path(options['output_dir'])
+    root.mkdir(parents=True, exist_ok=True)
+    if any(root.iterdir()):
+        raise ValueError('Variant scoring requires an empty result directory.')
+    if options['plot_source_path']:
+        return _replot(root, args, options, identity, start, render)
+    catalog = library()
+    entries = catalog.entries()
+    training, adapted, model_files = None, False, ()
+    saved_path = options['trained_model_path']
+    if saved_path:
+        training, adapted, model_files = _model_record(saved_path, options['trained_model_sha256'], verify=True)
+    variant_pin = None
+    observations = []
+    if options['variant_path']:
+        variant_pin, = file_closure([options['variant_path']])
+        if options['variant_sha256'] not in (None, variant_pin['sha256']):
+            raise ValueError('The selected variant table changed.')
+        observations = _variant_assembly_observations(options['variant_path'], entries)
+    if observations:
+        source = str(options['input_path'])
+        source_pin, = file_closure([source])
+        _reconcile_assembly(options, entries, (source, source_pin['sha256']), observations)
+    resource, seam = _model_options(options, catalog, entries, training, adapted)
+    records = _variants(options)
+    genome = _genome(options, catalog, entries, training if adapted else None, observations) if _needs_reference(records) else None
+    if options['population_scope'] is None:
+        options['population_scope'] = 'groups' if options['groups'] or options['group_column'] else 'all'
+    selected = {options['input_path']: source_pin['sha256'] if observations else None}
+    if options['variant_path']:
+        selected[options['variant_path']] = variant_pin['sha256']
+    if saved_path:
+        selected[saved_path] = options['trained_model_sha256']
+    for key in ('model_resource_id', 'genome_resource_id', 'seam_resource_id'):
+        if options[key] and (key != 'genome_resource_id' or genome):
+            selected.update((row['path'], row['sha256']) for row in catalog.get(options[key])['files'])
+    selected.update((row['path'], row['sha256']) for row in model_files)
+    config = epizoo_sequence.config_directory()
+    selected.update((str(config/name), None) for name in epizoo_sequence.CONFIG_FILES)
+    before = snapshots(selected)
+    sources = file_closure(selected)
+    pins = {row['path']: row['sha256'] for row in sources}
+    if any(sha and pins[path] != sha for path, sha in selected.items()):
+        raise ValueError('A bound variant, model or reference resource changed.')
+    saved = {Path(row['path']).name: row for row in model_files}
+    checkpoint = saved['model.pth'] if training else resource['files']['checkpoint']
+    provenance = dict(assembly=options['assembly'], species=options['species'], checkpoint_sha256=checkpoint['sha256'],
+        model='EpiZooX' if adapted else 'EpiZoo', model_state='posttrained' if adapted else 'fine_tuned' if training else 'pretrained',
+        seam_resource=options['seam_resource_id'], model_resource=options['model_resource_id'],
+        genome_resource=options['genome_resource_id'] if genome else None,
+        population_scope=options['population_scope'], group_column=options['group_column'], groups=options['groups'],
+        reference_cells_sha256=pins[options['input_path']],
+        **{key: options[key] for key in ('batch_size', 'cell_max_length', 'max_length', 'top_k', 'window_size', 'eps',
+                                         'seed', 'use_amp', 'return_predictions', *sorted(PLOT_PARAMETERS))})
+    prepared, scores, cells, populations, umap, details, origin = _score(
+        args, options, records, pins, genome, seam, resource, training, adapted, saved)
+    if origin and origin[0] not in pins:
+        pin, = file_closure([origin[0]])
+        if pin['sha256'] != origin[1]:
+            raise ValueError('Measured source differs from the accepted reference ancestry.')
+        sources.append(pin)
+    provenance.update(details, ranking_metric=RANKING_METRIC, vcf_assembly_observations=observations)
+    rows = _store(root, prepared, scores, cells, populations, umap, provenance, options['return_predictions'])
+    render(root, options)
+    matched_inputs = {match['input_index'] for match in prepared['scored_candidates']}
+    fields = dict(status='success' if scores else 'no_scored_variants', n_variants=len(records),
+        n_matches=len(scores), n_unscored=len(records) - len(matched_inputs), n_cells=len(cells),
+        summary=dict(populations={label: len(value) for label, value in populations.items()},
+                     ranking_metric=RANKING_METRIC,
+                     encoding_status_counts=dict(Counter(match['encoding_status']
+                                                         for match in prepared['scored_candidates'])),
+                     leading_effects=_leading_effects(rows),
+                     unscored_reasons=sorted({row['reason'] for row in prepared['unscored']})))
+    unchanged(before)
+    return _publish(root, args, identity, start, provenance, sources, fields)
+
+
+def _publish(root, args, identity, start, provenance, sources, fields):
+    names = sorted(path.name for path in root.iterdir() if path.name in DELIVERY_FILES)
+    value = dict(arguments=args, execution_identity=identity, native_completion='succeeded', contract=CONTRACT,
+                 profile=PROFILE, output_files=names, files=file_closure(root/name for name in names),
+                 sources=sorted(sources, key=lambda row: row['path']), provenance=provenance,
+                 result=dict(fields, runtime_seconds=monotonic()-start))
+    path = root/'manifest.json'
+    sha = write(path, value)
+    if current() is not None:
+        current().register_execution(KIND, root, identity)
+    return publication.verify_publication(path, expected_sha256=sha)
+
+
+def _replot(root, args, options, identity, start, render):
+    import shutil
+
+    path, sha = options['plot_source_path'], options['plot_source_sha256']
+    previous, _ = load(path, sha)
+    changed = set(args) - {'output_dir', *PLOT_SOURCE, *PLOT_PARAMETERS}
+    if any(args[key] != previous['arguments'].get(key) for key in changed):
+        raise ValueError('A figure-only edit must retain the accepted scientific arguments.')
+    names = REQUIRED | ({'predictions.h5'} & set(previous['output_files']))
+    files = {Path(row['path']).name: row for row in previous['files'] if Path(row['path']).name in names}
+    before = snapshots([path, *(row['path'] for row in files.values())])
+    sources = file_closure(before)
+    expected = {row['path']: row['sha256'] for row in files.values()} | {path: sha}
+    if any(expected[row['path']] != row['sha256'] for row in sources):
+        raise ValueError('An accepted mutation evidence artifact changed.')
+    fields = previous['result']
+    for name, row in files.items():
+        if name == 'variant-effects.tsv.gz' and previous['profile'] == D1_PROFILE:
+            with gzip.open(row['path'], 'rt', encoding='utf-8', newline='') as stream:
+                reader = csv.DictReader(stream, delimiter='\t')
+                columns, rows = reader.fieldnames, _rank_rows(list(reader))
+            _write_effects(root/name, rows, fields=columns)
+            ints = {'match', 'input_index', 'pos', 'mut_idx', 'n_cells', 'n_sensitive', 'rank'}
+            floats = {'score', 'signed_mean_local_log2_fold_change', RANKING_METRIC}
+            leading = [{key: int(value) if key in ints else float(value) if key in floats else value
+                        for key, value in row.items() if value != ''} for row in _leading_effects(rows)]
+            fields = dict(fields, summary=dict(fields['summary'], ranking_metric=RANKING_METRIC,
+                                                leading_effects=leading,
+                                                encoding_status_counts={'not_recorded': fields['n_matches']}))
+        else:
+            shutil.copyfile(row['path'], root/name)
+    figure = {key: args.get(key, previous['provenance'].get(key, options[key])) for key in PLOT_PARAMETERS}
+    render(root, figure)
+    unchanged(before)
+    return _publish(root, args, identity, start,
+                    dict(previous['provenance'], **figure, figure_source_sha256=sha, ranking_metric=RANKING_METRIC),
+                    sources, fields)

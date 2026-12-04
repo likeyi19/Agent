@@ -44,6 +44,10 @@ def functions(package):
                    'data.processing': ('compute_document_frequency','compute_tfidf', 'filter_cCREs', 'generate_cell_sentences'),
                    'inference.annotation': ('predict_cell_types',),
                    'inference.signals': ('predict_signals',),
+                   'data.variants': ('read_variants', 'prepare_variants'),
+                   'inference.mutations': ('compute_seq_delta_embedding', 'predict_mutation_signals',
+                                           'score_mutation_loa', 'score_mutations_loa'),
+                   'metrics.loa': ('compute_mutation_metrics', 'summarize_mutation_effect'),
                    'metrics.classification': ('compute_classification_metrics',),
                    'metrics.correlations': ('compute_imputation_correlations','rowwise_pearson','pearson_corr_log','compute_seq_correlations'),
                    'inference.embeddings': ('extract_seq_embeddings','extract_cell_embeddings','compute_cell_type_embeddings')},
@@ -164,6 +168,14 @@ def metadata(name, function):
     if name == 'visualization.attribution.plot_attribution_logo':
         parameters = [p for p in parameters if p['name'] != 'ax']
         next(p for p in parameters if p['name'] == 'save_path')['input_kind'] = 'file'
+    if name in ('data.variants.read_variants', 'data.variants.prepare_variants'):
+        for parameter in parameters:
+            if parameter['name'] in ('path', 'fasta_path', 'fai_path'):
+                parameter['input_kind'] = 'file'
+    if name.startswith('inference.mutations.'):
+        for parameter in parameters:
+            if parameter['name'] in ('cfg_path', 'seam_model'):
+                parameter['input_kind'] = {'cfg_path': 'seam_config', 'seam_model': 'seam_model'}[parameter['name']]
     if name in ('data.datasets.SEAMDataset', 'models.epizoo_seq.EpiZooSeqConfig'):
         next(p for p in parameters if p['name'] == 'cfg_path')['input_kind'] = 'seam_config'
     if name == 'models.epizoo_seq.EpiZooSeq':

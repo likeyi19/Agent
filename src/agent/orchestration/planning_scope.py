@@ -20,6 +20,7 @@ CAPABILITY_DESCRIPTIONS = MappingProxyType({
     "species_adaptation": "Initialize single-species EpiZooX or two-species joint-vocabulary EpiZoo-Evo, post-train the selected model, and extract its cell embeddings.",
     "motif_enrichment": "Native DNA motif discovery, enrichment, and comparison from independent or accepted sequence populations.",
     "gene_ontology": "Species-specific Gene Ontology enrichment of independent and accepted gene sets.",
+    "dna_variant_effects": "Native EpiZoo DNA variant effects in full or selected scATAC reference populations.",
     "gwas_enrichment": "Empirical GWAS SNP overlap enrichment of independent and accepted genomic interval populations.",
     "processed_inspection": "Inspect supplied processed scATAC H5AD datasets.",
     "embedding_analysis": (

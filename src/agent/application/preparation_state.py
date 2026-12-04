@@ -244,6 +244,9 @@ def question_text(requirement, language=None):
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
         return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if requirement.get('tool_name') == 'score_dna_variants' and name == 'groups':
+            return ('请选择要评估的参考细胞群体。' if language == 'zh'
+                    else 'Select the reference cell groups to evaluate.')
         if requirement.get('tool_name') in ('interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
             if name == 'groups':
                 return ('请选择模型细胞群体。每个所选群体都将对每条所选 DNA 序列单独计算归因。' if language == 'zh'

@@ -29,7 +29,7 @@ AGENT_DELIVERY_TEMPORARY_BYTES to accommodate the full checkpoint snapshot.
 
 Each snapshot's `SOURCE.json` records its upstream revision, original and included
 file hashes, exclusions and packaging/test amendments. EpiZoo is pinned to
-`334e4636b1b155083053cdf717c5487797ab447c`; EpiAgent is pinned to
+`eaf6a9dcc4f408d6cdc5f40295c87ab00162b0c8`; EpiAgent is pinned to
 `9c4b7902537b14871bdb13d2fad43bff9974310a`. SWC-3 adds an optional observation
 callback to native EpiZoo `build_ccre_map()` before temporary mapping files are
 removed; its algorithm and numerical defaults remain unchanged. `SOURCE.json`

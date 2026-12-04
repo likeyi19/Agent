@@ -4567,7 +4567,8 @@ function nativeField(spec) {
   const mode = document.createElement('select'); mode.setAttribute('aria-label', `${spec.name} input type`);
   for (const [value, name] of [['value', 'Parameter value'], ['null', 'Explicit null'], ['anndata', 'H5AD → AnnData'], ['r_matrix', 'H5AD → R matrix'], ['dataframe', 'CSV / TSV → DataFrame'], ['column', 'CSV / TSV column → list'], ['matrix', 'CSV / TSV → matrix'], ['array', 'Numeric array'], ['sparse', 'Sparse matrix'], ['numpy', 'NumPy array file'], ['file', 'Native file input'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','Uploaded checkpoint state dictionary'], ['library_state_dict','Library checkpoint state dictionary']] : []), ['accepted', 'Accepted result'], ['output', 'Managed output filename']]) mode.append(nativeOption(value, name));
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
-  const construction = {model:'Model from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
+  const construction = {model:'Model from library',seam_model:'SEAM checkpoint from library',dataloader:'Native DataLoader',train_dataloader:'Native DataLoader',self:'EpiZoo trainer'};
+  const modelInput = ['model', 'seam_model'].includes(spec.name);
   const goStudy = spec.input_kind === 'goea_study';
   const genomeInput = spec.input_kind === 'genome_reference';
   if (genomeInput) mode.replaceChildren(nativeOption('library_genome', 'Indexed reference genome'));
@@ -4583,7 +4584,7 @@ function nativeField(spec) {
     mode.value = 'goea_study';
   }
   if (modelPackage && construction[spec.name]) mode.append(nativeOption('construction', construction[spec.name]));
-  if (spec.input_kind === 'epizoo_seq_model') mode.value = 'construction';
+  if (['epizoo_seq_model', 'seam_model'].includes(spec.input_kind)) mode.value = 'construction';
   const objectInput = spec.required && (/AnnData/.test(spec.annotation) || ['adata', 'data'].includes(spec.name));
   if (objectInput) mode.value = 'anndata';
   if (spec.input_kind === 'file') mode.value = 'file';
@@ -4612,7 +4613,8 @@ function nativeField(spec) {
   const modelChoice = document.createElement('select');
   modelChoice.setAttribute('aria-label', 'Pretrained model');
   for (const model of (nativeView.models || []).filter(m => m.package === element('native-package').value
-    && (spec.input_kind !== 'epizoo_seq_model' || m.kind === 'sequence_predictor')))
+    && (spec.input_kind !== 'epizoo_seq_model' || m.kind === 'sequence_predictor')
+    && (spec.input_kind !== 'seam_model' || m.kind === 'seam')))
     modelChoice.append(nativeOption(model.id, model.label));
   const genomeChoice = document.createElement('select');
   genomeChoice.hidden = !genomeInput;
@@ -4640,7 +4642,7 @@ function nativeField(spec) {
   goOptions.hidden = !goStudy;
   const update = () => {
     const constructing = mode.value === 'construction';
-    modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || spec.name !== 'model');
+    modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || !modelInput);
     const fn = element('native-function').value;
     const annotationTrainer = fn.includes('AnnotationTrainer');
     const rdi = fn.endsWith('for_RDI');
@@ -4649,17 +4651,17 @@ function nativeField(spec) {
     const sequenceModel = spec.input_kind === 'epizoo_seq_model' || ['inference.seq.predict_seq_accessibility','inference.track.predict_genomic_track'].includes(fn) || fn.includes('EpiZooSeqTrainer');
     if (constructing && sequenceConfig && !value.value)
       value.value = JSON.stringify({adapter:spec.input_kind, config:{}});
-    if (constructing && !value.value && spec.name === 'model') {
+    if (constructing && !value.value && modelInput) {
       value.value = JSON.stringify(sequenceModel ? {architecture:'EpiZooSeq'} : osp ? {architecture:'EpiAgent_OSP'} : rdi ? {architecture:'EpiAgent_BC',batch_num:2} : fn.endsWith('for_SCA') ? {architecture:'EpiAgent_supervised',classes:[]} : {});
       value.title = 'Model construction options. Select EpiAgent_MSE or EpiZooDI for continuous reconstruction.';
     }
-    if (constructing && sequenceModel && !sequenceConfig && !value.value && spec.name !== 'model') {
+    if (constructing && sequenceModel && !sequenceConfig && !value.value && !modelInput) {
       const loader = {adapter:'sequence_loader',sequences:[],options:{batch_size:1}};
       value.value = JSON.stringify(spec.name === 'self'
         ? {adapter:'sequence_trainer',model:{adapter:'model',architecture:'EpiZooSeq',
              model_resource_id:modelChoice.value,group_embeddings:[]},loader,config:{}} : loader, null, 2);
     }
-    if (constructing && !value.value && spec.name !== 'model' && !sequenceConfig) {
+    if (constructing && !value.value && !modelInput && !sequenceConfig) {
       const joint = element('native-package').value === 'epizoo';
       const training = element('native-function').value.includes('train.');
       const loader = {adapter:'cell_loader', resource_id:nativeView.resources[0]?.resource_id || '',
@@ -4691,7 +4693,7 @@ function nativeField(spec) {
         {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,...(annotationTrainer ? {architecture:'EpiZooAnno',classes:[]} : {})},loader,config:{},lora:{}} : loader, null, 2);
     }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file','state_dict'].includes(mode.value);
-    const loaderFile = constructing && spec.name !== 'model' && !sequenceConfig && !sequenceModel;
+    const loaderFile = constructing && !modelInput && !sequenceConfig && !sequenceModel;
     source.hidden = upload.hidden = !file && !loaderFile;
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
     orientation.hidden = mode.value !== 'r_matrix';
@@ -4702,7 +4704,7 @@ function nativeField(spec) {
     if (!choice.hidden) value.hidden = true;
   };
   function selectLoaderFile() {
-    if (mode.value !== 'construction' || spec.name === 'model' || !source.value) return;
+    if (mode.value !== 'construction' || modelInput || !source.value) return;
     try {
       const recipe = JSON.parse(value.value);
       const loader = spec.name === 'self' ? recipe.loader : recipe;
@@ -4767,7 +4769,7 @@ element('native-form').addEventListener('submit', async event => {
       else if (mode === 'goea_study') body.inputs[key] = {adapter:mode,
         ontology_resource:row.goOntology.value, annotation_resource:row.goAnnotation.value,
         population:JSON.parse(row.value.value), options:JSON.parse(row.goOptions.value || '{}')};
-      else if (mode === 'construction') body.inputs[key] = key === 'model'
+      else if (mode === 'construction') body.inputs[key] = ['model', 'seam_model'].includes(key)
         ? {...JSON.parse(row.value.value || '{}'),adapter:'model',model_resource_id:row.modelChoice.value} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};
       else {

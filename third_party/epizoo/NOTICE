@@ -1,7 +1,7 @@
 Agent-managed EpiZoo source snapshot
 
 Upstream: https://github.com/likeyi19/EpiZoo
-Revision: 334e4636b1b155083053cdf717c5487797ab447c
+Revision: eaf6a9dcc4f408d6cdc5f40295c87ab00162b0c8
 SOURCE.json records every original and included file hash, the exact source and
 snapshot identities, and the scientific provenance of the Figure 6e–h interfaces.
 

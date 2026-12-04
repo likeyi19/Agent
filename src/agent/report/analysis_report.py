@@ -7,7 +7,7 @@ from agent.tools.analysis import regulatory_motifs, sequence_attribution
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
 from agent.tools.analysis import cicero_cds as _CICERO_CDS
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, go_enrichment, gwas_enrichment, motif_enrichment
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment
 from agent.tools.analysis.native_tables import PACKAGES as _NATIVE_TABLE_PACKAGES
 from agent.tools.analysis.native_matrix import PACKAGES as _NATIVE_MATRIX_PACKAGES
 from agent.tools.analysis.chromvar_native import FACT_FIELDS as _CHROMVAR_NATIVE_FACTS
@@ -584,6 +584,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     motif_enrichment.TOOL: motif_enrichment.FACT_FIELDS,
     go_enrichment.TOOL: go_enrichment.FACT_FIELDS,
     gwas_enrichment.TOOL: gwas_enrichment.FACT_FIELDS,
+    dna_variants.TOOL: dna_variants.FACT_FIELDS,
     'inspect_scATAC_fragments': _FRAGMENT_INSPECTION_FIELDS,
 
     "build_scATAC_cell_by_features": _FRAGMENT_FEATURE_REPORT_FIELDS,
@@ -742,6 +743,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     motif_enrichment.TOOL: "Motif discovery and enrichment",
     go_enrichment.TOOL: "Gene Ontology enrichment",
     gwas_enrichment.TOOL: "GWAS association-locus enrichment",
+    dna_variants.TOOL: "Native EpiZoo DNA variant effects",
     ccre_evolution.EXTRACT: "Joint cCRE identity embeddings",
     ccre_evolution.LANDSCAPE: "Cross-species cCRE regulatory landscape",
     ccre_evolution.MERGE: "Refined cCRE regulatory landscape",
@@ -906,6 +908,9 @@ _FIELD_LABELS: Mapping[str, str] = {
     "readiness": "Preprocessing readiness",
     "input_path": "Input path",
     "n_cells": "Cells",
+    "n_variants": "Input variants",
+    "n_matches": "Variant–cCRE matches",
+    "n_unscored": "Unscored variants",
     "n_features": "Features",
     "n_classes": "Classifier classes",
     "x_storage_type": "Matrix storage type",
@@ -1025,6 +1030,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("ccre_evolution", "Regulatory element evolution", frozenset(ccre_evolution.OWNERS)),
     ("motif_enrichment", "Motif discovery and enrichment", frozenset((motif_enrichment.TOOL,))),
     ("gene_ontology", "Gene Ontology enrichment", frozenset((go_enrichment.TOOL,))),
+    ("dna_variant_effects", "Native EpiZoo DNA variant effects", frozenset((dna_variants.TOOL,))),
     ("gwas_enrichment", "GWAS association-locus enrichment", frozenset((gwas_enrichment.TOOL,))),
     ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions"))),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
@@ -1080,6 +1086,7 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     motif_enrichment.TOOL: (),
     go_enrichment.TOOL: ('correction_scope',),
     gwas_enrichment.TOOL: ('n_tests', 'n_valid_tests'),
+    dna_variants.TOOL: ('n_variants', 'n_matches', 'n_unscored', 'n_cells'),
     "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
     **{tool: ('method','species') for tool in representation.OWNERS},
@@ -1598,7 +1605,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
+    if step.tool_name in (go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1802,7 +1809,8 @@ def _render_summary(
         ccre_evolution.MERGE: "Confirmed grouping, original Louvain assignments and updated summaries saved",
         motif_enrichment.TOOL: "Native motif reports and sequence populations saved",
         go_enrichment.TOOL: "Complete GO results and effective gene sets saved",
-        gwas_enrichment.TOOL: "Original intervals, associated locus overlaps and random counts saved",
+        dna_variants.TOOL: "Native variant effects and sensitive-cell evidence saved",
+    gwas_enrichment.TOOL: "Original intervals, associated locus overlaps and random counts saved",
         ccre_evolution.MACRO: "Directed candidate pairs and count-matched random background saved",
         representation.species_models.JOINT: "Joint vocabulary and initialized EpiZooX checkpoint saved",
         representation.cross.COMPARE: "Cross-species cell embedding comparison saved",

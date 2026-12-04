@@ -43,6 +43,7 @@ records automatic grouping prerequisites and genuine unclustered-H5AD acceptance
 The [GO enrichment guide](guides/gene-ontology-enrichment.md) covers gene sets, backgrounds, resource setup, native GOATOOLS and accepted macro-cCRE reuse.
 The [motif enrichment guide](guides/motif-enrichment.md) covers native XSTREME, SEA and Tomtom, independent sequence populations and accepted cCRE reuse.
 The [GWAS enrichment guide](guides/gwas-enrichment.md) covers original genomic interval populations, Catalog resource qualification, empirical overlap tests and result reuse.
+The [DNA variant effects guide](guides/dna-variant-effects.md) covers native EpiZoo mutation scoring, signed LoA and reference population selection.
 
 The [EpiZoo lifecycle guide](guides/epizoo-model-lifecycle.md) covers automatic
 transfer assessment, initialized and post-trained checkpoints, native zero-shot

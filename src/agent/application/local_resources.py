@@ -17,6 +17,7 @@ import stat
 import tempfile
 
 from agent.schemas.orchestration import freeze_json_mapping, _serialize
+from agent.locales import RESOURCE_ERROR_IDS, message
 from .interactive_schemas import ClientError
 from .session_state import canonical, digest
 from .workspace import ManagedWorkspace, ApplicationWorkspaceError
@@ -60,47 +61,6 @@ def h5ad_companion_tools(registry):
 _H5AD_SOURCE_ARGUMENTS = {'input_path', 'path', 'output_dir', 'embedding_path',
                           'cell_ids_path', 'analysis_path', 'source_path', 'source_sha256',
                           'matrix_manifest_path', 'matrix_manifest_sha256'}
-_MESSAGES = {
-    'MULTI_INPUT_ROLE_INVALID': 'The selected inputs need distinct, supported scientific roles.',
-    'MULTI_INPUT_SOURCE_MISMATCH': 'The plan does not consume the exact selected inputs in their declared scientific roles.',
-    'LOCAL_RESOURCE_UNAVAILABLE': 'The registered local resource is unavailable.',
-    'LOCAL_RESOURCE_ACCESS_INVALID': 'The local source is unavailable or outside the approved source policy.',
-    'LOCAL_RESOURCE_INTEGRITY_INVALID': 'The local source no longer matches its registered byte identity.',
-    'LOCAL_RESOURCE_TYPE_UNSUPPORTED': 'The declared local input type is not supported.',
-    'LOCAL_RESOURCE_RECORD_INVALID': 'The local resource record is incomplete, corrupt, or invalid.',
-    'LOCAL_RESOURCE_CONFLICT': 'This registration identity already belongs to a different source record.',
-    'LOCAL_RESOURCE_BINDING_INVALID': 'The registered input binding or its explicit scientific declarations are invalid.',
-    'LOCAL_RESOURCE_CONSUMPTION_MISMATCH': 'The plan does not consume the exact selected scientific resource bindings.',
-    'LOCAL_RESOURCE_OPERATION_UNSUPPORTED': 'This operation is not supported by the local resource binding boundary.',
-    'LOCAL_RESOURCE_DECLARATION_REQUIRED': 'Required explicit scientific input declarations are missing.',
-    'LOCAL_RESOURCE_DISCOVERY_LIMIT': 'The registered resource listing exceeds its supported bound.',
-    'FRAGMENTS_SOURCE_REQUIRED': 'Upload and select an external fragments source before using these declarations.',
-    'FRAGMENTS_RESOURCE_REQUIRED': 'Select approved fragments reference and source declarations, or ask the operator to configure them.',
-    'FRAGMENTS_RESOURCE_AMBIGUOUS': 'More than one fragments default is configured. Select the reference and source declarations explicitly.',
-    'FRAGMENTS_REFERENCE_REQUIRED': 'Select an approved reference bundle for the declared species and assembly.',
-    'FRAGMENTS_PROFILE_REQUIRED': 'Declare the supported external fragments source profile.',
-    'FRAGMENTS_NAMESPACE_REQUIRED': 'Declare the processing namespace for this fragments source.',
-    'FRAGMENTS_SOURCE_MISMATCH': 'The plan does not consume the selected registered fragments source and declarations.',
-    'BAM_SOURCE_REQUIRED': 'Upload and select a BAM source before using this qualified context.',
-    'BAM_RESOURCE_AMBIGUOUS': 'More than one BAM context default is configured. Select the qualified context explicitly before preparing fragments.',
-    'BAM_LIBRARY_CONTEXT_REQUIRED': 'Select an approved paired-ATAC library context with established corrected-CB declarations for this exact BAM.',
-    'BAM_REFERENCE_REQUIRED': 'Select an approved human/hg38 or mouse/mm10 reference bundle compatible with this BAM.',
-    'BAM_PROFILE_REQUIRED': 'Select the qualified paired-ATAC BAM source profile before preparing fragments.',
-    'BAM_SOURCE_MISMATCH': 'The plan does not consume the selected registered BAM and qualified context.',
-    'FASTQ_SOURCE_REQUIRED': 'Upload and complete a FASTQ library before using this qualified context.',
-    'FASTQ_COLLECTION_REQUIRED': 'Complete and select the FASTQ library before requesting a scientific operation on its members.',
-    'FASTQ_COLLECTION_INVALID': 'The FASTQ library declarations conflict or use an unsupported layout or role.',
-    'FASTQ_COLLECTION_INCOMPLETE': 'The FASTQ library is missing required read roles.',
-    'FASTQ_RESOURCE_AMBIGUOUS': 'More than one FASTQ context default is configured. Select the qualified context explicitly before preparing fragments.',
-    'FASTQ_LIBRARY_CONTEXT_REQUIRED': 'Select an approved library context binding these exact FASTQ sources, barcode policy, namespace and applicable whitelist.',
-    'FASTQ_REFERENCE_REQUIRED': 'Select an approved human/hg38 or mouse/mm10 reference bundle compatible with this FASTQ library.',
-    'FASTQ_SOURCE_MISMATCH': 'The plan does not consume the selected registered FASTQ library and qualified context.',
-    'H5AD_SPECIES_REQUIRED': 'Declare the dataset species for target-model inference.',
-    'H5AD_SOURCE_MISMATCH': 'The plan does not consume the selected registered H5AD.',
-    'EPIZOO_RESOURCE_REQUIRED': 'Select the accepted EpiZoo target model for inference.',
-    'EPIZOO_RESOURCE_CONSUMPTION_MISMATCH': 'The plan does not consume the selected EpiZoo resource and declarations.',
-}
-
 
 class ResourceConfigurationError(ValueError):
     """Invalid operator configuration; never returned as client diagnostics."""
@@ -110,7 +70,7 @@ class ResourceAdmissionError(ValueError):
     """A sanitized application failure, distinct from scientific qualification."""
     def __init__(self, code):
         self.code = code
-        self.message = _MESSAGES[code]
+        self.message = message('en', RESOURCE_ERROR_IDS[code])
         self.error = ClientError(code, self.message)
         super().__init__(self.message)
 
@@ -1350,7 +1310,7 @@ class LocalResourceAdmission:
             raise
         except (ValueError, TypeError) as exc:
             code = getattr(exc, 'code', 'LOCAL_RESOURCE_BINDING_INVALID')
-            raise _fail(code if code in _MESSAGES else 'LOCAL_RESOURCE_BINDING_INVALID') from exc
+            raise _fail(code if code in RESOURCE_ERROR_IDS else 'LOCAL_RESOURCE_BINDING_INVALID') from exc
         if 'input_sha256' in values and values['input_sha256'] != record.source_sha256:
             raise _fail('H5AD_SOURCE_MISMATCH')
         return values | dict(input_path=record.source_path)

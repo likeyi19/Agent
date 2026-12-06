@@ -417,8 +417,9 @@ class AnalysisSessions:
                         submission, result.run_result.steps, plan=result.run_result.plan)
             except ResourceAdmissionError as exc:
                 from .interactive_schemas import PresentedResponse
-                presentation = PresentedResponse(kind='execute', status='failed',
-                    text=exc.message, error=exc.error).to_dict()
+                from .responses import conversation_language
+                presentation = PresentedResponse.failure(exc.error,
+                    conversation_language(captured.interactions, through_turn=turn_id)).to_dict()
                 def fail(state):
                     current = _replace_turn(state, replace(state.turn(turn_id), status='failed'))
                     return replace(current, interactions=tuple(replace(item, status='failed',

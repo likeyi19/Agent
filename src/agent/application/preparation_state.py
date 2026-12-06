@@ -7,6 +7,7 @@ files, today's Registry or native science. Live reanalysis owns those checks.
 from collections.abc import Mapping
 from dataclasses import replace
 
+from agent.locales import message
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.semantic_compiler import candidate_record, candidate_from_record, candidate_identity
 from .session_state import SessionError, SessionConflictError, digest
@@ -67,7 +68,7 @@ def choices(interaction):
         return ()
     if result['status']=='READY':
         return (dict(handle='spp.'+result['question_version']+'.execute',task_id=record['task_id'],
-            question_version=result['question_version'],action='execute_preparation',label='Run prepared analysis'),)
+            question_version=result['question_version'],action='execute_preparation',label=message('en', 'conversation.runPreparedAnalysis')),)
     if result['status']!='NEEDS_INPUT':
         return ()
     options = []
@@ -82,7 +83,7 @@ def choices(interaction):
         if req.get('member') is not None:
             identity['member'] = req['member']
         if req['kind']=='external_input' or req.get('applicability',{}).get('source_input_types'):
-            options.append(dict(identity, handle=token+'.upload', action='upload_source', label='Upload '+req['argument']))
+            options.append(dict(identity, handle=token+'.upload', action='upload_source', label=message('en', 'preparation.uploadArgument', argument=req['argument'])))
         if req['kind'] == 'scalar' and not req.get('choices'):
             option = dict(identity, action='parameter')
             selection = req.get('applicability', {})
@@ -102,104 +103,126 @@ def choices(interaction):
 
 
 _POPULATION_LABELS = {
-    'uncalled_single_sample': ('One sample with no previous cell calling', '单个样本，尚未筛选细胞条形码'),
-    'study_selected': ('Cells already selected by the study', '细胞已由原研究选定'),
-    'depth_prefiltered': ('Barcodes already filtered by fragment count', '条形码已按片段数预筛选'),
-    'multiple_samples': ('Barcodes from multiple samples', '条形码来自多个样本'),
+    'uncalled_single_sample': 'preparation.uncalledSample',
+    'study_selected': 'preparation.cellsAlreadySelectedByTheStudy',
+    'depth_prefiltered': 'preparation.depthFiltered',
+    'multiple_samples': 'preparation.barcodesFromMultipleSamples',
 }
 _OPERAND_LABELS = {
-    'sequence_model_resource': ('trained sequence model', '训练好的序列模型'),
-    'sequence_ids': ('DNA records', 'DNA 序列记录'),
-    'track_windows': ('oriented genomic windows', '带方向的基因组窗口'),
-    'pair_choices': ('sequence and group pairs', '序列与群体组合'),
-    'attribution_ids': ('sequence and group attributions', '序列与群体归因结果'),
-    'chrom_sizes_path': ('chromosome sizes reference', '染色体长度参考'),
-    'gene_anno_path': ('gene annotation reference', '基因注释参考'),
-    'reference_path': ('reference genome', '参考基因组'),
-    'qc_population': ('cell selection history', '细胞筛选历史'),
-    'effective_genome_size': ('effective genome size', '有效基因组大小'),
-    'genome_size_basis': ('basis for the effective genome size', '有效基因组大小的依据'),
-    'clusters': ('Louvain clusters', 'Louvain 簇'),
-    'anchor_annotation_id': ('anchor species gene annotation', '锚物种基因注释'),
-    'partner_annotation_id': ('partner species gene annotation', '伙伴物种基因注释'),
-    'gene_relationship_id': ('cross-species gene relationships', '跨物种基因关系表'),
-    'go_clusters': ('macro-cCRE groups', '宏观 cCRE 分组'),
-    'go_species': ('species', '物种'),
-    'go_directions': ('pairing directions', '配对方向'),
-    'motif_clusters': ('regulatory groups', '调控元件分组'),
-    'motif_species': ('species', '物种'),
-    'motif_category': ('regulatory category', '调控元件类别'),
-    'gene_column': ('study gene identifier column', '目标基因标识符列'),
-    'background_column': ('background gene identifier column', '背景基因标识符列'),
-    'group_column': ('cell grouping field', '细胞分组字段'),
-    'second_group_column': ('second input grouping field', '第二个输入的分组字段'),
-    'control_group_column': ('control grouping field', '对照分组字段'),
-    'primary_groups': ('primary populations', '主要序列组'),
-    'second_groups': ('second input populations', '第二个输入的序列组'),
-    'control_bindings': ('control populations', '对照序列组'),
-    'coordinate_system': ('coordinate convention', '坐标约定'),
-    'second_coordinate_system': ('second input coordinate convention', '第二个输入的坐标约定'),
-    'control_coordinate_system': ('control coordinate convention', '对照坐标约定'),
-    'pool': ('population analysis', '序列组的分析方式'),
-    'tissue': ('tissue scope', '组织范围'),
-    'num_clusters': ('number of clusters', '聚类数'),
-    'barcode_tag': ('barcode tag', 'BAM 条形码标签'),
-    'barcode_regex': ('barcode regex', '条形码正则表达式'),
+    'sequence_model_resource': 'preparation.trainedSequenceModel',
+    'sequence_ids': 'preparation.dnaRecords',
+    'track_windows': 'preparation.orientedGenomicWindows',
+    'pair_choices': 'preparation.sequenceAndGroupPairs',
+    'attribution_ids': 'preparation.sequenceAndGroupAttributions',
+    'chrom_sizes_path': 'preparation.chromosomeSizesReference',
+    'gene_anno_path': 'preparation.geneAnnotationReference',
+    'reference_path': 'preparation.referenceGenome',
+    'qc_population': 'preparation.cellSelectionHistory',
+    'effective_genome_size': 'preparation.effectiveGenomeSize',
+    'genome_size_basis': 'preparation.basisForTheEffectiveGenomeSize',
+    'clusters': 'preparation.louvainClusters',
+    'anchor_annotation_id': 'preparation.anchorSpeciesGeneAnnotation',
+    'partner_annotation_id': 'preparation.partnerSpeciesGeneAnnotation',
+    'gene_relationship_id': 'preparation.crossSpeciesGeneRelationships',
+    'go_clusters': 'preparation.macroCcreGroups',
+    'go_species': 'preparation.species',
+    'go_directions': 'preparation.pairingDirections',
+    'motif_clusters': 'preparation.regulatoryGroups',
+    'motif_species': 'preparation.species',
+    'motif_category': 'preparation.regulatoryCategory',
+    'gene_column': 'preparation.studyGeneIdentifierColumn',
+    'background_column': 'preparation.backgroundGeneIdentifierColumn',
+    'group_column': 'preparation.cellGroupingField',
+    'second_group_column': 'preparation.secondInputGroupingField',
+    'control_group_column': 'preparation.controlGroupingField',
+    'primary_groups': 'preparation.primaryPopulations',
+    'second_groups': 'preparation.secondInputPopulations',
+    'control_bindings': 'preparation.controlPopulations',
+    'coordinate_system': 'preparation.coordinateConvention',
+    'second_coordinate_system': 'preparation.secondCoordinates',
+    'control_coordinate_system': 'preparation.controlCoordinateConvention',
+    'pool': 'preparation.populationAnalysis',
+    'tissue': 'preparation.tissueScope',
+    'num_clusters': 'preparation.numberOfClusters',
+    'barcode_tag': 'preparation.barcodeTag',
+    'barcode_regex': 'preparation.barcodeRegex',
 }
-_BARCODE_LABELS_ZH = {
-    'native-parameter.barcode_tag': '从 BAM 标签提取条形码',
-    'native-parameter.barcode_regex': '用正则表达式提取条形码',
+_BARCODE_MESSAGES = {
+    'native-parameter.barcode_tag': 'preparation.barcodeTagChoice',
+    'native-parameter.barcode_regex': 'preparation.barcodeRegexChoice',
+    'native-parameter.barcode_tag.RG': 'preparation.readGroupChoice',
 }
 
 
 def operand_label(requirement, language=None):
     name = requirement.get('member') or requirement['argument']
-    if name == 'kwargs' and any(o['handle'] in _BARCODE_LABELS_ZH for o in requirement.get('offers', ())):
-        return '条形码提取方式' if language == 'zh' else 'barcode extraction'
+    if name == 'kwargs' and any(o['handle'] in _BARCODE_MESSAGES for o in requirement.get('offers', ())):
+        return message(language, 'preparation.barcodeExtraction')
     if name == 'clusters' and requirement.get('applicability', {}).get('grouping_field', 'louvain') != 'louvain':
-        return '细化分组' if language == 'zh' else 'refined groups'
+        return message(language, 'preparation.refinedGroups')
     if requirement.get('applicability', {}).get('field_selection'):
-        return ('分组字段' if language == 'zh' else 'grouping field')
+        return message(language, 'preparation.groupingField')
     label = _OPERAND_LABELS.get(name)
-    return label[language == 'zh'] if label else name if language == 'zh' else name.replace('_', ' ')
+    if label:
+        return message(language, label)
+    return name
 
 
-def choice_label(requirement, value, language=None):
-    if is_annotation_tissue(requirement) and language == 'zh' and value == 'Unknown tissue / No tissue restriction':
-        return '不知道组织 / 不限制组织范围'
-    if requirement['argument'] == 'qc_population':
-        label = _POPULATION_LABELS.get(value)
-        return label[language == 'zh'] if label else value
+def choice_message_id(requirement, option):
+    """Only typed, application-owned options receive catalog wording."""
+    argument = requirement['argument']
+    handle = option.get('choice_identity')
+    value = option.get('value')
+    if option.get('action') == 'upload_source':
+        return 'conversation.attachAFile'
+    if is_annotation_tissue(requirement) and value == 'ALL':
+        return 'preparation.tissueUnrestricted'
+    if argument == 'qc_population':
+        return _POPULATION_LABELS.get(value)
+    if handle in _BARCODE_MESSAGES and argument == 'kwargs':
+        return _BARCODE_MESSAGES[handle]
     if requirement.get('applicability', {}).get('observed_selection'):
-        labels = {'unstratified': ('Use the entire input without grouping', '分析全部输入，不分组'),
-                  'zero_based_half_open': ('Zero-based, half-open', '零基半开区间'),
-                  'one_based_closed': ('One-based, closed', '一基闭区间')}
-        if type(value) is bool:
-            return (('Pool selected populations', '合并所选序列组') if value
-                    else ('Analyze independently', '分别分析'))[language == 'zh']
-        if value in labels:
-            return labels[value][language == 'zh']
-    if requirement['argument'] == 'motif_category':
-        labels = {'species_specific': ('Species-specific', '物种特异'), 'shared': ('Shared', '共享'),
-                  'all': ('All categories', '所有类别')}
-        if value in labels:
-            return labels[value][language == 'zh']
-    if requirement['kind'] == 'scope':
-        return str(value).replace('_', ' ')
-    return value
+        if type(value) is bool and argument == 'pool':
+            return 'preparation.poolSelectedPopulations' if value else 'preparation.analyzeIndependently'
+        if argument in ('coordinate_system', 'second_coordinate_system', 'control_coordinate_system'):
+            return {'zero_based_half_open': 'preparation.zeroBasedHalfOpen',
+                    'one_based_closed': 'preparation.oneBasedClosed'}.get(value)
+        if value == 'unstratified' and requirement['applicability'].get('field_selection'):
+            return 'preparation.ungrouped'
+    if argument == 'motif_category':
+        return {'species_specific': 'preparation.speciesSpecific', 'shared': 'preparation.shared',
+                'all': 'preparation.allCategories'}.get(value)
+    if requirement.get('applicability', {}).get('reference_upload'):
+        return {'composition_only': 'preparation.continueComposition', 'pairs_only': 'preparation.continuePairs',
+                'strategy.de_novo': 'preparation.deNovo'}.get(handle)
+    if argument == 'annotation' and requirement['kind'] == 'declaration':
+        return {'annotation-umap:generate': 'preparation.generateUmap',
+                'annotation-umap:skip': 'preparation.skipUmap'}.get(handle)
+    return None
 
 
-def displayed_choice(choice, requirement, language):
-    if choice['requirement_id'] != requirement['requirement_id']:
-        return choice
-    identity = choice.get('choice_identity')
-    if is_annotation_tissue(requirement):
-        return dict(choice, display_label=choice_label(requirement, choice['label'], language))
-    if language == 'zh' and identity in _BARCODE_LABELS_ZH:
-        return dict(choice, display_label=_BARCODE_LABELS_ZH[identity])
-    if (requirement['argument'] in ('qc_population', 'motif_category') or requirement['kind'] == 'scope'
-            or requirement.get('applicability', {}).get('observed_selection')):
-        return dict(choice, display_label=choice_label(requirement, choice.get('value', choice['label']), language))
+def capture_labels(interaction, requirement, locale):
+    """Freeze sparse fixed captions alongside the saved response, outside scientific identities."""
+    labels = {option['handle']: message(locale, identity) for option in choices(interaction)
+              if option.get('requirement_id') == requirement['requirement_id']
+              and (identity := choice_message_id(requirement, option))}
+    mapped = {}
+    if requirement['tool_name'] == 'analyze_motif_enrichment' and requirement['argument'] == 'control_bindings':
+        rows = requirement.get('applicability', {}).get('selection_mapping', ())
+        if any(choice['value'] == 'native_shuffle' for row in rows for choice in row['choices']):
+            mapped['native_shuffle'] = message(locale, 'preparation.shuffledControl')
+    return dict(requirement_id=requirement['requirement_id'], operand=operand_label(requirement, locale),
+                options=labels, mapped=mapped)
+
+
+def displayed_choice(choice, labels):
+    if choice['handle'] in labels.get('options', {}):
+        return dict(choice, display_label=labels['options'][choice['handle']])
+    if labels.get('mapped') and choice.get('selection_mapping'):
+        return dict(choice, selection_mapping=[dict(row, choices=[
+            dict(item, display_label=labels['mapped'][item['value']])
+            if item['value'] in labels['mapped'] else item for item in row['choices']])
+            for row in choice['selection_mapping']])
     return choice
 
 
@@ -218,94 +241,105 @@ def question_text(requirement, language=None):
     from .dialogue_evidence import _unsafe_fact_value
     name = requirement['argument']
     label = operand_label(requirement, language)
-    if requirement.get('applicability', {}).get('reference_upload'):
-        return requirement['messages'][0]
     applicability = requirement.get('applicability', {})
+    upload = applicability.get('reference_upload')
+    if upload:
+        kind = upload.get('kind')
+        if kind in ('go_ontology', 'go_annotation', 'go_gene_mapping') and upload.get('species'):
+            formats = {'go_ontology': 'go-basic.obo', 'go_annotation': 'NCBI gene2go',
+                       'go_gene_mapping': message(language, 'preparation.uploadGeneMapping')}
+            return message(language, 'preparation.uploadGo', species=upload['species'], format=formats[kind])
+        templates = {
+            'genome': ('preparation.uploadIndexed' if name == 'genome_resources' else 'preparation.uploadGenome',
+                       ('species', 'assembly')),
+            'gene_annotation': ('preparation.uploadAnnotation', ('species', 'assembly')),
+            'gene_relationship': ('preparation.uploadRelationships', ('species', 'partner_species')),
+            'liftover_chain': ('preparation.uploadChain', ('assembly', 'destination_assembly')),
+        }
+        if kind in templates:
+            identity, fields = templates[kind]
+            if all(upload.get(field) for field in fields):
+                return message(language, identity, **{field: upload[field] for field in fields})
+        return requirement['messages'][0]
     if applicability.get('association_scopes'):
         scopes = ', '.join(applicability['association_scopes'])
-        return (f'请提供适用于 {scopes} 的性状关联基因组坐标。' if language == 'zh' else
-                f'Supply trait-associated genomic coordinates for {scopes}.')
+        return message(language, 'preparation.associationScopes', scopes=scopes)
     if applicability.get('field_selection'):
-        return '请选择分组字段。' if language == 'zh' else 'Select the grouping field.'
+        return message(language, 'preparation.selectTheGroupingField')
     if applicability.get('unavailable_control'):
-        return ('供给的对照至少有一个没有可用序列。请选择可用的对照组或明确使用原生随机打乱对照。'
-                '若要更换对照文件，请将替换文件附加到新请求中。' if language == 'zh' else
-                'A supplied control has no usable sequences. Choose an available control population or explicitly choose '
-                'native shuffled controls. To replace the control file, attach the replacement to a new request.')
+        return message(language, 'preparation.unavailableControl')
     if applicability.get('selection_mapping'):
-        return ('请为每个分析组选择一个对照。' if language == 'zh'
-                else 'Select a control population for each primary population.')
+        return message(language, 'preparation.selectControls')
     if applicability.get('selection_builder'):
-        return ('请逐项添加要分析的群体，然后确认列表。' if language == 'zh'
-                else 'Add each population to the pending list, then finish the selection.')
+        return message(language, 'preparation.addPopulation')
     if applicability.get('indexed_selection'):
-        return ('请搜索并添加性状，然后确认列表。' if language == 'zh'
-                else 'Search and add traits, then finish the selection.')
+        return message(language, 'preparation.searchTraits')
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
-        return f'请选择用于 motif 富集分析的{label}。' if language == 'zh' else f'Select the {label} for motif enrichment.'
+        return message(language, 'preparation.motifOperand', label=label)
     if requirement.get('applicability', {}).get('multiple_selection'):
         if requirement.get('tool_name') == 'score_dna_variants' and name == 'groups':
-            return ('请选择要评估的参考细胞群体。' if language == 'zh'
-                    else 'Select the reference cell groups to evaluate.')
+            return message(language, 'preparation.referenceGroups')
         if requirement.get('tool_name') in ('interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
             if name == 'groups':
-                return ('请选择模型细胞群体。每个所选群体都将对每条所选 DNA 序列单独计算归因。' if language == 'zh'
-                        else 'Select model cell groups. Each group will be analyzed with every selected DNA record.')
-            return f'请选择一个或多个{label}。' if language == 'zh' else f'Select one or more {label}.'
+                return message(language, 'preparation.selectModelGroups')
+            return message(language, 'preparation.selectOneOrMoreLabel', label=label)
         if requirement.get('tool_name') == 'train_regulatory_sequence_model' and name == 'groups':
-            return ('请选择同时用于细胞嵌入和峰可及性的群体。' if language == 'zh'
-                    else 'Select the groups that contribute to both the embeddings and peak accessibility.')
+            return message(language, 'preparation.trainingGroups')
         if name in ('go_clusters', 'go_species', 'go_directions'):
-            return f'请选择要分析的{label}。' if language == 'zh' else f'Select one or more {label} for GO enrichment.'
+            return message(language, 'preparation.goOperands', label=label)
         if name == 'clusters':
-            return (f'请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。'
-                    if language == 'zh' else f'Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.')
+            return message(language, 'preparation.ccreGroups', label=label)
         if name == 'training_genes':
-            return ('请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。'
-                    if language == 'zh' else 'Select the perturbations to train on. Counts show measured cells. '
-                    'Uncheck a gene to hold out all its perturbed cells.')
+            return message(language, 'preparation.trainingGenes')
         if name == 'target_genes':
-            return ('请选择要独立预测的一个或多个基因。括号内为各基因的训练角色。' if language == 'zh' else
-                    'Select one or more genes for independent predictions. Each label shows its training role.')
+            return message(language, 'preparation.predictionGenes')
     if is_annotation_tissue(requirement):
         anatomy = requirement.get('applicability', {}).get('tissue_context')
-        if language == 'zh':
-            lines = ['请选择细胞类型注释的组织范围。']
-            if anatomy and not _unsafe_fact_value(anatomy):
-                lines.append(f'当前数据的组织描述：{anatomy}。')
-            lines.append('组织范围可以缩小 marker 候选身份的搜索范围。如果不知道组织，可以使用全部组织的 marker 证据。')
-        else:
-            lines = ['Choose the tissue scope for cell-type annotation.']
-            if anatomy and not _unsafe_fact_value(anatomy):
-                lines.append(f'Current anatomical description: {anatomy}.')
-            lines.append('A tissue scope narrows the search for candidate identities. If the tissue is unknown, you can use marker evidence from all tissues.')
+        lines = [message(language, 'preparation.tissueQuestion')]
+        if anatomy and not _unsafe_fact_value(anatomy):
+            lines.append(message(language, 'preparation.anatomy', anatomy=anatomy))
+        lines.append(message(language, 'preparation.tissueHelp'))
         return '\n\n'.join(lines)
-    if language == 'zh':
-        if name == 'qc_population':
-            return '这份数据中的细胞条形码是如何筛选的？'
-        if name == 'effective_genome_size':
-            return '在此组装和分析范围内，MACS3 应使用多少碱基作为有效基因组大小？'
-        if requirement['kind'] == 'input_resource':
-            return '此输入应使用哪一个已配置的科学资源？'
-        if requirement['kind'] in ('resource', 'external_input', 'input_role'):
-            return f'本次分析应使用哪个{label}？'
-        if requirement['kind'] == 'scope':
-            return f'应在哪个分析步骤使用「{label}」这一设置？'
-        return f'请提供本次分析所用的「{label}」。'
     if name == 'qc_population':
-        return 'How were the cell barcodes in this source selected?'
+        return message(language, 'preparation.populationQuestion')
     if name == 'effective_genome_size':
-        return 'What effective genome size in bases should MACS3 use for this assembly and analysis scope?'
+        return message(language, 'preparation.genomeSizeQuestion')
     if requirement['kind'] == 'input_resource':
-        return 'Which configured scientific resource should be used for this source?'
+        return message(language, 'preparation.configuredResource')
     if requirement['kind'] in ('resource', 'external_input', 'input_role'):
-        return f'Which {label} should be used for this analysis?'
+        return message(language, 'preparation.chooseOperand', label=label)
     if requirement['kind'] == 'scope':
-        return f'Which analysis step should use this {label} setting?'
+        return message(language, 'preparation.chooseStep', label=label)
     if requirement['kind'] == 'scalar':
-        return f'What value should be used for {label}?'
-    return next((m for m in requirement.get('messages', ()) if not _unsafe_fact_value(m)),
-                f'Please provide the {label} for this analysis.')
+        return message(language, 'preparation.scalarQuestion', label=label)
+    if name == 'annotation' and requirement['kind'] == 'declaration':
+        if any(o['handle'] == 'annotation-umap:generate' for o in requirement.get('offers', ())):
+            return message(language, 'preparation.umapQuestion')
+        return message(language, 'preparation.annotationSource')
+    if requirement.get('messages'):
+        details = '\n'.join(m for m in requirement['messages'] if not _unsafe_fact_value(m))
+        if details:
+            return message(language, 'preparation.declarationDetails', label=label, details=details)
+    return message(language, 'preparation.provideOperand', label=label)
+
+
+def legacy_question_text(requirement, language):
+    """Read an unsaved field prompt from the historical requirement without updating it."""
+    from .dialogue_evidence import _unsafe_fact_value
+    if requirement['kind'] == 'declaration' or requirement.get('applicability', {}).get('reference_upload'):
+        for text in requirement.get('messages', ()):
+            if text and not _unsafe_fact_value(text):
+                return text
+    return question_text(requirement, language)
+
+
+def legacy_enum_label(requirement, value, language):
+    """Old scalar choices captured typed values only. Never reinterpret a saved offer label."""
+    if requirement.get('choices') and not requirement.get('offers') and value in requirement['choices']:
+        identity = choice_message_id(requirement, {'value': value})
+        if identity:
+            return message(language, identity)
+    return value
 
 
 def displayed_answers(interaction, preceding, language=None):
@@ -318,19 +352,29 @@ def displayed_answers(interaction, preceding, language=None):
     for answer in interaction.preparation['answers']:
         if answer['provenance'] != 'exact_submission':
             continue
-        asked = observation(by_id[answer['question_turn_id']])
+        origin = by_id[answer['question_turn_id']]
+        asked = observation(origin)
+        labels = (origin.presentation or {}).get('preparation_labels', {})
         requirement = next(r for r in asked['requirements'] if r['requirement_id'] == answer['requirement_id'])
+        if labels.get('requirement_id') != requirement['requirement_id']:
+            labels = {}
+        caption = labels.get('operand') or operand_label(requirement, language)
         value = answer['value']
         if isinstance(value, Mapping) and answer['kind'] != 'scalar':
-            value = (_BARCODE_LABELS_ZH.get(value.get('handle'), value.get('label'))
-                     if language == 'zh' else value.get('label'))
+            value = value.get('label')
+        selected_handle = ((interaction.submission or {}).get('clarification_choice') or {}).get('handle')
+        if labels:
+            if requirement.get('offers') or requirement.get('choices'):
+                value = labels['options'].get(selected_handle, value)
+        else:
+            value = legacy_enum_label(requirement, value, language)
         applicability = requirement.get('applicability', {})
         if applicability.get('offer_select_all') and isinstance(value, (tuple, list)):
             labels = {row['value']: row.get('confirmation_label', row['label']) for row in applicability['multiple_selection']}
             selected = [labels[item] for item in value]
-            title = '已选群体' if language == 'zh' else 'Selected populations'
+            title = message(language, 'preparation.selectedPopulations')
             if not _unsafe_fact_value(selected):
-                rows.append(dict(text=title + ('：' if language == 'zh' else ': ') + ', '.join(selected)))
+                rows.append(dict(text=message(language, 'preparation.selectedValues', title=title, values=', '.join(selected))))
             continue
         if isinstance(value, (tuple, list)) and requirement.get('tool_name') in (
                 'interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
@@ -339,23 +383,21 @@ def displayed_answers(interaction, preceding, language=None):
                 labels = {row['value']: row['label'] for row in options}
                 selected = [labels[item] for item in value]
                 if not _unsafe_fact_value(selected):
-                    rows.append(dict(label=operand_label(requirement, language), value=', '.join(selected)))
+                    rows.append(dict(label=caption, value=', '.join(selected)))
                 continue
         if isinstance(value, Mapping) and applicability.get('selection_mapping'):
-            title = '已选对照' if language == 'zh' else 'Selected controls'
+            title = message(language, 'preparation.selectedControls')
             pairs = []
             for row in applicability['selection_mapping']:
                 choice = next(option for option in row['choices'] if option['value'] == value[row['key']])
                 label = choice.get('confirmation_label', choice['label'])
-                if language == 'zh' and label == 'Native shuffled control':
-                    label = '原生随机打乱对照'
+                label = labels.get('mapped', {}).get(choice['value'], label)
                 pairs.append(f"{row.get('confirmation_label', row['label'])} → {label}")
             if not _unsafe_fact_value(pairs):
                 rows.append(dict(text='\n'.join([title, *pairs])))
             continue
         if value is not None and not _unsafe_fact_value(value):
-            rows.append(dict(label=operand_label(requirement, language),
-                value=_serialize(choice_label(requirement, value, language))))
+            rows.append(dict(label=caption, value=_serialize(value)))
     return tuple(rows)
 
 

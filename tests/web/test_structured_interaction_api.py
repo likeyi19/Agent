@@ -177,29 +177,23 @@ def test_new_file_answers_captured_role_without_interpreter(tmp_path, monkeypatc
 def test_catalog_refresh_preserves_checked_result_identity():
     from test_static import _javascript_value, STATIC
     code = (STATIC/'app.js').read_text()
-    function = code[code.index('async function refreshRequestOptions'):code.index('element("cancel-parameters").addEventListener')]
+    function = code[code.index('async function refreshRequestOptions'):code.index('\n}', code.index('async function refreshRequestOptions')) + 2]
     identity = dict(revision_id='rev', output_name='counts', accepted_step_sha256='a'*64)
-    script = '''(() => {
-      class Node {
-        constructor(tag) {this.tag=tag;this.children=[];this.checked=false;}
-        append(...nodes) {this.children.push(...nodes);}
-        replaceChildren(...nodes) {this.children=nodes;}
-        querySelectorAll(selector) {return this.children.flatMap(n=>n.tag==='input' ? n.checked ? [n] : [] : n.querySelectorAll ? n.querySelectorAll(selector) : []);}
-      }
-      const document={createElement:tag=>new Node(tag),createTextNode:text=>({text})};
-      const nodes={'request-result-choices':new Node('div'),'request-results-panel':new Node('details')};
-      const element=id=>nodes[id];
-      const selectedResourceIds=()=>[];const sessionPath=()=>'/s';
-      const URLSearchParams=class {append(){} toString(){return '';}};
-      const renderParameterRows=()=>{};const showError=error=>{throw error};
-      const state={session:{session_id:'s',generation:1},attachments:[],optionsEpoch:0};
+    script = """(() => {
+      const selector = {value:"", options:[], querySelectorAll:()=>[]};
+      const element=()=>selector, selectedResourceIds=()=>[], sessionPath=()=>"/s";
+      const URLSearchParams=class {append(){} toString(){return "";}};
+      const inputContext=()=>{}, showError=e=>{throw e};
       const identity=IDENTITY;
-      const old=document.createElement('input');old.value=JSON.stringify(identity);old.checked=true;
-      nodes['request-result-choices'].append(old);
-      const api=async()=>({results:[{identity,label:'Counts',tool:'run_snapatac2',current:true}],sources:[]});
-      const result={values:[]};
-    '''.replace('IDENTITY',json.dumps(identity)) + function + '''
-      refreshRequestOptions('s').then(()=>{result.values=nodes['request-result-choices'].querySelectorAll('input:checked').map(input=>JSON.parse(input.value));});
+      const state={session:{session_id:"s",generation:1},attachments:[],inputSets:[],optionsEpoch:0,
+        selectedResults:[identity]};
+      const api=async()=>({results:[{identity,label:"Counts",tool:"run_snapatac2",current:true}],sources:[]});
+      const result={};
+    """.replace('IDENTITY', json.dumps(identity)) + function + """
+      refreshRequestOptions("s").then(view=>{
+        result.values=state.selectedResults;
+        result.refreshed=view.results[0].identity;
+      });
       return result;
-    })()'''
-    assert _javascript_value(script) == {'values':[identity]}
+    })()"""
+    assert _javascript_value(script) == {'values': [identity], 'refreshed': identity}

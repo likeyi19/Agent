@@ -1,18 +1,48 @@
 """Presentation dispatch; natural-language ownership is scientific_dialogue."""
 from dataclasses import replace
+import re
 
-CONVERSATION_LANGUAGE = ('Respond in the conversational language of the researcher question and existing conversation; a short value-only reply keeps that language. '
-    'Respect an explicit request for another response language. Keep scientific identifiers, '
-    'resource labels, function names, parameter names and citation identifiers exact; '
-    'Scientific identifiers are not a conversational language preference. A numeric or value-only '
-    'clarification reply inherits the pending objective and conversation language. This applies '
-    'to every language supported by the selected model; do not default to English because a reply is short. '
-    'When the response schema includes language, report the language you selected for the reply as zh for Chinese, '
-    'en for English, or other. The application uses it for deterministic presentation. '
-    'Use the supplied conversation_language for unresolved or value-only replies.')
+CONVERSATION_LANGUAGE = (
+    'Use conversation_language for ordinary explanations. Honor an explicit output language for the '
+    'requested content (such as an abstract or translation). Keep the surrounding conversation in the '
+    'researcher’s language unless they explicitly request the whole response in another language. '
+    'Keep scientific identifiers, quotations, filenames and citations exact. Report the primary language '
+    'of the actual generated prose in any response language field, using the offered schema.')
 
-LANGUAGES = ('en', 'zh', 'other')
-LANGUAGE_SCHEMA = {'type': 'string', 'enum': list(LANGUAGES)}
+INTERACTION_LANGUAGE = (
+    'In language report the primary language of the researcher’s own authored instruction as a BCP 47 tag '
+    '(for example en, zh-CN for Simplified Chinese, zh-TW, ja-JP or fr-FR). Follow the current framing '
+    'even if the previous conversation was in another language. Ignore the language requested for an '
+    'abstract, translation or other output, quoted passages, attachments, code, filenames and gene symbols. '
+    'For code alone, numbers, short value-only or ambiguous replies, return und. '
+    'A Chinese instruction asking for an English abstract is zh-CN. An English instruction requesting '
+    'a Chinese summary is en.')
+
+LEGACY_LANGUAGES = ('en', 'zh', 'other')
+RESPONSE_LANGUAGE_SCHEMA = {'type': 'string', 'description': 'BCP 47 language of the primary saved prose, or und.'}
+# RFC 5646 langtags with assigned-length primary language subtags. Private-use-only and undetermined tags do not
+# identify the author's language. Canonical casing needs no registry lookup.
+_TAG = re.compile(
+    r'(?P<primary>[a-z]{2,3}(?:-[a-z]{3}){0,3})'
+    r'(?:-(?P<script>[a-z]{4}))?(?:-(?P<region>[a-z]{2}|[0-9]{3}))?'
+    r'(?P<variants>(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)'
+    r'(?P<extensions>(?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)'
+    r'(?P<private>(?:-x(?:-[a-z0-9]{1,8})+)?)', re.ASCII)
+
+
+def language_tag(value):
+    if not isinstance(value, str) or not value.isascii() or len(value) > 255:
+        return None
+    match = _TAG.fullmatch(value.lower())
+    if not match or match['primary'].split('-')[0] in ('und', 'zxx', 'mul'):
+        return None
+    variants = match['variants'].split('-')[1:]
+    extensions = [s for s in match['extensions'].split('-') if len(s) == 1]
+    if len(set(variants)) != len(variants) or len(set(extensions)) != len(extensions):
+        return None
+    return (match['primary'] + ('-' + match['script'].title() if match['script'] else '')
+            + ('-' + match['region'].upper() if match['region'] else '')
+            + match['variants'] + match['extensions'] + match['private'])
 
 
 def conversation_utterances(state, turn_id):
@@ -55,7 +85,7 @@ def discussion_history(state, turn_id, predecessor_id):
     return rows
 
 
-def conversation_language(interactions, *, through_turn=None):
+def conversation_language(interactions, *, through_turn=None, historical_controls=False):
     """Return the last resolved language in the supplied conversation prefix."""
     if through_turn is not None:
         end = next((i for i, item in enumerate(interactions) if item.turn_id == through_turn), None)
@@ -63,9 +93,12 @@ def conversation_language(interactions, *, through_turn=None):
             return None
         interactions = interactions[:end + 1]
     for item in reversed(interactions):
-        language = item.language or (item.presentation or {}).get('language')
-        if language is not None:
-            return language
+        if getattr(item, 'language_source', None) is not None:
+            return item.language
+        if historical_controls:
+            language = item.language or (item.presentation or {}).get('language')
+            if language is not None:
+                return language
     return None
 
 
@@ -103,27 +136,24 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
                 from .interactive_schemas import ClientError
                 from agent.orchestration.error_policy import public_error_message
                 outcome = replace(outcome, error=ClientError(run.errors[0].code, public_error_message(run.errors[0])))
+    if interaction is not None and outcome.kind == 'clarify' and outcome.clarification is not None:
+        from agent.locales import resolve_locale
+        from .preparation_state import current_requirement, observation, question_text
+        current = current_requirement(observation(interaction))
+        if current is not None:
+            locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
+            return replace(outcome, text=question_text(current, locale), language=locale,
+                           clarification=replace(outcome.clarification, choices=(current['argument'],)))
     if interaction is not None and (interaction.submission or {}).get('resume_task_id'):
         return replace(outcome, text='')
     if interaction is not None and any((interaction.submission or {}).get(k) for k in (
             'clarification_choice', 'parameter_overrides', 'candidate_selection', 'rerun_revision_id', 'resume_task_id')):
         # Exact buttons/forms are deterministic transport. Their structured
         # outcome remains visible without a new conversational completion.
-        from .preparation_state import current_requirement, observation
-        if (outcome.kind != 'clarify'
-                or interaction.preparation is not None and current_requirement(observation(interaction)) is not None):
+        if outcome.kind != 'clarify':
             return replace(outcome, text='')
     if outcome.error is not None and dialogue.language_failure(outcome.error.code) and outcome.error.code != 'INTERACTIVE_REFERENCE_INVALID':
         return dialogue.status_outcome(outcome, outcome.error.code)
     if interaction is not None and (outcome.kind == 'clarify' or outcome.status == 'failed'):
-        if outcome.clarification is not None and interaction.preparation is not None:
-            from .preparation_state import current_requirement, is_annotation_tissue, observation, question_text
-            current = current_requirement(observation(interaction))
-            if current is not None:
-                outcome = replace(outcome, clarification=replace(outcome.clarification, choices=(current['argument'],)))
-                if (is_annotation_tissue(current) or any(current.get('applicability', {}).get(key)
-                        for key in ('multiple_selection', 'selection_mapping', 'observed_selection',
-                                    'selection_builder', 'indexed_selection'))):
-                    return replace(outcome, text=question_text(current, conversation_language(state.interactions, through_turn=turn_id)))
         return dialogue.explain_outcome(sessions, session_id, interaction, outcome, model)
     return replace(outcome, text='')

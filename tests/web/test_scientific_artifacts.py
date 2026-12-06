@@ -169,3 +169,49 @@ def test_response_construction_failure_releases_snapshot():
     with pytest.raises(AttributeError):
         _ScientificFileResponse(snapshot)
     assert snapshot.closed
+
+
+def test_download_locale_requires_authorized_turn_and_exact_description(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.locales import message
+
+    fixture = harness(tmp_path)
+    service = fixture.service
+    state = service.create_session('saved')
+    store = service._application.sessions._store
+    shown = PresentedResponse('answer', 'answered', 'Saved English prose.', language='en')
+    row = Interaction('q', '请继续。', None, state.generation, {'relations': {}, 'bases': {}},
+                      status='answered', presentation=shown.to_dict(), language='zh-CN', language_source='authored')
+    store._update('saved', lambda s: replace(s, interactions=(row,)))
+    recipe = SimpleNamespace(reference=Descriptor(handle='exact'))
+    monkeypatch.setattr(service._application.sessions, 'composed_export', lambda *_: recipe)
+    failure = MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
+
+    def busy(received):
+        assert received is recipe
+        raise failure
+
+    monkeypatch.setattr(service._matrix_downloads, 'prepare', busy)
+    url = '/api/v1/sessions/saved/turns/q/scientific-artifacts/'
+    headers = {'Accept': 'text/html', 'Accept-Language': 'ja-JP'}
+    app = create_app(service)
+
+    @app.get('/fixture/standalone')
+    def standalone():
+        raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
+
+    with TestClient(app) as client:
+        assert client.get(url + 'wrong', headers=headers).status_code == 404
+        denied = client.get(url.replace('/q/', '/wrong/') + 'exact', headers=headers)
+        assert denied.status_code == 404 and failure.session_language is None
+        page = client.get(url + 'exact', headers=headers)
+        assert page.status_code == 503 and page.headers['retry-after'] == '2'
+        assert '<html lang="zh-CN">' in page.text and message('zh-CN', 'error.downloadBusy') in page.text
+        assert client.get(url + 'exact').json()['error'] == {'code': failure.code, 'message': failure.message}
+        failure.message = 'Raw <b>detail</b> & "identifier"'
+        raw = client.get(url + 'exact', headers=headers)
+        assert 'Raw &lt;b&gt;detail&lt;/b&gt; &amp; &quot;identifier&quot;' in raw.text
+        assert raw.status_code == 503 and int(raw.headers['content-length']) == len(raw.content)
+        page = client.get('/fixture/standalone', headers=headers)
+        assert '<html lang="en">' in page.text and message('en', 'error.downloadBusy') in page.text
+    assert not fixture.models and not fixture.science_calls

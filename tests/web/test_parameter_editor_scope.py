@@ -22,11 +22,11 @@ def editor_declaration(option, value, *, code=None, revision_steps=None):
       addEventListener(event,fn){this.listeners[event]=fn;} showModal(){}
       get childElementCount(){return this.children.length;}
     }
-    const document={createElement:()=>new Node()},element=id=>nodes[id]||(nodes[id]=new Node());
+    const document={documentElement:{lang:"en"},createElement:()=>new Node()},element=id=>nodes[id]||(nodes[id]=new Node());
     function selectOptions(){} function showError(error){throw error;}
     const readableLabel=text=>text, shortIdentity=x=>x, evidenceValueNode=()=>new Node();
     const updateControls=()=>{}, newTurnId=()=>'turn';
-    const preparationText=(_,text)=>text;
+
     const result={};
     function startSubmission(body){
       result.overrides=body.parameter_overrides;result.question=body.clarification_choice;
@@ -120,3 +120,34 @@ def test_result_editor_keeps_exact_selected_step_for_repeated_native_function():
     assert result['overrides'] == [dict(tool='run_snapatac2', native_function='tl.leiden',
         step_id='other', argument='kwargs', value={'resolution': .7})]
     assert 'question' not in result
+
+
+def test_revision_editor_preserves_supply_states_and_typed_choice_values():
+    code = (STATIC / 'app.js').read_text()
+    serializer = code[code.index('function parameterValue('):code.index('async function refreshRequestOptions(')]
+    script = """
+    const state = {parameterEditor: {rows: []}};
+    function row(argument, originalType, type, raw, value, spec = {}) {
+      return {tool:'run_scanpy', stepId:'scale', nativeFunction:'pp.scale',
+        valueType: originalType, typeInput:{value:type}, raw, input:{value},
+        spec:{argument, kwarg:true, ...spec}, validation:{show(message){this.error=message;}}};
+    }
+    state.parameterEditor.rows = [
+      row('omitted', 'auto', 'auto', '', ''),
+      row('nullable', 'auto', 'null', '', ''),
+      row('text', 'auto', 'string', '', '', {types:['str']}),
+      row('number', 'auto', 'number', '', '0'),
+      row('choice', 'choice', 'choice', '', '1', {choices:['7', 7]}),
+      row('original', 'number', 'number', '4', '4', {recorded:true, value:4}),
+    ];
+    const overrides = collectedParameters();
+    const invalid = row('invalid', 'auto', 'number', '', 'A');
+    state.parameterEditor.rows.push(invalid);
+    let rejected = false;
+    try { collectedParameters(); } catch (error) { rejected = error.message === invalid.validation.error; }
+    return {overrides, rejected};
+    """
+    result = _javascript_value('(() => {' + serializer + script + '})()')
+    assert result == dict(rejected=True, overrides=[dict(tool='run_scanpy',
+        step_id='scale', native_function='pp.scale', argument='kwargs',
+        value={'nullable': None, 'text': '', 'number': 0, 'choice': 7})])

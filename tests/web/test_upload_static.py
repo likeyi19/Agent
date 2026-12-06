@@ -18,7 +18,7 @@ def test_attachment_is_optional_single_file_and_lives_in_the_chat_composer():
     assert tag == 'input' and picker['type'] == 'file'
     assert 'multiple' in picker and 'required' not in picker
     assert 'turn-form' in page.ancestors['chat-files']
-    assert 'turn-form' in page.ancestors['resource-choice']
+    assert 'uploaded-dialog' in page.ancestors['resource-choice']
     ids = [attrs['id'] for _, attrs in page.tags if 'id' in attrs]
     assert ids.index('turn-form') < ids.index('utterance') < ids.index('chat-files')
     assert tags['upload-file-button'][1]['type'] == 'button'
@@ -165,14 +165,14 @@ def test_reopened_companion_choice_is_rechecked_against_safe_catalog_and_bound_p
 
 def test_bam_has_one_source_and_context_selection_keeps_native_processing_inputs():
     html = (STATIC / 'index.html').read_text()
-    assert '<option value="bam">scATAC-seq BAM</option>' in html
+    assert '<option value="bam" data-presentation-text="attachment.scatacSeqBam">scATAC-seq BAM</option>' in html
     page = HierarchyPage(html)
     assert 'advanced-uploads' in page.ancestors['upload-type']
     upload = section('function renderUploadType()', 'function transferUpload(')
     assert 'bam: ".bam"' in section('function browseAttachment(', 'function recheckPreparation(')
     assert 'element("upload-index-fields").hidden = !(fragments || fasta)' in upload
     context = section('function inputContext()', 'function selectedResourceType()')
-    assert 'Choose configured BAM inputs' in context
+    assert 'attachment.bamChoice' in context
     assert 'Inspect the BAM' not in context
     assert 'item.bam_default === true' in context
     assert 'configured.bam_companion === true' in context
@@ -188,7 +188,7 @@ def test_raw_resource_selector_filters_candidates_without_claiming_scientific_qu
     for family in ('fragments', 'bam', 'fastq'):
         assert f'{family} && !(configured && configured.{family}_companion === true)' in context
     assert 'No qualified' not in context
-    assert 'Missing prerequisites are reported when you send the request.' in context
+    assert 'attachment.fragmentHelp' in context
     assert 'library_context_path' not in context and 'reference_bundle_path' not in context
 
 
@@ -204,7 +204,7 @@ def test_fastq_attribution_and_completion_stay_in_the_existing_composer():
     assert 'tenx-atac-r1-r2-r3.v1' in html and 'tenx-atac-r1-i2-r2.v1' in html
     assert 'Filenames do not assign roles.' in html
     assert 'I1 (optional index)' in html
-    assert 'value="plain">Plain FASTQ' in html and 'value="gzip">gzip FASTQ' in html
+    assert 'value="plain" data-presentation-text="attachment.plainFastq">Plain FASTQ' in html and 'value="gzip" data-presentation-text="attachment.gzipFastq">gzip FASTQ' in html
 
 
 def test_fastq_completed_members_are_separate_from_selectable_libraries():
@@ -213,7 +213,7 @@ def test_fastq_completed_members_are_separate_from_selectable_libraries():
     uploaded = section('async function uploadSelectedFile()', 'function prepareDeclaredUpload')
     assert 'resource.input_type === "fastq"' in uploaded
     assert 'state.fastqMembers =' in uploaded and 'renderFastqMembers(resource.resource_id)' in uploaded
-    assert 'Upload the remaining declared roles, then complete the FASTQ library.' in uploaded
+    assert 'attachment.memberReady' in uploaded
     member_view = section('function renderFastqMembers(', 'function fastqCollectionStatus(')
     assert 'checkbox.value = member.resource_id' in member_view
     assert 'facts.role' in member_view and 'facts.library_id' in member_view
@@ -264,5 +264,5 @@ def test_fastq_completion_sends_opaque_members_and_does_not_select_a_workflow():
     context = section('function inputContext()', 'function selectedResourceType()')
     assert 'item.fastq_default === true' in context
     assert 'configured.fastq_companion === true' in context
-    assert 'Choose configured FASTQ inputs' in context
+    assert 'attachment.fastqChoice' in context
     assert 'Inspect the completed FASTQ' not in context

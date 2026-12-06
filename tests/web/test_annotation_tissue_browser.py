@@ -66,7 +66,7 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
                     options = payload['dialogue']['pending_prerequisite']['resource_answer_choices']
                     chosen = next(row for row in options if row['label'].startswith('Unknown tissue'))
                     decision = dict(kind='answer_resources', pending='@resources', choice=chosen['handle'], arguments=[])
-                    return json.dumps(dict(turn_schema_version=1, decision=decision, language='en'))
+                    return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
                 else:
                     decision = dict(kind='request_roles', target='annotate_scATAC_cell_types',
                         required_roles=[], roles=[], annotation=declaration_dict(
@@ -181,8 +181,8 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
         scope = 'UBERON:0004535' if answer == 'cardiovascular system' else 'ALL'
         assert persisted['value']['value'] == scope
         assert latest.preparation['candidate_id'] == original.preparation['candidate_id']
-        assert latest.language == ('en' if answer == 'prose' else language) or (
-            answer != 'prose' and service.turn('session', latest.turn_id).language == language)
+        assert latest.language == service.turn('session', latest.turn_id).language == language
+        assert latest.language_source == ('authored' if answer == 'prose' else 'inherited')
         assert len(executor.plans) == 1
         actual = executor.plans[0].steps[0].arguments
         assert actual['tissue'] == scope and actual.get('tissue_context') == anatomy

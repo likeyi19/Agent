@@ -11,7 +11,8 @@ def test_dialogue_keeps_result_navigation_without_a_duplicate_download_inventory
     assert 'loadRequestedArtifacts(turn)' in history
     assert 'appendScientificFiles' not in history
     assert 'message-artifacts' not in history
-    assert '(response || article).append(result)' in history
+    assert 'buttons.append(result)' in history and 'buttons.append(button)' in history
+    assert history.index('actions.append(buttons)') < history.index('actions.append(steps)')
 
 
 def test_download_uses_server_descriptor_identity_and_normal_browser_attachment():
@@ -21,7 +22,7 @@ def test_download_uses_server_descriptor_identity_and_normal_browser_attachment(
     assert 'download.download = artifact.filename' in files
     assert 'artifact.title || artifact.label' in files
     assert 'artifact.description ||' in files
-    assert '${artifact.filename}' in files
+    assert 'filename.textContent = artifact.filename' in files
     assert 'formatBytes(artifact.size_bytes)' in files
     assert 'artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id' in files
     assert 'active_revision_id' not in files
@@ -48,7 +49,7 @@ def test_details_report_and_figure_controls_remain_available():
     artifacts = source[source.index('function renderArtifacts'):source.index('async function viewArtifact')]
     assert 'revision.scientific_artifacts || []' in artifacts
     assert '["analysis_report", "analysis_figure"].includes(artifact.artifact_type)' in artifacts
-    assert 'viewArtifact(sessionId, artifact.revision_id, artifact, figureName)' in artifacts
+    assert 'artifactInspectButton' not in artifacts and 'actions.append(download)' in artifacts
     assert 'innerHTML' not in source
 
 
@@ -71,7 +72,11 @@ def test_report_and_figure_controls_reuse_the_existing_renderer_and_viewer():
     assert 'Promise.allSettled' in messages
     renderer = source[source.index('function renderArtifacts'):source.index('async function viewArtifact')]
     assert 'target.replaceChildren(...nodes)' in renderer
-    assert 'viewArtifact(sessionId, artifact.revision_id, artifact, figureName)' in renderer
+    assert 'artifactInspectButton' not in renderer
+    gallery = source[source.index('function resultFigureGallery'):source.index('function renderArtifacts')]
+    assert 'artifactInspectButton(sessionId, artifact, title.textContent, language)' in gallery
+    action = source[source.index('function artifactInspectButton'):source.index('function resultFigureGallery')]
+    assert 'viewArtifact(sessionId, artifact.revision_id, artifact, title)' in action
     assert 'figureNames.get(artifact.handle)' in renderer
     viewer = source[source.index('async function viewArtifact'):source.index('function readableLabel')]
     assert 'await loadRevision(revisionId)' in viewer
@@ -88,5 +93,5 @@ def test_downloads_use_scientific_figure_identity_and_honest_request_feedback():
     assert 'artifact.revision_id' in key and 'artifact.figure.manifest_sha256' in key and 'artifact.figure.figure_id' in key
     assert 'artifact.sha256' not in key
     guard = source[source.index('function guardDownload'):source.index('function scientificFileNode')]
-    assert 'event.preventDefault()' in guard and 'Requested — retry if needed' in guard
+    assert 'event.preventDefault()' in guard and 'results.requestedRetryIfNeeded' in guard
     assert '.blob(' not in guard and 'complete' not in guard.lower().split('//')[0]

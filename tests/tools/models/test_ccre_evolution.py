@@ -324,17 +324,12 @@ def test_grouping_figure_palette_retains_exact_memberships():
     assert grouping_colors(obs, 'louvain') == (original, original)
 
 
-def test_refinement_confirmation_reuses_the_proposal_language():
+def test_refinement_confirmation_uses_the_session_ui_locale():
     from agent.application.cluster_refinement import _confirmation_text
 
-    proposal = dict(language='other', confirmation_messages=dict(
-        published='Se publicaron los grupos confirmados.',
-        retained='Se conservaron los grupos actuales.',
-        paired='Se publicaron los pares macro-cCRE.',
-        retained_and_paired='Se conservaron los grupos y se publicaron los pares macro-cCRE.'))
-    assert _confirmation_text(proposal, applied=True, paired=True, before=8, after=5) == (
-        'Se publicaron los grupos confirmados. (8 → 5) Se publicaron los pares macro-cCRE.')
-    assert _confirmation_text(proposal, applied=False, paired=False, before=8, after=8) == (
-        'Se conservaron los grupos actuales.')
-    assert _confirmation_text({'language': 'zh'}, applied=True, paired=False, before=8, after=5) == (
+    assert _confirmation_text('ja-JP', applied=True, paired=True, before=8, after=5) == (
+        'Published the confirmed grouping (8 → 5 groups). Macro-cCRE pairs were published.')
+    assert _confirmation_text('en', applied=False, paired=False, before=8, after=8) == (
+        'Retained the selected grouping (8 groups).')
+    assert _confirmation_text('zh-CN', applied=True, paired=False, before=8, after=5) == (
         '已发布确认的分组（8 → 5 组）。')

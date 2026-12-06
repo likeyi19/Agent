@@ -8,8 +8,8 @@ def test_ordered_input_controls_are_small_and_stay_in_the_chat_composer():
     tags = {attrs['id']: (tag, attrs) for tag, attrs in page.tags if 'id' in attrs}
     assert tags['add-scientific-input'][1]['type'] == 'button'
     assert tags['selected-scientific-inputs'][0] == 'ol'
-    for identifier in ('add-scientific-input', 'selected-scientific-inputs'):
-        assert 'turn-form' in page.ancestors[identifier]
+    assert 'uploaded-dialog' in page.ancestors['add-scientific-input']
+    assert 'turn-form' in page.ancestors['selected-scientific-inputs']
     assert 'Selecting inputs does not start an analysis.' in (STATIC / 'index.html').read_text()
 
 
@@ -23,7 +23,7 @@ def test_selection_keeps_explicit_order_and_only_submits_opaque_catalog_ids():
     assert 'postSubmission(' not in add and 'submitRequest(' not in add
     rendered = section('function renderSelectedResources()', 'function selectedResourceType()')
     assert 'label.textContent = resource.label' in rendered
-    assert 'Remove' in rendered and '.filter((value) => value !== id)' in rendered
+    assert 'attachment.remove' in rendered and '.filter((value) => value !== id)' in rendered
     assert not any(term in rendered for term in ('reference', 'query', 'ground_truth', 'innerHTML'))
     assert 'MAX_SELECTED_RESOURCES = 8' in code
 
@@ -73,10 +73,10 @@ def test_incompatible_new_registration_does_not_replace_or_extend_queued_h5ad_se
     assert ': selectedId, true)' in loaded
     uploaded = section('async function uploadSelectedFile()', 'function prepareDeclaredUpload')
     assert 'const selected = renderResources(resource.resource_id)' in uploaded
-    assert 'registered, not selected' in uploaded
+    assert 'attachment.registeredUnselected' in uploaded
     completed = section('async function completeFastqCollection()', 'function transferUpload(')
     assert 'const selected = renderResources(collection.resource_id)' in completed
-    assert 'library registered, not selected' in completed
+    assert 'attachment.libraryUnselected' in completed
     picker = section('function prepareDeclaredUpload', 'element("upload-type").addEventListener')
     assert 'state.selectedResourceIds.length && state.upload.inputType !== "h5ad"' in picker
     assert picker.index('state.selectedResourceIds = selectedResourceIds()') < picker.index('element("resource-choice").value = ""')

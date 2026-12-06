@@ -468,3 +468,74 @@ def test_canonical_kwargs_member_merges_without_losing_explicit_keys():
     for kwargs in [dict(resolution=0.5),dict(random_state=0,resolution=9)]:
         bad=replace(plan,steps=(replace(plan.steps[0],arguments=dict(function_name='tl.leiden',kwargs=kwargs)),))
         with pytest.raises(IntentError):assert_parameter_projection(bad,rows,registry,dict(inputs={}),prepared_values=prepared)
+
+
+@pytest.mark.parametrize('language', ['en', 'zh-CN', 'ja-JP'])
+def test_catalog_choice_capture_keeps_scientific_handles_and_original_labels(store, language):
+    from agent.locales import message, resolve_locale
+    from agent.application.interactive import _present
+    from agent.application.interactive_schemas import PresentedResponse
+    from agent.application.turns import TurnOutcome
+    from agent.application.turn_decisions import Clarify
+    from agent.application.responses import summarize
+    from types import SimpleNamespace
+
+    origin, _ = pending(store)
+    requirement = ScientificRequirement(origin.preparation['candidate_id'], 'annotation', 'annotate_scATAC_cell_types',
+                                        None, 'tissue', 'tissue', 'resource').to_dict()
+    requirement.update(applicability={'tissue_context': 'A{label} & B'}, offers=[
+                           dict(handle='tissue:UBERON', value='UBERON:1', label='Unknown tissue / No tissue restriction'),
+                           dict(handle='tissue:ALL', value='ALL', label='captured source caption')])
+    observed = owner.question(origin.preparation, origin, [requirement])
+    origin = replace(origin, admitted=dict(preparation_result=observed), language=language, language_source='authored')
+    state = replace(store.load('session'), interactions=(origin,))
+    outcome = summarize(SimpleNamespace(load=lambda _: state), 'session', origin.turn_id,
+                        TurnOutcome('clarify', 'clarification', Clarify('missing_parameter_value', ('tissue',))))
+    shown = _present(outcome, state, turn_id=origin.turn_id)
+    assert outcome.language == resolve_locale(language)
+    assert 'A{label} & B' in shown.text and message(language, 'preparation.tissueQuestion') in shown.text
+    assert PresentedResponse.from_dict(shown.to_dict()) == shown
+    labels = shown.preparation_labels
+    assert labels['operand'] == message(language, 'preparation.tissueScope')
+    options = owner.choices(origin)
+    first, second = [owner.displayed_choice(c, labels) for c in options]
+    assert first == options[0] and first['value'] == 'UBERON:1'
+    assert second == dict(options[1], display_label=message(language, 'preparation.tissueUnrestricted'))
+    assert second['handle'] == 'spp.' + observed['question_version'] + '.' + requirement['requirement_id'] + '.1'
+    assert owner.displayed_choice(options[1], {}) == options[1]
+    unknown = dict(requirement, member='X_custom_FIELD')
+    assert owner.operand_label(unknown, language) == 'X_custom_FIELD'
+
+
+def test_mapped_control_capture_uses_typed_values_and_preserves_saved_confirmation(store):
+    origin, _ = pending(store)
+    mapping = [dict(key='group1', label='Group A', choices=[
+        dict(value='native_shuffle', label='Original shuffle caption'),
+        dict(value='group2', label='Native shuffled control')])]
+    req = ScientificRequirement(origin.preparation['candidate_id'], 'motifs', 'analyze_motif_enrichment', None,
+                                'control_bindings', 'control_bindings', 'scalar').to_dict()
+    req['applicability'] = {'selection_mapping': mapping}
+    origin = replace(origin, admitted=dict(preparation_result=owner.question(origin.preparation, origin, [req])))
+    captures = owner.capture_labels(origin, req, 'zh-CN')
+    option, = owner.choices(origin)
+    shown = owner.displayed_choice(option, captures)['selection_mapping'][0]['choices']
+    assert [o['value'] for o in shown] == ['native_shuffle', 'group2']
+    assert shown[0]['display_label'] == '原生随机打乱对照'
+    assert shown[1] == option['selection_mapping'][0]['choices'][1]
+    assert owner.displayed_choice(option, {}) == option
+    from types import SimpleNamespace
+    answer = SimpleNamespace(submission={'clarification_choice': {'handle': option['handle']}}, utterance='',
+        preparation={'answers': [dict(provenance='exact_submission', kind='scalar', question_turn_id=origin.turn_id,
+                                     requirement_id=req['requirement_id'], value={'group1': 'native_shuffle'})]})
+    saved = SimpleNamespace(**{key: getattr(origin, key) for key in ('turn_id', 'admitted', 'prerequisite')},
+                            presentation={'preparation_labels': captures})
+    assert owner.displayed_answers(answer, [saved], 'en')[0]['text'].endswith('Group A → 原生随机打乱对照')
+    assert owner.displayed_answers(answer, [origin], 'zh-CN')[0]['text'].endswith('Group A → Original shuffle caption')
+
+
+def test_reference_upload_uses_declared_values_and_legacy_instruction_stays_verbatim():
+    req = dict(argument='chain_resource_id', kind='resource', messages=['Original upload: A → B'],
+               applicability={'reference_upload': dict(kind='liftover_chain', assembly='A', destination_assembly='B')})
+    assert owner.question_text(req, 'en') == 'Upload a reusable liftOver chain from A to B for mapped transfer.'
+    assert owner.question_text(req, 'zh-CN') == '请上传从 A 到 B 的可复用 liftOver chain 文件，以进行映射迁移。'
+    assert owner.legacy_question_text(req, 'zh-CN') == req['messages'][0]

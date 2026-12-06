@@ -89,7 +89,7 @@ def test_exact_presentation_is_rendered_as_text():
     assert 'insertAdjacentHTML' not in code
     assert 'eval(' not in code
     assert 'messageNode("Agent", text' in code
-    assert 'original.textContent = savedText' in code
+    assert 'const original = assistantText(savedText, savedLanguage)' in code
 
 
 def test_refresh_reopens_instead_of_replaying_and_retry_keeps_identity():
@@ -105,6 +105,23 @@ def test_refresh_reopens_instead_of_replaying_and_retry_keeps_identity():
         'sessionId', 'profileId', 'polledTurnId', 'draft', 'inputSetId',
         'viewedRevisionId', 'workspacePanel',
     }
+
+
+def test_theme_restores_only_the_independent_light_or_dark_preference():
+    code = (STATIC / 'app.js').read_text()
+    init = code[code.index('const THEME_KEY'):code.index('// Browser storage')]
+    script = """
+      const document = {documentElement: {dataset: {}}};
+      let saved;
+      const localStorage = {getItem(key) {
+        if (key !== 'agent.web.theme.v1') throw Error('unexpected preference');
+        if (saved === false) throw Error('storage unavailable');
+        return saved;
+      }};
+    """ + init + """
+      return [null, 'dark', 'light', 'auto', false].map(value => {saved = value; return restoreTheme();});
+    """
+    assert _javascript_value('(() => {' + script + '})()') == ['light', 'dark', 'light', 'light', 'light']
 
 
 def test_terminal_poll_stops_and_transient_failure_remains_visible():
@@ -135,6 +152,9 @@ def _javascript_predicates(code, turns):
 
 
 def _javascript_value(script):
+    code = (STATIC / 'app.js').read_text()
+    runtime = code[code.index('const UI_CATALOG'):code.index('function labelAppearance')]
+    script = 'globalThis.document ??= {documentElement:{lang:"en"}};\n' + runtime + '\n;' + script
     runner = '''
 import ctypes, ctypes.util, sys
 library = ctypes.util.find_library('javascriptcoregtk-4.1') or ctypes.util.find_library('javascriptcoregtk-4.0')
@@ -214,9 +234,9 @@ def test_status_labels_distinguish_saved_work_without_claiming_an_absent_result(
     code = (STATIC / 'app.js').read_text()
     label = code[code.index('function statusLabel'):code.index('function evidenceValueNode')]
     result = _javascript_value('(() => {\n' + label + '''
-      return [statusLabel("finalizing", null, "accepted-revision"),
-        statusLabel("finalizing"), statusLabel("finalizing", "execute", "accepted-revision"),
-        statusLabel("failed", "answer"), statusLabel("failed", "answer", "accepted-revision")];
+      return [statusLabel(id => uiMessage("en", id), "finalizing", null, "accepted-revision"),
+        statusLabel(id => uiMessage("en", id), "finalizing"), statusLabel(id => uiMessage("en", id), "finalizing", "execute", "accepted-revision"),
+        statusLabel(id => uiMessage("en", id), "failed", "answer"), statusLabel(id => uiMessage("en", id), "failed", "answer", "accepted-revision")];
     })()''')
     assert result == [
         'Analysis completed. Preparing the results and explanation.',
@@ -227,24 +247,26 @@ def test_status_labels_distinguish_saved_work_without_claiming_an_absent_result(
 
 def test_result_chrome_tracks_language_and_keeps_other_language_fallback():
     code = (STATIC / 'app.js').read_text()
-    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
+    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
     assert _javascript_value('(() => {' + locale + '''
-      const heading = {dataset:{presentationText:"Summary"}, textContent:"Summary"};
-      const access = {dataset:{presentationLabel:"Step progress"}, label:"Step progress",
+      const heading = {dataset:{presentationText:"results.summary"}, textContent:"Summary"};
+      const access = {dataset:{presentationLabel:"progress.stepProgress"}, label:"Step progress",
         getAttribute() {return this.label;}, setAttribute(_, text) {this.label = text;}};
-      const document = {querySelectorAll(selector) {
-        return selector === "[data-presentation-text]" ? [heading] : [access];
-      }};
-      const element = id => ({dataset:{}});
+      const appearance = {setAttribute(_, value) {this.label = value;}};
+      const document = {body:{dataset:{mode:"research"}}, documentElement:{dataset:{theme:"dark"}},
+        querySelectorAll(selector) {
+          return selector === "[data-presentation-text]" ? [heading] : selector === "[data-presentation-label]" ? [access] : [];
+        }};
+      const element = id => id === "appearance" ? appearance : {setAttribute(){}};
       return ["zh", "en", "other", "zh"].map(language => {
-        localizeResearchChrome(language);
-        return [heading.textContent, access.label, preparationText(language, "snapatac2.tl.umap")];
+        localizeChrome(language);
+        return [heading.textContent, access.label, document.documentElement.lang, appearance.label];
       });
     })()''') == [
-        ['结果摘要', '步骤进度', 'snapatac2.tl.umap'],
-        ['Summary', 'Step progress', 'snapatac2.tl.umap'],
-        ['Summary', 'Step progress', 'snapatac2.tl.umap'],
-        ['结果摘要', '步骤进度', 'snapatac2.tl.umap'],
+        ['结果摘要', '步骤进度', 'zh-CN', '切换到浅色外观'],
+        ['Summary', 'Step progress', 'en', 'Switch to light appearance'],
+        ['Summary', 'Step progress', 'en', 'Switch to light appearance'],
+        ['结果摘要', '步骤进度', 'zh-CN', '切换到浅色外观'],
     ]
 
 
@@ -259,7 +281,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     constants = code[code.index('const POLL_INTERVAL_MS'):code.index('const element =')]
     predicates = code[code.index('function terminal'):code.index('function shortIdentity')]
     labels = code[code.index('function readableLabel'):code.index('function evidenceValueNode')]
-    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
+    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
     controls = code[code.index('function updateControls'):code.index('function mergeTurn')]
     polling = code[code.index('function stopPolling'):code.index('// Display choice only:')]
     polling += code[code.index('async function refreshCurrentSession'):code.index('async function openSession')]
@@ -271,10 +293,12 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
       const result = {calls: [], errors: [], delays: [], displayed: [], merged: []};
       const dom = {};
       const element = id => dom[id] || (dom[id] = {
-        options: [], dataset: {}, parentElement: {}, classList: {toggle() {}},
-        replaceChildren() {}, querySelector() {return null;}, querySelectorAll() {return [];},
+        children: [], options: [], dataset: {}, parentElement: {}, append() {}, classList: {toggle() {}}, setAttribute() {},
+        replaceChildren() {}, querySelector() {return {append(){}};}, querySelectorAll() {return [];},
       });
-      const document = {querySelectorAll() {return [];}, createElement() {return {append() {}, setAttribute() {}};}};
+      const document = {body:{dataset:{}}, documentElement:{dataset:{theme:"light"}},
+        querySelectorAll() {return [];}, createElement() {return {append() {}, setAttribute() {}};}};
+      const inlineActivity = element("inline-activity");
       const canAddScientificInput = () => true;
       const selectedResourceType = () => null;
       const clearTimeout = () => {};
@@ -435,19 +459,76 @@ def test_results_and_conversation_are_independent_workspace_panels():
     assert details['tabindex'] == '-1' and details['aria-labelledby'] == 'scientific-heading'
     css = (STATIC / 'styles.css').read_text()
     layouts = re.findall(r'\.research-layout\s*\{([^}]+)\}', css)
-    assert any('grid-template-columns' in rule and '400px' in rule for rule in layouts)
-    assert '@media (max-width: 1100px)' in css
+    assert any('--results-width: 58%' in rule and 'grid-template-columns: var(--results-width)' in rule for rule in layouts)
+    assert '@media (max-width: 900px)' in css
+    results_button = next(attrs for _, attrs in page.tags if attrs.get('id') == 'show-results')
+    assert 'disabled' not in results_button and results_button['aria-controls'] == 'scientific-panel'
     assert '[data-panel="conversation"]' in css and '[data-panel="results"]' in css
+
+
+def test_pane_choice_survives_empty_session_refresh_and_resets_for_a_new_session():
+    code = (STATIC / 'app.js').read_text()
+    navigation = code[code.index('function showWorkspacePanel'):code.index('function showResult(')]
+    revisions = code[code.index('function renderRevisionHistory'):code.index('function clearArtifactView')]
+    display = code[code.index('function revisionToDisplay'):code.index('async function refreshCurrentSession')]
+    actual = _javascript_value('(() => {' + navigation + revisions + display + """
+      const nodes = {}, state = {}, snapshots = [];
+      let focused = null;
+      const element = id => nodes[id] ||= {
+        dataset:{}, classList:{toggle() {}}, setAttribute(k,v) {this[k]=v;},
+        replaceChildren() {}, focus() {focused=id;}
+      };
+      const refreshRequestOptions=()=>{}, rememberSession=()=>{}, restoreAttachments=()=>{},
+        renderHistory=()=>{}, updateControls=()=>{}, localizeChrome=()=>{}, saveConveniences=()=>{},
+        clearRevisionView=()=>{};
+      function snapshot() {
+        snapshots.push([element('research-layout').dataset.panel, element('show-results')['aria-pressed'],
+          element('show-conversation')['aria-pressed'], element('result-navigation').hidden,
+          element('result-choice').disabled]);
+      }
+      const first = {session_id:'first', revisions:[], turns:[]};
+      displaySession(first);
+      showWorkspacePanel('results', true);
+      displaySession(first);
+      snapshot();
+      displaySession({...first, session_id:'new'});
+      snapshot();
+      return {snapshots, focused};
+    })()""")
+    assert actual['snapshots'] == [
+        ['results', 'true', 'false', True, True],
+        ['conversation', 'false', 'true', True, True],
+    ]
+    assert actual['focused'] == 'scientific-details'
+
+
+@pytest.mark.parametrize('opened_session,expected_panel', [('saved', 'results'), (None, 'conversation')])
+def test_pane_restore_requires_the_saved_session_but_accepts_an_empty_revision_history(opened_session, expected_panel):
+    code = (STATIC / 'app.js').read_text()
+    initialize = code[code.index('async function initialize()'):code.index('\ninitialize();')]
+    actual = _javascript_value('(() => {' + initialize + """
+      const result = {panel:'conversation'}, nodes = {}, state = {initializing:true};
+      const element = id => nodes[id] ||= {replaceChildren() {}};
+      const document = {createElement() {return {};}};
+      const readConveniences = () => ({sessionId:'saved', draft:'retained', workspacePanel:'results'});
+      const api = async () => ({choices:[]});
+      const loadResources=()=>{}, inputContext=()=>{}, modelDescription=()=>{},
+        saveConveniences=()=>{}, updateControls=()=>{}, showError=error=>{result.error=String(error);};
+      const openSession = async () => {state.session = OPENED ? {session_id:OPENED, revisions:[]} : null;};
+      const showWorkspacePanel = panel => {result.panel = panel;};
+      initialize().then(() => {result.draft = element('utterance').value;});
+      return result;
+    })()""".replace('OPENED', json.dumps(opened_session)))
+    assert actual == {'panel': expected_panel, 'draft': 'retained'}
 
 
 def test_technical_details_are_closed_and_primary_downloads_are_visible():
     page = HierarchyPage((STATIC / 'index.html').read_text())
     details = {attrs['id']: attrs for tag, attrs in page.tags if tag == 'details' and 'id' in attrs}
-    for identifier in ('result-methods', 'evidence-panel'):
-        assert identifier in details and 'open' not in details[identifier]
+    assert 'open' not in details['result-methods']
     assert 'open' in details['artifact-panel']
     assert 'result-methods' in page.ancestors['result-operations']
-    assert 'evidence-panel' in page.ancestors['step-provenance']
+    assert 'evidence-panel' in page.ancestors['evidence-download']
     assert 'result-methods' not in page.ancestors['evidence-panel']
 
 
@@ -479,8 +560,8 @@ def test_selected_input_label_and_result_details_use_existing_safe_read_paths():
     assert 'selectedOptions[0]' in context and 'choice.textContent' in context
     assert 'element("selected-input-context").textContent' in context
     assert 'inputContext();' in code
-    button = code[code.index('result.className = "secondary view-result"'):code.index('(response || article).append(result)')]
-    assert 'result.textContent = wording("View result details")' in button
+    button = code[code.index('result.className = "secondary view-result"'):code.index('buttons.append(result)')]
+    assert 'result.textContent = wording("conversation.viewResultDetails")' in button
     assert 'loadRevision(resultRevision)' in button
     assert 'showWorkspacePanel("results")' in button and 'details.focus' in button
     assert 'submitRequest(' not in button and 'postSubmission(' not in button
@@ -491,7 +572,20 @@ def test_header_keeps_navigation_without_global_settings():
     page = HierarchyPage((STATIC / 'index.html').read_text())
     assert 'advanced-controls' not in page.ancestors
     assert 'connection-state' not in page.ancestors
+    for control in ('session-input', 'recent-sessions', 'clear-recent-sessions'):
+        assert 'recent-menu' in page.ancestors[control]
     assert 'reopen-form' in page.ancestors['session-input']
+    attrs = {node['id']: node for _, node in page.tags if 'id' in node}
+    for control in ('model-choice', 'new-session', 'appearance', 'language-toggle', 'language-menu', 'mode-native', 'mode-research'):
+        assert 'global-toolbar' in page.ancestors[control]
+        assert 'recent-menu' not in page.ancestors[control]
+    assert 'research-only' not in attrs['appearance']['class'].split()
+    assert attrs['language-toggle']['aria-controls'] == 'language-menu'
+    assert attrs['language-toggle']['aria-expanded'] == 'false'
+    assert attrs['language-toggle']['aria-haspopup'] == attrs['language-menu']['role'] == 'menu'
+    assert attrs['language-menu']['aria-labelledby'] == 'language-toggle'
+    assert attrs['mode-native']['aria-controls'] == 'native-workspace'
+    assert attrs['mode-research']['aria-controls'] == 'research-layout'
     assert 'scientific-panel' in page.ancestors['scientific-details']
 
 
@@ -503,7 +597,8 @@ def test_composer_keeps_message_selected_files_and_transfer_state_outside_disclo
         assert 'turn-form' in page.ancestors[identifier]
         assert 'attachment-dialog' not in page.ancestors[identifier]
         assert 'scientific-input-settings' not in page.ancestors[identifier]
-    for identifier in ('upload-type', 'resource-choice', 'fastq-fields', 'upload-status', 'upload-progress'):
+    assert 'uploaded-dialog' in page.ancestors['resource-choice']
+    for identifier in ('upload-type', 'fastq-fields', 'upload-status', 'upload-progress'):
         assert 'attachment-dialog' in page.ancestors[identifier]
     assert 'scientific-input-settings' in page.ancestors['input-choice']
 
@@ -519,8 +614,8 @@ def test_history_restores_details_and_focus_by_exact_turn_and_action_identity():
     assert 'restoreConversationUi(history, captured)' in code
     history = code[code.index('function renderHistory'):code.index('function updateControls')]
     assert 'const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn)' in history
-    assert 'if (!liveHere) notes.push(wording(statusLabel(turn.status' in history
-    assert 'checkpointText(turn)' in history
+    assert 'if (!liveHere && (!response ||' in history
+    assert 'checkpointText(turn)' in code[code.index('function renderTurnRecords'):code.index('async function createSession')]
 
 
 @pytest.mark.parametrize('previous_active,viewed,active,offered,expected', [
@@ -562,7 +657,7 @@ def test_answer_and_failed_turn_refresh_do_not_replace_same_revision_content():
         attachmentSession:'s',viewedRevisionId:'one',revision:{revision_id:'one'}};
       const loads=[];
       const loadRevision=id=>loads.push(id), clearRevisionView=()=>loads.push(null);
-      const rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},refreshRequestOptions=()=>{},localizeResearchChrome=()=>{};
+      const rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},refreshRequestOptions=()=>{},localizeChrome=()=>{};
       const shortIdentity=x=>x,resultLabel=x=>x;
     """ + functions + """
       for(const status of ['answered','clarification','running','failed','cancelled']) {
@@ -578,12 +673,12 @@ def test_failure_without_run_does_not_claim_science_failed():
     code=(STATIC/'app.js').read_text()
     label=code[code.index('function statusLabel'):code.index('function evidenceValueNode')]
     assert _javascript_value('(() => {'+label+"""
-      return [statusLabel('failed',null,null,null), statusLabel('failed','answer',null,null),
-              statusLabel('failed',null,null,'run'),
-              statusLabel('failed',null,null,'planning-run',[]),
-              statusLabel('failed',null,null,'preflight-run',[{attempts:0}]),
-              statusLabel('failed',null,null,'native-run',[{attempts:1}]),
-              statusLabel('failed','answer','accepted','native-run',[{attempts:1}])];})()
+      return [statusLabel(id => uiMessage('en', id), 'failed',null,null,null), statusLabel(id => uiMessage('en', id), 'failed','answer',null,null),
+              statusLabel(id => uiMessage('en', id), 'failed',null,null,'run'),
+              statusLabel(id => uiMessage('en', id), 'failed',null,null,'planning-run',[]),
+              statusLabel(id => uiMessage('en', id), 'failed',null,null,'preflight-run',[{attempts:0}]),
+              statusLabel(id => uiMessage('en', id), 'failed',null,null,'native-run',[{attempts:1}]),
+              statusLabel(id => uiMessage('en', id), 'failed','answer','accepted','native-run',[{attempts:1}])];})()
 """)==['Request failed before analysis started','Answer unavailable','Analysis failed',
         'Request failed before analysis started','Request failed before analysis started',
         'Analysis failed','Answer unavailable']
@@ -613,7 +708,7 @@ def test_scientific_step_progress_caption_matches_bar_and_keeps_order(status, la
     code = (STATIC / 'app.js').read_text()
     functions = code[code.index('function stepLabel'):code.index('function renderExecution')]
     labels = code[code.index('function readableLabel'):code.index('function statusLabel')]
-    locale = code[code.index('const PREPARATION_TEXT_ZH'):code.index('function recheckButton')]
+    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
     operations = ['pp.import_fragments', 'metrics.tsse', 'pp.filter_cells', 'Call scATAC peaks',
                   'pp.make_peak_matrix', 'pp.select_features', 'tl.spectral', 'pp.knn', 'tl.leiden', 'tl.umap']
     steps = [dict(tool_name='call_scATAC_peaks' if i == 3 else 'run_snapatac2',
@@ -667,16 +762,18 @@ def test_workflow_overview_combines_repeated_counts_and_supports_nonclustering_r
 
 def test_gallery_downloads_and_conversation_use_the_existing_result_owners():
     code=(STATIC/'app.js').read_text()
-    gallery=code[code.index('function resultFigureGallery'):code.index('function workflowSummaryFacts')]
+    gallery=code[code.index('function resultFigureGallery'):code.index('function sequenceResultGallery')]
     assert 'Open figure & provenance' not in gallery
     assert 'download.href' not in gallery
     assert 'viewArtifact(' not in gallery
     assert 'figure-preview' not in gallery
-    assert 'card.append(title, image, caption)' in gallery
+    assert 'card.append(header, image, caption)' in gallery
+    assert 'artifactInspectButton(sessionId, artifact, title.textContent, language)' in gallery
     conversation=code[code.index('function loadRequestedArtifacts'):code.index('function renderArtifacts')]
     assert 'message-artifacts' not in conversation and 'scientificFileGroups(' not in conversation
     history=code[code.index('function renderHistory'):code.index('function updateControls')]
-    assert 'metadata.append(note)' in history and '(response || article).append(note)' not in history
+    assert 'metadata.append(note)' in code[code.index('function renderTurnRecords'):code.index('async function createSession')]
+    assert '(response || article).append(note)' not in history
     assert 'loadRevision(resultRevision)' in history
 
 
@@ -758,11 +855,13 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
 
 def test_marker_activity_viewer_does_not_require_categorical_sources():
     code=(STATIC/'app.js').read_text()
-    view=code[code.index('async function viewArtifact('):code.index('function readableLabel(')]
+    view=(code[code.index('function figureQualification'):code.index('function inspectFigureButton')]
+          + code[code.index('async function viewArtifact('):code.index('function readableLabel(')])
     script='''
     const state={epoch:0,artifactEpoch:0,revisionEpoch:0,session:{session_id:'session'},
       revision:{revision_id:'revision',artifacts:[]}};
-    const nodes={};const element=id=>nodes[id]||(nodes[id]={hidden:true,textContent:'',scrollIntoView(){}});
+    const nodes={};const element=id=>nodes[id]||(nodes[id]={hidden:true,textContent:'',dataset:{},scrollIntoView(){},showModal(){},focus(){},decode:async()=>{}});
+
     const showWorkspacePanel=()=>{},clearArtifactView=()=>{state.artifactEpoch++;};
     const readableLabel=x=>x,artifactPath=()=>'/accepted.png';
     const URL={createObjectURL:()=> 'blob:accepted'};
@@ -782,8 +881,8 @@ def test_marker_activity_viewer_does_not_require_categorical_sources():
     result=_javascript_value('(()=>{'+script+'})()')
     assert result['errorHidden'] and result['imageVisible']
     assert result['title'] == 'UMAP · marker activity'
-    assert 'Accepted Gene Activity' in result['description'] and 'no fitting' in result['description']
-    assert result['fullSize'] == '/api/v1/accepted.png' and result['fullSizeVisible']
+    assert result['description'] == ''
+    assert result['fullSize'] == '/api/v1/accepted.png' and not result['fullSizeVisible']
 
 
 def test_parameter_provenance_is_rendered_only_when_its_details_open():
@@ -792,21 +891,21 @@ def test_parameter_provenance_is_rendered_only_when_its_details_open():
     script='''
     const state={},created=[],nodes={};let reads=0;
     class Node {
-      constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.open=false;created.push(this);}
+      constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.listeners={};this.open=false;created.push(this);}
       append(...items){this.children.push(...items);} replaceChildren(...items){this.children=items;}
       setAttribute(){} addEventListener(event,fn){this.listeners[event]=fn;}
       get childElementCount(){return this.children.length;} showModal(){}
     }
     const document={createElement:tag=>new Node(tag)},element=id=>nodes[id]||(nodes[id]=new Node(id));
-    const readableLabel=x=>x,preparationText=(_,x)=>x,selectOptions=()=>{},evidenceValueNode=value=>{reads++;return new Node('evidence');};
+    const readableLabel=x=>x,selectOptions=()=>{},evidenceValueNode=value=>{reads++;return new Node('evidence');};
     '''+show+'''
     const recorded={features:Array.from({length:10000},(_,i)=>'peak-'+i)};
     showParameters({revisionId:'revision',steps:[{step_id:'umap',tool:'run_episcanpy',recorded,
       parameters:[{argument:'min_dist',value:.5,recorded:true,description:'Executed native parameter'}]}]});
     const closedReads=reads,group=created.find(node=>node.tag==='details');
     if (state.parameterEditor.rows.length) throw Error('Collapsed task created controls');
-    group.open=true;group.listeners.toggle();
-    const operation=group.children[1];operation.open=true;operation.listeners.toggle();
+    if (!group.open) throw Error('Operations must open initially');group.listeners.toggle();
+    const operation=group.children[1];if(operation.open) throw Error('Each operation must start collapsed');operation.open=true;operation.listeners.toggle();
     const details=created.find(node=>node.tag==='details' && node!==group && node!==operation);
     details.listeners.toggle();details.open=true;details.listeners.toggle();
     details.open=false;details.listeners.toggle();details.open=true;details.listeners.toggle();
@@ -827,3 +926,47 @@ def test_recent_conversation_title_uses_recorded_task_and_source():
     assert _conversation_title(View(interactions=[], revisions=[]), ()) is None
     assert _conversation_title(state, (View(steps=steps, revision_id=None),)) == first.utterance
     assert _conversation_title(state, (View(steps=steps, revision_id='accepted', attachments=()),)) == 'Sample fragments.tsv.gz · Clustering and UMAP'
+
+
+def test_figure_inspection_preserves_its_source_on_failure_and_ignores_a_closed_read():
+    code = (STATIC / 'app.js').read_text()
+    viewer = code[code.index('async function openFigureViewer('):code.index('function readableLabel(')]
+    script = '''
+      const state = {epoch:1, artifactEpoch:0};
+      const nodes = {};
+      const element = id => nodes[id] ||= {dataset:{}, hidden:true, focus(){}, showModal(){}};
+      const clearArtifactView = () => {
+        state.artifactEpoch++;
+        element('artifact-view-error').hidden = true;
+        element('figure-content').hidden = true;
+      };
+
+      class ApiError extends Error {
+        constructor(code, message) { super(message); this.code = code; }
+      }
+      const observed = {};
+      let fetch = async () => ({ok:false, status:404,
+        json:async () => ({error:{code:'ARTIFACT_UNAVAILABLE', message:'Missing saved file'}})});
+    ''' + viewer + '''
+      (async () => {
+        await openFigureViewer('/exact/scientific-artifacts/handle', 'Stored plot', true);
+        observed.failure = element('artifact-view-error').textContent;
+        observed.failureVisible = !element('artifact-view-error').hidden;
+        observed.source = element('figure-full-size').href;
+        observed.action = element('figure-full-size').textContent;
+        let release;
+        fetch = () => new Promise(resolve => { release = resolve; });
+        const pending = openFigureViewer('/other/artifacts/handle', 'Other plot');
+        clearArtifactView();
+        release({ok:true, headers:{get:()=>'image/png'}, blob:async()=>({})});
+        await pending;
+        observed.staleImage = element('figure-content').src || null;
+        observed.staleError = !element('artifact-view-error').hidden;
+      })();
+      return observed;
+    '''
+    assert _javascript_value('(() => {' + script + '})()') == {
+        'failure': 'ARTIFACT_UNAVAILABLE: Missing saved file', 'failureVisible': True,
+        'source': '/exact/scientific-artifacts/handle', 'action': 'Download original PNG',
+        'staleImage': None, 'staleError': False,
+    }

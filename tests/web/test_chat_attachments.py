@@ -202,3 +202,17 @@ def test_raw_role_aliases_do_not_pollute_upload_discovery_or_refresh(chat):
     for record in [*typed, collection]:
         with pytest.raises(ResourceAdmissionError):
             uploads.resolve(record.resource_id)
+
+
+def test_reusable_inventory_checks_session_and_retained_file(chat):
+    client, backend, uploads = chat
+    data = b'available attachment'
+    resource = upload(client, 'notes.tsv', data).json()
+    inventory = '/api/v1/sessions/session/attachments?available_only=true'
+    choices = client.get(inventory).json()['choices']
+    assert choices == [{**resource, 'size_bytes': len(data)}]
+    assert client.get(inventory.replace('/session/', '/other/')).json()['choices'] == []
+    source = Path(uploads.resources.load(resource['resource_id']).source_path)
+    source.unlink()
+    assert client.get(inventory).json()['choices'] == []
+    assert not backend.models and not backend.science_calls

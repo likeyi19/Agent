@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 from starlette.exceptions import HTTPException
 
+from agent.locales import message, localized_public_error, resolve_locale
 from agent.application import InteractiveAgentApplication, InteractiveBoundaryError
 from agent.application.interactive_schemas import ClientError, TurnView
 from agent.application.local_resources import (RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
@@ -197,7 +198,7 @@ class _LocalWorkers:
         except Exception:
             logger.exception('Unexpected interactive turn failure')
             return ClientError('INTERACTIVE_APPLICATION_FAILED',
-                               'The application could not complete this turn.')
+                               message('en', 'error.applicationFailed'))
 
     def submit_native(self, session_id, payload):
         from agent.application.native_functions import bind, execute
@@ -388,16 +389,16 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
             origin = request.headers.get('origin')
             if origin is not None and origin != str(request.base_url).rstrip('/'):
-                return _error('WEB_ORIGIN_INVALID', 'Use the same-origin Agent application.', 403)
+                return _error('WEB_ORIGIN_INVALID', message('en', 'error.sameOrigin'), 403)
             content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
             if (request.url.path == '/api/v1/sessions'
                     or (request.url.path.startswith('/api/v1/sessions/')
                         and request.url.path.endswith(('/turns', '/activate')))):
                 if content_type != 'application/json':
-                    return _error('WEB_REQUEST_INVALID', 'Send a valid JSON request.', 415)
+                    return _error('WEB_REQUEST_INVALID', message('en', 'error.sendJson'), 415)
                 # Browser input contains text/identities only, never scientific data.
                 if len(await request.body()) > 32768:
-                    return _error('WEB_REQUEST_INVALID', 'The request is too large.', 413)
+                    return _error('WEB_REQUEST_INVALID', message('en', 'error.requestSize'), 413)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -422,7 +423,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
 
     @app.exception_handler(ScATACReferenceError)
     async def reference_science_error(request, exc):
-        return _error(exc.code, 'Reference qualification failed. Check the FASTA, optional FAI, and exact feature contigs and coordinates.', 400)
+        return _error(exc.code, message('en', 'error.referenceQualification'), 400)
 
     @app.exception_handler(UploadError)
     async def upload_error(request, exc):
@@ -444,11 +445,16 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         if 'text/html' in request.headers.get('accept', ''):
             from html import escape
             from fastapi.responses import HTMLResponse
+            locale = resolve_locale(exc.session_language)
+            description = localized_public_error(locale, exc.code, exc.message)
+            paragraph = '<p>' if description is not None else '<p lang="">'
+            body_text = exc.message if description is None else description
             response = HTMLResponse(
-                '<!doctype html><html lang="en"><meta charset="utf-8"><title>Scientific download</title>'
-                '<main><h1>Download could not be prepared</h1><p>' + escape(exc.message) + '</p>'
-                '<p>Return to the analysis tab and retry the download. Accepted scientific results remain available.</p>'
-                '<p>You may continue using the compact results if an integrated export is unavailable.</p></main></html>',
+                f'<!doctype html><html lang="{escape(locale)}"><meta charset="utf-8"><title>'
+                + escape(message(locale, 'downloadError.title')) + '</title><main><h1>'
+                + escape(message(locale, 'downloadError.heading')) + '</h1>' + paragraph
+                + escape(body_text) + '</p><p>' + escape(message(locale, 'downloadError.retry'))
+                + '</p><p>' + escape(message(locale, 'downloadError.compact')) + '</p></main></html>',
                 status_code=response.status_code, headers=dict(response.headers))
             response.headers['content-type'] = 'text/html; charset=utf-8'
             response.headers['content-length'] = str(len(response.body))
@@ -456,22 +462,22 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
-        return _error('WEB_REQUEST_INVALID', 'The HTTP request is invalid.', 422)
+        return _error('WEB_REQUEST_INVALID', message('en', 'error.invalidHttp'), 422)
 
     @app.exception_handler(_WorkersBusy)
     async def busy(request, exc):
-        response = _error('WEB_WORKERS_BUSY', 'All local turn workers are busy. Retry this submission shortly.', 503)
+        response = _error('WEB_WORKERS_BUSY', message('en', 'error.workersBusy'), 503)
         response.headers['Retry-After'] = '2'
         return response
 
     @app.exception_handler(HTTPException)
     async def http_error(request, exc):
-        return _error('WEB_REQUEST_INVALID', 'The requested HTTP operation is unavailable.', exc.status_code)
+        return _error('WEB_REQUEST_INVALID', message('en', 'error.httpOperation'), exc.status_code)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request, exc):
         logger.exception('Unexpected HTTP operation failure', exc_info=exc)
-        return _error('INTERACTIVE_APPLICATION_FAILED', 'The application could not complete this request.', 500)
+        return _error('INTERACTIVE_APPLICATION_FAILED', message('en', 'error.requestFailed'), 500)
 
     @app.get('/api/v1/health')
     def health():
@@ -604,14 +610,14 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get('/api/v1/sessions/{session_id}/attachments')
-    def session_attachments(session_id: str):
+    def session_attachments(session_id: str, available_only: bool = False):
         application._load(session_id)
-        return {'choices': [] if uploads is None else list(uploads.session_attachments(session_id))}
+        return {'choices': [] if uploads is None else list(uploads.session_attachments(session_id, available_only=available_only))}
 
     @app.post('/api/v1/uploads/fastq-collections', status_code=201)
     def complete_fastq_collection(body: CompleteFastqCollection):
         if uploads is None:
-            return _error('WEB_UPLOAD_UNAVAILABLE', 'Scientific attachments are not configured.', 404)
+            return _error('WEB_UPLOAD_UNAVAILABLE', message('en', 'error.attachmentsDisabled'), 404)
         return uploads.complete_fastq_collection(body.collection_id, body.label, body.member_ids).public()
 
     @app.put('/api/v1/sessions/{session_id}/uploads/{upload_id}', status_code=201)
@@ -628,7 +634,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                             chunk: str | None = Query(default=None, min_length=3, max_length=3),
                             compression: str | None = Query(default=None, min_length=1, max_length=5)):
         if uploads is None:
-            return _error('WEB_UPLOAD_UNAVAILABLE', 'Scientific attachments are not configured.', 404)
+            return _error('WEB_UPLOAD_UNAVAILABLE', message('en', 'error.attachmentsDisabled'), 404)
         if session_id is not None:
             application._load(session_id)
             if input_type not in ('h5ad', 'attachment'):
@@ -644,30 +650,30 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 or index_filename is not None and input_type not in ('external_fragments', 'fasta')
                 or input_type == 'fastq' and any(value is None for value in fastq_member.values())
                 or input_type != 'fastq' and any(value is not None for value in fastq_member.values())):
-            return _error('WEB_UPLOAD_REQUEST_INVALID', 'The upload request is invalid.', 422)
+            return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.uploadRequest'), 422)
         paired_source_size = None
         if source_size is not None:
             if not source_size.isascii() or not source_size.isdecimal() or int(source_size) < 1:
-                return _error('WEB_UPLOAD_REQUEST_INVALID', 'The upload request is invalid.', 422)
+                return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.uploadRequest'), 422)
             paired_source_size = int(source_size)
             if paired_source_size > uploads.max_bytes:
                 raise UploadError('UPLOAD_TOO_LARGE', max_bytes=uploads.max_bytes)
         content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
         if content_type != 'application/octet-stream':
-            return _error('WEB_UPLOAD_REQUEST_INVALID', 'Send the file as a binary stream.', 415)
+            return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.binaryStream'), 415)
         length = request.headers.get('content-length')
         expected_size = None
         if length is not None:
             if (len(request.headers.getlist('content-length')) != 1
                     or not length.isascii() or not length.isdecimal()):
-                return _error('WEB_UPLOAD_REQUEST_INVALID', 'The upload request is invalid.', 422)
+                return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.uploadRequest'), 422)
             normalized_length = length.lstrip('0') or '0'
             maximum_length = uploads.max_bytes * (2 if index_filename is not None else 1)
             if len(normalized_length) > 20 or int(normalized_length) > maximum_length:
                 raise UploadError('UPLOAD_TOO_LARGE', max_bytes=uploads.max_bytes)
             expected_size = int(normalized_length)
             if paired_source_size is not None and expected_size <= paired_source_size:
-                return _error('WEB_UPLOAD_REQUEST_INVALID', 'The paired index transfer is incomplete.', 422)
+                return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.incompleteIndex'), 422)
         record = await uploads.receive(upload_id, filename, request.stream(),
             input_type=input_type, session_id=session_id, index_filename=index_filename, source_size=paired_source_size,
             expected_size=expected_size, **({'fastq_member': fastq_member} if input_type == 'fastq' else {}))
@@ -680,7 +686,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.post('/api/v1/sessions/{session_id}/reference-prerequisite')
     def qualify_reference(session_id: str, body: QualifyReference):
         if uploads is None:
-            return _error('WEB_UPLOAD_UNAVAILABLE', 'Scientific attachments are not configured.', 404)
+            return _error('WEB_UPLOAD_UNAVAILABLE', message('en', 'error.attachmentsDisabled'), 404)
         return application.qualify_reference(uploads, session_id, **body.model_dump())
 
     @app.get('/api/v1/sessions/{session_id}/references')
@@ -724,6 +730,23 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             fields=None if fields is None else tuple(fields), detail_section=detail_section,
             subject=subject, limit=limit, candidate=candidate, field=field, other_field=other_field,
             offset=offset, comparison_output_name=comparison_output_name).to_dict()
+
+    @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/evidence-report')
+    def evidence_report(session_id: str, revision_id: str):
+        revision = application.revision(session_id, revision_id).to_dict()
+        # Group summaries can omit an output to fit the reading-view byte limit.
+        # Export every accepted output through its public evidence projection.
+        evidence = {group['canonical_output']: group['evidence'] for group in revision['result_groups']
+                    if group['evidence'] is not None}
+        for output in revision['evidence_outputs']:
+            if output not in evidence:
+                evidence[output] = application.evidence(session_id, revision_id, output).to_dict()
+        if any(record['generation'] is not None and record['generation'] != revision['session_generation']
+               for record in evidence.values()):
+            raise InteractiveBoundaryError('INTERACTIVE_GENERATION_CONFLICT')
+        return JSONResponse({'session_id': session_id, 'revision': revision, 'evidence': evidence},
+                            headers={'Content-Disposition': 'attachment; filename="evidence-report.json"',
+                                     'Cache-Control': 'private, no-store'})
 
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/artifacts')
     def artifacts(session_id: str, revision_id: str):

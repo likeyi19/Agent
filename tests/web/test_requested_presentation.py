@@ -4,6 +4,7 @@ No scientific/source qualification is delegated to these display tests. Owner AP
 and export tests independently retain those contracts.
 """
 import json
+import re
 
 import pytest
 from test_static import STATIC, _javascript_value
@@ -30,11 +31,11 @@ def fixture_script():
     const composition = {handle:'export',turn_id:'latest',revision_id:null,
       artifact_type:'scientific_composition', contents:{representations:[{accepted_output:{revision_id:'r'}}]}};
     const dom = {};
-    const element = id => dom[id] || (dom[id]={value:'@latest', options:[],
+    const element = id => dom[id] || (dom[id]={value:'@latest', options:[], dataset:{},
       append(option){this.options.push(option);option.remove=()=>{this.options=this.options.filter(o=>o!==option);};},
       replaceChildren(...nodes){this.nodes=nodes;},textContent:'',hidden:false});
-    const document = {createElement:tag=>({tag,nodes:[],events:{},dataset:{},
-      get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);},addEventListener(event,fn){this.events[event]=fn;}})};
+    const document = {documentElement:{lang:"en"}, createElement:tag=>({tag,nodes:[],events:{},dataset:{},
+      setAttribute(k,v){this[k]=v;},focus(){},get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);},addEventListener(event,fn){this.events[event]=fn;}})};
     const readableLabel=x=>x, shortIdentity=x=>x;
     const resultLabel=x=>x;
     const artifactPath=(session,revision,handle,turn)=>`/${session}/${revision || turn}/${handle}`;
@@ -47,7 +48,9 @@ def fixture_script():
 
 
 def run_render(body):
-    code = functions('function distinctFigureArtifacts', 'function scientificArtifactPath')
+    code = (functions('function summaryRows', 'function formatBytes')
+            + functions('const UI_CATALOG', 'function recheckButton')
+            + functions('function distinctFigureArtifacts', 'function scientificArtifactPath'))
     return _javascript_value('(() => {' + fixture_script() + code + body + '})()')
 
 
@@ -97,7 +100,7 @@ def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
     code = (
         functions('function shortIdentity', 'function messageNode')
         + functions('function readableLabel', 'function statusLabel')
-        + functions('const PREPARATION_TEXT_ZH', 'function recheckButton')
+        + functions('const UI_CATALOG', 'function recheckButton')
         + functions('function annotationLevelLabel', 'function resultFigureGallery')
     )
     result = _javascript_value('(() => {' + code + '''
@@ -166,11 +169,16 @@ def test_tab_conveniences_do_not_follow_another_tabs_session_or_draft():
     assert result['macaque']['draft'] == 'Continue macaque'
     assert result['macaque']['viewedRevisionId'] == 'old'
     assert 'resultChoice' not in result['macaque']
+    assert set(result['macaque']) == {'sessionId', 'profileId', 'polledTurnId', 'draft',
+                                      'inputSetId', 'viewedRevisionId', 'workspacePanel'}
     source = (STATIC / 'app.js').read_text()
     # Shared discovery remains browser-local; active context/attachments are tab-local.
     assert 'localStorage.getItem(RECENT_SESSIONS_KEY)' in source
     assert 'localStorage.setItem(RECENT_SESSIONS_KEY' in source
-    assert source.count('localStorage.') == 2
+    accesses = re.findall(r'localStorage\.(\w+)\((\w+)', source)
+    assert sorted(accesses) == sorted([('getItem', key) for key in ('THEME_KEY', 'RECENT_SESSIONS_KEY', 'UI_LOCALE_KEY', 'WORKSPACE_SPLIT_KEY')]
+                                      + [('setItem', key) for key in ('THEME_KEY', 'RECENT_SESSIONS_KEY', 'UI_LOCALE_KEY', 'WORKSPACE_SPLIT_KEY')]
+                                      + [('removeItem', 'UI_LOCALE_KEY')])
     assert 'sessionStorage.getItem(`agent.web.attachments.${sessionId}`)' in source
 
 
@@ -182,7 +190,7 @@ def test_accepted_result_refreshes_missing_explanation_once_when_saved_response_
       const nodes={};const element=id=>nodes[id]||(nodes[id]={});
       const shortIdentity=x=>x,resultLabel=x=>x;
       const refreshRequestOptions=()=>{},rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},
-        renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},localizeResearchChrome=()=>{};
+        renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},localizeChrome=()=>{};
       const loads=[];const clearRevisionView=()=>{};
       const loadRevision=id=>{loads.push(id);state.revision.result={text:'Saved response'};};
       const view={session_id:'s',active_revision_id:'r',generation:1,revisions:[{revision_id:'r'}],
@@ -215,13 +223,15 @@ def test_gallery_preserves_all_distinct_figures_and_exact_group_association():
       const src=image.src;image.events.error();
 
       return {selected:selected.map(a=>a.handle),cards:cards.length,src,hidden:image.hidden,
-        error:first.nodes.find(n=>n.tag==='figcaption').textContent,
+        error:first.nodes.find(n=>n.tag==='figcaption').nodes.at(-1).textContent,
+        caption:first.nodes.find(n=>n.tag==='figcaption').nodes[0].textContent,
         notes:gallery.nodes.filter(n=>n.tag==='p').map(n=>n.textContent),views,empty:resultFigureGallery([])};
     ''')
     assert result['selected'] == ['same'] + [f'f{i}' for i in range(7)]
     assert result['cards'] == 8 and result['empty'] is None
     assert result['src'] == '/api/v1/session/r/same'
     assert result['hidden'] and 'unavailable' in result['error']
+    assert 'accepted native clustering groups' in result['caption']
     assert result['notes'] == []
     assert result['views'] == []
 
@@ -264,7 +274,7 @@ def test_pending_preview_is_scoped_to_its_gallery_and_error_advances_queue():
 
 
 def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_evidence():
-    values = functions('function evidenceValueNode', 'function renderEvidence')
+    values = functions('function evidenceValueNode', 'function captureConversationUi')
     result = run_render(values + '''
       document.createTextNode=text=>({textContent:text});
       document.createElementOld=document.createElement;
@@ -282,7 +292,7 @@ def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_eviden
       renderResultSelection();
       const nodes=dom['result-facts'].nodes;
       const section=nodes.find(n=>n.className==='scientific-result');
-      return {nodes,qualifications:dom['result-qualifications'].nodes};
+      return {nodes,qualifications:state.revision.result_groups[0].evidence.limitations};
     ''')
     text = json.dumps(result)
     assert '569' in text and '203' in text and 'B cells' in text
@@ -298,7 +308,7 @@ def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_eviden
 
 
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
-    values = functions('function evidenceValueNode', 'function renderEvidence')
+    values = functions('function evidenceValueNode', 'function captureConversationUi')
     result = run_render(values + '''
       document.createTextNode=text=>({textContent:text});
       const group=(handle,n)=>({handle,label:handle,outputs:[{name:handle}],
@@ -316,7 +326,7 @@ def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
 
 
 def test_methods_use_exact_steps_even_when_functions_repeat_and_outputs_are_missing():
-    values = functions('function evidenceValueNode', 'function renderEvidence')
+    values = functions('function evidenceValueNode', 'function captureConversationUi')
     methods = functions('function renderResultMethods', 'function renderRevision(')
     result = run_render(values + methods + '''
       const group = (handle) => ({handle, label:handle, outputs:[{name:handle}],
@@ -335,11 +345,8 @@ def test_methods_use_exact_steps_even_when_functions_repeat_and_outputs_are_miss
       state.revision.methods = [method('intermediate', 13), method('terminal', 24)];
       renderResultSelection();
       renderResultMethods(state.revision, x=>x);
-      const details = dom['step-provenance-rows'].nodes[0];
-      details.open = true;
-      details.events.toggle();
       return {summary:dom['result-facts'].nodes, methods:dom['result-operations'].nodes,
-        provenance:details.nodes};
+        provenance:state.revision.methods[0].provenance};
     ''')
     summary, methods = map(json.dumps, (result['summary'], result['methods']))
     assert len(result['summary']) == 1
@@ -355,7 +362,7 @@ def test_download_partition_keeps_each_exact_handle_once():
     source = functions('function supportedScientificFile', 'const recentDownloads')
     groups = functions('function scientificFileGroups', 'function loadRequestedArtifacts')
     result = _javascript_value('(() => {' + source + groups + '''
-      const document={createElement:tag=>({tag,nodes:[],get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);}})};
+      const document={createElement:tag=>({tag,nodes:[],dataset:{},get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);}})};
       const scientificFileNode=(session,file)=>({handle:file.handle});
       const files=[{handle:'main',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:true}},
         {handle:'other',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:false}}];

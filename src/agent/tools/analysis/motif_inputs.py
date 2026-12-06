@@ -480,7 +480,8 @@ def populations(args, sources, entries, *, interactive=False, unavailable=()):
             if has_unavailable:
                 raise ValueError('A supplied control has no usable population. Select another control or explicitly choose native shuffle.')
             raise ValueError('Select an exact control for each primary population or explicitly choose native shuffle.')
-        preferred = [dict(value=SHUFFLE, label='Native shuffled control'),
+        from agent.locales import message
+        preferred = [dict(value=SHUFFLE, label=message('en', 'preparation.shuffledControl')),
                      *(group_offer(row) for row in available_controls)]
         raise ScientificInputRequired(ScientificInputRequirement('control_bindings', 'control_bindings', 'scalar',
             applicability={'unavailable_control': has_unavailable,

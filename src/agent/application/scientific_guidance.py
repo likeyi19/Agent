@@ -376,7 +376,11 @@ def answer(sessions, session_id, interaction, model):
                 guidance_candidates=refs) if i.turn_id == interaction.turn_id else i
                 for i in state.interactions))
         sessions._store._update(session_id, complete)
-        return TurnOutcome('answer', 'answered', text=direct.explanation if direct is not None else '',
+        languages = {c.explanation.language for c in candidates}
+        if direct is not None:
+            languages.add(direct.language)
+        return TurnOutcome('answer', 'answered', language=languages.pop() if len(languages) == 1 else None,
+            text=direct.explanation if direct is not None else '',
             scientific=direct, guidance=GuidanceResponse(tuple(candidates)) if candidates else None)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
         if isinstance(exc, dialogue._AnswerFailure):

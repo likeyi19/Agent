@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 import sqlite3
 
+from agent.locales import message as ui_message
 from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
 from . import annotation_groups
@@ -134,12 +135,13 @@ def admit(sessions, interaction, decision, input_sets):
     questions, options = [], []
     if (observed is None and not result['inputs'].get('input_path') and result.get('context') != 'current'
             and not result.get('input_results')):
-        questions = ['Supply and identify the original count dataset to annotate.']
+        questions = [ui_message('en', 'preparation.annotationSource')]
     if observed is not None:
         if declared.generate_umap is None and declared.species and declared.context and not umap_available(sessions, interaction, result):
-            questions = ['Generate UMAP? No compatible UMAP coordinates were found. Would you like to compute UMAP for visualization? This will run an additional scientific analysis.']
+            questions = [ui_message('en', 'preparation.umapQuestion')]
             options = [dict(handle='annotation-umap:' + action, label=label, description=label)
-                for action, label in (('generate', 'Generate UMAP'), ('skip', 'Skip UMAP'))]
+                for action, label in (('generate', ui_message('en', 'preparation.generateUmap')),
+                                      ('skip', ui_message('en', 'preparation.skipUmap')))]
     if questions:
         result.update(kind='clarify', reason='missing_annotation_declarations')
     from .raw_handoff import declaration_need
@@ -612,7 +614,7 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
             values.pop('tissue_context', None)
         options = dict(tissue_options)
         options.pop(marker.ALL, None)
-        options[marker.ALL] = "Unknown tissue / No tissue restriction"
+        options[marker.ALL] = ui_message('en', 'preparation.tissueUnrestricted')
         override = offered_scope('tissue', options)
         explicit = declared.tissue_scope or admitted.get('inputs', {}).get('tissue')
         if override is not None:

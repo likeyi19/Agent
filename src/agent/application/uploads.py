@@ -16,6 +16,7 @@ import stat
 import tempfile
 from threading import BoundedSemaphore
 
+from agent.locales import PUBLIC_ERROR_IDS, message
 from .local_resources import LocalResourceAdmission, LocalResourceCollectionRecord, ResourceAdmissionError
 from .session_state import canonical
 from .workspace import ApplicationWorkspaceError
@@ -43,15 +44,15 @@ _FRAGMENTS_ATTRIBUTION = 'Browser-supplied external fragments; scientific proven
 _BAM_ATTRIBUTION = 'Browser-supplied BAM; scientific provenance unverified.'
 _FASTQ_ATTRIBUTION = 'Browser-supplied FASTQ member with explicit read attribution; scientific provenance unverified.'
 _FASTQ_COLLECTION_ATTRIBUTION = 'Browser-completed explicit FASTQ library; scientific qualification unverified.'
-_MESSAGES = {
-    'UPLOAD_REQUEST_INVALID': ('Send one file with a valid upload identity and filename.', 400),
-    'UPLOAD_TOO_LARGE': ('The attachment exceeds the configured upload size limit.', 413),
-    'UPLOAD_INTERRUPTED': ('The file transfer did not complete. Retry the same attachment.', 400),
-    'UPLOAD_CONFLICT': ('This upload identity already belongs to different file bytes or metadata.', 409),
-    'UPLOAD_BUSY': ('The bounded upload capacity is busy. Retry the same attachment.', 503),
-    'UPLOAD_STORAGE_INVALID': ('The controlled upload location is unavailable or unsafe.', 500),
-    'UPLOAD_STORAGE_EXHAUSTED': ('Upload storage is full or its disk quota has been reached. Ask the operator to free space, then retry the same attachment.', 507),
-    'UPLOAD_STORAGE_LIMIT': ('The controlled upload location has reached its file limit.', 413),
+_STATUS = {
+    'UPLOAD_REQUEST_INVALID': 400,
+    'UPLOAD_TOO_LARGE': 413,
+    'UPLOAD_INTERRUPTED': 400,
+    'UPLOAD_CONFLICT': 409,
+    'UPLOAD_BUSY': 503,
+    'UPLOAD_STORAGE_INVALID': 500,
+    'UPLOAD_STORAGE_EXHAUSTED': 507,
+    'UPLOAD_STORAGE_LIMIT': 413,
 }
 
 
@@ -66,10 +67,10 @@ class UploadError(ValueError):
 
     def __init__(self, code, *, max_bytes=None):
         self.code = code
-        self.message, self.status_code = _MESSAGES[code]
+        self.status_code = _STATUS[code]
+        self.message = message('en', PUBLIC_ERROR_IDS[code][0])
         if code == 'UPLOAD_TOO_LARGE' and max_bytes is not None:
-            self.message = (f'The configured per-file upload limit is {max_bytes} bytes. '
-                'Ask the operator to review upload_max_bytes for this input.')
+            self.message = message('en', 'error.uploadTooLargeDetailed', max_bytes=max_bytes)
         super().__init__(self.message)
 
 
@@ -209,10 +210,22 @@ class H5ADUploadAdmission:
         return tuple(self._owned(record) for record in self.resources.list_records(
             source_root=self.completed, listing=listing) if record.attribution in attributions)
 
-    def session_attachments(self, session_id):
+    def session_attachments(self, session_id, *, available_only=False):
         self._check_directories()
-        return tuple(record.public() for record in self._uploaded_records()
-                     if getattr(record, 'session_id', None) == session_id)
+        choices = []
+        for record in self._uploaded_records():
+            if getattr(record, 'session_id', None) != session_id:
+                continue
+            if not available_only:
+                choices.append(record.public())
+                continue
+            try:
+                info = Path(record.source_path).stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_size == record.size_bytes:
+                choices.append({**record.public(), 'size_bytes': record.size_bytes})
+        return tuple(choices)
 
     def choices(self):
         """Only completed browser registrations, without reopening source bytes."""

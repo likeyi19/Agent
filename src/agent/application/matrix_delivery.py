@@ -227,19 +227,11 @@ _DISK_MARGIN_BYTES = 64 * 1024 * 1024
 class MatrixDeliveryError(ValueError):
     """Safe transport failure; scientific paths and exceptions stay private."""
 
-    _MESSAGES = {
-        'MATRIX_DOWNLOAD_UNAVAILABLE': 'The accepted matrix is unavailable or ineligible for download.',
-        'MATRIX_DOWNLOAD_LIMIT': 'The accepted matrix exceeds the configured download limit.',
-        'MATRIX_DOWNLOAD_BUSY': 'Download capacity is busy. Let an active download finish, then retry this file.',
-        'SCIENTIFIC_DOWNLOAD_UNAVAILABLE': 'The accepted scientific file is unavailable or ineligible for download.',
-        'SCIENTIFIC_DOWNLOAD_LIMIT': 'The accepted scientific file exceeds the configured download limit.',
-        'SCIENTIFIC_DOWNLOAD_BUSY': 'Download capacity is busy. Let an active download finish, then retry this file.',
-        'MODEL_DOWNLOAD_LIMIT': 'The accepted model checkpoint exceeds the configured download capacity.',
-    }
-
     def __init__(self, code='MATRIX_DOWNLOAD_UNAVAILABLE'):
         self.code = code
-        self.message = self._MESSAGES[code]
+        from agent.locales import DOWNLOAD_ERROR_IDS, message
+        self.message = message('en', DOWNLOAD_ERROR_IDS[code])
+        self.session_language = None
         super().__init__(self.message)
 
 

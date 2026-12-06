@@ -5,6 +5,7 @@ from agent.orchestration.prior_outputs import bind_output, validate_binding
 from dataclasses import replace
 from pathlib import Path
 
+from agent.locales import message, resolve_locale
 from agent.schemas import AgentPlan, AgentRequest, PlanStep, PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.tools.analysis import ccre_evolution as evo, ccre_refinement as measurements
@@ -15,7 +16,6 @@ from .turns import TurnOutcome, _update
 DELIVERY = 'cluster_refinement'
 STEP = 'refine_clusters'
 PREFIX = 'cluster-refinement.'
-CONFIRMATION_MESSAGES = ('published', 'retained', 'paired', 'retained_and_paired')
 
 
 def defer_bound_pairing(admitted, plan):
@@ -59,7 +59,7 @@ def _binding(sessions, outputs):
 
 
 def _generate(model, objective, evidence, language):
-    from .responses import CONVERSATION_LANGUAGE, LANGUAGE_SCHEMA
+    from .responses import CONVERSATION_LANGUAGE, RESPONSE_LANGUAGE_SCHEMA, language_tag
     from .scientific_dialogue import _json, _language_complete
     from .turn_decisions import _object
 
@@ -67,8 +67,7 @@ def _generate(model, objective, evidence, language):
     labels = [row['cluster'] for row in evidence['groups']]
     pair_ids = {row['id']: row for row in offered['pairs']}
     pair_schema = {'type': 'string', **({'enum': list(pair_ids)} if pair_ids else {})}
-    schema = _object(dict(language=LANGUAGE_SCHEMA, overview={'type': 'string'},
-        confirmation_messages=_object({key: {'type': 'string'} for key in CONFIRMATION_MESSAGES}),
+    schema = _object(dict(language=RESPONSE_LANGUAGE_SCHEMA, overview={'type': 'string'},
         merges={'type': 'array', 'items': _object(dict(
             groups={'type': 'array', 'items': {'type': 'string', 'enum': labels}},
             name={'type': 'string'}, reason={'type': 'string'},
@@ -87,16 +86,12 @@ def _generate(model, objective, evidence, language):
         'embedding or graph structure. Only discuss measured biological categories or promoter associations. '
         'Embedding proximity alone cannot establish a shared biological state, regulatory function or cell identity. '
         'The interface displays exact numerical observations alongside citations, so avoid quoting approximate numbers. '
-        'In confirmation_messages, provide one short standalone status sentence in the same conversational language '
-        'for each outcome. Published means the confirmed grouping was published. Retained means the selected grouping '
-        'was kept. Paired means macro-cCRE pairs were published. Retained_and_paired means both retention and pairing. '
-        'Use no counts, placeholders or scientific interpretations in these sentences. '
         + CONVERSATION_LANGUAGE)
     reply = _language_complete(model, json.dumps(dict(instructions=instructions, objective=objective,
         conversation_language=language, evidence=offered), ensure_ascii=False), schema)
     reply = _json(reply)
     overview = reply['overview'].strip()
-    if not overview or len(overview) > 1000 or reply['language'] not in ('en', 'zh', 'other'):
+    if not overview or len(overview) > 1000:
         raise ValueError('Invalid cluster review overview.')
     mapping = dict(zip(labels, labels, strict=True))
     used = set()
@@ -126,37 +121,16 @@ def _generate(model, objective, evidence, language):
         names.add(name)
         reasons.append(dict(groups=members, name=name, reason=reason, evidence=pairs))
     validate(labels, mapping)
-    messages = reply.get('confirmation_messages')
-    if not isinstance(messages, dict):
-        messages = {}
-    confirmation_messages = {key: text.strip() for key in CONFIRMATION_MESSAGES
-        if isinstance(text := messages.get(key), str) and 0 < len(text.strip()) <= 240}
-    return dict(mapping=mapping, reasons=reasons, overview=overview, language=reply['language'],
-                evidence=evidence, reviewed_pair_ids=list(pair_ids),
-                confirmation_messages=confirmation_messages)
+    return dict(mapping=mapping, reasons=reasons, overview=overview, language=language_tag(reply.get('language')),
+                evidence=evidence, reviewed_pair_ids=list(pair_ids))
 
 
-def _confirmation_text(proposal, *, applied, paired, before, after):
-    language = proposal['language']
-    if language == 'other':
-        messages = proposal.get('confirmation_messages', {})
-        if not applied:
-            key = 'retained_and_paired' if paired else 'retained'
-            return messages.get(key, '')
-        published = messages.get('published')
-        result = f'{published} ({before} → {after})' if published else f'{before} → {after}'
-        return ' '.join(filter(None, (result, messages.get('paired') if paired else None)))
-    if not applied:
-        if paired:
-            return ('已保留原分组并发布 macro-cCRE 配对。' if language == 'zh'
-                    else 'Retained the selected grouping and published macro-cCRE pairs.')
-        return (f'已保留原分组（{before} 组）。' if language == 'zh'
-                else f'Retained the selected grouping ({before} groups).')
-    text = (f'已发布确认的分组（{before} → {after} 组）。' if language == 'zh'
-            else f'Published the confirmed grouping ({before} → {after} groups).')
-    if paired:
-        text += ' 已发布 macro-cCRE 配对。' if language == 'zh' else ' Macro-cCRE pairs were published.'
-    return text
+def _confirmation_text(language, *, applied, paired, before, after):
+    if applied:
+        identity = 'preparation.publishedGroupsAndPairs' if paired else 'preparation.publishedGroups'
+    else:
+        identity = 'preparation.retainedPairs' if paired else 'preparation.retainedGroups'
+    return message(language, identity, before=before, after=after)
 
 
 def review(sessions, session_id, turn_id, outcome, model, *, fresh=False):
@@ -261,7 +235,7 @@ def confirm(sessions, interaction, state):
         raise SessionConflictError(str(exc)) from exc
     confirmation = dict(origin_turn_id=origin_id, action=action, edited=mapping != proposal['mapping'],
                         mapping=mapping, revision_id=record['revision_id'])
-    language = proposal['language']
+    language = resolve_locale(interaction.language)
     inputs = _bind_arguments(app.registry, '', {}, tuple(ExplicitArgument(**row) for row in rows))
     declared = dict(arguments=rows) if rows else {}
     if action == 'skip':
@@ -275,7 +249,7 @@ def confirm(sessions, interaction, state):
         _update(sessions, interaction.turn_id, status='answered',
                 admitted=dict(recorded, cluster_confirmation=confirmation))
         size = len(mapping)
-        text = _confirmation_text(proposal, applied=False, paired=False, before=size, after=size)
+        text = _confirmation_text(language, applied=False, paired=False, before=size, after=size)
         return TurnOutcome('answer', 'answered', text=text, language=language)
     request_id = 'turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id))
     objective = 'Apply the researcher-confirmed grouping to the accepted cCRE landscape.'
@@ -300,6 +274,6 @@ def confirm(sessions, interaction, state):
     outcome = execute(sessions, interaction, admitted, None, prepared_plan=plan)
     before, after = len(mapping), len(set(mapping.values()))
     if outcome.status == 'activated':
-        text = _confirmation_text(proposal, applied=apply, paired=pairing is not None, before=before, after=after)
+        text = _confirmation_text(language, applied=apply, paired=pairing is not None, before=before, after=after)
         return replace(outcome, text=text, language=language)
     return outcome

@@ -218,10 +218,13 @@ class PresentedResponse(_JsonModel):
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     cluster_refinement: object = dataclass_field(default=None, metadata={'omit_none': True})
 
+    preparation_labels: object = dataclass_field(default=None, metadata={'omit_none': True})
+
     def __post_init__(self):
         if type(self.version) is not int or self.version not in (1, 2, 3):
             raise ValueError('Unsupported interactive presentation version.')
-        if self.language not in (None, 'en', 'zh', 'other'):
+        from .responses import language_tag
+        if self.language not in (None, 'other') and language_tag(self.language) != self.language:
             raise ValueError('Invalid presentation language.')
         if self.kind not in ('answer', 'clarify', 'navigate', 'execute'):
             raise ValueError('Invalid interactive response kind.')
@@ -242,6 +245,20 @@ class PresentedResponse(_JsonModel):
                 else:
                     validator(value)
                 object.__setattr__(self, name, freeze_json_mapping(value, name))
+        if self.preparation_labels is not None:
+            labels = self.preparation_labels
+            _shape(labels, ('requirement_id', 'operand', 'options', 'mapped'), 'Preparation labels')
+            if self.kind != 'clarify':
+                raise ValueError('Preparation labels require a clarification.')
+            _sha256(labels['requirement_id'], 'Preparation requirement')
+            _text(labels['operand'], 'operand label', 4096)
+            for group in ('options', 'mapped'):
+                if not isinstance(labels[group], Mapping):
+                    raise ValueError('Invalid Preparation choice labels.')
+                for handle, label in labels[group].items():
+                    _identifier(handle, 'choice')
+                    _text(label, 'choice label', 4096)
+            object.__setattr__(self, 'preparation_labels', freeze_json_mapping(labels, 'Preparation labels'))
         if self.version == 3:
             if (not isinstance(self.artifacts, (tuple, list))
                     or not 1 <= len(self.artifacts) <= MAX_PRESENTATION_ARTIFACTS):
@@ -280,6 +297,15 @@ class PresentedResponse(_JsonModel):
             raise ValueError('Interactive presentation exceeds its byte limit.')
 
     @classmethod
+    def failure(cls, error, language):
+        from agent.locales import localized_public_error, resolve_locale
+        locale = resolve_locale(language)
+        text = localized_public_error(locale, error.code, error.message)
+        if text is None:
+            return cls('execute', 'failed', error.message, error=error)
+        return cls('execute', 'failed', text, error=error, language=locale)
+
+    @classmethod
     def from_dict(cls, value):
         keys = ('version', 'kind', 'status', 'text', 'clarification', 'scientific', 'guidance', 'error')
         if isinstance(value, Mapping) and value.get('version') == 3:
@@ -288,6 +314,8 @@ class PresentedResponse(_JsonModel):
             keys += ('language',)
         if isinstance(value, Mapping) and 'cluster_refinement' in value:
             keys += ('cluster_refinement',)
+        if isinstance(value, Mapping) and 'preparation_labels' in value:
+            keys += ('preparation_labels',)
         _shape(value, keys, 'presentation')
         data = dict(value)
         if data['error'] is not None:
@@ -351,6 +379,7 @@ class TurnView(_JsonModel):
     preparation_answers: object = dataclass_field(default=None, metadata={'omit_none': True})
     preparation_action: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    language_source: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _optional_identifier(self.preparation_task_id, 'preparation_task_id')

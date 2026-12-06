@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from types import MappingProxyType
 
+from agent.locales import INTERACTIVE_ERROR_IDS, message, localized_public_error, resolve_locale
 from agent.orchestration import PlanningModelProfile, PlanningRecoveryPolicy, PlanningWireMode
 from agent.orchestration.error_policy import public_error_message
 from agent.orchestration.run_store import RunNotFoundError
@@ -28,26 +29,10 @@ from .interactive_schemas import (
 )
 from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
 from .session_state import SessionConflictError, SessionError, canonical, digest
-from .matrix_delivery import MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
+from .matrix_delivery import MatrixDeliveryError, MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
 from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
 
-
-_MESSAGES = {
-    'INTERACTIVE_INPUT_INVALID': 'The interactive request is invalid.',
-    'INTERACTIVE_SESSION_INVALID': 'The session is unavailable or invalid.',
-    'INTERACTIVE_SESSION_NOT_FOUND': 'This conversation no longer exists on this server.',
-    'INTERACTIVE_GENERATION_CONFLICT': 'The session changed. Reopen it before submitting a new turn.',
-    'INTERACTIVE_TURN_CONFLICT': 'This turn identifier already belongs to a different submission.',
-    'INTERACTIVE_REFERENCE_INVALID': 'The requested turn, revision, or reference is unavailable.',
-    'INTERACTIVE_MODEL_UNAVAILABLE': 'The requested model profile is not offered or is unavailable.',
-    'INTERACTIVE_OPERATION_ACTIVE': 'This turn is already being processed.',
-    'INTERACTIVE_PROCESSING_INTERRUPTED': 'Processing stopped before the response was saved. Existing scientific results are preserved. Reopening or retrying does not repeat execution.',
-    'INTERACTIVE_APPLICATION_FAILED': 'The application could not complete this turn.',
-    'INTERACTIVE_PRESENTATION_UNAVAILABLE': 'No stored displayed response is available for this historical turn.',
-    'INTERACTIVE_ARTIFACT_UNAVAILABLE': 'The accepted presentation artifact is unavailable.',
-    'INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE': 'The accepted scientific file is unavailable.',
-}
 
 MAX_RESULT_VIEW_BYTES = 262_144
 
@@ -84,7 +69,7 @@ class InteractiveBoundaryError(ValueError):
     """A safe boundary error; the original typed exception remains its cause."""
 
     def __init__(self, code):
-        self.error = ClientError(code, _MESSAGES[code])
+        self.error = ClientError(code, message('en', INTERACTIVE_ERROR_IDS[code]))
         super().__init__(self.error.message)
 
 
@@ -125,7 +110,14 @@ def _present(outcome, state=None, *, turn_id=None):
     """Store the displayed response, not a second copy of scientific evidence."""
     if outcome.presentation is not None:
         return outcome.presentation
+    from .responses import conversation_language
+    language = outcome.language
     text = outcome.text
+    if state is not None and outcome.error and text == outcome.error.message and not outcome.scientific:
+        locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
+        description = localized_public_error(locale, outcome.error.code, text)
+        if description is not None:
+            language, text = locale, description
     clarification = None if outcome.clarification is None else asdict(outcome.clarification)
     scientific = None
     if outcome.scientific is not None:
@@ -171,10 +163,17 @@ def _present(outcome, state=None, *, turn_id=None):
             limitations=outcome.guidance.limitations)
     artifacts = outcome.artifacts
     status = 'answered' if outcome.kind == 'answer' and artifacts else outcome.status
+    labels = None
+    if clarification is not None and state is not None:
+        from . import preparation_state as preparation
+        item = next((i for i in state.interactions if i.turn_id == turn_id), None)
+        current = preparation.current_requirement(preparation.observation(item)) if item else None
+        if current is not None:
+            labels = preparation.capture_labels(item, current, conversation_language(state.interactions, through_turn=turn_id))
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
-                             clarification=clarification, scientific=scientific, guidance=guidance,
+                             clarification=clarification, preparation_labels=labels, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
-                             version=3 if artifacts else 2, artifacts=artifacts or None, language=outcome.language,
+                             version=3 if artifacts else 2, artifacts=artifacts or None, language=language,
                              cluster_refinement=outcome.cluster_refinement)
 
 
@@ -515,7 +514,7 @@ class InteractiveAgentApplication:
                 revisions, turns, len(ids) > limit,
                 active_preparation_turn_id=None if pending is None else pending['binding_turn_id'],
                 conversation_title=_conversation_title(state, title_turns),
-                language=conversation_language(state.interactions))
+                language=conversation_language(latest.interactions))
         except InteractiveBoundaryError:
             raise
         except (ValueError, TypeError, KeyError) as exc:
@@ -576,7 +575,9 @@ class InteractiveAgentApplication:
                         annotation_facts[locator.step_id] = facts
                     from agent.report.analysis_report import render_annotation_facts
                     if included:
-                        groups[-1]['factual_report'] = render_annotation_facts(facts, language=language or 'en')
+                        from agent.locales import resolve_locale
+                        report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
+                        groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
             run = self._application.run_store.load(revision.run_id)
             # The accepted scientific Revision remains successful independently
             # of its originating conversation's response publication status.
@@ -941,8 +942,7 @@ class InteractiveAgentApplication:
                     sessions._store._update(session_id, lambda state: replace(state, interactions=tuple(
                         replace(i, status='failed') if i.turn_id == turn_id else i for i in state.interactions)))
                     error = _fail(code).error
-                    presentation = PresentedResponse(kind='execute', status='failed',
-                        text=error.message, error=error)
+                    presentation = PresentedResponse.failure(error, captured.language if captured.language_source else None)
                 except Exception as exc:
                     # Sanitized completion is stored only for a captured turn.
                     if not any(i.turn_id == turn_id for i in self._load(session_id).interactions):
@@ -958,8 +958,8 @@ class InteractiveAgentApplication:
                         presentation = _present(fallback, latest, turn_id=turn_id)
                     else:
                         error = _fail('INTERACTIVE_APPLICATION_FAILED').error
-                        presentation = PresentedResponse(kind='execute', status='failed',
-                            text=error.message, error=error)
+                        from .responses import conversation_language
+                        presentation = PresentedResponse.failure(error, conversation_language(latest.interactions, through_turn=turn_id))
                 try:
                     sessions.store_presentation(session_id, turn_id, presentation.to_dict())
                 except (SessionError, ValueError, RuntimeError, OSError) as exc:
@@ -1106,7 +1106,7 @@ class InteractiveAgentApplication:
         question, answer_display, action = None, None, None
         from .responses import conversation_language
         preceding = () if interaction is None else state.interactions[:state.interactions.index(interaction) + 1]
-        language = conversation_language(preceding)
+        language = conversation_language(preceding, historical_controls=True)
         if interaction is not None and interaction.preparation is not None:
             from . import preparation_state as preparation
             record = interaction.preparation
@@ -1118,13 +1118,25 @@ class InteractiveAgentApplication:
                 and not any(t.turn_id in task_turns for t in state.turns))
             current = preparation.current_requirement(result)
             if current is not None and status == 'clarification':
-                question = dict(requirement_id=current['requirement_id'], text=preparation.question_text(current, language),
-                    label=preparation.operand_label(current, language), kind=current['kind'])
+                # A saved single-question response owns its original wording.
+                # Older compound responses keep their separate scoped field prompt.
+                saved_question = (response.text if response and response.kind == 'clarify'
+                    and len((response.clarification or {}).get('choices', ())) == 1 else '')
+                labels = (response.preparation_labels or {}) if response else {}
+                question = dict(requirement_id=current['requirement_id'],
+                    text=saved_question or preparation.legacy_question_text(current, language),
+                    label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'])
                 if preparation.is_annotation_tissue(current):
                     question['single_selection'] = True
                 if is_head:
-                    choices = tuple(preparation.displayed_choice(c, current, language)
-                                    for c in preparation.choices(interaction))
+                    choices = preparation.choices(interaction)
+                    if labels:
+                        choices = tuple(preparation.displayed_choice(c, labels)
+                                        if c.get('requirement_id') == labels['requirement_id'] else c for c in choices)
+                    elif current.get('choices') and not current.get('offers'):
+                        choices = tuple(dict(c, display_label=preparation.legacy_enum_label(current, c['value'], language))
+                                        if c.get('requirement_id') == current['requirement_id'] and 'value' in c else c
+                                        for c in choices)
                     origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
                     upload = current.get('applicability', {}).get('reference_upload')
                     if upload:
@@ -1153,7 +1165,8 @@ class InteractiveAgentApplication:
             preparation_recheck=recheck,
             preparation_task_id=None if interaction is None or interaction.preparation is None else interaction.preparation['task_id'],
             preparation_question=question, preparation_answers=answer_display, preparation_action=action,
-            clarification_choices=choices or None, language=language)
+            clarification_choices=choices or None, language=language,
+            language_source=interaction.language_source if interaction is not None else None)
 
     def turn(self, session_id, turn_id):
         _identifier(turn_id)
@@ -1181,8 +1194,10 @@ class InteractiveAgentApplication:
                 if (not any(t.turn_id == turn_id and t.request_id is not None for t in state.turns)
                         and interaction is not None
                         and interaction.presentation is None):
+                    from .responses import conversation_language
+                    locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
                     shown = PresentedResponse(kind='answer', status='unavailable',
-                        text='This interaction stopped before a response was saved. Submit a new message to continue. Scientific execution has not been resumed.')
+                        text=message(locale, 'error.interruptedRecovery'), language=locale)
                     def close_interaction(current):
                         return replace(current, interactions=tuple(
                             replace(i, status='failed' if i.status in {'interpreting', 'admitted'} else i.status,
@@ -1199,7 +1214,8 @@ class InteractiveAgentApplication:
                             interaction = next((i for i in failed.interactions if i.turn_id == turn_id), None)
                             from .turns import TurnOutcome
                             outcome = TurnOutcome('execute', 'failed', text=exc.message, error=exc.error)
-                            if interaction is None or _serialize(interaction.presentation) != _present(outcome).to_dict():
+                            if interaction is None or _serialize(interaction.presentation) not in (
+                                    _present(outcome, failed, turn_id=turn_id).to_dict(), _present(outcome).to_dict()):
                                 raise  # Preserve a different immutable historical display.
                             return self.turn(session_id, turn_id)
                     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
@@ -1287,7 +1303,7 @@ class InteractiveAgentApplication:
                 raise ValueError('Unknown composed export recipe.')
         except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE') from exc
-        return self._matrix_downloads.prepare(artifact)
+        return self._prepare_download(session_id, artifact)
 
     def _scientific_artifacts(self, session_id, revision_id, *, turn_id=None):
         _identifier(revision_id)
@@ -1473,7 +1489,19 @@ class InteractiveAgentApplication:
 
     def prepare_scientific_artifact(self, session_id, revision_id, handle):
         """Prepare the reviewed role's verified payload without provider or science."""
-        return self._matrix_downloads.prepare(self._scientific_artifact(session_id, revision_id, handle))
+        return self._prepare_download(session_id, self._scientific_artifact(session_id, revision_id, handle))
+
+    def _prepare_download(self, session_id, artifact):
+        # Both callers have already authorized the exact artifact in this Session.
+        try:
+            return self._matrix_downloads.prepare(artifact)
+        except MatrixDeliveryError as exc:
+            from .responses import conversation_language
+            try:
+                exc.session_language = conversation_language(self._load(session_id).interactions)
+            except InteractiveBoundaryError:
+                pass  # A concurrent Session loss must preserve the original download failure.
+            raise
 
     def artifact_handles(self, session_id, revision_id):
         """References only to the exact accepted application completion files."""

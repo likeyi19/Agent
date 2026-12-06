@@ -304,8 +304,10 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         raise
     except (ValueError, RuntimeError, OSError, KeyError):
         return TurnOutcome('answer', 'unavailable', text='Response unavailable: EVIDENCE_UNAVAILABLE')
+    from .responses import conversation_language
+    inherited_language = conversation_language(state.interactions)
     interaction = Interaction(turn_id, utterance, state.active_revision_id, generation, captured,
-                              submission=submission)
+                              submission=submission, language=inherited_language or 'en', language_source='inherited')
     def capture(current):
         if (current.generation != generation or current.interactions != state.interactions
                 or current.revisions != state.revisions or current.turns != state.turns):
@@ -457,18 +459,11 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .structured_parameters import resolve_sources
             from .dialogue_execution import captured_input_group
             authoritative = resolve_sources(settings, captured_input_group(interaction))
-            from .responses import conversation_language
-            try:
-                decision, language = interpret(interpreter, utterance, visible, diagnostic_context=diagnostic_context,
-                    authoritative=authoritative, include_language=True,
-                    inherited_language=conversation_language(state.interactions))
-            except DeclarationGroundingError as exc:
-                if exc.language is not None:
-                    _update(sessions, turn_id, language=exc.language)
-                raise
+            decision, language = interpret(interpreter, utterance, visible, diagnostic_context=diagnostic_context,
+                authoritative=authoritative, include_language=True, inherited_language=inherited_language)
             if language is not None:
-                _update(sessions, turn_id, language=language)
-                interaction = replace(interaction, language=language)
+                _update(sessions, turn_id, language=language, language_source='authored')
+                interaction = replace(interaction, language=language, language_source='authored')
         from .structured_parameters import merge_decision
         if scoped_admitted is None:
             decision = merge_decision(decision, interaction, sessions._application.registry)
@@ -660,16 +655,16 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         if (reason in {'invalid_decision', 'invalid_reference', 'invalid_prerequisite',
                        'unsupported_intent', 'unavailable_context'}
                 and getattr(exc, 'diagnostic_reason', None) != 'incompatible_scientific_reference'):
+            from agent.locales import message
             from .interactive_schemas import ClientError
             _failed_admission(sessions, interaction, decision,
                 preserve_pending=diagnostic_stage == 'interpretation')
             if reason == 'unavailable_context' and (isinstance(decision, Answer) or diagnostic_stage == 'preparation'):
                 error = ClientError('INTERACTIVE_REFERENCE_INVALID',
-                    'The saved evidence required for this answer is unavailable or invalid.')
+                    message('en', 'error.savedEvidence'))
                 return TurnOutcome('answer', 'unavailable', text=error.message, error=error)
             error = ClientError('INTERACTIVE_INTENT_BINDING_INVALID',
-                'The interpreted request could not be matched to the offered data or results. '
-                'No new analysis was started.')
+                message('en', 'error.intentBinding'))
             return TurnOutcome('answer' if isinstance(decision, Answer) else 'execute',
                                'failed', text=error.message, error=error)
         return _terminal(sessions, interaction, Clarify(reason, exc.parameters))

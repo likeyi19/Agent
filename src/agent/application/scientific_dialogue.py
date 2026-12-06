@@ -1122,9 +1122,8 @@ def response_schema(public, claims):
         item = {'anyOf': [paragraph(['finding'], dict(citations, minItems=1)), item]}
     fields = dict(support={'type': 'string', 'enum': ['supported', 'insufficient_evidence']},
         paragraphs={'type': 'array', 'minItems': 1, 'maxItems': 6, 'items': item})
-    if public.get('outcome', {}).get('preparation', {}).get('requirements'):
-        from .responses import LANGUAGE_SCHEMA
-        fields['language'] = LANGUAGE_SCHEMA
+    from .responses import RESPONSE_LANGUAGE_SCHEMA
+    fields['language'] = RESPONSE_LANGUAGE_SCHEMA
     return _object(fields)
 
 
@@ -1153,9 +1152,9 @@ def render_response(result, public, claims):
     """Bind citations and both comparison operands to the supplied accepted claims."""
     keys = ('support', 'paragraphs')
     language = result.get('language') if isinstance(result, Mapping) else None
-    if public.get('outcome', {}).get('preparation', {}).get('requirements'):
-        if language not in ('en', 'zh', 'other'):
-            raise ValueError('Invalid response language.')
+    if isinstance(result, Mapping) and 'language' in result:
+        from .responses import language_tag
+        language = language_tag(language)
         keys += ('language',)
     _shape(result, keys)
     if result['support'] not in ('supported', 'insufficient_evidence'):
@@ -1328,7 +1327,7 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
             response = replace(response, limitations=response.limitations + (
                 'This discussion includes explicitly referenced historical results.',))
         return TurnOutcome('answer', 'answered', text=response.explanation,
-                           scientific=response, artifacts=artifacts)
+                           scientific=response, artifacts=artifacts, language=response.language)
     except _AnswerFailure as exc:
         _diagnose(exc.stage, exc.reason, context=diagnostic_context, **diagnostic)
         return unavailable(exc.code or exc.reason.upper())
@@ -1569,7 +1568,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
                         question=origin.utterance)
         if result.error is not None:
             return status_outcome(replace(outcome, error=result.error, artifacts=artifacts), result.error.code)
-        return replace(outcome, text=result.text, scientific=result.scientific, artifacts=artifacts)
+        return replace(outcome, text=result.text, scientific=result.scientific, artifacts=artifacts, language=result.language)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         return status_outcome(replace(outcome, artifacts=artifacts), 'RESPONSE_UNAVAILABLE')
 
@@ -1588,7 +1587,7 @@ def status_outcome(outcome, code):
 
 def _preparation_outcome(interactions, interaction, preparation):
     """Project canonical controls/active answers for prose, without binding data."""
-    from .preparation_state import active_answers, choice_label, choices, current_requirement, question_text
+    from .preparation_state import active_answers, choice_message_id, choices, current_requirement, question_text
     from .dialogue_evidence import _unsafe_fact_value
     def public_choice(choice):
         # These are the same labels/actions already offered by the canonical UI.
@@ -1601,8 +1600,9 @@ def _preparation_outcome(interactions, interaction, preparation):
     for row in (() if current is None else (current,)):
         public = {key: _serialize(row[key]) for key in (
             'step_id', 'tool_name', 'port', 'argument', 'native_function', 'member', 'kind', 'messages') if key in row}
-        offered = [public_choice(dict(c, label=choice_label(row, c.get('value', c['label']))))
-                   if row['argument'] == 'qc_population' and c.get('action') is None else public_choice(c)
+        from agent.locales import message
+        offered = [public_choice(dict(c, label=message('en', identity)))
+                   if (identity := choice_message_id(row, c)) else public_choice(c)
                    for c in controls if c.get('requirement_id') == row['requirement_id']]
         public.update(question=question_text(row), offered_choices=offered[:32], choices_omitted=max(0, len(offered)-32))
         requirements.append(public)

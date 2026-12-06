@@ -1,260 +1,273 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title data-presentation-text="Agent — Research workspace">Agent — Research workspace</title>
+  <title data-presentation-text="workspace.title">Agent — Research workspace</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <main class="workspace">
-    <header class="page-header">
-      <div>
-        <h1>Agent</h1>
-        <p class="muted small" data-presentation-text="Research assistant">Research assistant</p>
-      </div>
-      <div class="header-actions">
-        <div class="header-primary">
-          <label for="recent-sessions">Recent conversations · this browser</label>
-          <select id="recent-sessions" aria-describedby="recent-history-help"><option value="">Open a conversation…</option></select>
-          <label for="model-choice">Conversation model</label>
-          <select id="model-choice" disabled><option value="">Loading model choices…</option></select>
-          <button id="new-session" type="button" class="secondary">New conversation</button>
-        </div>
-        <div class="header-secondary">
-          <button id="clear-recent-sessions" type="button" class="secondary small" aria-describedby="recent-history-help">Clear recent conversations</button>
-          <span id="recent-history-help" class="visually-hidden">Clears this browser’s list. The open conversation and saved analyses remain available by ID.</span>
-          <details class="conversation-navigation">
-            <summary>Open by ID</summary>
-            <form id="reopen-form" class="reopen-form">
-              <label for="session-input">Reopen session ID</label>
-              <div class="inline-fields">
-                <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" required>
-                <button id="reopen-session" type="submit">Reopen</button>
-              </div>
-            </form>
-          </details>
-        </div>
-      </div>
-    </header>
-
-    <nav class="mode-switch" aria-label="Agent mode">
-      <button id="mode-research" type="button" aria-pressed="true" aria-controls="research-layout">AI Research</button>
-      <button id="mode-native" type="button" class="secondary" aria-pressed="false" aria-controls="native-workspace">Native Functions</button>
+  <header id="global-toolbar" class="page-header">
+    <h1 class="brand" lang="en">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8 12 3l9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg>
+      Agent
+    </h1>
+    <nav class="mode-switch" aria-label="Agent mode" data-presentation-label="toolbar.mode">
+      <button id="mode-research" lang="en" type="button" aria-pressed="true" aria-controls="research-layout">AI Research</button>
+      <button id="mode-native" lang="en" type="button" aria-pressed="false" aria-controls="native-workspace">Native Functions</button>
     </nav>
-
-    <div class="mode-workspace">
-    <section id="native-workspace" hidden aria-label="Native Functions">
-      <div class="native-layout">
-        <form id="native-form" class="panel">
-          <h2>Native Functions</h2>
-          <p class="muted small">Choose an installed function, supply its inputs, and run it directly.</p>
-          <label for="native-package">Package</label>
-          <select id="native-package"><option value="">Choose a package…</option></select>
-          <label for="native-function">Function</label>
-          <select id="native-function" disabled><option value="">Choose a function…</option></select>
-          <p id="native-description" class="muted small"></p>
-          <div id="native-inputs"></div>
-          <details id="native-parameters"><summary>Parameters</summary><p class="muted small">Unchanged arguments use native defaults. Enable a parameter to supply a value or explicit null.</p><div id="native-fields"></div></details>
-          <p id="native-error" role="alert" class="turn-error"></p>
-          <div class="composer-actions"><button id="native-run" type="submit" disabled>Run function</button><button id="native-cancel" type="button" class="secondary" hidden>Cancel</button></div>
-          <p id="native-status" role="status" aria-live="polite"></p>
+    <span id="session-context" class="research-only">
+      <span id="context-full"></span><span id="context-short"></span>
+    </span>
+    <div class="toolbar-model research-only">
+      <label for="model-choice" data-presentation-text="toolbar.model">Conversation model</label>
+      <select id="model-choice" disabled><option value="" data-presentation-text="workspace.loadingModelChoices">Loading model choices…</option></select>
+    </div>
+    <details id="recent-menu" class="conversation-navigation research-only">
+      <summary id="recent-toggle" class="toolbar-action">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 6 M4 5v6h6 M12 7v5l3 2"/></svg>
+        <span class="action-label" data-presentation-text="toolbar.recent">Recent</span>
+      </summary>
+      <div class="recent-content" inert>
+        <p id="recent-context" class="muted small" hidden></p>
+        <label for="recent-sessions" data-presentation-text="workspace.recentConversationsThisBrowser">Recent conversations · this browser</label>
+        <select id="recent-sessions" aria-describedby="recent-history-help"><option value="" data-presentation-text="workspace.openAConversation">Open a conversation…</option></select>
+        <form id="reopen-form" class="reopen-form">
+          <label for="session-input" data-presentation-text="recent.byId">Open by ID</label>
+          <div class="inline-fields">
+            <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" data-presentation-placeholder="recent.hint" required>
+            <button id="reopen-session" type="submit" data-presentation-text="workspace.reopen">Reopen</button>
+          </div>
         </form>
-        <section class="panel native-results" aria-label="Native results">
-          <div class="section-heading"><h2>Results</h2><button id="native-new" type="button" class="secondary">New workspace</button></div>
-          <div id="native-call-results"><p class="muted">Your function results will appear here.</p></div>
+        <button id="clear-recent-sessions" type="button" class="secondary small" aria-describedby="recent-history-help" data-presentation-text="recent.clear">Clear recent conversations</button>
+        <span id="recent-history-help" class="visually-hidden" data-presentation-text="recent.clearHelp">Clears this browser’s list. The open conversation and saved analyses remain available by ID.</span>
+      </div>
+    </details>
+    <button id="new-session" type="button" class="toolbar-action secondary research-only">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span class="action-label" data-presentation-text="toolbar.new">New conversation</span>
+    </button>
+    <div class="language-picker">
+      <button id="language-toggle" type="button" class="toolbar-action" aria-haspopup="menu" aria-controls="language-menu" aria-expanded="false" aria-label="Language">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+        <span class="action-label" id="language-value" data-default-text="toolbar.automatic">Automatic</span>
+        <svg class="menu-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+      </button>
+      <div id="language-menu" role="menu" aria-labelledby="language-toggle" hidden></div>
+    </div>
+    <button id="appearance" type="button" class="toolbar-action" aria-label="Switch to dark appearance" title="Switch to dark appearance" data-default-label="toolbar.dark" data-default-title="toolbar.dark">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="moon" d="M20 14A8 8 0 0 1 10 4 8 8 0 1 0 20 14z"/>
+        <path class="sun" d="M12 3v2m0 14v2M3 12h2m14 0h2M6 6l1 1m10 10 1 1M18 6l-1 1M7 17l-1 1 M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/>
+      </svg>
+    </button>
+  </header>
+  <main class="workspace">
+    <div class="mode-workspace">
+    <section id="native-workspace" data-pane="config" hidden aria-label="Native Functions">
+      <nav class="native-navigation" aria-label="Native workspace view" data-presentation-label="native.nativeWorkspaceView">
+        <button id="native-show-config" type="button" aria-controls="native-form" aria-pressed="true" data-presentation-text="native.configuration">Configuration</button>
+        <button id="native-show-outputs" type="button" aria-controls="native-outputs" aria-pressed="false" data-presentation-text="native.heading">Saved outputs</button>
+      </nav>
+      <div class="native-layout">
+        <form id="native-form" class="panel" aria-labelledby="native-config-heading" novalidate>
+          <header class="native-pane-heading"><h2 id="native-config-heading" data-presentation-text="native.configuration">Configuration</h2></header>
+          <div class="native-inner">
+            <h3 class="native-title" data-presentation-text="native.functionCall">Function call</h3>
+            <div class="native-signature">
+              <div><label for="native-package" data-presentation-text="native.package">Package</label>
+                <select id="native-package" disabled><option value="" data-presentation-text="native.chooseAPackage">Choose a package…</option></select></div>
+              <div><label for="native-function" data-presentation-text="native.function">Function</label>
+                <select id="native-function" disabled><option value="" data-presentation-text="native.chooseAFunction">Choose a function…</option></select></div>
+            </div>
+            <p id="native-description" class="muted small" role="status"></p>
+            <section aria-labelledby="native-input-heading"><h4 id="native-input-heading" data-presentation-text="native.inputs" hidden>Inputs</h4><div id="native-inputs"></div></section>
+            <details id="native-parameters" hidden><summary data-presentation-text="native.parameters">Parameters</summary><div id="native-fields"></div></details>
+            <p id="native-error" role="alert" class="turn-error"></p>
+            <div class="native-actions"><button id="native-run" type="submit" disabled data-presentation-text="native.run">Run function</button>
+              <button id="native-cancel" type="button" class="secondary" hidden data-presentation-text="action.cancel">Cancel</button></div>
+            <div id="native-status" role="status" aria-live="polite"></div>
+          </div>
+        </form>
+        <section id="native-outputs" class="panel native-results" aria-labelledby="native-output-heading" tabindex="0">
+          <header class="native-pane-heading"><h2 id="native-output-heading" data-presentation-text="native.heading">Saved outputs</h2>
+            <button id="native-new" type="button" disabled class="secondary" data-presentation-text="native.newWorkspace">New workspace</button></header>
+          <div class="native-inner">
+            <p id="native-session-id" class="muted small"></p>
+            <div id="native-history-controls" hidden><label for="native-history" data-presentation-text="native.savedCalls">Saved calls</label><select id="native-history"></select></div>
+            <div id="native-call-results" aria-busy="true"></div>
+          </div>
         </section>
       </div>
     </section>
 
     <p id="client-error" class="error-banner" role="alert" hidden></p>
 
-    <nav class="workspace-switch" aria-label="Workspace view">
-      <button id="show-conversation" type="button" class="secondary" aria-controls="conversation-panel" aria-pressed="true" data-presentation-text="Conversation">Conversation</button>
-      <button id="show-results" type="button" class="secondary" aria-controls="scientific-panel" aria-pressed="false" disabled data-presentation-text="Results">Results</button>
+    <nav class="workspace-switch" aria-label="Workspace view" data-presentation-label="workspace.workspaceView">
+      <div class="pane-segments"><button id="show-conversation" type="button" class="secondary" aria-controls="conversation-panel" aria-pressed="true" data-presentation-text="conversation.title">Conversation</button>
+      <button id="show-results" type="button" class="secondary" aria-controls="scientific-panel" aria-pressed="false" data-presentation-text="results.title">Results</button></div>
     </nav>
     <div id="research-layout" class="research-layout" data-panel="conversation">
     <section id="scientific-panel" class="results-workspace panel" aria-labelledby="scientific-heading">
     <aside id="scientific-details" class="scientific-state" aria-labelledby="scientific-heading" tabindex="-1">
       <div class="results-heading">
-        <h2 id="scientific-heading"><span id="result-method">Results</span></h2>
+        <h2 id="scientific-heading"><span id="result-method" data-default-text="results.title">Results</span></h2>
         <div id="result-navigation" hidden>
-          <label for="result-choice" class="visually-hidden" data-presentation-text="Browse a result">Browse a result</label>
-          <select id="result-choice" disabled><option>No results yet</option></select>
+          <label for="result-choice" class="visually-hidden" data-presentation-text="workspace.browseAResult">Browse a result</label>
+          <select id="result-choice" disabled><option data-presentation-text="results.emptyPicker">No results yet</option></select>
         </div>
       </div>
-      <p id="scientific-empty" class="muted small">Your accepted results will appear here. Start with a question or attach data in the conversation.</p>
+      <p id="scientific-empty" class="muted small" data-default-text="results.empty">Your accepted results will appear here. Start with a question or attach data in the conversation.</p>
       <div id="revision-view" hidden>
-        <p id="result-heading" class="result-heading"></p>
+        <h2 id="result-title"></h2>
         <section id="result-panel" aria-labelledby="result-panel-heading">
-          <h3 id="result-panel-heading" data-presentation-text="Summary">Summary</h3>
+          <h3 id="result-panel-heading" data-presentation-text="results.summary">Summary</h3>
         </section>
         <div id="result-facts" aria-live="polite"></div>
         <div id="result-figures"></div>
-        <div id="artifact-viewer" hidden>
-          <h3 id="artifact-title"></h3>
-          <p id="figure-description" class="muted small" hidden></p>
-          <p><a id="figure-full-size" target="_blank" rel="noopener" hidden data-presentation-text="Open full-size PNG">Open full-size PNG</a></p>
-          <img id="figure-content" class="analysis-figure" alt="Accepted analysis figure" hidden>
+        <dialog id="artifact-viewer" aria-labelledby="artifact-title">
+          <div class="figure-tools">
+            <h3 id="artifact-title"></h3>
+            <button id="close-artifact" type="button" class="secondary" data-presentation-text="workspace.close">Close</button>
+          </div>
+          <a hidden id="figure-full-size" target="_blank" rel="noopener" data-presentation-text="figure.inspect">Open full-size PNG</a>
+          <p id="figure-loading" role="status" data-presentation-text="workspace.loadingFigure" hidden>Loading figure…</p>
           <p id="artifact-view-error" class="turn-error" role="alert" hidden></p>
-        </div>
+          <div class="figure-scroll" tabindex="0" aria-labelledby="artifact-title" role="region">
+            <img id="figure-content" class="analysis-figure" alt="" hidden>
+          </div>
+        </dialog>
         <details id="artifact-panel" open>
-          <summary data-presentation-text="Downloads">Downloads</summary>
+          <summary data-presentation-text="native.downloads">Downloads</summary>
           <ul id="artifact-inventory" class="compact-list"></ul>
         </details>
         <details id="result-methods">
-          <summary data-presentation-text="Methods &amp; parameters">Methods &amp; parameters</summary>
+          <summary data-presentation-text="workspace.methodsParameters">Methods &amp; parameters</summary>
           <p id="methods-scope" class="muted small"></p>
           <ol id="result-operations" class="compact-list"></ol>
         </details>
-        <details id="evidence-panel">
-          <summary data-presentation-text="Detailed evidence">Detailed evidence</summary>
-          <div id="result-qualifications"></div>
-          <details id="step-provenance">
-            <summary data-presentation-text="Step provenance">Step provenance</summary>
-            <div id="step-provenance-rows"></div>
-          </details>
-          <button id="load-evidence" class="secondary" type="button" data-presentation-text="Show evidence">Show evidence</button>
-          <label for="evidence-output" data-presentation-text="Accepted field (details)">Accepted field (details)</label>
-          <select id="evidence-output"></select>
-          <div id="evidence-content"></div>
-          <form id="detail-form" hidden>
-            <h3>Supported detailed evidence</h3>
-            <label for="detail-section">Detail section</label>
-            <select id="detail-section"></select>
-            <label for="detail-subject">Subject, when required</label>
-            <input id="detail-subject" maxlength="128" autocomplete="off" placeholder="Exact subject ID">
-            <label for="detail-limit">Maximum records</label>
-            <input id="detail-limit" type="number" min="1" max="32" value="8" required>
-            <label for="detail-field">Exact categorical field</label>
-            <input id="detail-field" type="text" maxlength="256" placeholder="result:field or source:field">
-            <label for="detail-other-field">Second categorical field</label>
-            <input id="detail-other-field" type="text" maxlength="256" placeholder="For a contingency table">
-            <label for="detail-comparison">Second accepted result</label>
-            <select id="detail-comparison"><option value="">Same result</option></select>
-            <label for="detail-offset">Record offset</label>
-            <input id="detail-offset" type="number" min="0" value="0" required>
-            <button id="load-detail" class="secondary" type="submit">Show supported detail</button>
-          </form>
-          <div id="detail-content"></div>
-        </details>
+        <section id="evidence-panel" aria-labelledby="evidence-heading">
+          <h3 id="evidence-heading" data-presentation-text="evidence.reportTitle">Evidence &amp; provenance</h3>
+          <p class="muted" data-presentation-text="evidence.reportHelp">Download the complete evidence record, including accepted facts, sources and limitations.</p>
+          <a id="evidence-download" download="evidence-report.json" data-presentation-text="evidence.downloadReport">Download evidence report</a>
+        </section>
       </div>
     </aside>
     </section>
-    <section id="conversation-panel" class="conversation-workspace" aria-label="Conversation and message composer">
+    <div id="workspace-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="scientific-panel conversation-panel" aria-valuenow="58" aria-label="Resize workspace panes" data-presentation-label="workspace.resizePanes"></div>
+    <section id="conversation-panel" class="conversation-workspace" aria-label="Conversation and message composer" data-presentation-label="workspace.conversationAndMessageComposer">
     <section class="conversation panel" aria-labelledby="conversation-heading">
       <div class="section-heading">
-        <h2 id="conversation-heading" data-presentation-text="Conversation">Conversation</h2>
-        <button id="history-notice" class="secondary small" type="button" hidden data-presentation-text="Load earlier messages">Load earlier messages</button>
+        <h2 id="conversation-heading" data-presentation-text="conversation.title">Conversation</h2>
+        <button id="open-history" type="button" class="secondary small" aria-haspopup="dialog" aria-controls="turn-history-dialog" data-presentation-text="conversation.turnHistory" disabled>Turn history</button>
+        <button id="history-notice" class="secondary small" type="button" hidden data-presentation-text="workspace.loadEarlierMessages">Load earlier messages</button>
       </div>
-      <div id="conversation-history" role="log" aria-label="Conversation messages" tabindex="0" aria-live="polite" aria-relevant="additions text">
-        <p class="empty-history">Create a session or reopen one to begin.</p>
+      <template id="researcher-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M4.5 20c.8-4.3 3.3-6.5 7.5-6.5s6.7 2.2 7.5 6.5"/></svg></template>
+      <template id="agent-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8 12 3l9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></template>
+      <div id="inline-activity" class="message assistant" hidden aria-live="polite">
+        <div class="message-label" lang="en">Agent</div>
+        <div class="execution-state">
+          <span id="turn-status" data-default-text="progress.ready">Ready</span>
+          <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="workspace.cancelTurn">Cancel turn</button>
+        </div>
+        <div class="activity-stages"></div>
+      </div>
+      <div id="conversation-history" role="log" aria-label="Conversation messages" tabindex="0" aria-live="polite" aria-relevant="additions text" data-presentation-label="workspace.conversationMessages">
+        <p class="empty-history" data-presentation-text="workspace.createASessionOrReopenOneToBegin">Create a session or reopen one to begin.</p>
       </div>
     </section>
 
-    <section class="composer panel" aria-label="Write a request">
-      <div class="execution-state" aria-live="polite">
-        <span id="turn-status">Ready</span>
-        <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="Cancel turn">Cancel turn</button>
-      </div>
-      <section id="step-status" class="execution-progress" data-presentation-label="Step progress" aria-label="Step progress" hidden></section>
+    <section class="composer panel" aria-label="Write a request" data-presentation-label="workspace.writeARequest">
       <form id="turn-form">
-        <p id="selected-input-context" class="muted small" hidden></p>
-        <ol id="selected-scientific-inputs" class="selected-scientific-inputs" aria-label="Selected input order" hidden></ol>
-        <label for="utterance" class="visually-hidden">Ask Agent</label>
-        <textarea id="utterance" name="utterance" rows="3" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" aria-describedby="composer-help" required disabled></textarea>
-        <div class="composer-actions">
-          <div class="input-actions">
-            <button id="attach-chat-files" class="secondary" type="button" disabled data-presentation-text="Attach files">Attach files</button>
-            <span id="upload-limit" class="muted small"></span>
-          </div>
-          <div>
-            <button id="retry-turn" class="secondary" type="button" hidden data-presentation-text="Retry same submission">Retry same submission</button>
-            <button id="submit-turn" type="submit" disabled data-presentation-text="Send">Send</button>
+        <div class="composer-inputs">
+          <ul id="chat-attachments" class="chat-attachments" aria-label="Message attachments" aria-live="polite" data-presentation-label="workspace.messageAttachments"></ul>
+          <p id="chat-attachment-status" class="muted small" role="status"></p>
+          <p id="selected-input-context" class="muted small" hidden></p>
+          <ul id="selected-result-inputs" class="selected-scientific-inputs" hidden></ul>
+          <ol id="selected-scientific-inputs" class="selected-scientific-inputs" aria-label="Selected input order" hidden data-presentation-label="workspace.selectedInputOrder"></ol>
+        </div>
+        <div class="composer-field">
+          <label for="utterance" class="visually-hidden" data-presentation-text="workspace.askAgent">Ask Agent</label>
+          <textarea id="utterance" name="utterance" rows="2" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="composer.hint" aria-describedby="composer-help" required disabled></textarea>
+          <div id="composer-resize" role="separator" tabindex="0" aria-controls="utterance" aria-orientation="horizontal" aria-label="Resize message height" data-presentation-label="composer.resizeHeight"></div>
+          <div class="composer-footer">
+            <button id="attach-chat-files" class="secondary" type="button" aria-haspopup="dialog" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9"/></svg><span data-presentation-text="attachment.addFiles">Add files</span>
+            </button>
+            <button id="choose-uploads" class="secondary" type="button" aria-haspopup="dialog" aria-controls="uploaded-dialog" disabled data-presentation-text="attachment.chooseUploaded">Choose uploaded files</button>
+            <span id="composer-help" class="shortcut-hint" data-presentation-text="composer.keyboardHelp">Enter to send · Shift+Enter for a new line</span>
+            <button id="submit-turn" type="submit" disabled aria-describedby="composer-help" data-presentation-text="action.send">Send</button>
           </div>
         </div>
-        <input id="chat-files" type="file" multiple hidden data-presentation-label="Attach files" aria-label="Attach files">
-        <ul id="chat-attachments" class="chat-attachments" aria-label="Message attachments" aria-live="polite"></ul>
-        <p id="chat-attachment-status" class="muted small" role="status"></p>
+        <button id="retry-turn" class="secondary" type="button" hidden data-presentation-text="workspace.retrySameSubmission">Retry same submission</button>
+        <input id="chat-files" type="file" multiple hidden data-presentation-label="attachment.addFiles" aria-label="Add files">
 
-        <details id="request-results-panel" class="composer-disclosure" hidden>
-          <summary data-presentation-text="Use accepted results as inputs">Use accepted results as inputs</summary>
-          <p class="muted small" data-presentation-text="Select the accepted results needed for this request. Then describe your task.">Select the accepted results needed for this request. Then describe your task.</p>
-          <div id="request-result-choices"></div>
-        </details>
-        <dialog id="attachment-dialog" aria-labelledby="attachment-heading">
-          <div class="section-heading"><h2 id="attachment-heading">Attach data</h2><button id="close-attachments" type="button" class="secondary" data-presentation-text="Done">Done</button></div>
-          <button id="browse-chat-files" type="button">Choose files</button>
+        <dialog id="attachment-dialog" class="form-dialog" aria-labelledby="attachment-heading">
+          <div class="section-heading"><h2 id="attachment-heading" data-default-text="attachment.title">Attach data</h2><button id="close-attachments" type="button" class="secondary" data-presentation-text="action.done">Done</button></div>
+          <div class="dialog-body">
+          <div class="file-actions">
+          <button id="browse-chat-files" class="secondary" type="button" data-default-text="attachment.choose">Choose files</button>
+          <button id="upload-file-button" type="button" disabled data-default-text="attachment.upload">Upload</button>
+          </div>
+          <ul id="upload-selection" class="compact-list"></ul>
+          <p id="upload-limit" class="muted small"></p>
         <details id="advanced-uploads" class="attachment-controls">
-          <summary>Advanced file registration</summary>
-          <label for="upload-type">File type to register</label>
+          <summary data-presentation-text="workspace.advancedFileRegistration">Advanced file registration</summary>
+          <label for="upload-type" data-presentation-text="attachment.fileTypeToRegister">File type to register</label>
           <select id="upload-type" disabled>
-            <option value="h5ad">H5AD matrix</option>
-            <option value="groups">Cell grouping TSV (cell_id, group)</option>
-            <option value="external_fragments">External fragments</option>
-            <option value="bam">scATAC-seq BAM</option>
-            <option value="fastq">scATAC-seq FASTQ library</option>
+            <option value="h5ad" data-presentation-text="attachment.h5adMatrix">H5AD matrix</option>
+            <option value="groups" data-presentation-text="attachment.cellGroupingTsvCellIdGroup">Cell grouping TSV (cell_id, group)</option>
+            <option value="external_fragments" data-presentation-text="attachment.externalFragments">External fragments</option>
+            <option value="bam" data-presentation-text="attachment.scatacSeqBam">scATAC-seq BAM</option>
+            <option value="fastq" data-presentation-text="attachment.scatacSeqFastqLibrary">scATAC-seq FASTQ library</option>
           </select>
-          <button id="browse-declared-file" type="button" class="secondary">Choose file to register</button>
+          <button id="browse-declared-file" type="button" class="secondary" data-presentation-text="attachment.chooseFileToRegister">Choose file to register</button>
           <div id="fastq-fields" hidden>
             <div class="fastq-attribution">
-              <div><label for="fastq-library">Library name</label><input id="fastq-library" maxlength="64" placeholder="One explicitly declared library" disabled></div>
-              <div><label for="fastq-layout">Read layout</label><select id="fastq-layout" disabled><option value="">Choose a supported layout</option><option value="tenx-atac-r1-r2-r3.v1">A: R1 + R2 barcode + R3</option><option value="tenx-atac-r1-i2-r2.v1">B: R1 + R2 + I2 barcode</option></select></div>
-              <div><label for="fastq-role">Role of the next file</label><select id="fastq-role" disabled><option value="">Choose the read role</option><option value="R1">R1 (genomic)</option><option value="R2">R2 (A: barcode / B: genomic)</option><option value="R3">R3 (genomic, layout A)</option><option value="I2">I2 (barcode, layout B)</option><option value="I1">I1 (optional index)</option></select></div>
-              <div><label for="fastq-lane">Lane</label><input id="fastq-lane" maxlength="3" placeholder="e.g. 001" disabled></div>
-              <div><label for="fastq-chunk">Chunk</label><input id="fastq-chunk" maxlength="3" placeholder="e.g. 001" disabled></div>
-              <div><label for="fastq-compression">File encoding</label><select id="fastq-compression" disabled><option value="">Choose the encoding</option><option value="plain">Plain FASTQ</option><option value="gzip">gzip FASTQ</option></select></div>
+              <div><label for="fastq-library" data-presentation-text="attachment.libraryName">Library name</label><input id="fastq-library" maxlength="64" placeholder="One explicitly declared library" disabled data-presentation-placeholder="workspace.oneExplicitlyDeclaredLibrary"></div>
+              <div><label for="fastq-layout" data-presentation-text="attachment.readLayout">Read layout</label><select id="fastq-layout" disabled><option value="" data-presentation-text="attachment.chooseASupportedLayout">Choose a supported layout</option><option value="tenx-atac-r1-r2-r3.v1" data-presentation-text="attachment.aR1R2BarcodeR3">A: R1 + R2 barcode + R3</option><option value="tenx-atac-r1-i2-r2.v1" data-presentation-text="attachment.bR1R2I2Barcode">B: R1 + R2 + I2 barcode</option></select></div>
+              <div><label for="fastq-role" data-presentation-text="attachment.roleOfTheNextFile">Role of the next file</label><select id="fastq-role" disabled><option value="" data-presentation-text="attachment.chooseTheReadRole">Choose the read role</option><option value="R1" data-presentation-text="attachment.r1Genomic">R1 (genomic)</option><option value="R2" data-presentation-text="attachment.r2ABarcodeBGenomic">R2 (A: barcode / B: genomic)</option><option value="R3" data-presentation-text="attachment.r3GenomicLayoutA">R3 (genomic, layout A)</option><option value="I2" data-presentation-text="attachment.i2BarcodeLayoutB">I2 (barcode, layout B)</option><option value="I1" data-presentation-text="attachment.i1OptionalIndex">I1 (optional index)</option></select></div>
+              <div><label for="fastq-lane" data-presentation-text="attachment.lane">Lane</label><input id="fastq-lane" maxlength="3" placeholder="e.g. 001" disabled data-presentation-placeholder="workspace.eG001"></div>
+              <div><label for="fastq-chunk" data-presentation-text="attachment.chunk">Chunk</label><input id="fastq-chunk" maxlength="3" placeholder="e.g. 001" disabled data-presentation-placeholder="workspace.eG001"></div>
+              <div><label for="fastq-compression" data-presentation-text="attachment.fileEncoding">File encoding</label><select id="fastq-compression" disabled><option value="" data-presentation-text="attachment.chooseTheEncoding">Choose the encoding</option><option value="plain" data-presentation-text="attachment.plainFastq">Plain FASTQ</option><option value="gzip" data-presentation-text="attachment.gzipFastq">gzip FASTQ</option></select></div>
             </div>
-            <p class="muted small">Declare each file's role and encoding before uploading. Filenames do not assign roles. Upload every required role for each lane/chunk; optional I1 is supported. To replace a registered file, declare a new library name.</p>
+            <p class="muted small" data-presentation-text="attachment.declareFastq">Declare each file's role and encoding before uploading. Filenames do not assign roles. Upload every required role for each lane/chunk; optional I1 is supported. To replace a registered file, declare a new library name.</p>
           </div>
           <div id="fastq-collection-fields" hidden>
-            <label for="fastq-collection-label">Completed library label</label>
-            <input id="fastq-collection-label" maxlength="160" placeholder="A useful label for this library" disabled>
-            <p class="muted small">Select completed members of one declared library. Complete the library before selecting it for a chat request.</p>
+            <label for="fastq-collection-label" data-presentation-text="attachment.completedLibraryLabel">Completed library label</label>
+            <input id="fastq-collection-label" maxlength="160" placeholder="A useful label for this library" disabled data-presentation-placeholder="workspace.aUsefulLabelForThisLibrary">
+            <p class="muted small" data-presentation-text="attachment.selectLibraryMembers">Select completed members of one declared library. Complete the library before selecting it for a chat request.</p>
             <div id="fastq-members" class="fastq-members"></div>
-            <button id="complete-fastq-collection" class="secondary" type="button" disabled>Complete FASTQ library</button>
+            <button id="complete-fastq-collection" type="button" disabled data-default-text="attachment.completeFastqLibrary">Complete FASTQ library</button>
             <p id="fastq-collection-status" class="muted small" role="status" aria-live="polite"></p>
           </div>
         </details>
         <div id="declared-transfer" hidden>
-          <label id="reference-taxon-field" hidden>NCBI taxonomy ID for a new species <input id="reference-taxon" type="number" min="1"></label>
+          <label id="reference-taxon-field" hidden><span data-presentation-text="attachment.ncbiTaxonomyIdForANewSpecies">NCBI taxonomy ID for a new species</span> <input id="reference-taxon" type="number" min="1"></label>
           <div id="upload-index-fields" class="attachment-upload" hidden>
             <div class="attachment-file">
-              <label for="upload-index">Paired TBI index (optional)</label>
+              <label for="upload-index" data-presentation-text="attachment.pairedTbiIndexOptional">Paired TBI index (optional)</label>
               <input id="upload-index" type="file" accept=".tbi" disabled aria-describedby="upload-status">
             </div>
-            <button id="clear-upload-index" class="secondary" type="button" hidden>Remove index</button>
+            <button id="clear-upload-index" class="secondary" type="button" hidden data-presentation-text="attachment.removeIndex">Remove index</button>
           </div>
           <div class="attachment-upload">
-            <button id="upload-file-button" class="secondary" type="button" disabled>Upload</button>
-            <button id="clear-upload" class="secondary" type="button" hidden>Remove file</button>
+            <button id="clear-upload" class="secondary" type="button" hidden data-presentation-text="attachment.removeFile">Remove file</button>
           </div>
-          <progress id="upload-progress" max="100" value="0" aria-label="File transfer progress" hidden></progress>
+          <progress id="upload-progress" max="100" value="0" aria-label="File transfer progress" hidden data-presentation-label="workspace.fileTransferProgress"></progress>
           <p id="upload-status" class="muted small" role="status" aria-live="polite"></p>
         </div>
-          <details id="registered-input-controls" class="attachment-controls">
-            <summary>Use registered inputs</summary>
-            <label for="resource-choice" data-presentation-text="Registered input">Registered input</label>
-            <select id="resource-choice" disabled><option value="">No uploaded input selected</option></select>
-            <button id="add-scientific-input" class="secondary" type="button" disabled>Add another input</button>
-            <p class="muted small">Select inputs in order, then describe their roles in your message. Select up to 8 H5AD or exact grouping TSV files. Selecting inputs does not start an analysis.</p>
-          </details>
-      <details id="shared-reference-controls">
-        <summary>Reusable references</summary>
-        <p class="muted small">Uploaded references stay private. Share only references you intend others in this laboratory to use for future analyses. Experimental datasets are never added to the shared library.</p>
-        <div id="private-reference-choices"></div>
-      </details>
         <details id="scientific-input-settings" class="composer-disclosure" hidden>
-          <summary data-presentation-text="Configured resources">Configured resources</summary>
+          <summary data-presentation-text="workspace.configuredResources">Configured resources</summary>
           <div id="configured-input-controls">
-            <label for="input-choice" data-presentation-text="Inputs and declarations">Inputs and declarations</label>
-            <select id="input-choice" disabled><option value="">No structured inputs</option></select>
-            <p id="input-choice-help" class="muted small">Choose configured inputs or declarations for an uploaded source.</p>
+            <label for="input-choice" data-presentation-text="workspace.inputsAndDeclarations">Inputs and declarations</label>
+            <select id="input-choice" disabled><option value="" data-presentation-text="attachment.noStructuredInputs">No structured inputs</option></select>
+            <p id="input-choice-help" class="muted small" data-default-text="attachment.configuredHint">Choose configured inputs or declarations for an uploaded source.</p>
           </div>
         </details>
+          </div>
         </dialog>
-        <p class="muted small saved-note"><span id="composer-help" data-presentation-text="Enter for a new line · Ctrl / ⌘ + Enter to send">Enter for a new line · Ctrl / ⌘ + Enter to send</span></p>
       </form>
     </section>
 
@@ -263,13 +276,35 @@
     </div>
     </div>
   </main>
-<dialog id="parameter-dialog" aria-labelledby="parameter-heading">
+<dialog id="turn-history-dialog" class="form-dialog history-drawer" aria-labelledby="turn-history-heading">
+  <div class="section-heading"><h2 id="turn-history-heading" data-presentation-text="conversation.turnHistory">Turn history</h2><button type="button" class="secondary" data-close-dialog data-presentation-text="action.done">Done</button></div>
+  <ol id="turn-records" class="dialog-body"></ol>
+</dialog>
+<dialog id="uploaded-dialog" class="form-dialog" aria-labelledby="uploaded-heading">
+  <div class="section-heading"><h2 id="uploaded-heading" data-presentation-text="attachment.chooseUploaded">Choose uploaded files</h2><button type="button" class="secondary" data-close-dialog data-presentation-text="action.done">Done</button></div>
+  <div class="dialog-body">
+    <div id="uploaded-choices"></div>
+    <details id="typed-upload-choices" class="attachment-controls">
+      <summary data-presentation-text="workspace.useRegisteredInputs">Use registered inputs</summary>
+      <label for="resource-choice" data-presentation-text="workspace.registeredInput">Registered input</label>
+      <select id="resource-choice" disabled><option value="" data-presentation-text="attachment.noUploadedInputSelected">No uploaded input selected</option></select>
+      <button id="add-scientific-input" class="secondary" type="button" disabled data-presentation-text="workspace.addAnotherInput">Add another input</button>
+      <p class="muted small" data-presentation-text="attachment.orderedInputs">Select inputs in order, then describe their roles in your message. Select up to 8 H5AD or exact grouping TSV files. Selecting inputs does not start an analysis.</p>
+    </details>
+  </div>
+  <div class="dialog-actions"><button id="add-uploaded" type="button" disabled data-presentation-text="attachment.addSelected">Add selected files</button></div>
+</dialog>
+<dialog id="parameter-dialog" class="form-dialog" aria-labelledby="parameter-heading">
   <form id="parameter-form">
-    <div class="section-heading"><h2 id="parameter-heading">Adjust parameters</h2><button id="cancel-parameters" type="button" class="secondary">Cancel</button></div>
-    <p id="parameter-context" class="muted small"></p>
-    <div id="parameter-steps"></div>
-    <p id="parameter-error" role="alert"></p>
-    <button id="run-parameters" type="submit">Run with changes</button>
+    <div class="section-heading"><h2 id="parameter-heading" data-default-text="editor.title">Adjust parameters</h2><button id="cancel-parameters" type="button" class="secondary" data-presentation-text="action.cancel">Cancel</button></div>
+    <div class="dialog-body">
+      <p id="parameter-context" class="muted small"></p>
+      <div id="parameter-steps"></div>
+    </div>
+    <div class="dialog-actions">
+      <p id="parameter-error" role="alert"></p>
+      <button id="run-parameters" type="submit" data-default-text="editor.run">Run with changes</button>
+    </div>
   </form>
 </dialog>
 </body>

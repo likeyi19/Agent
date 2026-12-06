@@ -155,7 +155,9 @@ class FileSessionStore:
                     raise SessionConflictError('Captured interaction cannot change.')
                 if old.admitted is not None and old.admitted != new.admitted:
                     raise SessionConflictError('Admitted intent cannot change.')
-                if old.language is not None and old.language != new.language:
+                resolving = (old.status == 'interpreting' and old.language_source == 'inherited'
+                             and new.language_source == 'authored')
+                if (old.language, old.language_source) != (new.language, new.language_source) and not resolving:
                     raise SessionConflictError('Resolved interaction language cannot change.')
                 if old.preparation is not None and old.preparation != new.preparation:
                     raise SessionConflictError('Canonical preparation history cannot change.')

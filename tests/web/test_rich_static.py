@@ -43,7 +43,7 @@ def test_revision_browsing_is_read_only_and_has_one_selector():
     assert '/activate' not in viewing
     continuation = source[source.index('async function continueFromResult'):source.index('async function openResultParameters')]
     assert '/activate`, "POST"' in continuation
-    assert 'element("utterance").value = ""' in continuation
+    assert 'element("utterance").value = ""' not in continuation
     assert 'postSubmission' not in continuation
     assert 'Continue from this result.' not in source
     assert 'result-selection' not in Page().ids
@@ -58,7 +58,7 @@ def test_guidance_uses_persisted_identity_and_semantic_turn_submission():
     assert 'candidate.readiness' in guidance and 'candidate.base_revision_id' in guidance
     assert 'origin_turn_id: candidate.origin_turn_id, candidate_id: candidate.candidate_id' in guidance
     assert 'Run option' not in guidance
-    assert 'Readiness metadata was not stored for this historical candidate.' in guidance
+    assert 'guidance.planPreparation' in guidance and 'guidance.planNotes' in guidance
     assert 'fetch(' not in guidance and 'api(' not in guidance
     assert 'body.predecessor_turn_id = predecessorTurnId' in source
     request = source[source.index('function submitRequest'):source.index('element("turn-form").addEventListener')]
@@ -67,17 +67,9 @@ def test_guidance_uses_persisted_identity_and_semantic_turn_submission():
 
 def test_evidence_and_supported_detail_use_the_same_bounded_owner_endpoint():
     source = code()
-    assert '}/evidence?${query}' in source
-    assert 'new URLSearchParams({ output_name:' in source
-    assert 'query.set("detail_section", element("detail-section").value)' in source
-    assert 'view.supported_details.map' in source
-    assert 'source.verification_checks' in source
-    assert 'source.prior_outputs' in source
-    assert 'source.output_locator.run_id' in source
-    assert 'source.output_locator.step_id' in source
-    assert 'source.output_locator.name' in source
-    assert 'source.output_locator.accepted_step_sha256' in source
-    assert 'view.limitations' in source
+    assert 'revisionPath(state.session.session_id, revision.revision_id) + "/evidence-report"' in source
+    assert 'evidence-download' in Page().ids
+    assert not {'evidence-output', 'detail-form', 'step-provenance'} & Page().ids
     assert 'fact.status === "available"' in source
     assert 'fact.reason' in source
 
@@ -114,13 +106,14 @@ def test_rich_view_is_reconstructed_without_persisting_scientific_state_locally(
 def test_captured_base_and_scientific_targets_are_not_inferred_from_prose():
     source = code()
     history = source[source.index('function renderHistory'):source.index('function updateControls')]
-    assert 'turn.base_revision_id' in history
-    assert 'Captured base revision:' in history
-    assert 'scientific.targets.map' in history
-    assert 'target.revision_id' in history and 'target.output_name' in history
-    assert 'target.subject' in history
-    assert 'View created result revision' in history
-    assert 'Result reference details were not saved for this turn.' in history
+    details = source[source.index('function renderTurnRecords'):source.index('async function createSession')]
+    assert 'turn.base_revision_id' in details
+    assert 'conversation.checkpoint' in details
+    assert 'scientific.targets.map' in details
+    assert 'target.revision_id' in details and 'target.output_name' in details
+    assert 'target.subject' in details
+    assert 'results.createdRevision' in history
+    assert 'conversation.missingTargets' in details
 
 
 def test_metadata_only_scientific_runs_do_not_block_conversation_reopen():

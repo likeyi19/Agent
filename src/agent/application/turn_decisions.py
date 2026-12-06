@@ -62,10 +62,9 @@ class IntentError(ValueError):
 class DeclarationGroundingError(IntentError):
     """A structurally valid decision whose exact textual evidence is unresolved."""
 
-    def __init__(self, reason, raw, parameters=(), *, language=None):
+    def __init__(self, reason, raw, parameters=()):
         super().__init__(reason, parameters=parameters)
         self.raw = raw
-        self.language = language
 
 
 @dataclass(frozen=True)
@@ -1059,10 +1058,8 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
         envelope = json.loads(raw, object_pairs_hook=pairs)
         language = None
         if isinstance(envelope, dict) and 'language' in envelope:
-            from .responses import LANGUAGES
-            language = envelope.pop('language')
-            if language not in LANGUAGES:
-                raise IntentError('invalid_decision')
+            from .responses import language_tag
+            language = language_tag(envelope.pop('language'))
         _shape(envelope, ('turn_schema_version', 'decision'))
         precise = json.loads(raw, parse_float=Decimal)
         if protocol_integer(envelope['turn_schema_version'], exact=precise['turn_schema_version']) != 1:
@@ -1135,8 +1132,7 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                 declared.setdefault('resource', None)
             parsed = parse_decision(json.dumps(envelope))
             if failure:
-                raise DeclarationGroundingError(failure, raw, tuple(dict.fromkeys(failed_parameters)),
-                                                language=language)
+                raise DeclarationGroundingError(failure, raw, tuple(dict.fromkeys(failed_parameters)))
             return (parsed, language) if include_language else parsed
         if any(item.get('origin') == 'structured' for item in value.get('arguments', ())):
             raise IntentError('invalid_decision')
@@ -1368,8 +1364,7 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
             unknown_fields=array(enum(scientific_metadata_fields(empty(field))), 16))))
     fields = dict(turn_schema_version=dict(type='integer', enum=[1]), decision={'anyOf': variants})
     if include_language:
-        from .responses import LANGUAGE_SCHEMA
-        fields['language'] = LANGUAGE_SCHEMA
+        fields['language'] = {'type': 'string'}
     result = _object(fields) | {'$defs': definitions}
     return (_specialized_declaration_targets(result) if public is None
             else _offered_schema(result, public, utterance=utterance))
@@ -1870,13 +1865,13 @@ def _interpretation_public(public, utterance):
 
 def interpret(model, utterance, public, *, diagnostic_context=None, authoritative=(),
               include_language=False, inherited_language=None):
-    from .responses import CONVERSATION_LANGUAGE
+    from .responses import INTERACTION_LANGUAGE
     projected = _interpretation_public(public, utterance)
     payload = {'turn_schema_version': 1, 'utterance': utterance, **projected,
         'instructions': _intent_instructions()}
     response_schema = decision_schema(public, utterance=utterance, include_language=include_language)
     if include_language:
-        payload['instructions'] = (*payload['instructions'], CONVERSATION_LANGUAGE)
+        payload['instructions'] = (*payload['instructions'], INTERACTION_LANGUAGE)
         payload['conversation_language'] = inherited_language
     prompt = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     log_operation_event(logger, 'interpreter.preparation_completed', context=diagnostic_context,

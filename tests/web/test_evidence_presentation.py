@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_requested_presentation import functions
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'application'))
 from test_dialogue_evidence import accepted, forbid_work, files
@@ -61,42 +60,10 @@ def test_evidence_report_matches_every_output_and_the_full_revision(annotation):
     assert files(app) == before
 
 
-def test_summary_hides_only_the_single_output_alias_and_keeps_its_facts(annotation):
-    from test_requested_presentation import run_render
+def test_annotation_retains_its_reviewed_factual_report(annotation):
     facade, _, rid, _ = annotation
-    evidence = facade.evidence('session', rid, 'output0', fields=['branch_summary']).to_dict()
-    payload = json.dumps(evidence)
-    result = run_render(functions('function evidenceValueNode', 'function captureConversationUi') + """
-      const evidence = EVIDENCE;
-      const group = {label:'output0', canonical_output:'output0', outputs:[{name:'output0'}],
-        summary_fields:['branch_summary'], evidence};
-      const peer = {...group,label:'Other accepted output',canonical_output:'peer',outputs:[{name:'peer'}]};
-      document.createTextNode=text=>({textContent:text});
-      const text = id=>JSON.stringify(dom[id].nodes);
-""".replace('EVIDENCE', payload) + '''
-      const projection = () => {
-        renderResultSelection();
-        const sections = element("result-facts").nodes.filter(node => node.tag === "section");
-        return {headings:sections.flatMap(s => s.nodes.filter(n => n.tag === "h3").map(n => n.textContent)),
-          hasFacts:text("result-facts").includes("CD8 T")};
-      };
-      state.revision.result_groups = [group];
-      state.revision.outputs = ["output0", "retained"];
-      state.revision.retained_outputs = ["retained"];
-      group.label = group.canonical_output;
-      const single = projection();
-      group.label = "Output 0 method";
-      const distinct = projection();
-      group.label = group.canonical_output;
-      group.evidence = {...evidence, facts:[...evidence.facts,
-        {field:"function_name", status:"available", value:"output0"}]};
-      const operation = projection();
-      group.evidence = evidence;
-      state.revision.outputs.push("peer");
-      state.revision.result_groups.push(peer);
-      return {single, distinct, operation, several:projection()};
-    ''')
-    assert result['single'] == {'headings': [], 'hasFacts': True}
-    assert result['distinct']['headings'] == ['Output 0 method']
-    assert result['operation']['headings'] == ['output0']
-    assert result['several']['headings'] == ['output0', 'Other accepted output']
+    revision = facade.revision('session', rid).to_dict()
+    group, = revision['result_groups']
+    assert 'CD8 T' in json.dumps(group['factual_report'], ensure_ascii=False)
+    assert any(fact['field'] == 'branch_summary' for fact in group['evidence']['facts'])
+    assert 'summary_fields' not in group

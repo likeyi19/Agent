@@ -358,6 +358,27 @@ def _validate_role_requirements(requirements):
 
 
 def _validate_visualization(value, *, planned=True):
+    if isinstance(value, Mapping) and value.get('kind') == 'coordinate_plot':
+        _shape(_serialize(value), ('kind', 'coordinates', 'layout', 'colorings'))
+        coordinate = value['coordinates']
+        if (type(coordinate) is not str or not (re.fullmatch(r'g[0-9]+', coordinate)
+                or planned and coordinate == 'new') or value['layout'] not in ('separate', 'panels')
+                or not isinstance(value['colorings'], (tuple, list))
+                or len(value['colorings']) > 8
+                or value['layout'] == 'panels' and len(value['colorings']) < 2):
+            raise ValueError('Invalid coordinate plot request.')
+        for coloring in value['colorings']:
+            _shape(_serialize(coloring), ('labels', 'fields'))
+            fields = coloring['fields']
+            if (not isinstance(fields, (list, tuple)) or not 1 <= len(fields) <= 16
+                    or any(type(f) is not str or not f for f in fields) or len(set(fields)) != len(fields)):
+                raise ValueError('Invalid coordinate coloring fields.')
+            labels = coordinate if coloring['labels'] == 'coordinates' else coloring['labels']
+            for field in fields:
+                if field == '@grouping' and coloring['labels'] == 'coordinates':
+                    continue
+                _validate_visualization(dict(coordinates=coordinate, labels=labels, field=field), planned=planned)
+        return
     if isinstance(value, Mapping) and value.get('kind') == 'marker_activity_umap':
         _shape(_serialize(value), ('kind', 'coordinates', 'activity'))
         if any(type(value[k]) is not str or re.fullmatch(r'g[0-9]+', value[k]) is None
@@ -1296,7 +1317,11 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
     definitions['detail']['anyOf'].append(ref('sequence_detail'))
     definitions['two_target_detail'] = DetailRequest.categorical_schema(second_target=True)
     definitions['comparison_detail'] = DetailRequest.categorical_schema(comparison=True)
+    definitions['coordinate_coloring'] = _object(dict(labels=text(), fields=array(text(256), 16, 1)))
+    definitions['accepted_coordinate_coloring'] = _object(dict(labels=text(), fields=array(text(256), 16, 1)))
     definitions['visualization'] = {'anyOf': [
+        _object(dict(kind=enum(('coordinate_plot',)), coordinates=text(), layout=enum(('separate', 'panels')),
+                     colorings=array(ref('coordinate_coloring'), 8))),
         _object(dict(coordinates=text(), labels=text(), field=text(256))),
         _object(dict(kind=enum(('marker_activity_umap',)), coordinates=text(), activity=text())),
         _object(dict(kind=enum(('qc',)), source=text()))]}
@@ -1551,16 +1576,22 @@ def _offered_schema(schema, public, *, utterance=None):
     # Required accepted operands cannot become null choices when offers vanish.
     # Planned categorical operands retain their supported `new` selections.
     defs['visualization']['anyOf'] = [form for form in defs['visualization']['anyOf']
-                                     if groups or 'labels' in form['properties']]
+                                     if groups or {'labels', 'colorings'} & form['properties'].keys()]
     for form in defs['visualization']['anyOf']:
         props = form['properties']
         if 'labels' in props:
             props['coordinates'] = exact('offered_coordinates', groups + ['new'])
             props['labels'] = exact('offered_labels', groups + sources + ['new'])
+        elif 'colorings' in props:
+            props['coordinates'] = exact('offered_coordinates', groups + ['new'])
         else:
             for key in ('source', 'coordinates', 'activity'):
                 if key in props:
                     props[key] = result
+    defs['coordinate_coloring']['properties']['labels'] = exact(
+        'offered_coloring_labels', groups + sources + ['new', 'coordinates'])
+    defs['accepted_coordinate_coloring']['properties']['labels'] = exact(
+        'offered_accepted_coloring_labels', groups + sources + ['coordinates'])
     from copy import deepcopy
     defs['accepted_visualization'] = deepcopy(defs['visualization'])
     for form in defs['accepted_visualization']['anyOf']:
@@ -1568,6 +1599,9 @@ def _offered_schema(schema, public, *, utterance=None):
         if 'labels' in props:
             props['coordinates'] = result
             props['labels'] = measurement
+        elif 'colorings' in props:
+            props['coordinates'] = result
+            props['colorings']['items'] = {'$ref': '#/$defs/accepted_coordinate_coloring'}
     pending = d.get('pending_prerequisite') or {}
     candidates = [r['candidate'] for r in d.get('execution_candidates', ())]
     candidate = exact('offered_candidate', candidates)
@@ -1752,7 +1786,7 @@ def _intent_instructions():
         'For GO enrichment, bind uploaded gene files to study and background_file, or capture exact inline gene IDs as the genes literal. Quote the declared species exactly, without normalizing it to a choice. Use the offered namespace choices BP, MF, CC or a comma-separated combination, with verbatim language evidence. Study and background table columns are exact literals; they are ordinary parameters without a separate source-qualified declaration. Omit macro-cCRE species or clusters when the researcher asks to choose from the result. An independent gene list requires no macro-cCRE result.',
         'For an already accepted cCRE landscape, interpret a request for cluster merge review or regulatory interpretation with cluster refinement as execute target merge_clusters, even before membership is known. Bind the exact selected landscape, or context=current for the active landscape. For a requested new cCRE regulatory landscape with biological interpretation or refinement of its groups, target analyze_ccre_evolution and include cluster_refinement in delivery. Native Louvain or requests only for plots, composition or promoter counts do not request cluster refinement.',
         'Preserve requested explanation/comparison/visualization delivery. Include explanation for ordinary scientific requests, including requests for a result file. Use delivery=["files_only"] only when the researcher explicitly requests files only or literal outputs without explanation; empty delivery is not files-only authorization. unfulfilled may quote only independently separable unsupported clauses whose omission the researcher permits; never drop essential science or resolvable prerequisites. No hidden fallback or retry plan.',
-        'Read-only visualization selects exact accepted operands; planned new operands use new only for explicitly requested new computation. Categorical plots select coordinates, labels and exact source:/result: field. marker_activity_umap selects accepted coordinates/activity; qc selects an accepted result with recorded QC. When accepted operands are unavailable, preserve future visualization delivery and the scientific objective with visualization=null. Reusing saved figures is not new scientific computation; missing or unrelated evidence stays unavailable.',
+        'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage, an offered result or registered source, or new for a distinct planned result. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',
         'Scientific comparison requires explicit targets and a meaningful requested dimension; do not infer cross-result cell/cluster correspondence or rank importance without a criterion. focus=continue preserves only the scientific predecessor question. Navigation uses offered relations; previous is ambiguous if parent and previous-active differ; parent requires an explicit parent reference.',
     ]

@@ -697,10 +697,13 @@ def _execution_progress_javascript(body):
     functions = code[code.index('function stepLabel'):code.index('function placeActivity')]
     labels = code[code.index('function readableLabel'):code.index('function statusLabel')]
     script = """(() => {
-      const performance = {now: () => 1000};
-      const setInterval = () => 1, clearInterval = () => {};
+      let now = 1000;
+      const performance = {now: () => now};
+      let scheduled = null, scheduledAt = null;
+      const setTimeout = (fn, delay) => { scheduled = fn; scheduledAt = now + delay; return 1; };
+      const clearTimeout = () => { scheduled = null; scheduledAt = null; };
       const document = {createElement(tag) {
-        return {tag, children:[], dataset:{}, attrs:{}, style:{setProperty(){}}, textContent:'',
+        return {tag, isConnected:true, children:[], dataset:{}, attrs:{}, style:{setProperty(){}}, textContent:'',
           append(...items){this.children.push(...items)}, prepend(item){this.children.unshift(item)},
           replaceChildren(...items){this.children = items}, remove(){},
           setAttribute(k,v){this.attrs[k]=v}, getAttribute(k){return this.attrs[k]}};
@@ -714,6 +717,26 @@ def test_compact_execution_duration_boundaries():
       return [0,18,59,60,132,3599,3600,3845,86399,86400,90000].map(formatExecutionDuration);
     """) == ['0s','18s','59s','1m 00s','2m 12s','59m 59s','1h 00m 00s',
               '1h 04m 05s','23h 59m 59s','1d 00h 00m','1d 01h 00m']
+
+
+def test_elapsed_clock_keeps_second_boundaries_through_quantized_polling():
+    assert _execution_progress_javascript("""
+      const panel = executionProgressPanel();
+      const value = () => panel.children[0].children[1].textContent;
+      const poll = (elapsed, key = "phase") => panel.updateProgress({elapsed, key, name:"Running"}, "en");
+      const frames = [];
+      poll(0);
+      now = 1950; poll(1); frames.push([value(), scheduledAt]);
+      now = 2000; scheduled(); frames.push([value(), scheduledAt]);
+      now = 2950; poll(2); frames.push([value(), scheduledAt]);
+      now = 3000; scheduled(); frames.push([value(), scheduledAt]);
+      now = 3050; poll(1); frames.push([value(), scheduledAt]);
+      now = 4000; scheduled(); frames.push([value(), scheduledAt]);
+      now = 4200; poll(0, "next"); frames.push([value(), scheduledAt]);
+      panel.updateProgress(null, "en"); frames.push(scheduledAt);
+      return frames;
+    """) == [['0s', 2000], ['1s', 3000], ['1s', 3000], ['2s', 4000],
+            ['2s', 4000], ['3s', 5000], ['0s', 5200], None]
 
 
 @pytest.mark.parametrize('status,phase,expected_name,percent,elapsed', [
@@ -763,18 +786,13 @@ def test_workflow_percentage_counts_only_finished_operations_and_completion_keep
                          names=['pp.import_fragments', 'pp.select_features', 'tl.umap'])
 
 
-def test_workflow_overview_combines_repeated_counts_and_supports_nonclustering_results():
-    code=(STATIC/'app.js').read_text()
-    function=code[code.index('function workflowSummaryFacts'):code.index('function renderResultSelection')]
-    def group(name, facts):
-        return dict(label=name,summary_fields=list(facts),evidence=dict(field_labels={},facts=[dict(field=k,value=v,status='available') for k,v in facts.items()]))
-    rows=[group('first',dict(n_cells=12,n_features=0)),group('second',dict(n_cells=12,n_features=90,n_clusters=3)),
-          group('sequence result',dict(n_sequences=8,score_max=.7))]
-    script='(() => {const readableLabel=x=>x;'+function+'return workflowSummaryFacts('+json.dumps(rows)+');})()'
-    result=_javascript_value(script)
-    assert [(r['field'],r['value']) for r in result]==[('n_cells',12),('n_features',90),('n_clusters',3),('n_sequences',8),('score_max',.7)]
-    assert result[0]['sources']==['first','second']
-    assert not any(r['field'].startswith('cell_type') for r in result)
+def test_workflow_overview_uses_the_accepted_summary_projection():
+    code = (STATIC / 'app.js').read_text()
+    renderer = code[code.index('function renderResultSelection'):code.index('function renderResultArtifacts')]
+    assert 'state.revision.summary || []' in renderer
+    assert 'summary_fields' not in renderer
+    assert 'clustering_summary' not in renderer
+    assert 'noFeatureMatrix' not in renderer
 
 
 def test_gallery_downloads_and_conversation_use_the_existing_result_owners():
@@ -814,26 +832,6 @@ def test_finite_choice_buttons_submit_question_and_option_identity_directly():
     assert '{question_turn_id: turn.turn_id, handle: option.handle}' in history
     submission=source[source.index('function submitRequest'):source.index('element("turn-form").addEventListener')]
     assert 'body.clarification_choice = Object.freeze(clarificationChoice)' in submission
-
-
-def test_workflow_qc_counts_do_not_hide_an_independent_equal_population():
-    code=(STATIC/'app.js').read_text()
-    function=code[code.index('function workflowSummaryFacts'):code.index('function renderResultSelection')]
-    def group(handle, label, cells, parents=(), population=None):
-        facts=[dict(field='n_cells',value=cells,status='available')]
-        if population is not None:
-            facts.append(dict(field='parameters',value=dict(population=population),status='available'))
-        return dict(handle=handle,label=label,derived_from=list(parents),summary_fields=['n_cells'],
-                    evidence=dict(field_labels={},facts=facts))
-    rows=[group('input','Observed input',14),
-          group('filter','QC selection',8,('input',),dict(stage='native_cell_filter',input_barcodes=14,output_barcodes=8)),
-          group('clusters','Dependent clustering',8,('filter',)),
-          group('other','Independent data',8)]
-    result=_javascript_value('(() => {const readableLabel=x=>x;'+function+
-        'return workflowSummaryFacts('+json.dumps(rows)+');})()')
-    assert [(row['field'],row['value']) for row in result]==[
-        ('input_barcodes',14),('retained_barcodes',8),('n_cells',8)]
-    assert result[-1]['sources']==['Independent data']
 
 
 def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():

@@ -1390,11 +1390,16 @@ METHOD_FIELDS = frozenset(('parameters', 'function_name', 'software_versions',
     'min_dist', 'spread', 'n_components', 'coordinate_dtype', 'clustering_present'))
 
 
+EXECUTION_DURATION_FIELDS = frozenset(('runtime_seconds',))
+
+
 def field_semantics(registry, tool, field, *, function=None):
     """Shared reviewed meanings for R5 and interactive evidence; no new facts."""
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if field in EXECUTION_DURATION_FIELDS:
+        semantics.update(kind='execution_duration', unit='seconds')
     if field == 'study_metrics' or field.startswith('study_metrics.'):
         descriptions = {
             'simulate_ccre_knockout': 'Paired CLS displacement measures magnitude in model space. Affected cells experienced actual token deletions. Repeat zero is the target scenario. Positive repeat indices are count-matched random controls.',
@@ -1542,51 +1547,6 @@ def public_citation_source(source):
     return result
 
 
-# Researcher-facing selection of existing facts, not a second fact projection.
-# Unlisted tools continue to use their existing reviewed report fields.
-RESULT_SUMMARY_FIELDS = {
-    'extract_ccre_embeddings': ('species', 'n_tokens', 'category_counts', 'embedding_dimensions'),
-    'analyze_ccre_evolution': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
-    'merge_clusters': ('species', 'n_tokens', 'n_clusters', 'landscape_clusters'),
-    'analyze_motif_enrichment': ('status', 'n_groups', 'completed_groups', 'motif_groups', 'panel_rows', 'similarity_matches'),
-    'analyze_variant_prioritization': ('status', 'n_evaluated', 'n_high_impact', 'n_tests', 'summary'),
-    'analyze_driver_gene_enrichment': ('status', 'n_evaluated', 'n_high_impact', 'n_tests', 'summary'),
-    'score_dna_variants': ('status', 'n_variants', 'n_matches', 'n_unscored', 'n_cells', 'summary'),
-    'enrich_transcription_factor_targets': ('status', 'n_lists', 'n_reported', 'summary'),
-    'analyze_gwas_enrichment': ('status', 'n_tests', 'n_valid_tests', 'summary'),
-    'enrich_gene_ontology': ('n_groups', 'tested_terms', 'go_groups', 'correction_scope'),
-    'identify_macro_ccres': ('species', 'n_comparisons', 'pair_comparisons'),
-    'initialize_epizoo_joint_model': ('model_species','n_features','mapped_features','unique_reference_features','mapped_fraction','optimizer_updates'),
-    'compare_cross_species_cells': ('species','n_cells','representations'),
-    'transfer_cross_species_cell_labels': ('species','n_cells','transfer_results'),
-    'initialize_epizoo_species_model': ('species','assembly','strategy','n_features','mapped_features','mapped_fraction','lifted_targets','selected_overlap_bp_median','optimizer_updates'),
-    'posttrain_epizoo_model': ('species','model_state','n_cells','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates','df_corpus_cells'),
-    'inspect_scATAC': ('n_cells', 'n_features', 'x_storage_type', 'nnz', 'density'),
-    'predict_cell_types': ('method','species','model_state','n_cells','n_classes','checkpoint_optimizer_updates'),
-    'impute_accessibility': ('method','species','model_state','n_cells','n_features','checkpoint_optimizer_updates'),
-    'train_pt_model': ('method','species','supervised','held_out','training_rows','conditioned_rows','decoder_features',
-                       'supervised_neighbors','requested_iterations','executed_iterations','optimizer_updates','amp_skipped_updates'),
-    **{name: ('method','species','n_cells','study_metrics') for name in (
-        'simulate_ccre_knockout','build_cell_state_reference','analyze_knockout_state_shift','evaluate_ccre_knockout')},
-    'predict_pt_response': ('method','target_genes','predicted_cells','query_controls','decoder_features',
-                            'query_contexts','training_contexts','measurement'),
-    'train_osp_model': ('method','species','model_state','requested_iterations','n_cells','reference_cell_types','matching','training_rows','executed_iterations','optimizer_updates','amp_skipped_updates','training_signal','resting_label','stimulated_label'),
-    'predict_osp_response': ('method','species','predicted_cells','truth_cells','measurement','reference_type_relationship','evaluation_scope','representation','query_population','parent_optimizer_updates','query_resting_label','query_stimulated_label','held_out_type','evaluation','resting_label','stimulated_label'),
-    'map_query_data': ('method','species','n_cells','embedding_dim','mapping_metrics'),
-    'integrate_reference_data': ('method','species','n_cells','requested_iterations','executed_iterations','optimizer_updates','classifier_optimizer_updates','integration_metrics'),
-    'train_imputation_model': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates','strategy'),
-    'train_cell_type_classifier': ('method','species','model_state','requested_iterations','executed_iterations','optimizer_updates'),
-    'extract_cell_embeddings': ('method', 'model_type', 'species', 'model_state', 'n_cells', 'embedding_dim', 'cancer_label_counts'),
-    'fine_tune_foundation_model': ('method', 'model_type', 'species', 'n_cells', 'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'strategy', 'cancer_label_mapping', 'cancer_label_counts'),
-
-
-
-
-    'annotate_scATAC_cell_types': ('n_cells', 'levels_reached', 'n_branches', 'terminal_populations',
-        'population_summary', 'inherited_label_cells', 'branch_summary', 'branches_omitted', 'limitations'),
-}
-
-
 def figure_metadata(record, *, manifest_sha256, run_id=None, revision=None, publisher=None):
     """One safe projection for historical Run and Interaction figure owners."""
     sources = []
@@ -1594,7 +1554,7 @@ def figure_metadata(record, *, manifest_sha256, run_id=None, revision=None, publ
         or any(item.get('role') == 'qc' and 'accepted_output' in item for item in record['source_artifacts']))
     for item in record['source_artifacts']:
         source = {k:item[k] for k in ('tool_name', 'artifact_kind', 'result_field', 'field', 'role',
-                  'source_sha256', 'neighbors_identity_sha256', 'observation_role') if k in item}
+                  'source_sha256', 'neighbors_identity_sha256', 'observation_role', 'accepted_step_sha256', 'coordinate_method') if k in item}
         if 'accepted_output' in item:
             locator = item['accepted_output']
             source['output'] = {k:locator[k] for k in ('name', 'run_id', 'step_id', 'output_key',
@@ -1619,6 +1579,8 @@ def figure_metadata(record, *, manifest_sha256, run_id=None, revision=None, publ
     public = dict(kind=record['figure_kind'], figure_id=record['figure_id'], manifest_sha256=manifest_sha256,
         revision_id=None if revision is None else revision.revision_id,
         step_ids=record['source_step_ids'], output_names=names, sources=sources)
+    if 'requested_plot_indices' in record.get('presentation', {}):
+        public['requested_plot_indices'] = record['presentation']['requested_plot_indices']
     if 'compatible_umap_available' in record.get('presentation', {}):
         public['compatible_umap_available'] = record['presentation']['compatible_umap_available']
     if 'ambiguous_marker_names' in record.get('presentation', {}):

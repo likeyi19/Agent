@@ -219,6 +219,8 @@ class PresentedResponse(_JsonModel):
     cluster_refinement: object = dataclass_field(default=None, metadata={'omit_none': True})
 
     preparation_labels: object = dataclass_field(default=None, metadata={'omit_none': True})
+    visualization_options: object = dataclass_field(default=None, metadata={'omit_none': True})
+    summary_refs: object = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         if type(self.version) is not int or self.version not in (1, 2, 3):
@@ -245,6 +247,28 @@ class PresentedResponse(_JsonModel):
                 else:
                     validator(value)
                 object.__setattr__(self, name, freeze_json_mapping(value, name))
+        if self.summary_refs is not None:
+            if self.kind != 'execute' or not isinstance(self.summary_refs, (tuple, list)) or len(self.summary_refs) > 6:
+                raise ValueError('Invalid summary references.')
+            for row in self.summary_refs:
+                _shape(row, ('output', 'field'), 'summary reference')
+                _identifier(row['output'], 'summary output')
+                _identifier(row['field'], 'summary field')
+            object.__setattr__(self, 'summary_refs', freeze_json_mapping(
+                {'rows': self.summary_refs}, 'summary references')['rows'])
+        if self.visualization_options is not None:
+            rows = self.visualization_options
+            if self.kind != 'clarify' or not isinstance(rows, (list, tuple)) or not 2 <= len(rows) <= 16:
+                raise ValueError('Invalid coloring field choices.')
+            for row in rows:
+                _shape(row, ('handle', 'index', 'field', 'label', 'count'), 'coloring field choice')
+                _identifier(row['handle'], 'coloring field choice')
+                _text(row['field'], 'coloring field', 256)
+                _text(row['label'], 'coloring label', 256)
+                _natural(row['index'], 'coloring position')
+                _natural(row['count'], 'observed categories')
+            object.__setattr__(self, 'visualization_options',
+                               freeze_json_mapping({'rows': rows}, 'coloring choices')['rows'])
         if self.preparation_labels is not None:
             labels = self.preparation_labels
             _shape(labels, ('requirement_id', 'operand', 'options', 'mapped'), 'Preparation labels')
@@ -314,8 +338,8 @@ class PresentedResponse(_JsonModel):
             keys += ('language',)
         if isinstance(value, Mapping) and 'cluster_refinement' in value:
             keys += ('cluster_refinement',)
-        if isinstance(value, Mapping) and 'preparation_labels' in value:
-            keys += ('preparation_labels',)
+        if isinstance(value, Mapping):
+            keys += tuple(k for k in ('preparation_labels', 'visualization_options', 'summary_refs') if k in value)
         _shape(value, keys, 'presentation')
         data = dict(value)
         if data['error'] is not None:
@@ -450,9 +474,11 @@ class RevisionView(_JsonModel):
     scientific_artifacts: tuple[ScientificArtifactHandle, ...] = ()
     result_groups: tuple = ()
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    summary: tuple = ()
     methods: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
+        object.__setattr__(self, 'summary', freeze_json_mapping({'rows': self.summary}, 'result summary')['rows'])
         _identifier(self.revision_id, 'revision_id')
         _optional_identifier(self.parent_revision_id, 'parent_revision_id')
         _identifier(self.turn_id, 'turn_id')

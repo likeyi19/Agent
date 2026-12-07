@@ -241,6 +241,9 @@ def test_explicit_cell_overlay_keeps_typed_categories_and_uses_existing_bundle(t
     assert 'source' not in manifest and not {'run_id','evidence_path','plan_id'} & set(result)
     assert manifest['validation']['explicit_accepted_sources_and_ordered_cells']
     assert manifest['figures'][0]['plotting_data_sha256'] == visualization_module._cell_overlay_projection(lambda:payload)[0].plotting_data_sha256
+    legacy_id = 'cell-overlay-' + manifest['figures'][0]['plotting_data_sha256'][:16]
+    assert manifest['figures'][0]['figure_id'] == legacy_id
+    assert Path(result['figures'][0]['figure_path']).name == legacy_id + '.png'
 
 
 def test_interaction_figure_source_mutation_during_render_leaves_no_published_bundle(tmp_path, monkeypatch):

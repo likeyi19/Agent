@@ -274,6 +274,7 @@ class ResearchAgentApplication:
         planning_wire_mode: PlanningWireMode | None = None,
         registry: ToolRegistry | None = None,
         executor: PlanExecutor | None = None,
+        automatic_coordinates: bool = True,
     ) -> None:
         try:
             workspace = ManagedWorkspace(workspace_root)
@@ -321,6 +322,7 @@ class ResearchAgentApplication:
             run_store=store,
         )
         self._workspace = workspace
+        self._automatic_coordinates = automatic_coordinates
         self._run_store = store
         self._runtime = runtime
         self._missing_primary_profile = missing_primary_profile
@@ -416,8 +418,10 @@ class ResearchAgentApplication:
         )
 
     def _complete(
-        self, run_result: AgentRunResult, run: RunWorkspace
+        self, run_result: AgentRunResult, run: RunWorkspace, *, automatic_coordinates: bool | None = None
     ) -> ApplicationResult:
+        if automatic_coordinates is None:
+            automatic_coordinates = self._automatic_coordinates
         if run_result.status is RunStatus.PLANNED:
             return self._base_result(
                 run_result, run, status=ApplicationStatus.PLANNED
@@ -457,7 +461,8 @@ class ResearchAgentApplication:
                 evidence_path, evidence = self._evidence(run_result, run)
                 try:
                     kinds = get_supported_visualization_kinds(
-                        run_result, evidence_path, registry=self.registry
+                        run_result, evidence_path, registry=self.registry,
+                        automatic_coordinates=automatic_coordinates,
                     )
                 except Exception as exc:
                     raise _StageFailure(
@@ -468,7 +473,7 @@ class ResearchAgentApplication:
                 visualization_path: Path | None = None
                 if kinds:
                     visualization_path, visualization = self._visualization(
-                        run_result, evidence_path, run
+                        run_result, evidence_path, run, automatic_coordinates=automatic_coordinates
                     )
                 else:
                     self._empty_or_fail(
@@ -570,6 +575,7 @@ class ResearchAgentApplication:
         run_result: AgentRunResult,
         evidence_path: Path,
         run: RunWorkspace,
+        *, automatic_coordinates: bool,
     ) -> tuple[Path, ArtifactReference]:
         bundle = run.visualizations / ANALYSIS_VISUALIZATION_BUNDLE_DIRNAME
         path = bundle / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
@@ -585,6 +591,7 @@ class ResearchAgentApplication:
                     evidence_path,
                     run.visualizations,
                     registry=self.registry,
+                    automatic_coordinates=automatic_coordinates,
                 )
                 if Path(result["manifest_path"]).resolve() != path.resolve():
                     raise ValueError("Unexpected visualization output path.")

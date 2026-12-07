@@ -98,14 +98,37 @@ class AnalysisSessions:
         if (current is None or current.presentation is not None
                 or replace(current, status=interaction.status) != interaction):
             raise SessionConflictError('Presentation is not a new captured interaction.')
-        inputs = visualization_inputs(self, session_id, interaction)
-        if inputs is None:
-            return (), ()
+        from .result_reading import coordinate_plot_request, coordinate_plot_inputs
+        status = {}
+        request = coordinate_plot_request(self, session_id, interaction)
+        if request is not None:
+            from .visualization_selection import plot_delivery
+            coordinates, plots, outcomes = coordinate_plot_inputs(self, session_id, request)
+            layout = request[3]['layout']
+            status = plot_delivery(interaction, coordinates, outcomes, layout)
+            if status.get('options'):
+                return (), (), status
+            if not plots or layout == 'panels' and len(plots) != len(outcomes):
+                from .visualization_selection import match_published_plots
+                return (), (), match_published_plots(status, ())
+            kind = 'coordinate_plot'
+
+            def read_sources():
+                return layout, coordinate_plot_inputs(self, session_id, request)[1]
+        else:
+            inputs = visualization_inputs(self, session_id, interaction)
+            if inputs is None:
+                return (), (), status
+            readers = {1: ('qc', qc_plot), 2: ('marker_activity_umap', marker_activity_overlay),
+                       3: ('cell_overlay', cell_overlay)}
+            kind, read = readers[len(inputs)]
+
+            def read_sources():
+                return read(self, *inputs)
+
         root = self._application._workspace.interaction_presentation_root(
             session_id, interaction.turn_id, create=True)
-        readers = {1: ('qc', qc_plot), 2: ('marker_activity_umap', marker_activity_overlay), 3: ('cell_overlay', cell_overlay)}
-        kind, read = readers[len(inputs)]
-        result = build_cell_overlay_visualizations(lambda: read(self, *inputs), root,
+        result = build_cell_overlay_visualizations(read_sources, root,
             publisher=dict(session_id=session_id, turn_id=interaction.turn_id), kind=kind)
         pins = []
         for figure in result['figures']:
@@ -114,7 +137,11 @@ class AnalysisSessions:
             pins.append(dict(artifact_id=self._presentation_artifact_id(
                 session_id, interaction.turn_id, pin), **pin))
         pins = tuple(pins)
-        return pins, self.presentation_figure_inventory(session_id, interaction.turn_id, artifacts=pins)
+        figures = self.presentation_figure_inventory(session_id, interaction.turn_id, artifacts=pins)
+        if status:
+            from .visualization_selection import match_published_plots
+            status = match_published_plots(status, figures)
+        return pins, figures, status
 
     def presentation_figure_inventory(self, session_id, turn_id, *, artifacts=None):
         """Read only committed pins, or explicit pins during live publication.
@@ -453,8 +480,11 @@ class AnalysisSessions:
         if turn.status != 'run_succeeded':
             return state
         run = self._run(turn)
+        from .dialogue_execution import automatic_coordinate_figures
+        interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
+        automatic = None if interaction is None else automatic_coordinate_figures(interaction.admitted or {})
         result = self._application._complete(run.to_run_result(),
-                                             self._application._workspace.run_paths(turn.run_id))
+            self._application._workspace.run_paths(turn.run_id), automatic_coordinates=automatic)
         self._record_result(session_id, turn_id, result)
         return self.recover(session_id, turn_id)
 

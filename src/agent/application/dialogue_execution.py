@@ -303,19 +303,21 @@ def _research_intent(interaction, decision):
                 references.append(drawing['source'])
         else:
             coordinate = drawing['coordinates']
-            labels = drawing['activity'] if drawing.get('kind') == 'marker_activity_umap' else drawing['labels']
+            labels = ([c['labels'] for c in drawing['colorings']] if drawing.get('kind') == 'coordinate_plot'
+                      else [drawing['activity'] if drawing.get('kind') == 'marker_activity_umap' else drawing['labels']])
             if coordinate != 'new' and (coordinate not in by_handle
                     or not by_handle[coordinate].get('cell_capabilities', {
                         'coordinates': None
                     }).get('coordinates')):
                 raise IntentError('invalid_reference')
-            if labels.startswith('source.'):
-                from .result_reading import _captured_source_binding
-                binding = _captured_source_binding(interaction)
-                member_count = len(binding.members) if hasattr(binding, 'members') else 1
-                if int(labels.split('.')[1]) >= member_count:
-                    raise IntentError('invalid_reference')
-            references.extend(h for h in (coordinate, labels) if h.startswith('g') and h not in references)
+            for label in labels:
+                if label.startswith('source.'):
+                    from .result_reading import _captured_source_binding
+                    binding = _captured_source_binding(interaction)
+                    member_count = len(binding.members) if hasattr(binding, 'members') else 1
+                    if int(label.split('.')[1]) >= member_count:
+                        raise IntentError('invalid_reference')
+            references.extend(dict.fromkeys(h for h in (coordinate, *labels) if h.startswith('g') and h not in references))
     if comparison is not None:
         _validate_comparison(comparison)
         if 'comparison' not in delivery:
@@ -361,7 +363,7 @@ def _research_intent(interaction, decision):
         retained.append(dict(result=reference.result, tool=row['tool'], **_serialize(candidates[0])))
     return {k:v for k,v in dict(input_results=input_results, references=references, delivery=delivery,
                                unfulfilled=list(unfulfilled), retained_parameters=retained,
-                               visualization=drawing, comparison=comparison, export=export).items() if v}
+                               visualization=_serialize(drawing), comparison=comparison, export=export).items() if v}
 
 
 def _with_retained(registry, values, retained):
@@ -1846,6 +1848,11 @@ def admit(sessions, interaction, decision, inputs):
     return admitted
 
 
+def automatic_coordinate_figures(admitted):
+    """Keep the legacy automatic plot for generic visualization requests."""
+    return 'visualization' in admitted.get('delivery', ()) and admitted.get('visualization') is None
+
+
 def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     from .turns import _AdmittedPlanner, _update, TurnOutcome
     from .service import ResearchAgentApplication
@@ -1914,7 +1921,10 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         comparison = (origin.admitted or {}).get('comparison')
         purposes = []
         if drawing is not None:
-            purposes.extend('visualization_' + role for role in ('coordinates', 'labels') if drawing.get(role) == 'new')
+            if drawing.get('coordinates') == 'new':
+                purposes.append('visualization_coordinates')
+            if drawing.get('labels') == 'new' or any(c['labels'] == 'new' for c in drawing.get('colorings', ())):
+                purposes.append('visualization_labels')
         if comparison is not None and 'new' in (comparison['left'], comparison['right']):
             purposes.append('comparison_result')
         annotation_umap = (admitted.get('annotation') or {}).get('generate_umap') is True
@@ -1961,7 +1971,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             selection_prompt['instructions'] += (
                 ' Each output use is a list of explicitly requested purposes. Assign every offered purpose '
                 'to exactly one selected output of the actual plan; one output may satisfy several purposes. '
-                'visualization_coordinates identifies the requested newly computed UMAP; visualization_labels '
+                'visualization_coordinates identifies the requested newly computed coordinate result; visualization_labels '
                 'identifies the new result supplying the exact categorical field; comparison_result identifies '
                 'the explicitly requested new side of the comparison. Other outputs use=[]. '
                 'These are result selections, never new scientific steps or inferred workflow completion. '
@@ -1998,7 +2008,9 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 raise IntentError('planning_failed')
             from agent.tools.analysis.cell_result import planned_coordinates
             if any('visualization_coordinates' in selection_uses(s)
-                    and not any(p.step_id == s.step_id and planned_coordinates(p.tool_name, p.arguments) for p in plan.steps)
+                    and not any(p.step_id == s.step_id and planned_coordinates(
+                        p.tool_name, p.arguments, include_tsne=bool(drawing and drawing.get('kind') == 'coordinate_plot'))
+                        for p in plan.steps)
                     for s in selections):
                 raise IntentError('planning_failed')
             if annotation_umap and any(
@@ -2134,7 +2146,8 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     from .annotation_preparation import preparer
     with scientific_resource_scope(None if reference_owner is None else reference_owner.library), execution_input_guard(guard), input_preparation(preparer(sessions, interaction, admitted)), planning_context(context) if context is not None else nullcontext():
         execution_app = ResearchAgentApplication(app.workspace_root,
-            planner=_AdmittedPlanner(delegate, accept), registry=app.registry, executor=app.runtime.executor)
+            planner=_AdmittedPlanner(delegate, accept), registry=app.registry, executor=app.runtime.executor,
+            automatic_coordinates=automatic_coordinate_figures(admitted))
         result = execution_app.run(request)
     state = sessions.load(sid)
     if any(t.turn_id == interaction.turn_id for t in state.turns):

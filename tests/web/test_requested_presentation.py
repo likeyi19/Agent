@@ -273,38 +273,60 @@ def test_pending_preview_is_scoped_to_its_gallery_and_error_advances_queue():
                           next='/api/v1/session/new/two', detached=None)
 
 
-def test_group_table_and_exact_metrics_are_visible_with_qualifications_in_evidence():
+def test_summary_renders_selected_exact_metrics_and_keeps_accepted_evidence_intact():
     values = functions('function evidenceValueNode', 'function captureConversationUi')
     result = run_render(values + '''
       document.createTextNode=text=>({textContent:text});
-      document.createElementOld=document.createElement;
-      document.createElement=tag=>Object.assign(document.createElementOld(tag),{setAttribute(){}});
-      const facts=[
+      const facts = [
         {field:'n_cells',status:'available',value:569},
-        {field:'group_summary',status:'available',value:[{group:'0',n_cells:203,primary_annotation:'B cells',status:'assigned'}]},
+        {field:'group_summary',status:'available',value:[{group:'0',n_cells:203,primary_annotation:'B cells'}]},
         {field:'metrics',status:'available',value:{nmi:0.1234567890123456}},
-        {field:'unavailable_metric',status:'unavailable',value:0.99,reason:'No independent reference'},
-        {field:'source_sha256',status:'available',value:'exact-sha'}];
+        {field:'unavailable_metric',status:'unavailable',reason:'No independent reference'}];
       state.revision.result={text:'Saved scientific response'};
-      state.revision.result_groups=[{handle:'a',outputs:[{name:'annotation'}],label:'Annotation',summary_fields: ['n_cells','group_summary','metrics','unavailable_metric'],
-        parameters:{},derived_from:[],
-        evidence:{facts,field_labels:{},coverage:[],limitations:['Predictions are not validated identities.']}}];
+      state.revision.summary=[
+        {field:'n_cells',key:'n_cells',label:'Cells',value:569,sources:['Evaluation']},
+        {field:'metrics.nmi',key:'nmi',label:'NMI',value:0.1234567890123456,sources:['Evaluation']}];
+      state.revision.result_groups=[{handle:'a',outputs:[{name:'evaluation'}],label:'Evaluation',
+        evidence:{facts,field_labels:{},coverage:[],limitations:['Independent reference unavailable.']}}];
       renderResultSelection();
-      const nodes=dom['result-facts'].nodes;
-      const section=nodes.find(n=>n.className==='scientific-result');
-      return {nodes,qualifications:state.revision.result_groups[0].evidence.limitations};
+      return {nodes:dom['result-facts'].nodes,evidence:state.revision.result_groups[0].evidence};
     ''')
-    text = json.dumps(result)
-    assert '569' in text and '203' in text and 'B cells' in text
-    assert '0.1234567890123456' in text and '0.99' not in text
-    assert 'No independent reference' in text
-    assert 'exact-sha' not in json.dumps(result['nodes'])
-    # Group records and quantitative metrics are not inside a closed disclosure.
-    section = next(n for n in result['nodes'] if n.get('className') == 'scientific-result')
-    values = next(n for n in section['nodes'] if n['tag'] == 'dl')
-    assert not any(n.get('tag') == 'details' for n in values['nodes'])
-    assert 'Saved scientific response' not in json.dumps(result['nodes'])
-    assert 'not validated' in json.dumps(result['qualifications'])
+    rendered = json.dumps(result['nodes'])
+    assert '569' in rendered and '0.123456789012346' in rendered
+    assert result['evidence']['facts'][2]['value']['nmi'] == 0.1234567890123456
+    assert '203' not in rendered and 'Saved scientific response' not in rendered
+    assert 'B cells' in json.dumps(result['evidence'])
+    assert 'No independent reference' in json.dumps(result['evidence'])
+
+
+def test_summary_formats_execution_duration_without_mutating_the_fact():
+    duration = functions('function formatExecutionDuration', 'function updateProgressText')
+    result = run_render(duration + """
+      const fact = {key:'runtime_seconds',format:'duration',value:637.9397000540048};
+      return [summaryFactValue(fact, 'zh-CN', {}), fact.value,
+              summaryFactValue({value:0.1 + 0.2}, 'en', {})];
+    """)
+    assert result == ['10m 38s', 637.9397000540048, '0.3']
+
+
+def test_shared_summary_localizes_semantic_facts_and_preserves_native_identifiers():
+    result = run_render("""
+      const facts = [
+        {key:'embedding_dim',value:512,label:'Embedding dimensions'},
+        {key:'model_state',value:'pretrained',label:'Model training state'},
+        {key:'preparation',value:'ordered_cCRE_matrix',label:'Model input preparation'},
+        {key:'model_type',value:'EpiAgent',label:'Model'}];
+      const project = () => facts.map(f=>[summaryFactLabel(f, 'zh-CN'),summaryFactValue(f, 'zh-CN')]);
+      const automatic = project();
+      manualLocale = 'en';
+      const english = project();
+      manualLocale = 'zh-CN';
+      return [automatic, english, project(), facts.map(f=>f.value)];
+    """)
+    zh = [['嵌入维度', '512'], ['模型训练状态', '已预训练'], ['模型输入准备', '已排序的 cCRE 矩阵'], ['Model', 'EpiAgent']]
+    assert result == [zh, [['Embedding dimensions', '512'], ['Model training state', 'Pretrained'],
+                           ['Model input preparation', 'Ordered cCRE matrix'], ['Model', 'EpiAgent']],
+                      zh, [512, 'pretrained', 'ordered_cCRE_matrix', 'EpiAgent']]
 
 
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
@@ -312,10 +334,11 @@ def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
     result = run_render(values + '''
       document.createTextNode=text=>({textContent:text});
       const group=(handle,n)=>({handle,label:handle,outputs:[{name:handle}],
-        summary_fields:['n_cells'],parameters:[],derived_from:[],
+        parameters:[],derived_from:[],
         evidence:{facts:[{field:'n_cells',status:'available',value:n}],field_labels:{},coverage:[],limitations:[]}});
       state.revision.retained_outputs=['old'];
       state.revision.result_groups=[group('old',900),group('new',128)];
+      state.revision.summary=[{field:'n_cells',key:'n_cells',label:'Cells',value:128,sources:['new']}];
       renderResultSelection();
       return dom['result-facts'].nodes;
     ''')
@@ -330,13 +353,16 @@ def test_methods_use_exact_steps_even_when_functions_repeat_and_outputs_are_miss
     methods = functions('function renderResultMethods', 'function renderRevision(')
     result = run_render(values + methods + '''
       const group = (handle) => ({handle, label:handle, outputs:[{name:handle}],
-        summary_fields:['n_cells', 'n_features'], parameters:{random_state:0}, derived_from:[],
+        parameters:{random_state:0}, derived_from:[],
         evidence:{facts:[
           {field:'n_cells', status:'available', value:42},
           {field:'n_features', status:'available', value:128},
           {field:'function_name', status:'available', value:'snapatac2.tl.umap'},
         ], field_labels:{}, coverage:[], source:{output_locator:{step_id:handle}}}});
       state.revision.result_groups = [group('primary')];
+      state.revision.summary = [
+        {field:'n_cells',key:'n_cells',label:'Cells',value:42,sources:['primary']},
+        {field:'n_features',key:'n_features',label:'Features',value:128,sources:['primary']}];
       const step = step_id => ({step_id, tool_name:'run_snapatac2', status:'SUCCEEDED',
         function_name:'snapatac2.tl.umap'});
       const method = (step_id, value) => ({step_id, context:{}, parameters:[

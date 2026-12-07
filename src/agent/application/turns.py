@@ -30,6 +30,7 @@ class TurnOutcome:
     artifacts: tuple = ()
     language: str | None = None
     cluster_refinement: object = None
+    visualization_options: object = None
 
 
 def _update(sessions, turn_id, **changes):
@@ -321,6 +322,10 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         from .scientific_preparation import resume
         return resume(sessions, interaction, submission['resume_task_id'])
     try:
+        from .visualization_selection import typed_answer as select_coloring
+        selected_plot = select_coloring(sessions, interaction, state, answerer)
+        if selected_plot is not None:
+            return selected_plot
         from .scientific_preparation import typed_answer
         scalar_admitted = typed_answer(sessions, interaction)
         interaction = next(i for i in sessions.load(session_id).interactions if i.turn_id == turn_id)
@@ -682,7 +687,8 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             elif decision.intent == 'scientific':
                 from .scientific_dialogue import answer
                 result = answer(sessions, session_id, replace(interaction, admitted=admitted), answerer)
-            _update(sessions, turn_id, status='answered' if result.status in {'answered','unsupported'} else 'failed')
+            _update(sessions, turn_id, status=('clarification' if result.visualization_options else
+                     'answered' if result.status in {'answered','unsupported'} else 'failed'))
             return result
         if isinstance(decision, Navigate):
             sessions.switch(session_id, turn_id, admitted['revision_id'], expected_generation=generation)

@@ -325,11 +325,14 @@ function summaryRows(rows, language) {
   return nodes;
 }
 
-function formatBytes(bytes) {
+function formatBytes(bytes, language) {
   if (!Number.isSafeInteger(bytes) || bytes < 0) return "";
   const units = ["B", "KiB", "MiB", "GiB"];
   const index = bytes ? Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
-  return `${Number((bytes / 1024 ** index).toFixed(1))} ${units[index]}`;
+  const number = bytes / 1024 ** index;
+  const formatted = language ? new Intl.NumberFormat(displayLocale(language), {maximumFractionDigits: 1}).format(number)
+    : Number(number.toFixed(1));
+  return `${formatted} ${units[index]}`;
 }
 
 function resultLabel(revisionId) {
@@ -592,14 +595,16 @@ function renderResultMethods(revision, wording) {
     for (const [key, value] of Object.entries(method.context)) {
       const label = document.createElement("dt");
       if (contextLabels[key]) label.dataset.presentationText = contextLabels[key];
-      label.textContent = contextLabels[key] ? wording(contextLabels[key]) : readableLabel(key);
+      if (contextLabels[key]) bindMessage(label, contextLabels[key], state.session?.language);
+      else label.textContent = readableLabel(key);
       const row = document.createElement("dd");
       const message = key === "search_method" ? {
         binary_search: "clustering.binarySearch", direct_native_count: "clustering.directCount"
       }[value] : key === "target_status" ? {
         selected: "clustering.matched", unmatched: "clustering.unmatched", candidate_accepted: "clustering.candidateAccepted"
       }[value] : null;
-      row.textContent = message ? wording(message) : String(value);
+      if (message) bindMessage(row, message, state.session?.language);
+      else row.textContent = String(value);
       if (message) row.dataset.presentationText = message;
       values.append(label, row);
     }
@@ -609,7 +614,8 @@ function renderResultMethods(revision, wording) {
       const value = document.createElement("code"); value.textContent = JSON.stringify(parameter.value);
       const origin = document.createElement("span"); origin.className = "muted small";
       if (origins[parameter.origin]) origin.dataset.presentationText = origins[parameter.origin];
-      origin.textContent = origins[parameter.origin] ? wording(origins[parameter.origin]) : parameter.origin;
+      if (origins[parameter.origin]) bindMessage(origin, origins[parameter.origin], state.session?.language);
+      else origin.textContent = parameter.origin;
       row.append(value, origin);
       if (Object.hasOwn(parameter, "accepted_argument")) {
         const accepted = document.createElement("span"); accepted.className = "accepted-argument muted small";
@@ -702,8 +708,9 @@ function figureTitles(artifacts, language) {
     if (figure?.kind === "annotation_umap" && figure.annotation_level != null) {
       title.push(annotationLevelLabel(figure.annotation_level, language));
     }
-    const field = figure?.sources?.find((source) => source.role === "categories")?.field;
-    if (figure?.kind === "umap_categorical" && field) title.push(field);
+    const fields = figure?.sources?.filter(source => source.role === "categories")
+      .map(source => source.field?.replace(/^(result|source):/, "")).filter(Boolean) || [];
+    if (fields.length) title.push(fields.join(" / "));
     if (figure?.activity?.genes?.length === 1) title.push(figure.activity.genes[0]);
     const name = title.join(" · ");
     names.set(artifact.handle, name);
@@ -778,7 +785,7 @@ function artifactInspectButton(sessionId, artifact, title, language) {
   return button;
 }
 
-function resultFigureGallery(artifacts, language = null, titles = figureTitles(artifacts, language), reports = []) {
+function resultFigureGallery(artifacts, language = null, reports = []) {
   if (!artifacts.length) return null;
   const wording = (id) => uiMessage(language, id);
   const section = document.createElement("section"); section.className = "result-figures";
@@ -791,7 +798,8 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
   const selected = overlays.find((a) => a.figure.annotation_level === "final") || overlays[0];
   const overlayCards = [];
   if (overlays.length > 1) {
-    const label = document.createElement("label"); label.textContent = wording("figure.annotationLevel") + " ";
+    const label = document.createElement("label");
+    label.append(bindMessage(document.createElement("span"), "figure.annotationLevel", language), " ");
     const select = document.createElement("select"); select.setAttribute("aria-label", wording("figure.annotationLevel"));
     for (const artifact of overlays) {
       const option = document.createElement("option"); option.value = choices.get(artifact.handle);
@@ -814,7 +822,8 @@ function resultFigureGallery(artifacts, language = null, titles = figureTitles(a
   let nextPreview = Promise.resolve();
   for (const artifact of artifacts) {
     const card = document.createElement("figure");
-    const title = document.createElement("h4"); title.textContent = titles.get(artifact.handle) || artifact.title;
+    const title = document.createElement("h4");
+    bindLocaleText(title, language, locale => figureTitles(artifacts, locale).get(artifact.handle) || artifact.title);
     const image = document.createElement("img"); image.className = "analysis-figure";
     image.loading = "lazy"; image.alt = title.textContent;
     const url = figureSourceUrl(sessionId, artifact);
@@ -1137,61 +1146,33 @@ function sequenceResultGallery(revision, language) {
   return root;
 }
 
-function workflowSummaryFacts(groups, language) {
-  const rows = new Map();
-  const byHandle = new Map(groups.map((group) => [group.handle, group]));
-  const derivesFrom = (group, ancestor) => {
-    const pending = [...(group.derived_from || [])], seen = new Set();
-    while (pending.length) {
-      const handle = pending.pop();
-      if (handle === ancestor) return true;
-      if (seen.has(handle)) continue;
-      seen.add(handle);
-      pending.push(...(byHandle.get(handle)?.derived_from || []));
-    }
-    return false;
-  };
-  const add = (field, label, value, source) => {
-    const key = JSON.stringify([field, value]);
-    if (!rows.has(key)) rows.set(key, {field, label, value, sources: []});
-    const row = rows.get(key);
-    if (!row.sources.includes(source)) row.sources.push(source);
-  };
-  const populations = groups.flatMap((group) => {
-    const parameters = group.evidence?.facts.find((f) => f.field === "parameters" && f.status === "available")?.value;
-    const population = parameters?.population;
-    return population?.stage === "native_cell_filter" ? [{group, population}] : [];
-  });
-  for (const {group, population} of populations) {
-    if (typeof population.input_barcodes === "number") add("input_barcodes", uiMessage(language, "results.qcInputBarcodes"), population.input_barcodes, group.label);
-    if (typeof population.output_barcodes === "number") add("retained_barcodes", uiMessage(language, "results.qcRetainedBarcodes"), population.output_barcodes, group.label);
+function summaryLocaleKey(value) {
+  return value.toLowerCase().replace(/_([a-z])/g, (_, initial) => initial.toUpperCase());
+}
+
+function summaryFactLabel(fact, language) {
+  const labels = {n_cells: "results.cells", n_features: "results.features",
+    input_barcodes: "results.qcInputBarcodes", retained_barcodes: "results.qcRetainedBarcodes",
+    resolution: "clustering.selectedResolution", match_status: "clustering.matchStatus"};
+  const field = fact.key === "embedding_dimensions" ? "embedding_dim" : fact.key;
+  const id = fact.format === "duration" ? "results.executionDuration"
+    : labels[field] || "summary.field." + summaryLocaleKey(field);
+  return Object.hasOwn(UI_CATALOG.en, id) ? uiMessage(language, id) : fact.label;
+}
+
+function summaryFactValue(fact, language) {
+  if (typeof fact.value === "number") {
+    if (fact.format === "duration") return formatExecutionDuration(Math.round(fact.value));
+    return new Intl.NumberFormat(displayLocale(language), {maximumSignificantDigits: 15}).format(fact.value);
   }
-  for (const group of groups) {
-    for (const fact of group.evidence?.facts || []) {
-      if (!group.summary_fields.includes(fact.field) || fact.status !== "available" || typeof fact.value !== "number") continue;
-      if (fact.field === "n_features" && fact.value === 0) continue;
-      if (fact.field === "n_cells" && populations.some(({group: filter, population}) =>
-        (group.handle === filter.handle || derivesFrom(group, filter.handle) || derivesFrom(filter, group.handle))
-        && [population.input_barcodes, population.output_barcodes].includes(fact.value))) continue;
-      const label = group.clustering_summary && fact.field === "n_cells" ? uiMessage(language, "results.cells")
-        : group.evidence.field_labels[fact.field] || readableLabel(fact.field);
-      add(fact.field, label, fact.value, group.label);
-    }
-    const clustering = group.clustering_summary || {};
-    const labels = {actual_count: "clustering.actualCount", selected_resolution: "clustering.selectedResolution",
-      clustering_strategy: "clustering.strategy", match_status: "clustering.matchStatus"};
-    const status = {selected: "clustering.matched", unmatched: "clustering.unmatched",
+  if (typeof fact.value === "string" && fact.key) {
+    const statuses = {selected: "clustering.matched", unmatched: "clustering.unmatched",
       candidate_accepted: "clustering.candidateAccepted"};
-    for (const [field, label] of Object.entries(labels)) {
-      const value = clustering[field];
-      if (value == null) continue;
-      const display = field === "match_status" ? uiMessage(language, status[value])
-        : field === "clustering_strategy" ? clusteringStrategyLabel(value, clustering.selected_resolution == null ? "num_clusters" : "resolution", id => uiMessage(language, id))
-        : value;
-      add(field, uiMessage(language, label), display, group.label);
-    }
+    const id = fact.key === "match_status" && statuses[fact.value] ? statuses[fact.value]
+      : "summary.value." + summaryLocaleKey(fact.key) + "." + summaryLocaleKey(fact.value);
+    if (Object.hasOwn(UI_CATALOG.en, id)) return uiMessage(language, id);
   }
-  return [...rows.values()];
+  return fact.value;
 }
 
 function renderResultSelection() {
@@ -1203,12 +1184,14 @@ function renderResultSelection() {
   const visible = groups.filter((g) => g.outputs.some((o) => !retained.has(o.name)));
   element("result-method").textContent = wording("results.title");
   const nodes = [];
-  const summaryFacts = workflowSummaryFacts(visible, language);
+  const summaryFacts = state.revision.summary || [];
   if (summaryFacts.length) {
     const values = document.createElement("dl"); values.className = "result-values workflow-summary";
     for (const fact of summaryFacts) {
-      const name = document.createElement("dt"); name.textContent = fact.label;
-      const value = document.createElement("dd"); value.append(evidenceValueNode(fact.value));
+      const name = document.createElement("dt");
+      bindLocaleText(name, language, locale => summaryFactLabel(fact, locale));
+      const value = document.createElement("dd");
+      bindLocaleText(value, language, locale => summaryFactValue(fact, locale));
       if (fact.sources.length === 1) value.title = fact.sources[0];
       if (fact.sources.length > 1) value.title = chromeMessage("results.sharedCount", {count: fact.sources.length, sources: fact.sources.join("; ")});
       const metric = document.createElement("div"); metric.append(name, value); values.append(metric);
@@ -1222,59 +1205,18 @@ function renderResultSelection() {
     section.className = "scientific-result";
     const fn = group.evidence?.facts.find((f) => f.field === "function_name" && f.status === "available");
     const outputAlias = soleOutput !== null && group.canonical_output === soleOutput && group.label === soleOutput;
-    const showHeading = group.tool !== "inspect_scATAC" && !group.factual_report && (fn?.value || !outputAlias);
+    const showHeading = !group.factual_report && (fn?.value || !outputAlias);
     if (showHeading) {
       const heading = document.createElement("h3");
       heading.textContent = fn?.value || group.label;
       section.append(heading);
-    }
-    if (!group.clustering_summary && group.evidence?.facts.some((f) => f.field === "n_features" && f.value === 0 && f.status === "available")) {
-      const context = document.createElement("p"); context.className = "muted small";
-      bindMessage(context, "results.noFeatureMatrix", language);
-      section.append(context);
     }
     if (group.factual_report) {
       section.append(scientificReportNode(group.factual_report, group.label));
     }
     if (group.evidence) {
       const view = group.evidence;
-      const facts = (group.factual_report ? [] : group.summary_fields)
-        .flatMap((field) => view.facts.filter((fact) => fact.field === field))
-        .filter((fact) => group.tool !== "inspect_scATAC" || fact.field !== "x_storage_type")
-        .filter((fact) => !summaryFacts.some((shown) => shown.field === fact.field && shown.value === fact.value));
-      const values = document.createElement("dl"); values.className = "result-values";
-      for (const fact of facts) {
-        const label = document.createElement("dt"); label.textContent = (view.field_labels[fact.field] || readableLabel(fact.field));
-        const value = document.createElement("dd");
-        if (fact.status !== "available") value.textContent = `${fact.status}: ${fact.reason || chromeMessage("evidence.missingValue")}`;
-        else if (["branch_summary", "population_summary", "metrics"].includes(fact.field)) {
-          const preview = fact.value;
-          value.append(evidenceValueNode(preview, label.textContent));
-          if (fact.field === "branch_summary") {
-            const note = document.createElement("p"); note.className = "muted small";
-            bindMessage(note, "results.branchCoverage", language);
-            value.append(note);
-          }
-        } else if (fact.value !== null && typeof fact.value === "object") {
-          const records = document.createElement("details");
-          records.open = fact.field === "score_examples";
-          const summary = document.createElement("summary"); bindMessage(summary, "results.structuredAcceptedRecords", language);
-          const preview = fact.field === "score_examples" && Array.isArray(fact.value)
-            ? fact.value.map(({sequence_id, condition, mean, fold_std, fold_0, fold_1, fold_3}) =>
-                ({sequence_id, condition, mean, fold_std, fold_0, fold_1, fold_3})) : fact.value;
-          records.append(summary, evidenceValueNode(preview, label.textContent)); value.append(records);
-        } else value.append(evidenceValueNode(fact.value, label.textContent));
-        values.append(label, value);
-      }
-      if (values.childElementCount) section.append(values);
-      if (!group.factual_report && group.summary_fields.length
-          && !view.facts.some((fact) => group.summary_fields.includes(fact.field))) {
-        const empty = document.createElement("p");
-        empty.textContent = `${wording("results.summary")}: ${view.reason || view.status}. ${wording("results.seeAcceptedFieldsInDetails")}`;
-        section.append(empty);
-      }
-      if (view.coverage.length) section.append(...evidenceFactNodes(view.coverage.filter((fact) =>
-        !facts.some((shown) => shown.field === fact.field)), view.field_labels || {}));
+      if (view.coverage.length) section.append(...evidenceFactNodes(view.coverage, view.field_labels || {}));
     } else {
       const omitted = document.createElement("p");
       bindMessage(omitted, "results.summaryBounded", language);
@@ -1312,7 +1254,7 @@ function renderResultArtifacts(language, refresh = false) {
   const previousLevel = previousGallery && previousGallery.querySelector("select")?.value;
   const sequenceKinds = new Set(["regulatory_sequence_attribution", "regulatory_motif_annotation"]);
   const gallery = resultFigureGallery(figures.filter(file => !sequenceGallery || !sequenceKinds.has(file.figure?.kind)),
-    language, figureNames, artifacts.filter(a => a.artifact_type === "analysis_report"));
+    language, artifacts.filter(a => a.artifact_type === "analysis_report"));
   if (previousSequence) {
     previousGallery?.remove();
     if (gallery) container.append(gallery);
@@ -1375,11 +1317,13 @@ function scientificFileNode(sessionId, artifact, language = null) {
   filename.lang = "";
   filename.textContent = artifact.filename;
   description.append(filename);
-  if (size) description.append(` · ${wording("results.sourceSize")}: ${size} (${artifact.size_bytes} B)`);
+  if (size) description.append(bindLocaleText(document.createElement("span"), language, locale =>
+    ` · ${uiMessage(locale, "results.sourceSize")}: ${formatBytes(artifact.size_bytes, locale)} (${new Intl.NumberFormat(displayLocale(locale)).format(artifact.size_bytes)} B)`));
   if (artifact.source_step?.content_type) description.append(" · " + artifact.source_step.content_type);
   const sourceDescription = document.createElement("span");
   if (artifact.description) sourceDescription.lang = "";
-  sourceDescription.textContent = artifact.description || wording("results.acceptedOutput");
+  if (artifact.description) sourceDescription.textContent = artifact.description;
+  else bindMessage(sourceDescription, "results.acceptedOutput", language);
   description.append(document.createElement("br"), sourceDescription);
   if (artifact.source_step?.step_id) description.append(" · " + artifact.source_step.step_id);
   title.append(name, description);
@@ -1390,14 +1334,14 @@ function scientificFileNode(sessionId, artifact, language = null) {
   download.target = "_blank";
   download.rel = "noopener";
   download.dataset.actionKey = `scientific-download:${artifact.handle}`;
-  download.setAttribute("aria-label", `${download.textContent} ${artifact.filename}`);
+  bindMessageLabel(download, "results.download", language, {}, " " + artifact.filename);
   guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
   row.append(title, download);
   if (artifact.artifact_type === "scientific_model") {
     const note = document.createElement("span");
     note.className = "scientific-export-note";
-    note.textContent = chromeMessage("downloads.modelHelp");
+    bindMessage(note, "downloads.modelHelp", language);
     row.append(note);
   }
   return row;
@@ -1484,7 +1428,10 @@ function renderArtifacts(revision, target, figureNames) {
     const figureName = figureNames.get(artifact.handle);
     const name = kind === "analysis_report" ? `${wording("figure.technicalReport")}${number} (TXT)`
       : kind === "analysis_figure" ? figureName + " (PNG)" : wording("results.acceptedArtifact");
-    const heading = document.createElement("strong"); heading.textContent = name;
+    const heading = document.createElement("strong");
+    if (kind === "analysis_report") bindLocaleText(heading, language, locale =>
+      `${uiMessage(locale, "figure.technicalReport")}${number} (TXT)`);
+    else heading.textContent = name;
     title.append(heading);
     if (kind === "analysis_report") {
       const description = document.createElement("span"); description.className = "file-description";
@@ -1588,6 +1535,7 @@ async function openFigureViewer(url, figureName, attachment = false, language = 
 }
 
 function readableLabel(value, language) {
+  if (["tsne_coordinates", "tsne_categorical"].includes(value)) return "t-SNE";
   const scientificLabels = {umap_leiden: "results.umapClusters", umap_coordinates: "results.umapCoordinates",
     umap_categorical: "results.umapCategoricalField", annotation_umap: "results.umapCellTypeAnnotation",
     qc_metrics: "results.qcMeasurements", annotation_composition: "results.cellTypeComposition",
@@ -2171,6 +2119,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "Warten auf Upload",
     "clarification.continue": "Bestätigen und fortfahren",
     "clarification.pending": "Rückfrage",
+    "clarification.plotField": "Welches Beobachtungsfeld soll diese Abbildung einfärben?",
+    "clarification.plotFieldCount": "{field} ({count} beobachtete Kategorien)",
     "clarification.roleFile": "Datei für {role}",
     "clustering.actualCount": "Tatsächliche Clusterzahl",
     "clustering.aswStrategy": "ASW-Auswahl",
@@ -2800,6 +2750,7 @@ const UI_CATALOG = {
     "results.earlierResult": "Früheres Ergebnis",
     "results.empty": "Ihre akzeptierten Ergebnisse erscheinen hier. Stellen Sie im Gespräch eine Frage oder hängen Sie Daten an.",
     "results.emptyPicker": "Noch keine Ergebnisse",
+    "results.executionDuration": "Ausführungszeit",
     "results.executionStepsForThisRevision": "Ausführungsschritte dieser Revision",
     "results.explicitValue": "Expliziter Wert",
     "results.features": "Merkmale",
@@ -2816,7 +2767,6 @@ const UI_CATALOG = {
     "results.nBranches": "Anzahl der Zweige",
     "results.noAcceptedSummaryIsAvailable": "Es ist keine akzeptierte Zusammenfassung verfügbar.",
     "results.noDownloads": "Für dieses Ergebnis sind keine Downloads verfügbar.",
-    "results.noFeatureMatrix": "In dieser nativen Beobachtungsphase liegt noch keine Merkmalsmatrix vor. Die Merkmalsanzahl beschreibt diesen Schritt und nicht die endgültige Zählmatrix.",
     "results.noParametersRecordedForThisStep": "Für diesen Schritt wurden keine Parameter erfasst.",
     "results.operations": "Operationen",
     "results.parentMethods": "Frühere Operationen sind in ihren jeweiligen Ergebnissen aufgeführt",
@@ -2954,6 +2904,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision ausgewählt",
     "status.savedProgressRequiresRecovery": "Gespeicherter Fortschritt muss wiederhergestellt werden",
     "status.unavailable": "Nicht verfügbar",
+    "summary.field.density": "Dichte",
+    "summary.field.embeddingDim": "Einbettungsdimensionen",
+    "summary.field.measurement": "Wissenschaftliche Messung",
+    "summary.field.modelState": "Trainingszustand des Modells",
+    "summary.field.nGroups": "Gruppen",
+    "summary.field.nNeighbors": "Nachbarn",
+    "summary.field.nnz": "Einträge ungleich null",
+    "summary.field.preparation": "Aufbereitung der Modelleingabe",
+    "summary.field.species": "Spezies",
+    "summary.value.modelState.fineTuned": "Feinabgestimmt",
+    "summary.value.modelState.initialized": "Initialisiert",
+    "summary.value.modelState.posttrained": "Nachtrainiert",
+    "summary.value.modelState.pretrained": "Vortrainiert",
+    "summary.value.preparation.fragmentOverlapCounts": "Fragmentüberlappungszahlen",
+    "summary.value.preparation.orderedCcreMatrix": "Geordnete cCRE-Matrix",
+    "summary.value.preparation.reorderedCcreMatrix": "Neu geordnete cCRE-Matrix",
     "toolbar.automatic": "Automatisch",
     "toolbar.dark": "Zur dunklen Darstellung wechseln",
     "toolbar.language": "Sprache",
@@ -3161,6 +3127,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "Waiting to upload",
     "clarification.continue": "Confirm and continue",
     "clarification.pending": "Clarification needed",
+    "clarification.plotField": "Which observation field should color this figure?",
+    "clarification.plotFieldCount": "{field} ({count} observed categories)",
     "clarification.roleFile": "{role} file",
     "clustering.actualCount": "Actual cluster count",
     "clustering.aswStrategy": "ASW selection",
@@ -3790,6 +3758,7 @@ const UI_CATALOG = {
     "results.earlierResult": "Earlier result",
     "results.empty": "Your accepted results will appear here. Start with a question or attach data in the conversation.",
     "results.emptyPicker": "No results yet",
+    "results.executionDuration": "Execution time",
     "results.executionStepsForThisRevision": "Execution steps for this revision",
     "results.explicitValue": "Explicit value",
     "results.features": "Features",
@@ -3806,7 +3775,6 @@ const UI_CATALOG = {
     "results.nBranches": "N branches",
     "results.noAcceptedSummaryIsAvailable": "No accepted summary is available.",
     "results.noDownloads": "No downloads are available for this result.",
-    "results.noFeatureMatrix": "This native observation stage has no feature matrix yet. Its feature count describes this step, not the final count matrix.",
     "results.noParametersRecordedForThisStep": "No parameters recorded for this step.",
     "results.operations": "Operations",
     "results.parentMethods": "Earlier operations remain in their own results",
@@ -3944,6 +3912,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision selected",
     "status.savedProgressRequiresRecovery": "Saved progress requires recovery",
     "status.unavailable": "Unavailable",
+    "summary.field.density": "Density",
+    "summary.field.embeddingDim": "Embedding dimensions",
+    "summary.field.measurement": "Scientific measurement",
+    "summary.field.modelState": "Model training state",
+    "summary.field.nGroups": "Groups",
+    "summary.field.nNeighbors": "Neighbors",
+    "summary.field.nnz": "Nonzero entries",
+    "summary.field.preparation": "Model input preparation",
+    "summary.field.species": "Species",
+    "summary.value.modelState.fineTuned": "Fine-tuned",
+    "summary.value.modelState.initialized": "Initialized",
+    "summary.value.modelState.posttrained": "Post-trained",
+    "summary.value.modelState.pretrained": "Pretrained",
+    "summary.value.preparation.fragmentOverlapCounts": "Fragment overlap counts",
+    "summary.value.preparation.orderedCcreMatrix": "Ordered cCRE matrix",
+    "summary.value.preparation.reorderedCcreMatrix": "Reordered cCRE matrix",
     "toolbar.automatic": "Automatic",
     "toolbar.dark": "Switch to dark appearance",
     "toolbar.language": "Language",
@@ -4151,6 +4135,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "En espera de carga",
     "clarification.continue": "Confirmar y continuar",
     "clarification.pending": "Se necesita una aclaración",
+    "clarification.plotField": "¿Qué campo de observación debe usarse para colorear esta figura?",
+    "clarification.plotFieldCount": "{field} ({count} categorías observadas)",
     "clarification.roleFile": "Archivo de {role}",
     "clustering.actualCount": "Número real de grupos",
     "clustering.aswStrategy": "Selección mediante ASW",
@@ -4780,6 +4766,7 @@ const UI_CATALOG = {
     "results.earlierResult": "Resultado anterior",
     "results.empty": "Sus resultados aceptados aparecerán aquí. Haga una pregunta o adjunte datos en la conversación para empezar.",
     "results.emptyPicker": "Aún no hay resultados",
+    "results.executionDuration": "Tiempo de ejecución",
     "results.executionStepsForThisRevision": "Pasos de ejecución de esta revisión",
     "results.explicitValue": "Valor explícito",
     "results.features": "Características",
@@ -4796,7 +4783,6 @@ const UI_CATALOG = {
     "results.nBranches": "N de ramas",
     "results.noAcceptedSummaryIsAvailable": "No hay ningún resumen aceptado disponible.",
     "results.noDownloads": "No hay descargas disponibles para este resultado.",
-    "results.noFeatureMatrix": "Esta etapa de observación nativa aún no contiene una matriz de características. El número de características corresponde a este paso y no a la matriz de recuentos final.",
     "results.noParametersRecordedForThisStep": "No se registraron parámetros para este paso.",
     "results.operations": "Operaciones",
     "results.parentMethods": "Las operaciones anteriores se conservan en sus respectivos resultados",
@@ -4934,6 +4920,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revisión seleccionada",
     "status.savedProgressRequiresRecovery": "Es necesario recuperar el progreso guardado",
     "status.unavailable": "No disponible",
+    "summary.field.density": "Densidad",
+    "summary.field.embeddingDim": "Dimensiones de la representación",
+    "summary.field.measurement": "Medición científica",
+    "summary.field.modelState": "Estado de entrenamiento del modelo",
+    "summary.field.nGroups": "Grupos",
+    "summary.field.nNeighbors": "Vecinos",
+    "summary.field.nnz": "Entradas no nulas",
+    "summary.field.preparation": "Preparación de la entrada del modelo",
+    "summary.field.species": "Especie",
+    "summary.value.modelState.fineTuned": "Ajustado",
+    "summary.value.modelState.initialized": "Inicializado",
+    "summary.value.modelState.posttrained": "Con entrenamiento posterior",
+    "summary.value.modelState.pretrained": "Preentrenado",
+    "summary.value.preparation.fragmentOverlapCounts": "Recuentos de solapamiento de fragmentos",
+    "summary.value.preparation.orderedCcreMatrix": "Matriz de cCRE ordenada",
+    "summary.value.preparation.reorderedCcreMatrix": "Matriz de cCRE reordenada",
     "toolbar.automatic": "Automático",
     "toolbar.dark": "Cambiar a apariencia oscura",
     "toolbar.language": "Idioma",
@@ -5141,6 +5143,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "En attente de téléversement",
     "clarification.continue": "Confirmer et continuer",
     "clarification.pending": "Précision nécessaire",
+    "clarification.plotField": "Quel champ d’observation doit servir à colorer cette figure ?",
+    "clarification.plotFieldCount": "{field} ({count} catégories observées)",
     "clarification.roleFile": "Fichier pour {role}",
     "clustering.actualCount": "Nombre réel de groupes",
     "clustering.aswStrategy": "Sélection par ASW",
@@ -5770,6 +5774,7 @@ const UI_CATALOG = {
     "results.earlierResult": "Résultat antérieur",
     "results.empty": "Vos résultats acceptés apparaîtront ici. Posez une question ou joignez des données dans la conversation.",
     "results.emptyPicker": "Aucun résultat pour le moment",
+    "results.executionDuration": "Temps d’exécution",
     "results.executionStepsForThisRevision": "Étapes d’exécution de cette révision",
     "results.explicitValue": "Valeur explicite",
     "results.features": "Éléments mesurés",
@@ -5786,7 +5791,6 @@ const UI_CATALOG = {
     "results.nBranches": "Nombre de branches",
     "results.noAcceptedSummaryIsAvailable": "Aucun résumé accepté n’est disponible.",
     "results.noDownloads": "Aucun fichier à télécharger pour ce résultat.",
-    "results.noFeatureMatrix": "Cette étape d’observation native ne dispose pas encore de matrice de caractéristiques. Le nombre d’éléments mesurés correspond à cette étape et non à la matrice de comptages finale.",
     "results.noParametersRecordedForThisStep": "Aucun paramètre enregistré pour cette étape.",
     "results.operations": "Opérations",
     "results.parentMethods": "Les opérations antérieures figurent dans leurs résultats respectifs",
@@ -5924,6 +5928,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "Révision sélectionnée",
     "status.savedProgressRequiresRecovery": "L’avancement enregistré doit être récupéré",
     "status.unavailable": "Indisponible",
+    "summary.field.density": "Densité",
+    "summary.field.embeddingDim": "Dimensions de la représentation",
+    "summary.field.measurement": "Mesure scientifique",
+    "summary.field.modelState": "État d’entraînement du modèle",
+    "summary.field.nGroups": "Groupes",
+    "summary.field.nNeighbors": "Voisins",
+    "summary.field.nnz": "Entrées non nulles",
+    "summary.field.preparation": "Préparation de l’entrée du modèle",
+    "summary.field.species": "Espèce",
+    "summary.value.modelState.fineTuned": "Affiné",
+    "summary.value.modelState.initialized": "Initialisé",
+    "summary.value.modelState.posttrained": "Post-entraîné",
+    "summary.value.modelState.pretrained": "Préentraîné",
+    "summary.value.preparation.fragmentOverlapCounts": "Comptages de chevauchements de fragments",
+    "summary.value.preparation.orderedCcreMatrix": "Matrice de cCRE ordonnée",
+    "summary.value.preparation.reorderedCcreMatrix": "Matrice de cCRE réordonnée",
     "toolbar.automatic": "Automatique",
     "toolbar.dark": "Passer à l’apparence sombre",
     "toolbar.language": "Langue",
@@ -6131,6 +6151,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "アップロード待ち",
     "clarification.continue": "確認して続行",
     "clarification.pending": "追加の確認が必要です",
+    "clarification.plotField": "この図の色分けに使用する観測フィールドを選択してください。",
+    "clarification.plotFieldCount": "{field}（観測カテゴリ数 {count}）",
     "clarification.roleFile": "{role} ファイル",
     "clustering.actualCount": "実際のクラスター数",
     "clustering.aswStrategy": "ASW による選択",
@@ -6760,6 +6782,7 @@ const UI_CATALOG = {
     "results.earlierResult": "以前の結果",
     "results.empty": "受理された結果はここに表示されます。会話で質問するか、データを添付して始めてください。",
     "results.emptyPicker": "結果はまだありません",
+    "results.executionDuration": "実行時間",
     "results.executionStepsForThisRevision": "このリビジョンの実行ステップ",
     "results.explicitValue": "明示された値",
     "results.features": "特徴量",
@@ -6776,7 +6799,6 @@ const UI_CATALOG = {
     "results.nBranches": "分岐数",
     "results.noAcceptedSummaryIsAvailable": "利用可能な受理済みの要約はありません。",
     "results.noDownloads": "この結果にはダウンロードできるファイルがありません。",
-    "results.noFeatureMatrix": "このネイティブの観測ステップには、まだ特徴量行列がありません。特徴量数はこのステップでの値であり、最終的なカウント行列の値ではありません。",
     "results.noParametersRecordedForThisStep": "このステップに記録されたパラメーターはありません。",
     "results.operations": "操作",
     "results.parentMethods": "以前の操作はそれぞれの結果で確認できます",
@@ -6914,6 +6936,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "リビジョンを選択しました",
     "status.savedProgressRequiresRecovery": "保存された進捗の復旧が必要です",
     "status.unavailable": "利用不可",
+    "summary.field.density": "密度",
+    "summary.field.embeddingDim": "埋め込み次元数",
+    "summary.field.measurement": "科学的測定",
+    "summary.field.modelState": "モデルの学習状態",
+    "summary.field.nGroups": "グループ数",
+    "summary.field.nNeighbors": "近傍数",
+    "summary.field.nnz": "非ゼロ要素数",
+    "summary.field.preparation": "モデル入力の準備",
+    "summary.field.species": "種",
+    "summary.value.modelState.fineTuned": "ファインチューニング済み",
+    "summary.value.modelState.initialized": "初期化済み",
+    "summary.value.modelState.posttrained": "事後学習済み",
+    "summary.value.modelState.pretrained": "事前学習済み",
+    "summary.value.preparation.fragmentOverlapCounts": "フラグメントの重複数",
+    "summary.value.preparation.orderedCcreMatrix": "順序付き cCRE 行列",
+    "summary.value.preparation.reorderedCcreMatrix": "並べ替え済み cCRE 行列",
     "toolbar.automatic": "自動",
     "toolbar.dark": "ダーク表示に切り替え",
     "toolbar.language": "言語",
@@ -7121,6 +7159,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "업로드 대기 중",
     "clarification.continue": "확인하고 계속",
     "clarification.pending": "추가 확인 필요",
+    "clarification.plotField": "이 그림의 색상에 사용할 관측 필드를 선택하세요.",
+    "clarification.plotFieldCount": "{field} (관측 범주 {count}개)",
     "clarification.roleFile": "{role} 파일",
     "clustering.actualCount": "실제 클러스터 수",
     "clustering.aswStrategy": "ASW 선택",
@@ -7750,6 +7790,7 @@ const UI_CATALOG = {
     "results.earlierResult": "이전 결과",
     "results.empty": "승인된 결과가 여기에 표시됩니다. 대화에서 질문하거나 데이터를 첨부해 시작하세요.",
     "results.emptyPicker": "아직 결과 없음",
+    "results.executionDuration": "실행 시간",
     "results.executionStepsForThisRevision": "이 리비전의 실행 단계",
     "results.explicitValue": "명시된 값",
     "results.features": "특성",
@@ -7766,7 +7807,6 @@ const UI_CATALOG = {
     "results.nBranches": "분기 수",
     "results.noAcceptedSummaryIsAvailable": "이용 가능한 승인된 요약이 없습니다.",
     "results.noDownloads": "이 결과에는 다운로드할 파일이 없습니다.",
-    "results.noFeatureMatrix": "이 네이티브 관측 단계에는 아직 특성 행렬이 없습니다. 특성 수는 이 단계의 값이며 최종 카운트 행렬의 값이 아닙니다.",
     "results.noParametersRecordedForThisStep": "이 단계에 기록된 매개변수가 없습니다.",
     "results.operations": "작업",
     "results.parentMethods": "이전 작업은 각각의 결과에서 확인할 수 있습니다",
@@ -7904,6 +7944,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "리비전이 선택됨",
     "status.savedProgressRequiresRecovery": "저장된 진행 상태를 복구해야 합니다",
     "status.unavailable": "이용 불가",
+    "summary.field.density": "밀도",
+    "summary.field.embeddingDim": "임베딩 차원 수",
+    "summary.field.measurement": "과학적 측정",
+    "summary.field.modelState": "모델 학습 상태",
+    "summary.field.nGroups": "그룹 수",
+    "summary.field.nNeighbors": "이웃 수",
+    "summary.field.nnz": "0이 아닌 항목 수",
+    "summary.field.preparation": "모델 입력 준비",
+    "summary.field.species": "종",
+    "summary.value.modelState.fineTuned": "미세 조정 완료",
+    "summary.value.modelState.initialized": "초기화 완료",
+    "summary.value.modelState.posttrained": "후속 학습 완료",
+    "summary.value.modelState.pretrained": "사전 학습 완료",
+    "summary.value.preparation.fragmentOverlapCounts": "절편 겹침 수",
+    "summary.value.preparation.orderedCcreMatrix": "정렬된 cCRE 행렬",
+    "summary.value.preparation.reorderedCcreMatrix": "재정렬된 cCRE 행렬",
     "toolbar.automatic": "자동",
     "toolbar.dark": "어두운 테마로 전환",
     "toolbar.language": "언어",
@@ -8111,6 +8167,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "等待上传",
     "clarification.continue": "确认并继续",
     "clarification.pending": "需要补充信息",
+    "clarification.plotField": "请选择为这张图着色的观测字段。",
+    "clarification.plotFieldCount": "{field}（{count} 个观测类别）",
     "clarification.roleFile": "{role}文件",
     "clustering.actualCount": "实际聚类数",
     "clustering.aswStrategy": "ASW 选参",
@@ -8740,6 +8798,7 @@ const UI_CATALOG = {
     "results.earlierResult": "历史结果",
     "results.empty": "已验收的结果会显示在这里。可先在对话中提问或添加数据。",
     "results.emptyPicker": "暂无结果",
+    "results.executionDuration": "运行用时",
     "results.executionStepsForThisRevision": "此版本的执行步骤",
     "results.explicitValue": "显式指定值",
     "results.features": "特征数",
@@ -8756,7 +8815,6 @@ const UI_CATALOG = {
     "results.nBranches": "分支数",
     "results.noAcceptedSummaryIsAvailable": "暂无已验收的摘要。",
     "results.noDownloads": "此结果暂无可下载文件。",
-    "results.noFeatureMatrix": "此原生观测阶段尚无特征矩阵。这里的特征数仅描述此步骤。",
     "results.noParametersRecordedForThisStep": "此步骤无已记录参数。",
     "results.operations": "操作",
     "results.parentMethods": "先前操作见其对应结果",
@@ -8894,6 +8952,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "已选定结果版本",
     "status.savedProgressRequiresRecovery": "需要恢复已保存的进度",
     "status.unavailable": "不可用",
+    "summary.field.density": "密度",
+    "summary.field.embeddingDim": "嵌入维度",
+    "summary.field.measurement": "科研测量",
+    "summary.field.modelState": "模型训练状态",
+    "summary.field.nGroups": "分组数",
+    "summary.field.nNeighbors": "近邻数",
+    "summary.field.nnz": "非零项数",
+    "summary.field.preparation": "模型输入准备",
+    "summary.field.species": "物种",
+    "summary.value.modelState.fineTuned": "已微调",
+    "summary.value.modelState.initialized": "已初始化",
+    "summary.value.modelState.posttrained": "已后训练",
+    "summary.value.modelState.pretrained": "已预训练",
+    "summary.value.preparation.fragmentOverlapCounts": "片段重叠计数",
+    "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩阵",
+    "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩阵",
     "toolbar.automatic": "自动",
     "toolbar.dark": "切换至深色外观",
     "toolbar.language": "语言",
@@ -9101,6 +9175,8 @@ const UI_CATALOG = {
     "attachment.waitingToUpload": "等待上傳",
     "clarification.continue": "確認並繼續",
     "clarification.pending": "需要補充說明",
+    "clarification.plotField": "請選擇為這張圖著色的觀測欄位。",
+    "clarification.plotFieldCount": "{field}（{count} 個觀測類別）",
     "clarification.roleFile": "{role} 檔案",
     "clustering.actualCount": "實際分群數",
     "clustering.aswStrategy": "ASW 選參",
@@ -9730,6 +9806,7 @@ const UI_CATALOG = {
     "results.earlierResult": "先前的結果",
     "results.empty": "已接納的結果會顯示在這裡。請在對話中提出問題或附加資料以開始。",
     "results.emptyPicker": "尚無結果",
+    "results.executionDuration": "執行時間",
     "results.executionStepsForThisRevision": "此版本的執行步驟",
     "results.explicitValue": "明確指定的值",
     "results.features": "特徵",
@@ -9746,7 +9823,6 @@ const UI_CATALOG = {
     "results.nBranches": "分支數",
     "results.noAcceptedSummaryIsAvailable": "沒有可用的已接納摘要。",
     "results.noDownloads": "此結果沒有可下載的檔案。",
-    "results.noFeatureMatrix": "這個原生觀測階段尚無特徵矩陣。其特徵數描述此步驟的資料，不代表最終計數矩陣。",
     "results.noParametersRecordedForThisStep": "此步驟未記錄參數。",
     "results.operations": "操作",
     "results.parentMethods": "先前的操作保留在各自的結果中",
@@ -9884,6 +9960,22 @@ const UI_CATALOG = {
     "status.revisionSelected": "已選取版本",
     "status.savedProgressRequiresRecovery": "需要還原已儲存的進度",
     "status.unavailable": "無法使用",
+    "summary.field.density": "密度",
+    "summary.field.embeddingDim": "嵌入維度",
+    "summary.field.measurement": "科學測量",
+    "summary.field.modelState": "模型訓練狀態",
+    "summary.field.nGroups": "分組數",
+    "summary.field.nNeighbors": "近鄰數",
+    "summary.field.nnz": "非零項數",
+    "summary.field.preparation": "模型輸入準備",
+    "summary.field.species": "物種",
+    "summary.value.modelState.fineTuned": "已微調",
+    "summary.value.modelState.initialized": "已初始化",
+    "summary.value.modelState.posttrained": "已後訓練",
+    "summary.value.modelState.pretrained": "已預訓練",
+    "summary.value.preparation.fragmentOverlapCounts": "片段重疊計數",
+    "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩陣",
+    "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩陣",
     "toolbar.automatic": "自動",
     "toolbar.dark": "切換為深色外觀",
     "toolbar.language": "語言",
@@ -10594,39 +10686,48 @@ function executionProgressPanel() {
   panel.append(row, measure);
 
   let anchor = null, timer = null, shown = null;
-  function showElapsed() {
-    if (!anchor || !panel.isConnected) {
-      clearInterval(timer);
-      timer = null;
-      return;
-    }
-    const seconds = Math.floor(anchor.seconds + (performance.now() - anchor.at) / 1000);
+  function showElapsed(now) {
+    const elapsed = (now - anchor.startedAt) / 1000;
+    const seconds = Math.max(anchor.displayed, Math.floor(elapsed));
+    anchor.displayed = seconds;
     updateProgressText(duration, formatExecutionDuration(seconds));
     duration.title = uiMessage(anchor.language, "progress.elapsed", {elapsed_seconds: seconds});
   }
-  panel.updateProgress = (detail, language) => {
-    if (!detail) {
-      anchor = null;
-      clearInterval(timer);
+  function scheduleElapsed(now) {
+    const elapsed = now - anchor.startedAt;
+    timer = setTimeout(() => {
       timer = null;
-      return;
-    }
-    updateProgressText(label, detail.name);
-    if (Number.isSafeInteger(detail.elapsed) && detail.elapsed >= 0) {
+      if (!anchor || !panel.isConnected) return;
+      const current = performance.now();
+      showElapsed(current);
+      scheduleElapsed(current);
+    }, Math.ceil(1000 - elapsed % 1000));
+  }
+  panel.updateProgress = (detail, language) => {
+    if (detail && Number.isSafeInteger(detail.elapsed) && detail.elapsed >= 0) {
       const now = performance.now();
-      const projected = anchor?.key === detail.key ? anchor.seconds + (now - anchor.at) / 1000 : null;
-      const seconds = projected !== null && Math.floor(projected) === detail.elapsed ? projected : detail.elapsed;
-      anchor = {seconds, at: now, key: detail.key, language};
-      updateProgressText(duration, formatExecutionDuration(seconds));
-      duration.title = uiMessage(language, "progress.elapsed", {elapsed_seconds: Math.floor(seconds)});
-      if (timer === null) timer = setInterval(showElapsed, 1000);
+      if (anchor?.key !== detail.key) {
+        clearTimeout(timer);
+        timer = null;
+        anchor = {key: detail.key, startedAt: now - detail.elapsed * 1000, displayed: detail.elapsed};
+      } else {
+        // Poll readings are whole seconds, and can be one second out of phase
+        // at receipt. Correct real drift by whole seconds without moving the tick.
+        const drift = detail.elapsed - Math.floor((now - anchor.startedAt) / 1000);
+        if (Math.abs(drift) > 1) anchor.startedAt -= drift * 1000;
+      }
+      anchor.language = language;
+      showElapsed(now);
+      if (timer === null) scheduleElapsed(now);
     } else {
       anchor = null;
-      clearInterval(timer);
+      clearTimeout(timer);
       timer = null;
       duration.title = "";
       updateProgressText(duration, "");
     }
+    if (!detail) return;
+    updateProgressText(label, detail.name);
     const {completed, total} = detail;
     const known = Number.isSafeInteger(total) && total > 0 &&
       Number.isSafeInteger(completed) && completed >= 0 && completed <= total;
@@ -12784,7 +12885,7 @@ function showParameters(editor, trigger) {
     }
     if (!step.parameters.length) {
       const note = document.createElement("p"); note.className = "muted small";
-      note.textContent = wording("editor.noParams"); section.append(note);
+      bindMessage(note, "editor.noParams", editor.language); section.append(note);
     }
     const presented = step.parameters.filter(spec => !spec.presentation_alias);
     const candidate = presented.find(spec => spec.argument === "target_candidate_trial");
@@ -12795,7 +12896,7 @@ function showParameters(editor, trigger) {
     if (advanced) {
       advanced.className = "advanced-parameters";
       const label = document.createElement("summary");
-      label.textContent = wording("editor.advancedParameters");
+      bindMessage(label, "editor.advancedParameters", editor.language);
       advanced.append(label);
     }
     for (const original of parameters) {
@@ -12803,7 +12904,7 @@ function showParameters(editor, trigger) {
       let spec = strategyField ? {...original, choices: [...original.choices, "fixed"],
         recorded: true, value: strategy.strategy, required: true} : original;
       if (spec.editable === false) {
-        const note = document.createElement("p"); note.textContent = spec.argument + " · " + wording("editor.readOnly");
+        const note = document.createElement("p"); bindLocaleText(note, editor.language, locale => spec.argument + " · " + uiMessage(locale, "editor.readOnly"));
         section.append(note, evidenceValueNode(spec.value)); continue;
       }
       const value = spec.value;
@@ -12824,10 +12925,14 @@ function showParameters(editor, trigger) {
       stepRows.push(row);
       const field = document.createElement("div"); field.className = "parameter-row";
       const label = document.createElement("label");
-      label.textContent = step.tool === "annotate_scATAC_cell_types" && spec.argument === "maximum_levels"
-        ? wording("editor.maximumAnnotationDepth") + " · " + spec.argument
-        : strategyField ? wording("clustering.strategy")
-        : targetEditorLabels[spec.argument] ? wording(targetEditorLabels[spec.argument]) : spec.argument;
+      const caption = document.createElement("span");
+      if (step.tool === "annotate_scATAC_cell_types" && spec.argument === "maximum_levels") {
+        bindLocaleText(caption, editor.language, locale =>
+          uiMessage(locale, "editor.maximumAnnotationDepth") + " · " + spec.argument);
+      } else if (strategyField || targetEditorLabels[spec.argument]) {
+        bindMessage(caption, strategyField ? "clustering.strategy" : targetEditorLabels[spec.argument], editor.language);
+      } else caption.textContent = spec.argument;
+      label.append(caption);
       const input = document.createElement(spec.choices ? "select" : "input");
       input.setAttribute("aria-label", `${step.step_id || step.tool} ${spec.argument}`);
       if (spec.choices) {

@@ -174,7 +174,9 @@ def _present(outcome, state=None, *, turn_id=None):
                              clarification=clarification, preparation_labels=labels, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
                              version=3 if artifacts else 2, artifacts=artifacts or None, language=language,
-                             cluster_refinement=outcome.cluster_refinement)
+                             cluster_refinement=outcome.cluster_refinement,
+                             visualization_options=outcome.visualization_options,
+                             summary_refs=(outcome.scientific.summary_refs or None) if scientific is not None else None)
 
 
 def _step_function(step, run):
@@ -525,35 +527,6 @@ class InteractiveAgentApplication:
         except (ValueError, TypeError, KeyError) as exc:
             raise _fail('INTERACTIVE_SESSION_INVALID') from exc
 
-    @staticmethod
-    def _clustering_summary(tool, evidence):
-        from agent.tools.analysis.cell_result import NATIVE, grouping_key
-        if tool not in NATIVE:
-            return None
-        facts = {fact['field']: fact['value'] for fact in evidence['facts'] if fact['status'] == 'available'}
-        package, _, function = facts.get('function_name', '').partition('.')
-        parameters = facts.get('parameters', {})
-        kwargs = parameters.get('kwargs', {})
-        if grouping_key(package, function, kwargs) is None:
-            return None
-        selection = parameters.get('parameter_selection', {})
-        target = selection.get('strategy') == 'target_count'
-        grouping = parameters.get('grouping_summary') or facts.get('grouping_summary', {})
-        count = selection.get('actual_count') if target else grouping.get('n_groups')
-        if target:
-            strategy = 'target_count'
-        elif selection.get('origin') in ('automatic', 'retained_fitted'):
-            strategy = 'asw'
-        elif selection.get('origin') == 'explicit' or 'resolution' in kwargs or 'num_clusters' in kwargs:
-            strategy = 'fixed'
-        else:
-            strategy = 'native_defaults'
-        resolution = None if target and selection.get('parameter') == 'resolution' and selection.get('selected_value') is None else (
-            parameters.get('effective_native_parameters', {}).get('resolution', kwargs.get('resolution')))
-        return {key: value for key, value in dict(
-            actual_count=count, selected_resolution=resolution, clustering_strategy=strategy,
-            match_status=selection.get('status') if target else None).items() if value is not None}
-
     def revision(self, session_id, revision_id):
         """Project one exact accepted revision, never reconstruct its science."""
         _identifier(revision_id)
@@ -574,8 +547,7 @@ class InteractiveAgentApplication:
                 # result, evidence or presentation details.
                 scientific_artifacts = ()
             from .turn_context import revision_results
-            from agent.report.analysis_report import _TOOL_TITLES, _REPORT_FIELDS, _METHOD_FIELDS
-            from .dialogue_evidence import RESULT_SUMMARY_FIELDS, RESULT_LIMITATIONS
+            from agent.report.analysis_report import _TOOL_TITLES
             from .responses import conversation_language
             language = conversation_language(state.interactions)
             groups, annotation_facts, remaining = [], {}, MAX_RESULT_VIEW_BYTES
@@ -592,19 +564,7 @@ class InteractiveAgentApplication:
                     outputs=[dict(name=o.name, field=o.output_key) for o in revision.outputs
                              if o.name in {m['output_name'] for m in group['members']}],
                     parameters=group['parameters'], derived_from=group['derived_from'],
-                    summary_fields=[field for field in RESULT_SUMMARY_FIELDS.get(
-                        group['tool'], _REPORT_FIELDS.get(group['tool'], ()))
-                        if (group['tool'] in RESULT_SUMMARY_FIELDS
-                            or field not in _METHOD_FIELDS.get(group['tool'], ()))
-                        and not field.endswith(('_sha256', '_path')) and 'contract' not in field
-                        and field not in {'parameters', 'source_identity', 'software_versions',
-                                          'native_output_type', 'result_slots'}],
-                    summary_limitations=[RESULT_LIMITATIONS[group['tool']]]
-                        if included and group['tool'] in RESULT_LIMITATIONS else [],
                     evidence=evidence if included else None))
-                if included and (clustering := self._clustering_summary(group['tool'], evidence)) is not None:
-                    groups[-1]['clustering_summary'] = clustering
-                    groups[-1]['summary_fields'] = ['n_cells']
                 if group['tool'] == 'annotate_scATAC_cell_types':
                     facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
                     locator = next(o for o in revision.outputs if o.name == source['output_name'])
@@ -615,6 +575,9 @@ class InteractiveAgentApplication:
                         from agent.locales import resolve_locale
                         report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
                         groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
+            from .result_summary import revision_summary
+            summary = revision_summary(groups, {o.name for o in turn.retained_outputs},
+                () if view.response is None else view.response.summary_refs or ())
             run = self._application.run_store.load(revision.run_id)
             # The accepted scientific Revision remains successful independently
             # of its originating conversation's response publication status.
@@ -625,6 +588,7 @@ class InteractiveAgentApplication:
                 result=view.response, steps=view.steps, artifacts=self.artifact_handles(session_id, revision_id),
                 evidence_outputs=tuple(o.name for o in revision.outputs),
                 scientific_artifacts=scientific_artifacts, result_groups=tuple(groups), language=language,
+                summary=tuple(summary),
                 methods=_revision_methods(run, revision, annotation_facts))
         except InteractiveBoundaryError:
             raise
@@ -1143,6 +1107,11 @@ class InteractiveAgentApplication:
         if interaction is not None and state.interactions[-1].turn_id == turn_id and status == 'clarification':
             from .structured_parameters import scope_choices
             choices = scope_choices(interaction) or choices
+        if response is not None and response.visualization_options and state.interactions[-1].turn_id == turn_id:
+            from .visualization_selection import offered_choices
+            choices = offered_choices(response, response.language)
+            if turn is None:
+                status = 'clarification'
         recheck=None
         question, answer_display, action = None, None, None
         from .responses import conversation_language

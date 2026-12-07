@@ -142,6 +142,7 @@ def result_descriptions(sessions, state, captured):
             result_contract=spec.result_contract.name,
             cell_capabilities={} if capability is None else dict(
                 coordinates=capability['coordinates'],
+                **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
                 grouping=None if capability['groups'] is None else capability['groups']['field']),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
             parameters=values, derived_from=[g['handle'] for g in groups

@@ -154,6 +154,7 @@ class _UmapData:
     point_size: float
     label_title: str | None = None
     category_labels: tuple[str, ...] | None = None
+    coordinate_method: str = 'UMAP'
 
 
 @dataclass(frozen=True)
@@ -557,7 +558,7 @@ def _figure_identity(ordinal: int, kind: str, step_id: str) -> tuple[str, str]:
 
 
 def _supported_figure_sources(
-    snapshot: _EvidenceSnapshot,
+    snapshot: _EvidenceSnapshot, *, automatic_coordinates=True,
 ) -> tuple[tuple[str, str, str, Mapping[str, object]], ...]:
     workflow = snapshot.payload.get("workflow")
     steps = snapshot.payload.get("steps")
@@ -601,7 +602,8 @@ def _supported_figure_sources(
             )
         kind = _FIGURE_KIND_BY_TOOL.get(tool_name)
         capability = snapshot.cell_results.get(step_id)
-        if capability is not None and capability['coordinates']:
+        if (automatic_coordinates and capability is not None and capability['coordinates']
+                and capability.get('coordinate_method') != 'tl.tsne'):
             kind = 'umap_leiden' if capability['groups'] else 'umap_coordinates'
         if kind is None:
             continue
@@ -621,7 +623,7 @@ def _supported_figure_sources(
     return tuple(supported)
 
 
-def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figures=True, qc_figures=True, marker_activity_figures=True) -> tuple[_FigureProjection, ...]:
+def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figures=True, qc_figures=True, marker_activity_figures=True, automatic_coordinates=True) -> tuple[_FigureProjection, ...]:
     artifacts = snapshot.payload.get("artifacts")
     if not isinstance(artifacts, list):
         raise AnalysisVisualizationError(
@@ -630,7 +632,7 @@ def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figure
         )
 
     projections: list[_FigureProjection] = []
-    for step_id, tool_name, kind, step in _supported_figure_sources(snapshot):
+    for step_id, tool_name, kind, step in _supported_figure_sources(snapshot, automatic_coordinates=automatic_coordinates):
         if tool_name == "annotate_scATAC_cell_types":
             continue
         facts = step["facts"]
@@ -638,7 +640,8 @@ def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figure
         ordinal = len(projections) + 1
         additional_sources = ()
         capability = snapshot.cell_results.get(step_id)
-        if capability is not None and capability['coordinates']:
+        if (automatic_coordinates and capability is not None and capability['coordinates']
+                and capability.get('coordinate_method') != 'tl.tsne'):
             source = _source_artifact(
                 artifacts,
                 step_id=step_id,
@@ -904,8 +907,24 @@ def _cell_overlay_projection(read_sources) -> tuple[_FigureProjection, ...]:
     The application reader binds accepted sources; the existing categorical
     owner supplies typed labels. This composer performs no scientific join.
     """
+    return (_cell_plot(read_sources()),)
+
+
+def _cell_plot(value):
     from agent.tools.analysis.categorical import _labels
-    value = read_sources()
+    xy, ids = value['coordinates'], value['cell_ids']
+    method = value['sources'][0].get('coordinate_method', 'UMAP')
+    kind = 'tsne' if method == 't-SNE' else 'umap'
+    request_index = value.get('request_index')
+    requested = {} if request_index is None else dict(requested_plot_indices=[request_index])
+    if value['labels'] is None:
+        digest = _umap_plot_digest(ids, xy, ())
+        figure_id = kind + '-coordinates-' + digest[:16]
+        return _FigureProjection(figure_id, kind + '_coordinates', figure_id + '.png',
+            (value['sources'][0]['producing_step_id'],), tuple(value['sources']), digest, 8*_DPI, 6*_DPI, _DPI,
+            dict(n_cells=len(ids), coordinate_shape=tuple(xy.shape), coordinate_dtype=str(xy.dtype),
+                 legend_columns=1, correspondence=value['correspondence'], delivery='accepted_cell_overlay', **requested),
+            _UmapData(ids, xy, (), (), (), _umap_point_size(len(ids)), coordinate_method=method))
     tokens, labels, ordered = _labels(value['labels'])
     missing = '{"missing":true}'
     values = tuple(missing if t is None else t for t in tokens)
@@ -918,9 +937,9 @@ def _cell_overlay_projection(read_sources) -> tuple[_FigureProjection, ...]:
         categories += (missing,)
         display.append('Missing label (not an assigned category)')
     palette = _categorical_palette(len(categories))
-    xy, ids = value['coordinates'], value['cell_ids']
     data = _UmapData(ids, xy, values, categories, palette, _umap_point_size(len(ids)),
-                     value['field'], tuple(display))
+                     (value['field'] if request_index is None else value['field'].split(':', 1)[-1]),
+                     tuple(display), method)
     columns = max(1, math.ceil(len(categories) / 20))
     presentation = dict(n_cells=len(ids), coordinate_shape=tuple(xy.shape), coordinate_dtype=str(xy.dtype),
         coordinate_transform=False, coordinate_reused=True, jitter=False, subsampling=False,
@@ -930,13 +949,35 @@ def _cell_overlay_projection(read_sources) -> tuple[_FigureProjection, ...]:
         correspondence=value['correspondence'], palette=[dict(category=t, color=c)
             for t,c in zip(categories,palette)], point_size=data.point_size,
         alpha=_UMAP_ALPHA, legend_columns=columns,
-        delivery='accepted_cell_overlay')
+        delivery='accepted_cell_overlay', **requested)
     digest = _umap_plot_digest(ids, xy, values)
-    return (_FigureProjection('cell-overlay-' + digest[:16], 'umap_categorical',
-        'cell-overlay-' + digest[:16] + '.png',
+    # Single-overlay publications predate the indexed request identity.
+    identity = digest if request_index is None else _sha256_bytes(
+        _canonical_json_bytes([digest, value['sources'], request_index]))
+    figure_id = 'cell-overlay-' + identity[:16]
+    return _FigureProjection(figure_id, kind + '_categorical', figure_id + '.png',
         tuple(s['producing_step_id'] for s in value['sources']
               if s['role'] == 'categories' and 'producing_step_id' in s),
-        tuple(value['sources']), digest, int((8 + 1.5*(columns-1))*_DPI), 6*_DPI, _DPI, presentation, data),)
+        tuple(value['sources']), digest, int((8 + 1.5*(columns-1))*_DPI), 6*_DPI, _DPI, presentation, data)
+
+
+def _coordinate_plot_projections(read_sources):
+    layout, values = read_sources()
+    plots = tuple(_cell_plot(value) for value in values)
+    if layout == 'separate':
+        return tuple({p.figure_id: p for p in plots}.values())
+    sources = [plots[0].source_artifacts[0], *(p.source_artifacts[1] for p in plots)]
+    digest = _sha256_bytes(_canonical_json_bytes([p.plotting_data_sha256 for p in plots]))
+    identity = 'cell-panels-' + _sha256_bytes(_canonical_json_bytes([digest, sources]))[:16]
+    columns = min(2, len(plots))
+    return (_FigureProjection(identity, plots[0].figure_kind, identity + '.png',
+        tuple(dict.fromkeys(s['producing_step_id'] for s in sources if 'producing_step_id' in s)),
+        tuple(sources), digest, max(p.width_px for p in plots)*columns,
+        plots[0].height_px*math.ceil(len(plots)/columns), _DPI,
+        dict(delivery='accepted_cell_overlay', layout='panels', panels=[p.presentation for p in plots],
+             requested_plot_indices=[i for p in plots for i in p.presentation['requested_plot_indices']],
+             correspondence=plots[0].presentation['correspondence']),
+        _ScientificPanelData('coordinate_panels', plots)),)
 
 
 def get_supported_visualization_kinds(
@@ -944,6 +985,7 @@ def get_supported_visualization_kinds(
     evidence: str | Path | AnalysisEvidenceResult,
     *,
     registry: ToolRegistry,
+    automatic_coordinates: bool = True,
 ) -> tuple[str, ...]:
     """Return ordered M7.2 figure kinds supported by freshly verified evidence.
 
@@ -958,7 +1000,7 @@ def get_supported_visualization_kinds(
         raise TypeError("`registry` must be a ToolRegistry.")
     snapshot = _verified_evidence_snapshot(run_result, evidence, registry)
     return (('qc_metrics',) if snapshot.qc_inputs else ()) + tuple(
-        kind for _, _, kind, _ in _supported_figure_sources(snapshot)
+        kind for _, _, kind, _ in _supported_figure_sources(snapshot, automatic_coordinates=automatic_coordinates)
     )
 
 
@@ -990,8 +1032,9 @@ def _renderer_contract() -> Mapping[str, JsonValue]:
     }
 
 
-def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int) -> None:
-    axes = figure.add_axes((0.08, 0.12, 0.62, 0.78))
+def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int, box=(0, 0, 1, 1)) -> None:
+    x, y, width, height = box
+    axes = figure.add_axes((x + .08*width, y + .12*height, .62*width, .78*height))
     color_by_category = dict(zip(data.categories, data.palette, strict=True))
     colors = [color_by_category[label] for label in data.labels] if data.labels else "#4477AA"
     axes.scatter(
@@ -1003,11 +1046,12 @@ def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int) -> Non
         linewidths=0.0,
         edgecolors="none",
     )
-    axes.set_xlabel("UMAP 1")
-    axes.set_ylabel("UMAP 2")
+    axes.set_xlabel(data.coordinate_method + " 1")
+    axes.set_ylabel(data.coordinate_method + " 2")
     axes.set_xticks(())
     axes.set_yticks(())
-    axes.set_title("UMAP by " + (data.label_title or "Leiden cluster") if data.labels else "UMAP coordinates")
+    axes.set_title(data.coordinate_method + (" by " + (data.label_title or "Leiden cluster")
+                   if data.labels else " coordinates"))
     if not data.labels:
         return
     legend_labels = data.category_labels or data.categories
@@ -1028,7 +1072,7 @@ def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int) -> Non
         handles=handles,
         labels=list(legend_labels),
         loc="center left",
-        bbox_to_anchor=(0.72, 0.5),
+        bbox_to_anchor=(x + .72*width, y + .5*height),
         frameon=False,
         ncol=legend_columns,
         fontsize=7.0,
@@ -1079,6 +1123,13 @@ def _render_figure(projection: _FigureProjection, path: Path) -> None:
         elif isinstance(projection.data, _ScientificPanelData):
             if projection.data.kind == 'qc_metrics':
                 _render_qc(figure, projection.data.value)
+            elif projection.data.kind == 'coordinate_panels':
+                plots = projection.data.value
+                columns = min(2, len(plots))
+                rows = math.ceil(len(plots)/columns)
+                for index, plot in enumerate(plots):
+                    _render_umap(figure, plot.data, legend_columns=plot.presentation['legend_columns'],
+                                 box=(index % columns / columns, 1-(index//columns+1)/rows, 1/columns, 1/rows))
             else:
                 from .annotation_visualization import render
                 render(figure, projection.data)
@@ -1150,13 +1201,13 @@ def _bundle_payload(
     png_digests: Mapping[str, str],
     renderer: Mapping[str, JsonValue],
 ) -> Mapping[str, object]:
-    overlay = any(value.figure_kind == 'umap_categorical' for value in projections)
+    overlay = any(value.presentation.get('delivery') == 'accepted_cell_overlay' for value in projections)
     return {
         "artifact_type": ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
         "status": "success",
         "figure_set": {
             "n_figures": len(projections),
-            **({"annotation_projection_version": 2} if any(isinstance(p.data, _ScientificPanelData) and p.figure_kind != 'qc_metrics' for p in projections) else {}),
+            **({"annotation_projection_version": 2} if any(isinstance(p.data, _ScientificPanelData) and p.data.kind not in ('qc_metrics', 'coordinate_panels') for p in projections) else {}),
             **({"numeric_qc_projection_version": 1} if any(p.figure_kind == 'qc_metrics' for p in projections) else {}),
             **({"marker_activity_projection_version": 1} if any(p.figure_kind == 'marker_activity_umap' for p in projections) else {}),
             "expected_figure_ids": tuple(value.figure_id for value in projections),
@@ -1179,11 +1230,13 @@ def _bundle_payload(
     }
 
 
-def _manifest_payload(snapshot, projections, png_digests, renderer):
+def _manifest_payload(snapshot, projections, png_digests, renderer, *, automatic_coordinates=True):
     """Describe the current Run-owned figure bundle."""
-    overlay = any(value.figure_kind == 'umap_categorical' for value in projections)
-    return dict(_bundle_payload(projections, png_digests, renderer),
-        schema_version=ANALYSIS_VISUALIZATION_SCHEMA_VERSION,
+    overlay = any(value.presentation.get('delivery') == 'accepted_cell_overlay' for value in projections)
+    payload = _bundle_payload(projections, png_digests, renderer)
+    if not automatic_coordinates:
+        payload['figure_set']['automatic_coordinates'] = False
+    return dict(payload, schema_version=ANALYSIS_VISUALIZATION_SCHEMA_VERSION,
         source=dict(run_id=snapshot.run_id, request_id=snapshot.request_id, plan_id=snapshot.plan_id,
             evidence_path=str(snapshot.path), evidence_sha256=snapshot.sha256,
             evidence_schema_version=ANALYSIS_EVIDENCE_SCHEMA_VERSION,
@@ -1573,6 +1626,7 @@ def build_analysis_visualizations(
     *,
     registry: ToolRegistry,
     overwrite: bool = False,
+    automatic_coordinates: bool = True,
 ) -> AnalysisVisualizationResult:
     """Publish the native Run's figures from its actual verified evidence."""
     if not isinstance(run_result, AgentRunResult):
@@ -1585,9 +1639,10 @@ def build_analysis_visualizations(
         if (first.path, first.sha256, first.payload) != (second.path, second.sha256, second.payload):
             raise AnalysisVisualizationError('VISUALIZATION_EVIDENCE_CHANGED',
                 'Analysis evidence changed during visualization preparation.')
-        return _derive_figure_projections(second)
-    result = _build_bundle(output_dir, _derive_figure_projections(first), recheck,
-        lambda projections, pngs, renderer: _manifest_payload(first, projections, pngs, renderer),
+        return _derive_figure_projections(second, automatic_coordinates=automatic_coordinates)
+    result = _build_bundle(output_dir, _derive_figure_projections(first, automatic_coordinates=automatic_coordinates), recheck,
+        lambda projections, pngs, renderer: _manifest_payload(first, projections, pngs, renderer,
+                                                               automatic_coordinates=automatic_coordinates),
         overwrite=overwrite)
     return dict(result, evidence_path=str(first.path), evidence_sha256=first.sha256,
                 run_id=first.run_id, request_id=first.request_id, plan_id=first.plan_id)
@@ -1608,7 +1663,8 @@ def build_cell_overlay_visualizations(read_sources, output_dir, *, publisher, ki
     publisher = dict(publisher)
     from .annotation_visualization import marker_activity_projection
     project = {'qc': _qc_projection, 'cell_overlay': _cell_overlay_projection,
-               'marker_activity_umap': marker_activity_projection}[kind]
+               'marker_activity_umap': marker_activity_projection,
+               'coordinate_plot': _coordinate_plot_projections}[kind]
     result = _build_bundle(output_dir, project(read_sources),
         lambda: project(read_sources),
         lambda projections, pngs, renderer: _interaction_manifest_payload(publisher, projections, pngs, renderer))
@@ -1645,7 +1701,11 @@ def verify_analysis_visualizations(
         version = figure_set.get("annotation_projection_version", 1)
         if type(version) is not int or version not in (1, 2):
             raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Unsupported annotation projection version.")
+        automatic_coordinates = figure_set.get('automatic_coordinates', True)
+        if type(automatic_coordinates) is not bool:
+            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid figure selection.")
         projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
+            automatic_coordinates=automatic_coordinates,
             qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
             marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1) if cell_overlay is None else _cell_overlay_projection(cell_overlay)
         renderer = _renderer_contract()
@@ -1731,7 +1791,7 @@ def verify_analysis_visualizations(
                     "AnalysisVisualizationResult figure metadata is invalid.",
                 )
         expected_manifest = _manifest_payload(
-            snapshot, projections, png_digests, renderer
+            snapshot, projections, png_digests, renderer, automatic_coordinates=automatic_coordinates
         )
         _verify_bundle_contents(
             bundle, manifest, projections, expected_manifest, manifest_bytes

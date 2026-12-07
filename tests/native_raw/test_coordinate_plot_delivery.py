@@ -1,0 +1,184 @@
+"""Native coordinate publication and accepted-figure delivery through AI Research."""
+import json
+from pathlib import Path
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+
+from agent.application import InteractiveAgentApplication
+from agent.orchestration import PlanningModelProfile
+from agent.providers import PlanningModelFactoryRegistry
+from agent.schemas import PriorOutputRef, StepOutputRef
+
+from test_asw_selection import fixture_data
+from test_execution_consolidation import Model, _scanpy_runtime
+
+
+class PlotModel(Model):
+    def __init__(self, *, same_run=False):
+        super().__init__(umap=False, package='scanpy', retain_neighbors=True)
+        self.same_run = same_run
+        self.evidence = []
+
+    def complete(self, *, prompt, response_schema):
+        value = json.loads(prompt)
+        question = value.get('user_request', value.get('question', ''))
+        if 'turn_schema_version' in value:
+            question = value['utterance']
+            groups = value['dialogue']['result_groups']
+            if question.startswith('Build'):
+                if self.same_run:
+                    return self.execution(drawing=self.drawing('new', ('@grouping',), ('source:celltype',)))
+                return self.execution()
+            if question.startswith('Compute'):
+                function = 'scanpy.tl.umap' if 't-SNE' in question else 'scanpy.tl.leiden'
+                group = next(g for g in groups if g.get('recorded_function') == function)
+                return self.execution(group['handle'], self.drawing('new', ('@grouping',), ('source:celltype',))
+                                      if 'with color' in question else None)
+            handle = next(g['handle'] for g in groups if g.get('cell_capabilities', {}).get('coordinates'))
+            variants = {
+                'Plain': ((), 'separate'),
+                'Single': ((('source:celltype',),), 'separate'),
+                'Panels': ((('@grouping',), ('source:celltype',)), 'panels'),
+                'Partial': ((('source:celltype',), ('result:unknown',)), 'separate'),
+                'Choose': ((('@grouping',), ('source:celltype', 'source:celltype_fine')), 'separate'),
+            }
+            fields, layout = variants['Plain' if question == 'Plain t-SNE' else question]
+            return json.dumps(dict(turn_schema_version=1, decision=dict(kind='answer_scientific',
+                target=dict(output=handle, subject=None), comparison=None, focus='question',
+                visualization=self.drawing(handle, *fields, layout=layout))))
+        if 'dialogue_schema_version' in value:
+            self.evidence.append(value['evidence'])
+            offered = value['evidence'].get('summary_candidates', ())
+            summary = [r['id'] for r in offered if r['field'] == 'n_cells'][:1]
+            return json.dumps(dict(support='supported', summary=summary, paragraphs=[dict(
+                kind='limitation', text='See the accepted result.', citations=[], comparisons=[])]))
+        if 'output_selection_schema_version' in value:
+            step = value['steps'][-1]['step_id']
+            outputs = [dict(name='layout' if step == 'umap' else 'clusters', step_id=step, output_key='matrix_path')]
+            if 'requested_output_uses' in value:
+                outputs[0]['use'] = value['requested_output_uses']
+            result = dict(outputs=outputs)
+            if 'retained_outputs' in value:
+                result['retain'] = []
+            return json.dumps(result)
+        context = value.get('active_outputs')
+        if self.same_run or not context:
+            original = self.umap
+            self.umap = self.same_run
+            try:
+                planned = json.loads(super().complete(prompt=prompt, response_schema=response_schema))
+                steps = planned['decision']['steps']
+                del steps[0]  # Existing PCA coordinates are the actual neighbors operand.
+                steps[0]['sources'][0]['source'] = dict(kind='input', input='input_path')
+                return json.dumps(planned)
+            finally:
+                self.umap = original
+        handles = context
+        source = next(row['handle'] for row in handles if row['handle'].startswith('ctx.'))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+            dict(step_id='umap', tool='run_scanpy', control_dependencies=[], sources=[
+                dict(target='dataset', source=dict(kind='context', handle=source)),
+                dict(target='function_name', source=dict(kind='registered_choice',
+                     choice='tl.tsne' if 't-SNE' in question else 'tl.umap')),
+            ])])))
+
+    @staticmethod
+    def drawing(handle, *fields, layout='separate'):
+        return dict(kind='coordinate_plot', coordinates=handle, layout=layout,
+                    colorings=[dict(labels='coordinates', fields=list(options)) for options in fields])
+
+    @staticmethod
+    def execution(handle=None, drawing=None):
+        decision = dict(kind='execute_plan', target='run_scanpy', delivery=['explanation'])
+        if handle is not None:
+            decision['input_results'] = [handle]
+        if drawing:
+            decision['delivery'].append('visualization')
+            decision['visualization'] = drawing
+        return json.dumps(dict(turn_schema_version=1, decision=decision))
+
+
+def application(tmp_path, monkeypatch, *, same_run=False):
+    _scanpy_runtime(monkeypatch)
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+    model = PlotModel(same_run=same_run)
+    profile = PlanningModelProfile('plots', 'scripted', model.model_id)
+    app = InteractiveAgentApplication(tmp_path/'workspace', model_profiles=(profile,),
+        default_profile_id='plots', planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: model}))
+    app.create_session('plots')
+    data = fixture_data()
+    data.obsm['X_pca'] = np.random.default_rng(29).normal(size=(90, 6))
+    data.obs['celltype'] = pd.Categorical(['Progenitor', 'Mature', None] * 30,
+                                         categories=['Progenitor', 'Mature', 'Unused'])
+    data.obs['celltype_fine'] = pd.Categorical(['Alpha', 'Beta', 'Gamma'] * 30)
+    path = tmp_path/'measured.h5ad'
+    data.write_h5ad(path)
+    return app, model, path
+
+
+def test_same_run_delivers_independent_figures(tmp_path, monkeypatch):
+    app, model, source = application(tmp_path, monkeypatch, same_run=True)
+    turn = app.submit_turn('plots', 'first', 'Build a graph, cluster and plot UMAP by grouping and cell type.',
+                           expected_generation=0, execution_inputs={'input_path': str(source)})
+    assert turn.status == 'succeeded', turn.to_dict()
+    state = app._application.sessions.load('plots')
+    run = app._application.run_store.load(turn.run_id)
+    assert isinstance(run.plan.steps[-1].arguments['input_path'], StepOutputRef)
+    assert len(state.revisions) == 1
+    figures = app.presentation_artifact_handles('plots', 'first')
+    assert len(figures) == 2, turn.to_dict()
+    assert model.evidence[-1]['delivery']['visualization'] == 'delivered'
+
+
+def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeypatch):
+    app, model, source = application(tmp_path, monkeypatch)
+    first = app.submit_turn('plots', 'cluster', 'Build the graph and clusters.',
+                            expected_generation=0, execution_inputs={'input_path': str(source)})
+    assert first.status == 'succeeded', first.to_dict()
+    second = app.submit_turn('plots', 'coordinates', 'Compute and retain coordinates only.', expected_generation=1)
+    assert second.status == 'succeeded', second.to_dict()
+    assert not app.artifact_handles('plots', second.revision_id) or not any(
+        a.figure for a in app.artifact_handles('plots', second.revision_id))
+    run = app._application.run_store.load(second.run_id)
+    assert len(run.steps) == 1 and isinstance(run.plan.steps[0].arguments['input_path'], PriorOutputRef)
+    coordinate = Path(run.steps[0].result['matrix_path'])
+    original = coordinate.read_bytes()
+    assert ad.read_h5ad(coordinate).obsm['X_umap'].shape == (90, 2)
+
+    for name, expected in [('Plain', 1), ('Single', 1), ('Panels', 1), ('Partial', 1)]:
+        turn = app.submit_turn('plots', name, name, expected_generation=2)
+        assert turn.status == 'answered', turn.to_dict()
+        assert len(app.presentation_artifact_handles('plots', name)) == expected
+        delivery = model.evidence[-1]['delivery']
+        assert delivery['visualization'] == ('partial' if name == 'Partial' else 'delivered')
+        assert all('figure_id' in p for p in delivery['plots'] if p['status'] == 'delivered')
+    pending = app.submit_turn('plots', 'choose', 'Choose', expected_generation=2)
+    assert pending.status == 'clarification', pending.to_dict()
+    assert [r['count'] for r in pending.response.visualization_options] == [2, 3]
+    choice = pending.clarification_choices[0]
+    complete = app.submit_turn('plots', 'chosen', '', expected_generation=2,
+        clarification_choice=dict(question_turn_id='choose', handle=choice['handle']))
+    assert complete.status == 'answered', complete.to_dict()
+    figures = app.presentation_artifact_handles('plots', 'chosen')
+    assert len(figures) == 2
+    assert {next(s['field'] for s in r.figure['sources'] if s.get('role') == 'categories')
+            for r in figures} == {'result:leiden', 'source:celltype'}
+    order = {r.figure['correspondence']['cell_order_sha256'] for r in figures}
+    assert len(order) == 1
+    assert coordinate.read_bytes() == original
+    state = app._application.sessions.load('plots')
+    assert state.generation == 2 and len(state.turns) == 2
+    assert app.revision('plots', first.revision_id).summary
+
+    # The same accepted coordinate reader and renderer also handle native t-SNE.
+    tsne = app.submit_turn('plots', 'compute_tsne', 'Compute t-SNE coordinates only.', expected_generation=2)
+    assert tsne.status == 'succeeded', tsne.to_dict()
+    tsne_run = app._application.run_store.load(tsne.run_id)
+    assert tsne_run.steps[0].result['function_name'] == 'scanpy.tl.tsne'
+    plotted = app.submit_turn('plots', 'plot_tsne', 'Plain t-SNE', expected_generation=3)
+    assert plotted.status == 'answered', plotted.to_dict()
+    figure, = app.presentation_artifact_handles('plots', 'plot_tsne')
+    assert figure.figure['kind'] == 'tsne_coordinates'

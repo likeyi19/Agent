@@ -10,7 +10,7 @@ NATIVE = ('run_snapatac2', 'run_scanpy', 'run_episcanpy')
 TOOLS = DEDICATED + NATIVE
 _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
                       'tl.leiden', 'tl.louvain', 'tl.kmeans', 'tl.hc', 'tl.dbscan',
-                      'tl.umap', 'pp.pca', 'tl.pca', 'pp.neighbors'))
+                      'tl.umap', 'tl.tsne', 'pp.pca', 'tl.pca', 'pp.neighbors'))
 
 
 def grouping_key(package, function, kwargs):
@@ -129,8 +129,9 @@ def describe(tool, result):
                                     matrix_path=result['matrix_path'],
                                     result_slots=retained.intersection(member['result_slots']))) for member in operations]
         grouping = next((view['grouping'] for view in reversed(views) if view['grouping']), None)
-        coordinates = next((view['coordinates'] for view in reversed(views) if view['coordinates']), None)
-        return dict(views[-1], grouping=grouping, coordinates=coordinates,
+        coordinate = next((view for view in reversed(views) if view['coordinates']), {})
+        return dict(views[-1], grouping=grouping, coordinates=coordinate.get('coordinates'),
+                    coordinate_method=coordinate.get('coordinate_method'),
                     preserves_counts=all(view['preserves_counts'] for view in views),
                     preserves_cell_identity=all(view['preserves_cell_identity'] for view in views))
     full = result.get('function_name', '')
@@ -145,10 +146,11 @@ def describe(tool, result):
     # Independent native returns have their own slots; inherited H5AD fields
     # cannot be offered as newly computed UMAP/clustering.
     inplace = kwargs.get('inplace', True) is not False
-    coordinate = ('X_' + kwargs.get('key_added', 'umap')) if package == 'snapatac2' else 'X_umap'
+    coordinate = representation_key(package, function, kwargs) if function in ('tl.umap', 'tl.tsne') else None
+    coordinates = coordinate if coordinate and 'obsm.' + coordinate in slots else None
     grouping = grouping_key(package, function, kwargs)
     return dict(path_field='matrix_path', sha_field='matrix_sha256',
-        coordinates=coordinate if inplace and function == 'tl.umap' and 'obsm.' + coordinate in slots else None,
+        coordinates=coordinates, coordinate_method=function if coordinates else None,
         grouping=grouping if inplace and grouping and 'obs.' + grouping in slots else None,
         preserves_counts=function in _PRESERVE and parameters.get('count_slot', 'X') == 'X',
         preserves_cell_identity=(function in _PRESERVE or
@@ -177,10 +179,10 @@ def file(tool, result):
     return dict(path=result[descriptor['path_field']], sha256=result[descriptor['sha_field']])
 
 
-def planned_coordinates(tool, arguments):
+def planned_coordinates(tool, arguments, *, include_tsne=False):
     """Selection offer only; actual written slots are checked after acceptance."""
     return (tool in NATIVE
-        and arguments.get('function_name') == 'tl.umap'
+        and arguments.get('function_name') in (('tl.umap', 'tl.tsne') if include_tsne else ('tl.umap',))
         and arguments.get('kwargs', {}).get('inplace', True) is not False)
 
 
@@ -202,7 +204,8 @@ def native_coordinate_source(context, path, sha):
             if result.get('matrix_sha256') != sha or str(result.get('matrix_path')) != str(path):
                 continue
             descriptor = describe(tool, result)
-            if descriptor is None or not descriptor['coordinates'] or not descriptor['preserves_counts']:
+            if (descriptor is None or descriptor.get('coordinate_method') != 'tl.umap'
+                    or not descriptor['coordinates'] or not descriptor['preserves_counts']):
                 raise ValueError('Selected native publication has no qualified written UMAP coordinates')
             return dict(field=descriptor['coordinates'], source_sha256=result['source_identity']['sha256'])
     return None

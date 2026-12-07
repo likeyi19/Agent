@@ -42,12 +42,43 @@ def test_labels_share_the_existing_total_client_projection_byte_limit():
         replace(view, facts=fields, field_labels={fact.field: '界' * 4000 for fact in fields})
 
 
-def test_researcher_summary_selects_only_existing_reviewed_facts():
-    from agent.application.dialogue_evidence import RESULT_SUMMARY_FIELDS
-    from agent.report.analysis_report import report_fact_fields
-    for tool, fields in RESULT_SUMMARY_FIELDS.items():
-        assert len(fields) == len(set(fields))
-        assert set(fields) <= set(report_fact_fields(tool, dict.fromkeys(fields)))
-        assert not any(f.endswith(('_path', '_sha256')) for f in fields)
-    assert {'population_summary', 'levels_reached', 'terminal_populations', 'branches_omitted',
-            'inherited_label_cells', 'branch_summary'} <= set(RESULT_SUMMARY_FIELDS['annotate_scATAC_cell_types'])
+def summary_group(name, facts, *, parents=()):
+    return dict(handle=name, label=name, canonical_output=name, derived_from=parents,
+                outputs=[dict(name=name)],
+                evidence={'facts': [dict(field=k, value=v, status='available') for k, v in facts.items()]})
+
+
+@pytest.mark.parametrize(('facts', 'expected'), [
+    (dict(n_cells=90, n_features=64, x_storage_type='csr'), [('n_cells', 90), ('n_features', 64)]),
+    (dict(n_cells=90, n_features=0, embedding_dim=512, model_state='pretrained'),
+     [('embedding_dim', 512), ('model_state', 'pretrained'), ('n_cells', 90)]),
+    (dict(n_cells=90, n_features=0, result_slots=['obsm.X_umap'], measurement='unspecified_retained_measurement'), [('n_cells', 90)]),
+    (dict(n_cells=90, n_features=0, result_slots=['obs.leiden'],
+          parameters={'grouping_summary': {'n_groups': 3}, 'effective_native_parameters': {'resolution': .75}}),
+     [('n_groups', 3), ('resolution', .75), ('n_cells', 90)]),
+    (dict(n_cells=90, metrics={'ari': 0., 'nmi': .24}), [('ari', 0.), ('nmi', .24), ('n_cells', 90)]),
+    (dict(n_cells=90, n_features=0, x_storage_type='csr'), [('n_cells', 90), ('n_features', 0)]),
+])
+def test_shared_summary_uses_semantic_roles_and_keeps_measured_zero(facts, expected):
+    from agent.application.result_summary import revision_summary
+
+    result = revision_summary([summary_group('selected', facts)], set(), ())
+    assert [(r['key'], r['value']) for r in result] == expected
+
+
+def test_workflow_summary_uses_only_accepted_references_and_retains_independent_populations():
+    from agent.application.result_summary import revision_summary
+
+    groups = [
+        summary_group('input', dict(n_cells=14)),
+        summary_group('filter', dict(n_cells=8, parameters={'population': {'input_barcodes': 14, 'output_barcodes': 8}}),
+                      parents=('input',)),
+        summary_group('clusters', dict(n_cells=8, n_groups=3), parents=('filter',)),
+        summary_group('other', dict(n_cells=8)),
+    ]
+    projected = revision_summary(groups, {'input'}, [{'output': 'not-published', 'field': 'n_cells'}])
+    cells = next(r for r in projected if r['key'] == 'n_cells')
+    assert cells['sources'] == ['other']
+    assert {(r['key'], r['value']) for r in projected} >= {('input_barcodes', 14), ('retained_barcodes', 8)}
+    selected = revision_summary(groups, set(), [{'output': 'clusters', 'field': 'n_groups'}])
+    assert [(r['field'], r['value'], r['sources']) for r in selected] == [('n_groups', 3, ['clusters'])]

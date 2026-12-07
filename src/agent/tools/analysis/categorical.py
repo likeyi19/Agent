@@ -32,7 +32,7 @@ def require_same_cells(left, right, *, left_source=None, right_source=None):
 
 
 def coordinates(path, sha, field='X_umap'):
-    """Read only a pinned two-dimensional UMAP and its exact ordered obs axis."""
+    """Read pinned two-dimensional coordinates and their exact ordered obs axis."""
     from anndata.io import read_elem
     from agent.tools._file_identity import checked_file
     with h5py.File(checked_file(path, sha), 'r') as handle:

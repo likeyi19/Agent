@@ -104,7 +104,8 @@ def conversation_language(interactions, *, through_turn=None, historical_control
 
 def summarize(sessions, session_id, turn_id, outcome, *, model=None):
     """Reuse generated answers, saved presentation and deterministic actions."""
-    if outcome.presentation is not None or outcome.scientific is not None or outcome.guidance is not None:
+    if (outcome.presentation is not None or outcome.scientific is not None or outcome.guidance is not None
+            or outcome.visualization_options):
         return outcome
     from . import scientific_dialogue as dialogue
     state = sessions.load(session_id)

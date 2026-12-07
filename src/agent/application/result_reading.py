@@ -250,8 +250,8 @@ def qualified_sources(left, right):
     raise ValueError('Accepted sources have no qualified scientific population relationship.')
 
 
-def _coordinate_input(sessions, coordinate):
-    """Read the exact accepted UMAP and its existing source qualification."""
+def _coordinate_input(sessions, coordinate, *, include_tsne=False):
+    """Read exact accepted coordinates and their existing source qualification."""
     from agent.tools.analysis import categorical as owner
     store = sessions._application.run_store
     cs, _, cr = _accepted_step(store, coordinate['run_id'], coordinate['step_id'])
@@ -259,8 +259,9 @@ def _coordinate_input(sessions, coordinate):
             or coordinate['output_key'] not in cs.result):
         raise ValueError('Changed accepted visualization input.')
     capability = handoff(store, cr.run_id, cs.step_id)
-    if capability is None or capability['coordinates'] is None:
-        raise ValueError('Select an accepted UMAP coordinate result.')
+    if (capability is None or capability['coordinates'] is None
+            or not include_tsne and capability.get('coordinate_method') == 'tl.tsne'):
+        raise ValueError('Select a compatible accepted coordinate result.')
     files = _files(sessions, cr, cs)
     file = files['result']
     slot = capability['coordinates']
@@ -272,17 +273,19 @@ def _coordinate_input(sessions, coordinate):
         artifact_path=file['path'], integrity=dict(sha256=file['sha256']),
         role='coordinates', accepted_output=dict(coordinate), field='obsm:' + slot,
         source_sha256=identity['source_sha256'],
+        **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
         **({'neighbors_identity_sha256': identity['neighbors_identity_sha256']}
            if identity.get('neighbors_identity_sha256') is not None else {}))
     return ids, xy, identity, coordinate_source
 
 
-def cell_overlay(sessions, coordinate, categories, field):
+def cell_overlay(sessions, coordinate, categories, field, *, coordinate_data=None):
     """Read exact accepted coordinates and explicitly qualified categories."""
     from agent.tools.analysis import categorical as owner
     from agent.tools.analysis.embedding_analysis import _cell_order_digest
     store = sessions._application.run_store
-    ids, xy, identity, coordinate_source = _coordinate_input(sessions, coordinate)
+    ids, xy, identity, coordinate_source = (coordinate_data if coordinate_data is not None
+                                           else _coordinate_input(sessions, coordinate))
     if 'registered_source' in categories:
         if not field.startswith('source:'):
             raise ValueError('A registered source selects an exact original observation field.')
@@ -316,7 +319,9 @@ def cell_overlay(sessions, coordinate, categories, field):
             artifact_kind='categorical_observations', artifact_path=artifact['path'],
             integrity=dict(sha256=artifact['sha256']), role='categories',
             observation_role=other_identity['role'],
-            accepted_output=dict(categories), field=field, source_sha256=other_identity['source_sha256'],
+            **(dict(run_id=lr.run_id, accepted_step_sha256=categories['accepted_step_sha256'])
+               if categories.get('accepted_dependency') else dict(accepted_output=dict(categories))),
+            field=field, source_sha256=other_identity['source_sha256'],
             **({'neighbors_identity_sha256': other_identity['neighbors_identity_sha256']}
                if other_identity.get('neighbors_identity_sha256') is not None else {}))
     basis = qualified_sources(identity, other_identity)
@@ -465,6 +470,107 @@ def visualization_inputs(sessions, session_id, interaction):
         labels = (_selected_output(sessions, state, interaction, 'visualization_labels')
                   if drawing['labels'] == 'new' else _captured_output(sessions, state, origin, drawing['labels']))
     return coordinates, labels, drawing['field']
+
+
+def coordinate_plot_request(sessions, session_id, interaction):
+    """Bind the captured plot request to the exact accepted science turn."""
+    from .dialogue_execution import _received_origin
+    state = sessions.load(session_id)
+    continuation = (interaction.admitted or {}).get('visualization_continuation')
+    source_turn = (interaction if continuation is None else
+                   next(i for i in state.interactions if i.turn_id == continuation['source_turn_id']))
+    origin = _received_origin(source_turn, state.interactions)
+    drawing = (origin.admitted or {}).get('visualization')
+    if drawing is None or drawing.get('kind') != 'coordinate_plot':
+        return None
+    return state, source_turn, origin, drawing, {} if continuation is None else continuation['choices']
+
+
+def _ancestral_overlay(sessions, state, coordinate, field, coordinate_data):
+    """Read a missing retained field from a verified cell ancestor."""
+    from dataclasses import asdict
+
+    store = sessions._application.run_store
+    for run_id, step, _ in analysis_lineage(store, coordinate['run_id'], coordinate['step_id'], cell_axis=True)[1:]:
+        descriptor = describe(step.tool_name, step.result)
+        if descriptor is None:
+            continue
+        digest = accepted_step_digest(step)
+        ancestor = next((dict(asdict(output), revision_id=revision.revision_id)
+            for revision in reversed(state.revisions) for output in revision.outputs
+            if (output.run_id, output.step_id, output.accepted_step_sha256, output.output_key)
+                == (run_id, step.step_id, digest, descriptor['path_field'])), None)
+        if ancestor is None:
+            ancestor = dict(run_id=run_id, step_id=step.step_id, accepted_step_sha256=digest,
+                            output_key=descriptor['path_field'], accepted_dependency=True)
+        try:
+            return cell_overlay(sessions, coordinate, ancestor, field, coordinate_data=coordinate_data)
+        except (KeyError, ValueError):
+            continue
+    raise ValueError('The selected field is unavailable on the verified cell lineage.')
+
+
+def coordinate_plot_inputs(sessions, session_id, request):
+    """Resolve individual fields using the accepted overlay and observation owners."""
+    from agent.tools.analysis.categorical import _labels
+    state, source_turn, origin, drawing, choices = request
+
+    def output(operand, purpose):
+        if operand == 'new':
+            return _selected_output(sessions, state, source_turn, 'visualization_' + purpose)
+        if operand.startswith('source.'):
+            return _captured_source(sessions, session_id, origin, operand)
+        return _captured_output(sessions, state, origin, operand)
+
+    coordinate = output(drawing['coordinates'], 'coordinates')
+    coordinate_data = _coordinate_input(sessions, coordinate, include_tsne=True)
+    ids, xy, _, source = coordinate_data
+    from agent.tools.analysis.embedding_analysis import _cell_order_digest
+    plots, outcomes = [], []
+    if not drawing['colorings']:
+        plots.append(dict(request_index=0, cell_ids=ids, coordinates=xy, labels=None, field=None, sources=[source],
+                          correspondence=dict(basis='same_accepted_artifact', n_cells=len(ids),
+                                              cell_order_sha256=_cell_order_digest(ids))))
+        outcomes.append(dict(index=0, status='ready', fields=[]))
+    for index, coloring in enumerate(drawing['colorings']):
+        proposed = [choices[str(index)]] if str(index) in choices else list(coloring['fields'])
+        candidates = []
+        try:
+            labels = coordinate if coloring['labels'] == 'coordinates' else output(coloring['labels'], 'labels')
+        except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
+            outcomes.append(dict(index=index, status='unavailable', fields=proposed))
+            continue
+        for field in proposed:
+            actual = field
+            try:
+                if field == '@grouping':
+                    grouping = handoff(sessions._application.run_store, coordinate['run_id'], coordinate['step_id'])['groups']
+                    if grouping is None:
+                        continue
+                    actual = 'result:' + grouping['field']
+                try:
+                    plot = cell_overlay(sessions, coordinate, labels, actual, coordinate_data=coordinate_data)
+                except (KeyError, ValueError):
+                    if coloring['labels'] != 'coordinates' or not actual.startswith('result:'):
+                        raise
+                    plot = _ancestral_overlay(sessions, state, coordinate, actual, coordinate_data)
+                plot['request_index'] = index
+            except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
+                continue
+            candidates.append((field, plot))
+        if len(candidates) == 1:
+            plots.append(candidates[0][1])
+            outcomes.append(dict(index=index, status='ready', fields=[candidates[0][1]['field']]))
+        elif len(candidates) > 1:
+            options = []
+            for field, plot in candidates:
+                tokens, _, _ = _labels(plot['labels'])
+                options.append(dict(field=field, label=plot['field'].split(':', 1)[1],
+                                    count=len(set(tokens) - {None})))
+            outcomes.append(dict(index=index, status='ambiguous', fields=proposed, options=options))
+        else:
+            outcomes.append(dict(index=index, status='unavailable', fields=proposed))
+    return coordinate, tuple(plots), tuple(outcomes)
 
 
 def qc_plot(sessions, selected):

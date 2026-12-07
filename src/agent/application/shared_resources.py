@@ -328,7 +328,7 @@ class ScientificResourceLibrary:
         resource = _serialize(resource)
         for text in (label, version, provenance, usage): _label(text)
         if own_files:
-            resource = self._own_files(kind, resource)
+            resource = self._own_files(kind, resource, version)
         qualifier = None
         if kind == 'unified_marker_reference':
             from agent.tools.analysis import unified_annotation as owner
@@ -502,15 +502,14 @@ class ScientificResourceLibrary:
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def _copy_file(self, path, sha):
+    def _copy_file(self, path, sha, directory):
         """Own exact bytes independently of the upload inode and its lifetime."""
         import hashlib, os, shutil, tempfile
         from agent.tools.data.scatac_reference import _sha
         _sha(sha)
         source = Path(path)
-        directory = self.root / 'files' / sha
-        directory.mkdir(parents=True, exist_ok=True)
         if directory.resolve() != directory: _fail('Library file directory changed.')
+        directory.mkdir(parents=True, exist_ok=True)
         target = directory / source.name
         size = source.stat().st_size
         if target.exists() or target.is_symlink():
@@ -536,7 +535,7 @@ class ScientificResourceLibrary:
             try: os.link(temporary, target)
             except FileExistsError:
                 # Another importer may have published this exact content.
-                return self._copy_file(path, sha)
+                return self._copy_file(path, sha, directory)
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             try: os.fsync(fd)
             finally: os.close(fd)
@@ -547,48 +546,68 @@ class ScientificResourceLibrary:
         finally:
             Path(temporary).unlink(missing_ok=True)
 
-    def _own_files(self, kind, resource):
+    def _own_files(self, kind, resource, version):
         """Relocate only each supported owner's explicit reference closure."""
         from dataclasses import asdict, replace
+        import re
         from agent.tools.data import scatac_reference as parent, scatac_qc_reference as qc
-        def copy(row):
-            return dict(row, path=self._copy_file(row['path'], row['sha256']))
-        def manifest(raw):
+        storage = self.root.parent
+        installed = [f for entry in self.entries() for f in entry['files']]
+
+        def copy(row, category, release=None):
+            directory = storage / category
+            name = Path(row['path']).name
+            existing = next((Path(f['path']) for f in installed if f['sha256'] == row['sha256']
+                             and Path(f['path']).name == name and Path(f['path']).is_relative_to(directory)), None)
+            if existing is not None:
+                destination = existing.parent
+            else:
+                if release is not None:
+                    directory = directory / release
+                destination = directory / row['sha256']
+            return dict(row, path=self._copy_file(row['path'], row['sha256'], destination))
+
+        def manifest(raw, category):
             import hashlib
             sha = hashlib.sha256(raw).hexdigest()
-            path = self.root / 'manifests' / (sha + '.json')
-            path.parent.mkdir(exist_ok=True)
+            path = storage / 'references' / category / (sha + '.json')
             if path.parent.resolve() != path.parent: _fail('Library manifest directory changed.')
+            path.parent.mkdir(parents=True, exist_ok=True)
             self._publish(path, raw)
             return dict(path=str(path), sha256=sha, size_bytes=len(raw))
-        if kind in ('regions', 'gene_annotation', 'gene_relationship', 'cosmic_gene_census', *go_resources.KINDS):
-            return dict(resource, file=copy(resource['file']))
+        categories = {'regions':'references/regulatory-elements', 'gene_annotation':'references/gene-annotations',
+                      'gene_relationship':'references/gene-relationships', 'cosmic_gene_census':'databases/cosmic',
+                      **dict.fromkeys(go_resources.KINDS, 'references/ontologies/go')}
+        if kind in categories:
+            return dict(resource, file=copy(resource['file'], categories[kind]))
         if kind == 'unified_marker_reference':
-            return dict(resource, **{k: copy(resource[k]) for k in ('database', 'approved_hgnc')})
+            release = version if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}', version) else digest(version)
+            return dict(resource, database=copy(resource['database'], 'databases/marker-reference', release),
+                        approved_hgnc=copy(resource['approved_hgnc'], 'references/gene-annotations/hgnc'))
         if kind == 'genome':
             genome = dict(resource['genome'])
-            return dict(resource, genome=dict(genome, fasta=copy(genome['fasta']), fai=copy(genome['fai'])))
+            return dict(resource, genome=dict(genome, fasta=copy(genome['fasta'], 'references/genomes'),
+                                              fai=copy(genome['fai'], 'references/genomes')))
         if kind == 'liftover_chain':
-            return dict(resource, **{key: copy(resource[key])
-                for key in ('chain', 'input_fai', 'destination_fai')})
+            return dict(resource, chain=copy(resource['chain'], 'references/liftover'),
+                        input_fai=copy(resource['input_fai'], 'references/genomes'),
+                        destination_fai=copy(resource['destination_fai'], 'references/genomes'))
         if kind == 'qc':
             bundle, _ = _qc_closure(resource['qc_reference_manifest_path'], resource['qc_reference_manifest_sha256'])
             _, original, _ = parent.load_scatac_reference_bundle(bundle.parent_manifest.path,
                 expected_sha256=bundle.parent_manifest.sha256)
             values = original.to_dict()
-            for key in ('fasta', 'fai'): values['genome'][key] = copy(values['genome'][key])
-            values['ccre']['bed'] = copy(values['ccre']['bed'])
+            for key in ('fasta', 'fai'): values['genome'][key] = copy(values['genome'][key], 'references/genomes')
+            values['ccre']['bed'] = copy(values['ccre']['bed'], 'references/regulatory-elements')
             if values['annotation'] is not None:
-                values['annotation']['resource'] = copy(values['annotation']['resource'])
-            # The native parent identity excludes locators; the QC identity binds
-            # the newly published parent bytes. Neither original is rewritten.
+                values['annotation']['resource'] = copy(values['annotation']['resource'], 'references/gene-annotations')
             relocated = parent.validate_scatac_reference_bundle(values)
-            parent_file = manifest(parent.canonical_reference_bundle_bytes(relocated))
+            parent_file = manifest(parent.canonical_reference_bundle_bytes(relocated), 'regulatory-elements')
             result = replace(bundle, parent_manifest=qc.QCResource(**parent_file),
-                annotation=replace(bundle.annotation, resource=qc.QCResource(**copy(asdict(bundle.annotation.resource)))),
-                tss=qc.QCResource(**copy(asdict(bundle.tss))), lineage=qc.QCResource(**copy(asdict(bundle.lineage))))
+                annotation=replace(bundle.annotation, resource=qc.QCResource(**copy(asdict(bundle.annotation.resource), 'references/gene-annotations'))),
+                tss=qc.QCResource(**copy(asdict(bundle.tss), 'references/qc')), lineage=qc.QCResource(**copy(asdict(bundle.lineage), 'references/qc')))
             result = replace(result, resource_identity_sha256=qc._identity(result))
-            output = manifest(qc.canonical_qc_reference_bundle_bytes(result))
+            output = manifest(qc.canonical_qc_reference_bundle_bytes(result), 'qc')
             return dict(qc_reference_manifest_path=output['path'], qc_reference_manifest_sha256=output['sha256'])
         _fail('This resource kind does not support library-owned copying.')
 

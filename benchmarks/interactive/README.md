@@ -174,7 +174,7 @@ substitutes models, repeats scenarios, tunes prompts or ranks candidates:
 
 ```bash
 PYTHONPATH=src:. python -B -m benchmarks.interactive.run_smoke --live \
-  --output /home/likeyi/program/agent-data/scratch/model-admission/NEW_RUN
+  --output /home/likeyi/program/agent-data/tmp/model-admission/NEW_RUN
 ```
 
 Model-discovery requests and completion calls are counted separately. Results

@@ -23,7 +23,7 @@ from .epiagent_osp import ARCHITECTURE, _signals
 
 def resource_files(library):
     from agent.tools._file_identity import checked_file
-    folder = library.root.parent / 'references/gene-ontology/gears-dataverse-6153417'
+    folder = library.root.parent / 'references/ontologies/go/gears-dataverse-6153417'
     go = folder / 'gene-to-go.json.gz'
     checked_file(go, '372438e6b892fb6b4e26f04596a333eb8cc643ff17232beff2fe1f1c1b3bac73')
     return dict(go=str(go), hgnc=hgnc_resource(library)['path'])

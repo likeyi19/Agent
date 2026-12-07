@@ -97,7 +97,7 @@ completed publication does not gain retry authority.
 The tested isolated runtime is R 4.5.3, chromVAR 1.32.0, motifmatchr 1.32.0 and
 TFBSTools 1.48.0. Complete Linux-64 package pins and actual qualification are in the
 [STE-1 report](../../../agent-data/acceptance/scientific-tool-ecosystem/ste-1/REPORT.md).
-Do not upgrade the qualified edgeR/MAESTRO runtimes or Agent's Python environment.
+Install this runtime separately from the qualified edgeR and Agent Python environments.
 The native runner checks the tested chromVAR/motifmatchr versions. A later runtime
 requires its own native qualification.
 

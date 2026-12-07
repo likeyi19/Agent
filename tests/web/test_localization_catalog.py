@@ -336,6 +336,7 @@ def test_selector_discovers_generated_catalog_and_uses_endonyms_without_display_
 
 def test_menu_keyboard_focus_dismissal_and_selection_use_the_browser_preference():
     js = (STATIC / 'app.js').read_text()
+    navigation = js[js.index('function navigateToolbarMenu'):js.index('modelChoice.addEventListener("click"')]
     events = js[js.index('function closeLanguageMenu'):js.index('const recentMenu =')]
     setup = """
       const callbacks = new Map();
@@ -345,7 +346,8 @@ def test_menu_keyboard_focus_dismissal_and_selection_use_the_browser_preference(
           setAttribute(k,v){this.attrs[k]=v}, addEventListener(k,fn){this.events[k]=fn},
           focus(){document.activeElement=this}, append(n){this.children.push(n)},
           closest(){return this}, contains(n){return this.children.includes(n)},
-          querySelector(){return this.children.find(o=>o.attrs['aria-checked']==='true')}};
+          querySelector(){return this.children.find(o=>o.attrs['aria-checked']==='true')},
+          querySelectorAll(){return this.children}};
       }
       document.createElement = control;
       const languageToggle = control(), languageMenu = control();
@@ -353,12 +355,12 @@ def test_menu_keyboard_focus_dismissal_and_selection_use_the_browser_preference(
       languageToggle.parentElement = control();
       languageToggle.parentElement.children.push(languageToggle, languageMenu);
       const state = {session:{language:'zh-CN'}}, nativeNames={};
-      const dismissRecent=()=>{}, nativeLocaleName=tag=>tag;
+      const dismissRecent=()=>{}, closeModelMenu=()=>{}, nativeLocaleName=tag=>tag;
       const refreshLocalePreference=()=>languageMenu.children.forEach(n=>
         n.setAttribute('aria-checked', String(n.value===(manualLocale||''))));
     """
-    assert _javascript_value('(() => {' + setup + events + """
-      const key = k => languageMenu.events.keydown({key:k,preventDefault(){}});
+    assert _javascript_value('(() => {' + setup + navigation + events + """
+      const key = k => languageMenu.events.keydown({key:k,currentTarget:languageMenu,preventDefault(){}});
       languageToggle.events.click();
       const opened = !languageMenu.hidden && document.activeElement.value==='' && languageToggle.attrs['aria-expanded']==='true';
       key('End'); const last = document.activeElement === languageMenu.children.at(-1);

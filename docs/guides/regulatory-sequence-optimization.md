@@ -135,10 +135,8 @@ and training scope are described in the [DeepPBMC model card](https://crested.re
 
 The authorized local academic deployment now installs the exact qualified
 DeepPBMC entry in `agent-data/resources/library`, the library selected by the
-unchanged `agent-data/config/operator-uat.json` and normal `launch-uat.sh` launcher.
-Installation uses `ScientificResourceLibrary.install` with existing files in
-place; all ten earlier entries, including DHS64, remain unchanged. The historical
-`library-rsd-2` index is acceptance evidence, not an operational dependency.
+`agent-data/config/operator-manual.json` and `start-agent-manual.sh`.
+Installation uses `ScientificResourceLibrary.install` with the qualified files in place.
 Researchers use ordinary Web requests and supported DNA inputs without switching
 configuration, supplying model paths or constructing resource manifests. Other
 authorized deployments must provision and qualify their resources through the

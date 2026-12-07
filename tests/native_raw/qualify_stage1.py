@@ -45,7 +45,7 @@ class SpectralModel:
 
 
 def prepare(root, data):
-    original = data/'datasets/original/10x-genomics/pbmc-500-nextgem/cell-atac-2.0.0'
+    original = data/'datasets/10x/pbmc-500-nextgem/cell-atac-2.0.0'
     matrix = original/'atac_pbmc_500_nextgem_filtered_peak_bc_matrix.h5'
     fragments = original/'atac_pbmc_500_nextgem_fragments.tsv.gz'
     with h5py.File(matrix) as h:
@@ -91,10 +91,10 @@ class RawPlanner:
             args = dict(function_name=fn, output_dir=str(Path(request.inputs['output_dir'])/('s'+str(i))),
                 input_path=str(self.root/'fragments.tsv') if i == 0 else StepOutputRef('s'+str(i-1), 'matrix_path'))
             if fn == 'pp.import_fragments':
-                args.update(chrom_sizes_path=str(self.data/'resources/references/human/hg38/genome/hg38.fa.fai'),
+                args.update(chrom_sizes_path=str(self.data/'resources/references/genomes/human/hg38/ucsc/hg38.fa.fai'),
                     fragment_order='unknown', qc_thresholds='otsu')
             if fn == 'metrics.tsse':
-                args['gene_anno_path'] = str(self.data/'resources/references/human/hg38/gencode-49/annotation.gtf')
+                args['gene_anno_path'] = str(self.data/'resources/references/gene-annotations/human/hg38/gencode-49/annotation.gtf')
             if fn == 'pp.filter_cells': args['qc_thresholds'] = 'otsu'
             if fn == 'pp.make_peak_matrix': args['peaks_path'] = str(self.root/'peaks.bed')
             steps.append(PlanStep('s'+str(i), 'run_snapatac2', args, depends_on=() if i == 0 else ('s'+str(i-1),)))

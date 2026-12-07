@@ -305,6 +305,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
       const setTimeout = (callback, delay) => {result.delays.push(delay); return "pending-timer";};
       const showError = error => {result.errors.push(error);};
       const saveConveniences = () => {};
+      const setComposerDraft = value => {element('utterance').value = value;};
       const sessionPath = () => "/session";
       const turnPath = () => "/turn";
       const mergeTurn = turn => {result.merged.push(turn);};
@@ -509,10 +510,11 @@ def test_pane_restore_requires_the_saved_session_but_accepts_an_empty_revision_h
     actual = _javascript_value('(() => {' + initialize + """
       const result = {panel:'conversation'}, nodes = {}, state = {initializing:true};
       const element = id => nodes[id] ||= {replaceChildren() {}};
+      const setComposerDraft = value => {element('utterance').value = value;};
       const document = {createElement() {return {};}};
       const readConveniences = () => ({sessionId:'saved', draft:'retained', workspacePanel:'results'});
       const api = async () => ({choices:[]});
-      const loadResources=()=>{}, inputContext=()=>{}, modelDescription=()=>{},
+      const loadResources=()=>{}, inputContext=()=>{}, renderModelChoices=()=>{},
         saveConveniences=()=>{}, updateControls=()=>{}, showError=error=>{result.error=String(error);};
       const openSession = async () => {state.session = OPENED ? {session_id:OPENED, revisions:[]} : null;};
       const showWorkspacePanel = panel => {result.panel = panel;};
@@ -576,7 +578,8 @@ def test_header_keeps_navigation_without_global_settings():
         assert 'recent-menu' in page.ancestors[control]
     assert 'reopen-form' in page.ancestors['session-input']
     attrs = {node['id']: node for _, node in page.tags if 'id' in node}
-    for control in ('model-choice', 'new-session', 'appearance', 'language-toggle', 'language-menu', 'mode-native', 'mode-research'):
+    for control in ('model-choice', 'model-menu', 'new-session', 'appearance', 'language-toggle',
+                    'language-menu', 'mode-native', 'mode-research'):
         assert 'global-toolbar' in page.ancestors[control]
         assert 'recent-menu' not in page.ancestors[control]
     assert 'research-only' not in attrs['appearance']['class'].split()
@@ -584,6 +587,11 @@ def test_header_keeps_navigation_without_global_settings():
     assert attrs['language-toggle']['aria-expanded'] == 'false'
     assert attrs['language-toggle']['aria-haspopup'] == attrs['language-menu']['role'] == 'menu'
     assert attrs['language-menu']['aria-labelledby'] == 'language-toggle'
+    assert attrs['model-choice']['aria-controls'] == 'model-menu'
+    assert attrs['model-choice']['aria-expanded'] == 'false'
+    assert attrs['model-choice']['aria-haspopup'] == attrs['model-menu']['role'] == 'menu'
+    assert attrs['model-choice']['aria-labelledby'] == 'model-label model-value'
+    assert attrs['model-menu']['aria-labelledby'] == 'model-label'
     assert attrs['mode-native']['aria-controls'] == 'native-workspace'
     assert attrs['mode-research']['aria-controls'] == 'research-layout'
     assert 'scientific-panel' in page.ancestors['scientific-details']
@@ -827,6 +835,7 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
     script = '''
     const state={epoch:0,scientificFiles:new Map()};
     const nodes={};const element=id=>nodes[id]||(nodes[id]={value:''});
+    const setComposerDraft=value=>{element('utterance').value=value;};
     const stopPolling=()=>{},renderExecution=()=>{},showError=()=>{},saveConveniences=()=>{},updateControls=()=>{};
     let view,watched=[];
     const api=async()=>view,sessionPath=id=>id;

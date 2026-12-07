@@ -104,7 +104,9 @@ def test_resource_and_companion_controls_use_only_safe_configured_choices():
     assert 'api("/input-sets")' in initialize
     assert 'state.inputSets = inputs.choices' in initialize
     assert 'option.value = choice.input_set_id' in initialize
-    assert 'choice.display_label' in initialize and 'choice.is_default' in initialize
+    assert 'choice.display_label' in initialize
+    assert 'renderModelChoices(conveniences.profileId)' in initialize
+    assert 'choice.is_default' in section('function renderModelChoices(', 'function positionModelMenu(')
     assert 'checkpoint_path' not in source() and 'frequencies_sha256' not in source()
     helper = section('function selectedCompanion(', 'function saveResourceSelection()')
     assert 'choice.input_set_id === element("input-choice").value' in helper

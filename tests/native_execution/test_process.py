@@ -27,7 +27,7 @@ def diagnostic(tmp_path):
 
 
 def test_python_r_membership_and_normal_completion(tmp_path):
-    r=Path(os.environ['AGENT_ANNOTATION_RSCRIPT'])
+    r=Path(os.environ['AGENT_EDGER_RSCRIPT'])
     assert r.is_file()
     output=tmp_path/'r-group'
     code=f'''import os,subprocess

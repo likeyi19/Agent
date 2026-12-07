@@ -268,7 +268,7 @@ Set `AGENT_SNAPATAC2_PYTHON` to that runtime's Python, or use the existing resou
 library runtime layout `runtimes/native-matrix-1/env/bin/python`.
 
 Set `AGENT_CHROMAP_BIN` to an installed Chromap executable. The current local
-installation is under `runtimes/chromap/chromap`; it still requires this explicit setting. `AGENT_CHROMAP_INDEX_ROOT` optionally
+installation is under `runtimes/chromap/0.3.2-r518/chromap`; it still requires this explicit setting. `AGENT_CHROMAP_INDEX_ROOT` optionally
 allows discovery of an exact reference-associated pre-existing index. New indexes
 are ordinary explicit native publications. No installation or download occurs during
 scientific execution. Native wrappers use CPU tools and contain no GPU/device-specific

@@ -88,7 +88,7 @@ Weights, references and datasets remain outside Git under the configured
 current deployment paths and existing configuration. EpiZoo consumes the exact
 configured checkpoint and species vocabulary/frequency files; SEAM's code and
 tokenizer configuration are in `third_party/epizoo/config/SEAM_config/`, while its
-checkpoint stays under `resources/models/epizoo/`.
+checkpoint is in `resources/models/seam/pretrained/`.
 
 For representation learning, install a `representation_model` entry through
 `ScientificResourceLibrary.install` for each model and feature space. Its resource
@@ -289,7 +289,7 @@ exists. Each published PNG has its own preview and download in the result galler
 
 `train_pt_model` takes a human hg38 Reference, a perturbation column, a control label and an iteration budget. Select the supervised genes and optionally a matching context column and experimental modality. The model vocabulary contains the resolved genes with measured perturbation cells in the Reference. Unchecked genes stay in the graph. Their cells are excluded from zero-shot matching, continuous decoder feature selection and gradient fitting.
 
-Training uses the managed original EpiAgent checkpoint and its canonical vocabulary and frequency files. The GO mapping is the pinned GEARS Dataverse 6153417 conversion in `resources/references/gene-ontology/gears-dataverse-6153417/gene-to-go.json.gz`, with approved human names resolved using the managed HGNC reference. Training publishes a checkpoint, ordered decoder axis, per-gene OT matches and configuration. The default decoder covers the 50,000 highest summed training TF-IDF features. `feature_mode` also accepts `all` and `explicit`. Use `top_n` with `top` for a different training-ranked width.
+Training uses the managed original EpiAgent checkpoint and its canonical vocabulary and frequency files. The GO mapping is the pinned GEARS Dataverse 6153417 conversion in `resources/references/ontologies/go/gears-dataverse-6153417/gene-to-go.json.gz`, with approved human names resolved using the managed HGNC reference. Training publishes a checkpoint, ordered decoder axis, per-gene OT matches and configuration. The default decoder covers the 50,000 highest summed training TF-IDF features. `feature_mode` also accepts `all` and `explicit`. Use `top_n` with `top` for a different training-ranked width.
 
 `predict_pt_response` restores that model for one or several panel genes. Declare `query_population=control_only` or identify the controls in a mixed Query with `by_condition`. The output has one row per selected gene and query cell, continuous decoder values, both cell embeddings and an ordered feature axis. The change table uses the measured Query controls as its baseline. Experiments from a previously unseen cell line can supply Query cells. Cross-context prediction accuracy requires independent measurements.
 

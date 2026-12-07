@@ -57,6 +57,20 @@ def library(tmp_path, monkeypatch):
     return lib
 
 
+def test_managed_install_places_marker_and_hgnc_in_their_scientific_categories(tmp_path):
+    source = install(ScientificResourceLibrary(tmp_path / 'source-index'), 'fixture-release')
+    library = ScientificResourceLibrary(tmp_path / 'deployment' / 'library')
+    metadata = {key: source[key] for key in ('version', 'label', 'provenance', 'usage')}
+    entry = library.install(marker.KIND, source['resource'], own_files=True, **metadata)
+    database = Path(entry['resource']['database']['path'])
+    vocabulary = Path(entry['resource']['approved_hgnc']['path'])
+    assert database.is_relative_to(library.root.parent / 'databases/marker-reference/fixture-release')
+    assert vocabulary.is_relative_to(library.root.parent / 'references/gene-annotations/hgnc')
+    assert {p.name for p in library.root.iterdir()} == {'index.json', '.index.lock'}
+    assert library.install(marker.KIND, source['resource'], own_files=True, **metadata) == entry
+    marker.qualify(library.check(entry))
+
+
 def test_resolve_and_prepare_scope(library, monkeypatch):
     prepare = preparer(None, None, {})
     tool = SimpleNamespace(name=publication.TOOL)

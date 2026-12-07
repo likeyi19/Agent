@@ -135,7 +135,7 @@ def test_generate_qualify_continue_share_and_reopen(reference_web,monkeypatch,gu
     assert client.get('/api/v1/sessions/second/references').json()['choices'] == []
     promoted=install_shared(uploads.resources,private)
     assert promoted['resource']['genome']['fasta']['sha256'] == refs.check_record(uploads.resources,private).genome.fasta.sha256
-    assert Path(promoted['resource']['genome']['fasta']['path']).is_relative_to(uploads.resources.library.root)
+    assert Path(promoted['resource']['genome']['fasta']['path']).is_relative_to(uploads.resources.library.root.parent / 'references' / 'genomes')
     assert client.get('/api/v1/sessions/second/reference-prerequisite').json()['pending']['choices']
     task = client.get('/api/v1/sessions/session/turns/first').json()['preparation_task_id']
     response = client.post('/api/v1/sessions/session/turns',json=dict(turn_id='recapture',
@@ -252,7 +252,7 @@ def test_deployment_reuse_checks_a_new_registered_matrix(reference_web,tmp_path,
     expected = refs.check_record(uploads.resources,reference).genome
     assert replace(bound.genome, fasta=replace(bound.genome.fasta, path=expected.fasta.path),
                    fai=replace(bound.genome.fai, path=expected.fai.path)) == expected
-    assert Path(bound.genome.fasta.path).is_relative_to(uploads.resources.library.root)
+    assert Path(bound.genome.fasta.path).is_relative_to(uploads.resources.library.root.parent / 'references' / 'genomes')
 
 
 def test_private_genome_sharing_choices_remain_session_scoped(reference_web):

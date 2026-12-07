@@ -128,7 +128,10 @@ def test_qc_durable_closure_survives_original_source_loss(resources, tmp_path, m
     before, pins = shared._qc_closure(values['qc_reference_manifest_path'], values['qc_reference_manifest_sha256'])
     args = dict(label='Simulated QC',version='fixture',provenance='Simulated',usage='test',own_files=True)
     entry = library.install('qc', values, **args)
-    assert all(Path(f['path']).is_relative_to(library.root) for f in entry['files'])
+    assert {p.name for p in library.root.iterdir()} == {'index.json', '.index.lock'}
+    references = library.root.parent / 'references'
+    assert {Path(f['path']).relative_to(references).parts[0] for f in entry['files']} == {
+        'genomes', 'regulatory-elements', 'gene-annotations', 'qc'}
     from agent.tools.data import scatac_qc_reference as qc
     original_qualifier = qc.reinspect_scatac_qc_reference_bundle_sources
     monkeypatch.setattr(qc, 'reinspect_scatac_qc_reference_bundle_sources', lambda *a: pytest.fail('Repeated qualification'))

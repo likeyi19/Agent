@@ -335,10 +335,9 @@ consumers.
 The ICTA-2B report records genuine registered marker calls, accepted PriorOutput
 reuse, source-bound subsets, Session restart and H5AD delivery for all three routes.
 Tiny synthetic fixtures qualify mechanics, not biological annotation accuracy or
-production-scale performance. ICTA-1 child lifecycle, direct Native Functions,
-MAESTRO annotation and UI remain unchanged. The ICTA-3B and ICTA-3C sections below
-describe current internal evidence interpretation; hierarchical orchestration
-remains a later phase.
+production-scale performance. ICTA-2B used the earlier MAESTRO annotation.
+The [cell-type annotation guide](cell-type-annotation.md) describes the
+current hierarchical annotation operation and its reference resources.
 
 ### Shared native invocation boundary (ICTA-2 engineering closeout)
 

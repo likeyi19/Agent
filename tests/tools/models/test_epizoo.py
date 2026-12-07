@@ -19,7 +19,7 @@ from agent.tools.models import epizoo as wrapper
 
 
 FANG_H5AD = Path(os.environ.get("AGENT_TEST_FANG_H5AD",
-    "/home/likeyi/program/agent-data/datasets/derived/epizoo-examples/Fang2021_downsampled_2000_cells.h5ad"))
+    "/home/likeyi/program/agent-data/datasets/epizoo/Fang2021/Fang2021_downsampled_2000_cells.h5ad"))
 
 
 def test_fixed_checkpoint_configuration() -> None:

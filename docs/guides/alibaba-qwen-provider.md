@@ -53,7 +53,7 @@ PrefixData("/home/likeyi/anaconda3/envs/agent").set_environment_env_vars({
     "DASHSCOPE_BASE_URL": endpoint, "DASHSCOPE_API_KEY": key
 })
 Path("/home/likeyi/anaconda3/envs/agent/conda-meta/state").chmod(0o600)
-print("Saved privately. Restart Agent through launch-uat.sh to load these values.")
+print("Saved privately. Restart Agent through the manual service scripts to load these values.")
 '
 ```
 
@@ -65,13 +65,14 @@ Verify availability without printing values:
   'import os; print({k: bool(os.environ.get(k)) for k in ("DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL")})'
 ```
 
-Stop the running Web server with Ctrl-C in its launch terminal, then restart it:
+Restart the manual service to load the updated environment.
 
 ```bash
-/home/likeyi/program/agent-data/config/launch-uat.sh --host 127.0.0.1 --port 8765
+bash /home/likeyi/program/agent-data/config/stop-agent-manual.sh
+bash /home/likeyi/program/agent-data/config/start-agent-manual.sh
 ```
 
-Open `http://127.0.0.1:8765`, reopen the desired Session, and select Qwen in
+Open `http://127.0.0.1:8000`, reopen the desired Session, and select Qwen in
 **Conversation model** before submitting. Existing processes do not acquire
 later environment edits. `DASHSCOPE_MODEL` is not used: the selected Agent
 profile owns the exact model identity. Neither the key nor the private endpoint
@@ -81,7 +82,7 @@ incorrect endpoint/key may instead produce a sanitized provider error.
 
 ## Model profile
 
-The current private `/home/likeyi/program/agent-data/config/operator-uat.json`
+The current private `/home/likeyi/program/agent-data/config/operator-manual.json`
 contains this additional entry in `model_profiles`. For another deployment, add
 it to that deployment's existing list and restart its server. Preserve other
 profiles and its chosen default.

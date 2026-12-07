@@ -21,8 +21,15 @@
       <span id="context-full"></span><span id="context-short"></span>
     </span>
     <div class="toolbar-model research-only">
-      <label for="model-choice" data-presentation-text="toolbar.model">Conversation model</label>
-      <select id="model-choice" disabled><option value="" data-presentation-text="workspace.loadingModelChoices">Loading model choices…</option></select>
+      <label id="model-label" for="model-choice" data-presentation-text="toolbar.model">Conversation model</label>
+      <div class="model-picker">
+        <button id="model-choice" type="button" class="toolbar-action" value="" aria-haspopup="menu"
+          aria-controls="model-menu" aria-expanded="false" aria-labelledby="model-label model-value" disabled>
+          <span id="model-value" data-presentation-text="workspace.loadingModelChoices">Loading model choices…</span>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+        </button>
+        <div id="model-menu" role="menu" aria-labelledby="model-label" hidden></div>
+      </div>
     </div>
     <details id="recent-menu" class="conversation-navigation research-only">
       <summary id="recent-toggle" class="toolbar-action">
@@ -190,7 +197,6 @@
         <div class="composer-field">
           <label for="utterance" class="visually-hidden" data-presentation-text="workspace.askAgent">Ask Agent</label>
           <textarea id="utterance" name="utterance" rows="2" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="composer.hint" aria-describedby="composer-help" required disabled></textarea>
-          <div id="composer-resize" role="separator" tabindex="0" aria-controls="utterance" aria-orientation="horizontal" aria-label="Resize message height" data-presentation-label="composer.resizeHeight"></div>
           <div class="composer-footer">
             <button id="attach-chat-files" class="secondary" type="button" aria-haspopup="dialog" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9"/></svg><span data-presentation-text="attachment.addFiles">Add files</span>

@@ -1,7 +1,8 @@
 """Opt-in real ASW acceptance, with existing systemd isolation and no providers.
 
 Run under conda agent with PYTHONPATH=src and --output pointing to a NEW external
-acceptance directory. Original scientific files and independent evidence are read-only.
+directory. Supply a local counts or embedding H5AD with --input-h5ad for fresh
+clustering. Resume with the same input, or use --verify-reuse on its accepted run.
 """
 import argparse
 import json
@@ -69,12 +70,17 @@ def verify_reuse(root):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--input-h5ad', type=Path, help='Counts H5AD or an H5AD with X_epizoo for embedding cases.')
+    parser.add_argument('--expect-unavailable', action='store_true', help='Assert native fallback on this specific input.')
     parser.add_argument('--verify-reuse', action='store_true')
     parser.add_argument('--resume', action='store_true', help='Continue assertions/edits after a saved successful initial result; no scientific retry.')
     parser.add_argument('--case', required=True, choices=('snap-spectral', 'snap-epizoo', 'scanpy-pca',
         'scanpy-epizoo', 'epi-leiden', 'epi-louvain', 'epi-kmeans', 'epi-hc', 'epi-epizoo',
         'epi-kmeans-unavailable', 'epi-hc-unavailable'))
     args = parser.parse_args()
+    if not args.verify_reuse and not args.case.endswith('-unavailable'):
+        if args.input_h5ad is None or not args.input_h5ad.is_file():
+            parser.error('This case requires an existing --input-h5ad.')
     root = args.output / args.case
     if not args.verify_reuse:
         root.mkdir(parents=True, exist_ok=args.resume)
@@ -94,36 +100,38 @@ def main():
     if args.verify_reuse:
         verify_reuse(root)
         return
-    acceptance = resources.parent/'acceptance'
-    counts = acceptance/'scientific-results/stage1-native-scatac-2026-11-10/downloads/processed.h5ad'
-    embedding = acceptance/'cross-capability-workflow-completeness/cwc-1/blocker-closeout/workspace/runs/6bee03c04532e4946d01f4c73622c9eb2a0fcea32ea366b31ca5d32ff7e45b0d/scientific/30df8b726fefa6bc3d966fda5cffd01aa241e51759a79e75ab03d36188170204.epizoo_embeddings.h5ad'
-    package, function, source, representation, umap = {
-        'snap-spectral': ('snapatac2','tl.leiden',counts,'X_spectral',False),
-        'snap-epizoo': ('snapatac2','tl.leiden',embedding,'X_epizoo',False),
-        'scanpy-pca': ('scanpy','tl.leiden',counts,None,False),
-        'scanpy-epizoo': ('scanpy','tl.leiden',embedding,'X_epizoo',False),
-        'epi-leiden': ('episcanpy','tl.leiden',counts,None,False),
-        'epi-louvain': ('episcanpy','tl.louvain',counts,None,True),
-        'epi-kmeans': ('episcanpy','tl.kmeans',counts,None,False),
-        'epi-hc': ('episcanpy','tl.hc',counts,None,False),
-        'epi-epizoo': ('episcanpy','tl.leiden',embedding,'X_epizoo',False),
+    source = args.input_h5ad.resolve()
+    package, function, representation, umap = {
+        'snap-spectral': ('snapatac2','tl.leiden','X_spectral',False),
+        'snap-epizoo': ('snapatac2','tl.leiden','X_epizoo',False),
+        'scanpy-pca': ('scanpy','tl.leiden',None,False),
+        'scanpy-epizoo': ('scanpy','tl.leiden','X_epizoo',False),
+        'epi-leiden': ('episcanpy','tl.leiden',None,False),
+        'epi-louvain': ('episcanpy','tl.louvain',None,True),
+        'epi-kmeans': ('episcanpy','tl.kmeans',None,False),
+        'epi-hc': ('episcanpy','tl.hc',None,False),
+        'epi-epizoo': ('episcanpy','tl.leiden','X_epizoo',False),
     }[args.case]
     source_preparation = None
-    if source == counts and representation is None:
+    if representation is None:
         import anndata as ad
         import hashlib
         import numpy as np
+        from scipy import sparse
+        counts = source
         matrix = ad.read_h5ad(counts)
         original = matrix.X
         matrix.X = original.astype('float32')
-        assert np.array_equal(matrix.X.data.astype(original.dtype), original.data)
+        before = original.data if sparse.issparse(original) else original
+        after = matrix.X.data if sparse.issparse(matrix.X) else matrix.X
+        assert np.array_equal(after.astype(before.dtype), before)
         source = root/'supplied-float-counts.h5ad'
         matrix.write_h5ad(source)
         source_preparation = dict(original=str(counts), original_sha256=hashlib.sha256(counts.read_bytes()).hexdigest(),
             change='Acceptance fixture explicitly supplies lossless float32 counts for native PCA; no production casting.',
             ordered_cells_and_features='unchanged')
     evidence = run_case(root, package, function, source, representation, umap,
-                        unavailable=args.case=='snap-epizoo', resume=args.resume)
+                        unavailable=args.expect_unavailable, resume=args.resume)
     evidence['source_preparation'] = source_preparation
     diagnostics = [json.loads(p.read_text()) for p in root.rglob('*execution.json')]
     assert diagnostics and all(r.get('completed') and not r.get('worker_error') for r in diagnostics), diagnostics

@@ -14,7 +14,13 @@ in a prepared operation or set `AGENT_UNIFIED_MARKER_REFERENCE_ID` to the
 deployment's default library ID. Preparation reports absent or ambiguous
 resources. A prepared Run continues to use its exact ID if the default changes.
 
-The current deployment uses **phase6b-v2**. To provision another compatible
+The current deployment uses **phase6b-v2**. Its SQLite database is in
+`resources/databases/marker-reference/phase6b-v2/`. Its approved HGNC vocabulary
+is in `resources/references/gene-annotations/hgnc/`. The library pins both files. The database contains
+aliases, previous symbols, standardized tissues and species, CL bindings and
+the hierarchy. [Marker methodology and source provenance](../../../agent-data/acceptance/marker-reference-standardization/REPORT.md)
+
+To provision another compatible
 release, use `ScientificResourceLibrary.install` with kind
 `unified_marker_reference`, a schema version of 2, and `database` and
 `approved_hgnc` pins containing the absolute path and SHA-256 of each file.

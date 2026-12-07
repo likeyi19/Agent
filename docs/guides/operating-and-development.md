@@ -34,9 +34,8 @@ PYTHONPATH=src conda run --no-capture-output -n agent python -m agent.web --conf
   --host 127.0.0.1 --port 8000
 ```
 
-The local deployment's existing `agent-data/config/launch-uat.sh` already uses
-`conda run` and accepts the same Web arguments, including an explicit `--config`
-override for an isolated acceptance workspace. Use it for Firefox acceptance.
+The local deployment uses `agent-data/config/start-agent-manual.sh` to
+activate Conda and start the configured manual service.
 Before any live submission, verify the service process's interpreter, Conda prefix
 and environment name, and only the boolean presence of `OPENAI_API_KEY`. Never
 print variable values or substitute another credential after a launch failure.
@@ -181,10 +180,9 @@ External file placement follows these existing responsibilities:
 | `workspaces/` | Managed application Sessions, Runs and private uploads |
 | `acceptance/` | Compact accepted scientific and engineering evidence |
 | `config/` | Private operator configuration |
-| `scratch/<task>/` | Disposable development output, removed when the task completes |
+| `tmp/<task>/` | Disposable development output, removed when the task completes |
 
-An isolated system temporary directory is also suitable when its lifecycle and
-cleanup are explicit. Avoid persistent random-named Agent directories under the
+Avoid persistent random-named Agent directories under the
 home directory. Retain only useful final evidence after a task, with source
 identity and limitations. At the end of each development or acceptance work unit,
 review newly created files and directories, retain necessary evidence and remove
@@ -198,9 +196,7 @@ uploads and private registrations together. The configured
 `scientific_resource_root` owns the shared ScientificResourceLibrary.
 Reusable references and model resources normally register in the single active
 `/home/likeyi/program/agent-data/resources/library` through its existing installation
-owner. Isolate experiments with Sessions/workspaces and private uploads. Historical
-acceptance library indexes remain where needed for reproducibility; they are not
-preferred alternative catalogs and do not need copying for each new experiment.
+owner. Isolate experiments with Sessions/workspaces and private uploads. Store qualification outcomes in concise acceptance records.
 Operator configuration, reusable biological inputs, scientific resources and
 model checkpoints remain outside Git. [R4](../architecture/ua3.6.5-r4-unified-scientific-resource-library.md)
 and [R7](../architecture/ua3.6.5-r7-agent-internal-state-lifecycle-simplification.md)

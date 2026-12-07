@@ -85,7 +85,7 @@ def differential():
     return dict(files=out['result_files'],manifest_sha256=out['manifest_sha256'])
 case('bdgdiff',differential)
 
-original=Path('/home/likeyi/program/agent-data/datasets/derived/10x-genomics/pbmc-1k-nextgem/cell-atac-2.0.0/ordinary-peak-counts/atac_pbmc_1k_nextgem.h5ad')
+original=Path('/home/likeyi/program/agent-data/datasets/10x/pbmc-1k-nextgem/cell-atac-2.0.0/ordinary-peak-counts/atac_pbmc_1k_nextgem.h5ad')
 source=ad.read_h5ad(original,backed='r'); subset=source[:96,:2000].to_memory();source.file.close();subset.write_h5ad(root/'pbmc-peaks.h5ad')
 (root/'pbmc-source.json').write_text(json.dumps(dict(original=str(original),original_sha256=sha(original),selection='first 96 cells and 2000 peaks, exact ordered slicing',subset_sha256=sha(root/'pbmc-peaks.h5ad')),indent=2))
 for mode in ('scores','positions'):
@@ -95,7 +95,7 @@ for mode in ('scores','positions'):
 args<-commandArgs(TRUE);setwd(args[1]);p<-read.delim('peaks.tsv',check.names=FALSE,quote='')
 gr<-GRanges(p$chrom,IRanges(p$start+1,p$end));names(gr)<-p$feature_id
 pfms<-readJASPARMatrix('/home/likeyi/program/agent-data/resources/references/motifs/JASPAR2026/JASPAR2026_CORE_vertebrates_non-redundant_pfms_jaspar.txt',matrixClass='PFM')
-r<-motifmatchr::matchMotifs(pfms,gr,genome=FaFile('/home/likeyi/program/agent-data/resources/references/human/hg38/10x-arc-2020a/genome.fa'),p.cutoff=.0001,bg='even',out=args[2])
+r<-motifmatchr::matchMotifs(pfms,gr,genome=FaFile('/home/likeyi/program/agent-data/resources/references/genomes/human/hg38/10x-arc-2020a/genome.fa'),p.cutoff=.0001,bg='even',out=args[2])
 stopifnot(identical(r,readRDS('native-result.rds')))
 if(args[2]=='scores') for(a in c('motifMatches','motifScores','motifCounts')) cat(a,dim(assay(r,a)),'\\n')
 if(args[2]=='positions') cat('motifs',length(r),'hits',sum(lengths(r)),'\\n')

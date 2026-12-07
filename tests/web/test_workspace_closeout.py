@@ -64,18 +64,17 @@ def test_actions_and_pickers_use_their_scoped_owners():
     assert 'selected-result-inputs' in page.ancestors and 'turn-form' in page.ancestors['selected-result-inputs']
 
 
-def test_composer_grip_focus_indicators_and_results_hierarchy():
+def test_composer_scroll_focus_indicators_and_results_hierarchy():
     page = HierarchyPage((STATIC / 'index.html').read_text())
     tags = {a['id']: a for _, a in page.tags if 'id' in a}
-    handle = tags['composer-resize']
-    assert handle['role'] == 'separator' and handle['aria-controls'] == 'utterance'
-    assert handle['tabindex'] == '0' and handle['aria-orientation'] == 'horizontal'
+    assert 'composer-resize' not in tags
+    assert tags['utterance']['aria-describedby'] == 'composer-help'
     assert 'figure-description' not in tags
     assert 'hidden' in tags['figure-full-size']
     css = (STATIC / 'styles.css').read_text()
     def rule(selector):
         return css.split(selector + ' {', 1)[1].split('}', 1)[0]
-    assert 'resize: none' in rule('#utterance') and 'touch-action: none' in rule('#composer-resize')
+    assert 'resize: none' in rule('#utterance') and 'overflow-y: auto' in rule('#utterance')
     assert 'border-top:' in rule('#revision-view > details') and 'border-top:' in rule('#evidence-panel')
     assert 'border-' not in rule('.scientific-file') and 'border-top:' not in rule('.scientific-state details')
     assert 'object-fit: contain' in rule('#figure-content')
@@ -122,19 +121,65 @@ def test_result_selection_can_close_reopen_and_remove_the_exact_output():
         'activation': {'turn_id': 'new', 'revision_id': 'earlier', 'expected_generation': 2}}
 
 
-def test_top_edge_resize_moves_up_to_grow_and_respects_keyboard_limits():
+def test_composer_measures_content_after_draft_changes_and_width_reflow():
     source = (STATIC / 'app.js').read_text()
-    code = source[source.index('function setupComposerResize'):source.index('function setupWorkspaceSplit')]
+    code = source[source.index('function resizeComposer'):source.index('function setupWorkspaceSplit')]
     result = _javascript_value('(()=>{' + code + '''
-      const aria={},events={},input={style:{height:'60px'},getBoundingClientRect(){return {height:parseFloat(this.style.height)}}};
-      const handle={setAttribute:(k,v)=>aria[k]=v,addEventListener:(k,f)=>events[k]=f,
-        setPointerCapture(id){this.id=id},hasPointerCapture(id){return this.id===id}};
-      const getComputedStyle=()=>({minHeight:'48px',maxHeight:'240px'}),element=id=>id==='utterance'?input:handle;
-      class ResizeObserver{constructor(fn){this.fn=fn}observe(){this.fn()}}
-      setupComposerResize();events.pointerdown({button:0,isPrimary:true,pointerId:5,clientY:100});
-      events.pointermove({pointerId:5,clientY:60});const drag=aria['aria-valuenow'];
-      const heights=['ArrowDown','End','ArrowUp','Home'].map(key=>{
-        events.keydown({key,shiftKey:true,preventDefault(){}});return aria['aria-valuenow']});
-      return [drag,heights,aria['aria-valuemin'],aria['aria-valuemax']];
+      let observe, measuredHeight = 128, measurements = 0;
+      const input = {style:{}, scrollTop:25, get scrollHeight() {
+        if (this.style.height !== '0px') throw Error('Old height affects measurement');
+        measurements++;
+        return measuredHeight;
+      }};
+      const element = () => input;
+      class ResizeObserver {constructor(callback) {observe = width => callback([{contentRect:{width}}]);} observe() {}}
+      setComposerDraft('restored draft');
+      const restored = input.style.height;
+      setupComposerResize();
+      observe(400);
+      measuredHeight = 81;
+      observe(500);
+      observe(500);
+      const rewrapped = input.style.height;
+      measuredHeight = 58;
+      resizeComposer();
+      const shrunk = input.style.height;
+      setComposerDraft('');
+      return [restored, rewrapped, shrunk, input.style.height, input.scrollTop, measurements];
     })()''')
-    assert result == [100, [68, 240, 240, 48], 48, 240]
+    assert result == ['128px', '81px', '58px', '', 25, 4]
+
+
+def test_workspace_split_preserves_the_visible_turn_when_earlier_messages_rewrap():
+    source = (STATIC / 'app.js').read_text()
+    code = source[source.index('function setupWorkspaceSplit'):source.index('function placePaneControls')]
+    result = _javascript_value('(()=>{' + code + '''
+      const events = {};
+      let turnTop = 300;
+      const history = {scrollTop:268, scrollHeight:1600, clientHeight:500,
+        getBoundingClientRect:()=>({top:0,bottom:500}), contains:()=>true,
+        children:[{dataset:{turnId:'visible'}, getBoundingClientRect:()=>({
+          top:turnTop-history.scrollTop, bottom:turnTop-history.scrollTop+150})}]};
+      const layout = {clientWidth:1440, getBoundingClientRect:()=>({left:0}),
+        style:{setProperty:(_,value)=>{turnTop=parseFloat(value)<50?300:700;}}};
+      const splitter = {dataset:{}, addEventListener:(key,fn)=>{events[key]=fn;},
+        setAttribute(){}, setPointerCapture(){}, hasPointerCapture:()=>true};
+      const element = id => ({'conversation-history':history,'research-layout':layout,'workspace-splitter':splitter})[id];
+      const matchMedia = () => ({matches:false});
+      const localStorage = {getItem:()=>null, setItem(){}};
+      class ResizeObserver {observe() {}}
+      setupWorkspaceSplit();
+      const positions = [];
+      for (let i=0; i<3; i++) {
+        events.pointerdown({button:0,isPrimary:true,pointerId:1});
+        events.pointermove({pointerId:1,clientX:1080});
+        positions.push(history.scrollTop);
+        events.pointermove({pointerId:1,clientX:420});
+        positions.push(history.scrollTop);
+        events.lostpointercapture();
+      }
+      events.keydown({key:'End',preventDefault(){}});
+      positions.push(history.scrollTop);
+      return positions;
+    })()''')
+    assert result == [668, 268, 668, 268, 668, 268, 668]

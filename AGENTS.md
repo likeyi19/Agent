@@ -1,3 +1,17 @@
+# Production filesystem
+
+The manual service uses `agent-data/config/operator-manual.json`, the sole
+`resources/library`, the `researcher-manual` ManagedWorkspace and the private
+top-level `tmp/`. Use the [manual service guide](docs/guides/manual-web-testing.md)
+for startup and shutdown. The [storage guide](docs/guides/scientific-storage.md)
+identifies the curated datasets, resource owners and retained acceptance records.
+ScientificResourceLibrary keeps its index under `resources/library/`. Managed
+payloads live in the scientific category directories beside it. Each curated
+dataset lives directly under its project or model family in `datasets/`.
+Current annotation uses SnapATAC2 Gene Activity, gene annotation and the managed
+unified Marker reference. Historical MAESTRO milestone records describe the
+retired integration.
+
 # General-purpose GWAS enrichment (FMI-4B2-B3)
 
 The researcher independently accepted FMI-4B2-B3, including the R2 Catalog
@@ -224,7 +238,7 @@ readers are retired; native PCA remains available. The [native scATAC guide](doc
 owns these methods. Stage 1 did not authorize Stage 2 work. The separate Stage 2
 request authorizes deterministic interaction and structured parameter implementation
 through the existing owners.
-The [Stage 2 report](../agent-data/acceptance/scientific-results/stage2-deterministic-interaction-2026-11-10/REPORT.md)
+The [Stage 2 report](../agent-data/acceptance/scientific-results/archived-stage2-deterministic-interaction-report.md)
 owns the bounded structured-selection, parameter-binding, Firefox/native evidence
 and remaining limitations. Stage 1 scientific methods and CONDITIONAL GO remain
 unchanged. Stage 2R-A is approved within its documented scope. The

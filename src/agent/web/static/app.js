@@ -350,51 +350,65 @@ function showWorkspacePanel(panel, focus = false) {
   saveConveniences();
 }
 
+function resizeComposer() {
+  const input = element("utterance");
+  if (!input.value) {
+    input.style.height = "";
+    return;
+  }
+  // Measure from the minimum height so scrollHeight also reflects deletions.
+  const scrollTop = input.scrollTop;
+  input.style.height = "0px";
+  input.style.height = `${input.scrollHeight}px`;
+  input.scrollTop = scrollTop;
+}
+
+function setComposerDraft(value) {
+  element("utterance").value = value;
+  resizeComposer();
+}
+
 function setupComposerResize() {
-  const handle = element("composer-resize"), input = element("utterance");
-  let originY, originHeight;
-  function bounds() {
-    const style = getComputedStyle(input);
-    return [Math.ceil(parseFloat(style.minHeight)), Math.floor(parseFloat(style.maxHeight))];
-  }
-  function measure() {
-    const [min, max] = bounds();
-    handle.setAttribute("aria-valuemin", min);
-    handle.setAttribute("aria-valuemax", max);
-    handle.setAttribute("aria-valuenow", Math.round(input.getBoundingClientRect().height));
-  }
-  function resize(value) {
-    const [min, max] = bounds();
-    input.style.height = Math.max(min, Math.min(max, value)) + "px";
-    measure();
-  }
-  handle.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || !event.isPrimary) return;
-    originY = event.clientY; originHeight = input.getBoundingClientRect().height;
-    handle.setPointerCapture(event.pointerId);
-  });
-  handle.addEventListener("pointermove", event => {
-    if (handle.hasPointerCapture(event.pointerId)) resize(originHeight + originY - event.clientY);
-  });
-  handle.addEventListener("keydown", event => {
-    const height = input.getBoundingClientRect().height, [min, max] = bounds();
-    const delta = event.shiftKey ? 32 : 8;
-    const values = {ArrowUp: height + delta, ArrowDown: height - delta, Home: min, End: max};
-    if (!Object.hasOwn(values, event.key)) return;
-    event.preventDefault(); resize(values[event.key]);
-  });
-  new ResizeObserver(measure).observe(input);
+  let width;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === width) return;
+    width = entry.contentRect.width;
+    resizeComposer();
+  }).observe(element("conversation-panel"));
 }
 
 function setupWorkspaceSplit() {
   const layout = element("research-layout"), splitter = element("workspace-splitter");
+  const history = element("conversation-history");
   const WORKSPACE_SPLIT_KEY = "agent.web.workspace-split.v1";
-  let preference = 58, current = 58, minimum, maximum;
+  let preference = 58, current = 58, minimum, maximum, restoreDragPosition;
   try {
     const saved = Number(localStorage.getItem(WORKSPACE_SPLIT_KEY));
     if (saved >= 25 && saved <= 75) preference = saved;
   } catch (_) {}
-  function resize(value, save = false) {
+  function captureReadingPosition() {
+    if (!history.scrollTop) return null;
+    if (history.scrollHeight - history.clientHeight - history.scrollTop <= 1) {
+      return () => { history.scrollTop = history.scrollHeight; };
+    }
+    const viewport = history.getBoundingClientRect();
+    let anchor, offset;
+    for (const turn of history.children) {
+      if (!turn.dataset.turnId) continue;
+      const {top, bottom} = turn.getBoundingClientRect();
+      if (top >= viewport.bottom) break;
+      if (bottom <= viewport.top) continue;
+      anchor = turn;
+      offset = top - viewport.top;
+      if (offset >= 0) break;
+    }
+    return () => {
+      if (anchor && history.contains(anchor)) {
+        history.scrollTop += anchor.getBoundingClientRect().top - history.getBoundingClientRect().top - offset;
+      }
+    };
+  }
+  function resize(value, restoreReadingPosition) {
     const width = layout.clientWidth;
     if (!width || matchMedia("(max-width: 900px)").matches) return;
     minimum = Math.max(25, 100 * 420 / width);
@@ -404,29 +418,35 @@ function setupWorkspaceSplit() {
     for (const [attribute, percent] of [["min", minimum], ["max", maximum], ["now", current]]) {
       splitter.setAttribute("aria-value" + attribute, percent.toFixed(2));
     }
-    if (save) {
-      preference = current;
-      try { localStorage.setItem(WORKSPACE_SPLIT_KEY, String(current)); } catch (_) {}
-    }
+    restoreReadingPosition?.();
+  }
+  function resizeFromInput(value, restoreReadingPosition) {
+    resize(value, restoreReadingPosition);
+    preference = current;
+    try { localStorage.setItem(WORKSPACE_SPLIT_KEY, String(current)); } catch (_) {}
   }
   new ResizeObserver(() => resize(preference)).observe(layout);
   splitter.addEventListener("pointerdown", event => {
     if (event.button !== 0 || !event.isPrimary) return;
+    restoreDragPosition = captureReadingPosition();
     splitter.setPointerCapture(event.pointerId);
     splitter.dataset.dragging = "";
   });
   splitter.addEventListener("pointermove", event => {
     if (splitter.hasPointerCapture(event.pointerId)) {
-      resize(100 * (event.clientX - layout.getBoundingClientRect().left) / layout.clientWidth, true);
+      resizeFromInput(100 * (event.clientX - layout.getBoundingClientRect().left) / layout.clientWidth, restoreDragPosition);
     }
   });
-  splitter.addEventListener("lostpointercapture", () => { delete splitter.dataset.dragging; });
+  splitter.addEventListener("lostpointercapture", () => {
+    restoreDragPosition = null;
+    delete splitter.dataset.dragging;
+  });
   splitter.addEventListener("keydown", event => {
     const delta = event.shiftKey ? 5 : 1;
     const values = {ArrowLeft: current - delta, ArrowRight: current + delta, Home: minimum, End: maximum};
     if (!Object.hasOwn(values, event.key)) return;
     event.preventDefault();
-    resize(values[event.key], true);
+    resizeFromInput(values[event.key], captureReadingPosition());
   });
 }
 
@@ -10249,7 +10269,7 @@ async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = n
   try {
     const view = await api(sessionPath(sessionId));
     if (epoch !== state.epoch) return;
-    if (state.session?.session_id !== sessionId) element("utterance").value = "";
+    if (state.session?.session_id !== sessionId) setComposerDraft("");
     state.attachmentSession = null;
     state.revision = null;
     state.scientificFiles.clear();
@@ -10299,7 +10319,7 @@ async function postSubmission(submission) {
   try {
     await api(`${sessionPath(submission.sessionId)}/turns`, "POST", submission.body);
     if (epoch !== state.epoch) return;
-    if (element("utterance").value === submission.body.utterance) element("utterance").value = "";
+    if (element("utterance").value === submission.body.utterance) setComposerDraft("");
     closeParameters();
     state.selectedResults = [];
     state.continuationRevision = null;
@@ -10323,12 +10343,6 @@ async function postSubmission(submission) {
       saveConveniences();
     }
   }
-}
-
-function modelDescription() {
-  const choice = state.models.find((m) => m.profile_id === element("model-choice").value);
-  element("model-choice").title = choice ? `${choice.provider_id} · ${choice.model_id}` : "";
-  saveConveniences();
 }
 
 function renderSelectedResults() {
@@ -10810,6 +10824,138 @@ appearanceButton.addEventListener("click", () => {
 
 const languageToggle = element("language-toggle");
 const languageMenu = element("language-menu");
+const modelChoice = element("model-choice");
+const modelMenu = element("model-menu");
+const modelControl = modelChoice.closest(".toolbar-model");
+const modelProviderNames = {openai: "OpenAI", groq: "Groq", openrouter: "OpenRouter", alibaba: "Alibaba Cloud"};
+
+function modelProviderName(id) {
+  if (Object.hasOwn(modelProviderNames, id)) return modelProviderNames[id];
+  return id.replace(/[-_]+/g, " ").replace(/\b[a-z]/g, letter => letter.toUpperCase()).trim();
+}
+
+function selectModel(choice) {
+  modelChoice.value = choice?.profile_id || "";
+  const label = element("model-value");
+  if (choice) {
+    delete label.dataset.presentationText;
+    label.textContent = choice.display_label;
+    modelChoice.title = `${choice.display_label} · ${modelProviderName(choice.provider_id)} · ${choice.model_id}`;
+  } else {
+    bindMessage(label, "error.modelUnavailable", state.session?.language);
+    modelChoice.title = "";
+  }
+  for (const option of modelMenu.querySelectorAll("button")) {
+    option.setAttribute("aria-checked", String(option.value === modelChoice.value));
+  }
+}
+
+function renderModelChoices(savedProfileId) {
+  const groups = new Map();
+  for (const choice of state.models) {
+    const id = choice.provider_id;
+    let group = groups.get(id);
+    if (!group) {
+      group = document.createElement("div");
+      group.setAttribute("role", "group");
+      const heading = document.createElement("span");
+      heading.id = `model-provider-${id}`;
+      heading.className = "model-provider";
+      heading.textContent = modelProviderName(id);
+      group.setAttribute("aria-labelledby", heading.id);
+      group.append(heading);
+      groups.set(id, group);
+    }
+    const option = document.createElement("button");
+    option.type = "button";
+    option.value = choice.profile_id;
+    option.tabIndex = -1;
+    option.setAttribute("role", "menuitemradio");
+    const label = document.createElement("span");
+    label.textContent = choice.display_label;
+    if (choice.is_default) {
+      const indicator = document.createElement("span");
+      indicator.className = "model-default";
+      label.append(" — ", bindMessage(indicator, "native.default", state.session?.language));
+    }
+    option.append(label);
+    group.append(option);
+  }
+  modelMenu.replaceChildren(...groups.values());
+  modelChoice.disabled = !state.models.length;
+  selectModel(state.models.find(choice => choice.profile_id === savedProfileId)
+    || state.models.find(choice => choice.is_default) || state.models[0]);
+}
+
+function positionModelMenu() {
+  if (modelMenu.hidden) return;
+  // Keep the menu aligned to the trigger unless its leading edge needs room.
+  modelMenu.style.insetInlineEnd = "";
+  const left = modelMenu.getBoundingClientRect().left;
+  if (left < 12) modelMenu.style.insetInlineEnd = `${left - 12}px`;
+}
+
+function closeModelMenu(restoreFocus) {
+  if (modelMenu.hidden) return;
+  modelChoice.setAttribute("aria-expanded", "false");
+  if (restoreFocus) modelChoice.focus({preventScroll: true});
+  modelMenu.hidden = true;
+}
+
+function openModelMenu(key) {
+  dismissRecent(false);
+  closeLanguageMenu(false);
+  modelMenu.hidden = false;
+  modelChoice.setAttribute("aria-expanded", "true");
+  positionModelMenu();
+  const options = modelMenu.querySelectorAll("button");
+  const option = key === "ArrowDown" ? options[0] : key === "ArrowUp" ? options[options.length - 1]
+    : modelMenu.querySelector('[aria-checked="true"]');
+  option?.focus();
+}
+
+function navigateToolbarMenu(event, closeMenu) {
+  const options = Array.from(event.currentTarget.querySelectorAll('[role="menuitemradio"]'));
+  const index = options.indexOf(document.activeElement);
+  switch (event.key) {
+    case "ArrowDown": options[(index + 1) % options.length].focus(); break;
+    case "ArrowUp": options[(index + options.length - 1) % options.length].focus(); break;
+    case "Home": options[0].focus(); break;
+    case "End": options.at(-1).focus(); break;
+    case "Escape": closeMenu(true); break;
+    default: return;
+  }
+  event.preventDefault();
+}
+
+modelChoice.addEventListener("click", () => modelMenu.hidden ? openModelMenu() : closeModelMenu(true));
+modelChoice.addEventListener("keydown", event => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    openModelMenu(event.key);
+  }
+});
+modelMenu.addEventListener("click", event => {
+  const option = event.target.closest('[role="menuitemradio"]');
+  if (!option) return;
+  selectModel(state.models.find(choice => choice.profile_id === option.value));
+  saveConveniences();
+  closeModelMenu(true);
+});
+modelMenu.addEventListener("keydown", event => {
+  if (event.key === "Tab") closeModelMenu(true);
+  else navigateToolbarMenu(event, closeModelMenu);
+});
+modelControl.addEventListener("focusout", event => {
+  if (event.relatedTarget && !modelControl.contains(event.relatedTarget)) closeModelMenu(false);
+});
+document.addEventListener("click", event => {
+  if (!modelMenu.hidden && !modelControl.contains(event.target)) {
+    closeModelMenu(document.activeElement === document.body || modelMenu.contains(document.activeElement));
+  }
+});
+window.addEventListener("resize", positionModelMenu);
+
 function refreshSessionChrome(language) {
   localizeChrome(language, true);
   inputContext();
@@ -10834,6 +10980,7 @@ function closeLanguageMenu(restoreFocus) {
 }
 function openLanguageMenu() {
   dismissRecent(false);
+  closeModelMenu(false);
   languageMenu.hidden = false;
   languageToggle.setAttribute("aria-expanded", "true");
   languageMenu.querySelector('[aria-checked="true"]').focus();
@@ -10869,19 +11016,7 @@ languageMenu.addEventListener("click", event => {
   refreshLocalePreference();
   closeLanguageMenu(true);
 });
-languageMenu.addEventListener("keydown", event => {
-  const options = Array.from(languageMenu.children);
-  const index = options.indexOf(document.activeElement);
-  switch (event.key) {
-    case "ArrowDown": options[(index + 1) % options.length].focus(); break;
-    case "ArrowUp": options[(index + options.length - 1) % options.length].focus(); break;
-    case "Home": options[0].focus(); break;
-    case "End": options.at(-1).focus(); break;
-    case "Escape": closeLanguageMenu(true); break;
-    default: return;
-  }
-  event.preventDefault();
-});
+languageMenu.addEventListener("keydown", event => navigateToolbarMenu(event, closeLanguageMenu));
 languageToggle.parentElement.addEventListener("focusout", event => {
   if (event.relatedTarget && !languageToggle.parentElement.contains(event.relatedTarget)) closeLanguageMenu(false);
 });
@@ -11077,12 +11212,13 @@ async function createSession() {
   try {
     const view = await api("/sessions", "POST", {});
     if (epoch !== state.epoch) return;
-    element("utterance").value = "";
+    setComposerDraft("");
     closeParameters();
     state.selectedResourceIds = [];
     element("resource-choice").value = "";
     element("input-choice").value = "";
     saveResourceSelection(); renderSelectedResources();
+    selectModel(state.models.find(choice => choice.is_default) || state.models[0]);
     displaySession(view);
     saveConveniences();
     element("utterance").focus();
@@ -12203,7 +12339,7 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
 
 element("turn-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  submitRequest(element("utterance").value);
+  if (!composing) submitRequest(element("utterance").value);
 });
 
 element("retry-turn").addEventListener("click", () => {
@@ -12229,7 +12365,6 @@ element("cancel-turn").addEventListener("click", async () => {
 });
 
 guardDownload(element("evidence-download"));
-element("model-choice").addEventListener("change", modelDescription);
 element("input-choice").addEventListener("change", () => {
   if (state.upload) clearPendingUpload();
   if (element("input-choice").value && !selectedCompanion()) {
@@ -12312,26 +12447,20 @@ element("utterance").addEventListener("keydown", (event) => {
     if (!event.repeat && !element("submit-turn").disabled) element("turn-form").requestSubmit();
   }
 });
-element("utterance").addEventListener("input", saveConveniences);
+element("utterance").addEventListener("input", () => {
+  resizeComposer();
+  saveConveniences();
+});
 
 async function initialize() {
   const conveniences = readConveniences();
   let resources;
-  if (typeof conveniences.draft === "string") element("utterance").value = conveniences.draft.slice(0, 4096);
+  if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
   try {
     const [, models, inputs] = await Promise.all([api("/health"), api("/models"), api("/input-sets")]);
     state.models = models.choices;
     state.inputSets = inputs.choices;
-    element("model-choice").replaceChildren(...state.models.map((choice) => {
-      const option = document.createElement("option");
-      option.value = choice.profile_id;
-      bindLocaleText(option, state.session?.language, locale => choice.display_label + (choice.is_default ? uiMessage(locale, "workspace.default") : ""));
-      option.title = choice.display_label;
-      return option;
-    }));
-    const selected = state.models.find((choice) => choice.profile_id === conveniences.profileId) || state.models.find((choice) => choice.is_default) || state.models[0];
-    if (selected) element("model-choice").value = selected.profile_id;
-    element("model-choice").disabled = !state.models.length;
+    renderModelChoices(conveniences.profileId);
     const none = document.createElement("option");
     none.value = "";
     none.textContent = chromeMessage("attachment.noStructuredInputs");
@@ -12348,18 +12477,17 @@ async function initialize() {
     }
     resources = loadResources();
     inputContext();
-    modelDescription();
     if (typeof conveniences.sessionId === "string" && conveniences.sessionId) {
       await openSession(conveniences.sessionId, typeof conveniences.polledTurnId === "string" ? conveniences.polledTurnId : "",
         typeof conveniences.viewedRevisionId === "string" ? conveniences.viewedRevisionId : null);
       if (state.revision) renderResultSelection();
-      if (typeof conveniences.draft === "string") element("utterance").value = conveniences.draft.slice(0, 4096);
+      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
       if (state.session?.session_id === conveniences.sessionId && conveniences.workspacePanel === "results") {
         showWorkspacePanel("results");
       }
     } else {
       await createSession();
-      if (typeof conveniences.draft === "string") element("utterance").value = conveniences.draft.slice(0, 4096);
+      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
     }
   } catch (error) {
     showError(error);
@@ -12470,6 +12598,7 @@ async function selectAgentMode(mode) {
   element('mode-research').setAttribute('aria-pressed', String(mode === 'research'));
   element('mode-native').setAttribute('aria-pressed', String(mode === 'native'));
   dismissRecent(false);
+  closeModelMenu(false);
   localizeChrome(state.session?.language);
   element('native-workspace').hidden = mode !== 'native';
   if (previous && previous !== mode) fadeIn(element(mode === 'native' ? 'native-workspace' : 'research-layout'), 175);

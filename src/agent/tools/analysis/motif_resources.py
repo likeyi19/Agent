@@ -76,7 +76,7 @@ def prepare(library, entry, bin_dir, destination):
     converter_pin, = file_closure([executable.resolve()])
     cache_id = digest(dict(resource_id=entry['id'], version=meme_suite.VERSION, converter=converter_pin['sha256'],
                            format='JASPAR bundled ACGT with zero pseudocount'))
-    base = library.root / 'derived' / 'meme-format'
+    base = library.root.parent / 'references' / 'motifs' / 'meme-format'
     base.mkdir(exist_ok=True, parents=True)
     root = base / cache_id
     with conversion_lock(base / (cache_id + '.lock')):

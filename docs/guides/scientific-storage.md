@@ -1,63 +1,32 @@
-# Scientific storage and the fresh acceptance workspace
+# Scientific storage on the production host
 
-The FS-2 deployment uses `/home/likeyi/program/agent-data/` outside Git.
-The existing ScientificResourceLibrary remains the shared discovery owner.
-FS-3 retires the qualified legacy resource roots and obsolete development
-execution trees. Selected byte-preserved final evidence lives under
-`acceptance/historical/`; historical accepted records have not been rewritten.
-FS-3B groups this evidence by scientific/engineering theme and milestone, removes
-the remaining obsolete browser workspaces, and consolidates cleanup reports under
-`acceptance/filesystem-cleanup/2026-10-21/`. Its `EVIDENCE.txt` and FS-3B mappings
-resolve original recorded paths to retained current bytes; original report paths
-remain historical facts.
-The independent-project exceptions below retain their original ownership.
+The deployment uses `/home/likeyi/program/agent-data/` outside Git.
 
-| Location | Owner and purpose |
+| Directory | Contents |
 | --- | --- |
-| `resources/library/` | The active ScientificResourceLibrary index and installed specifications |
-| `resources/models/epizoo/` | Original pretrained EpiZoo and optional SEAM checkpoint bytes |
-| `resources/references/` | Exact vocabularies, genomes, annotations, TSS references and reference manifests |
-| `resources/indexes/chromap/` | Existing qualified human/mouse native indexes with new manifest bindings |
-| `resources/runtimes/` | Relocated pinned Chromap and MAESTRO source/R package closures |
-| `datasets/original/` | Acquired biological inputs, including the retained PBMC FASTQs |
-| `datasets/derived/` | Selected useful matrices, fragments, prepared features and annotation inputs |
-| `workspaces/uat/` | Fresh ordinary ManagedWorkspace; no copied development Sessions or datasets |
-| `config/` | Private operator configuration and the UAT launch command |
-| `acceptance/` | Compact resource acquisition, qualification and deployment evidence |
+| `acceptance/` | Milestone reports, scientific design decisions and compact verification records |
+| `config/` | Manual operator JSON and the service start and stop scripts |
+| `datasets/` | Reusable 10x PBMC and EpiZoo inputs, grouped by study and species |
+| `resources/` | ScientificResourceLibrary, model weights, reference data, indexes and native runtimes |
+| `tmp/` | Private disposable files and caches, mode 0700 |
+| `workspaces/researcher-manual/` | Production Sessions, Run state, accepted results, uploads, service log and PID |
 
-`datasets/DATASETS.txt` records each retained dataset's meaning, provenance and
-identity. `resources/RESOURCES.txt` records the FS-2 capability dependencies;
-`resources/FS3-ADDITIONS.txt` records the optional reference additions and retirement.
-These are human documentation; storing a file there grants no input qualification.
-Future UAT data must be selected and uploaded through the normal Web interface.
-`datasets/FS3-ADDITIONS.txt` documents the additional unique public inputs found
-during legacy retirement, with their source and measurement limitations.
+The dataset inventory is in `datasets/DATASETS.txt`. It includes PBMC500 and
+PBMC1k under `10x/` and Fang2021, BICCN, zebrafish and macaque under
+`epizoo/`. Select scientific inputs through the normal Web upload and binding
+flow. Researcher-held benchmark inputs can be uploaded directly from the client.
 
-## Configuration and launch
+`resources/library` is the shared ScientificResourceLibrary. Its index binds each
+resource to its exact files in `models/`, `databases/`, `references/`,
+`indexes/` or `runtimes/`. Managed imports use the scientific category for
+each component. The native JASPAR-to-MEME conversion is stored with the motif
+references under `references/motifs/meme-format/`. Native executables and
+method-specific ancillary files also resolve through the existing runtime
+configuration. `resources/RESOURCES.txt` describes those locations.
 
-The existing `agent` Conda environment holds the reviewed resource locations.
-Reactivate it after an operator changes its variables, or use `conda run`.
-The private `config/operator-uat.json` selects the new workspace, its upload
-directory and the new library. It preserves the existing model profiles and
-default profile but has an empty `input_sets` list.
-
-Launch the normal application through the private deployment command:
-
-```bash
-/home/likeyi/program/agent-data/config/launch-uat.sh
-```
-
-The launcher activates the existing environment and invokes `python -m agent.web`
-with the ordinary operator configuration. It introduces no separate admission or
-execution route. The fresh workspace is prepared without starting a persistent
-Web server or running comprehensive scientific UAT.
-
-The default upload limit is 256 MiB. Larger BAMs or FASTQs require an explicit
-operator `upload_max_bytes` decision. The upload owner validates that positive
-integer once for configuration and transfer; the browser must represent it exactly.
-There is no separate eight-GiB file ceiling. The configured limit, one-MiB streaming
-writes, upload concurrency, file-count bound and controlled storage checks remain
-independent of native scientific memory reservations and download limits.
+Start and stop the service with the manual scripts. The launcher activates the
+`agent` Conda environment and selects the private manual operator configuration.
+[Manual service guide](manual-web-testing.md)
 
 ## Optional scientific dependencies
 
@@ -73,9 +42,9 @@ independent of native scientific memory reservations and download limits.
 
 The [annotation guide](cell-type-annotation.md) documents the managed unified
 marker database, companion HGNC vocabulary, and reproducible registration. The
-shared library owns one content-addressed set of files. Annotation Runs record
-the bound resource and verified file identities. Earlier CellMarker and MAESTRO
-assets remain historical evidence. The
+shared library owns one registered set of pinned files. Annotation Runs record
+the bound resource and verified file identities. CellMarker 3 has a separate
+registered database for its evidence functions. The
 [ICTA-3A record](../../../agent-data/acceptance/iterative-cell-type-annotation/icta-3a/REPORT.md)
 documents the earlier CellMarker index.
 
@@ -85,67 +54,14 @@ explicitly selected model entry. The standalone EpiZoo qualification helper
 can read `AGENT_EPIZOO_CHECKPOINT` and `AGENT_EPIZOO_RESOURCES_DIR`.
 The [backend guide](backends.md) lists the files for each model.
 
-The other existing operator bindings remain
-(retired historical annotation runtime settings),
-`AGENT_CHROMAP_{BIN,INDEX_ROOT}`, `AGENT_QC_BEDTOOLS` and
-`AGENT_MATRIX_BEDTOOLS`. OS executables and the existing Conda R installation
-remain in their qualified installation locations. Relocating that entire
-environment is outside this deployment.
 
-Ordinary Web QC uses the configured ScientificResourceLibrary installation and
-exact file closure. It needs no separate qualification catalog.
-`AGENT_QC_RESOURCE_CATALOG` remains the legacy standalone-owner route outside
-a configured library; accepted historical catalog closures retain their meaning.
-See the [peak calling guide](macs3-peak-calling.md) for the installation example.
+The configured Chromap index root contains human hg38 and mouse mm10 indexes.
+Chromap runs from `runtimes/chromap/0.3.2-r518/`. The manual launcher puts
+`runtimes/ucsc/kent-483/` on PATH for UCSC liftOver.
+The optional macFas5 standalone QC catalog binds a complete normalized feature
+BED, the reference assembly, primary-contig scope, transcript annotation, TSS
+and lineage files under `resources/references/`.
 
-Qualified macaque normalized TSS/QC assets are optional and use the existing
-explicit neutral-reference owner/catalog workflow. Shared-library discovery of
-generic QC is not implemented. Relocated scope/QC manifests acquire new bound
-identities; old accepted fragment/preparation records must not be relabelled to
-claim correspondence with them. Future processing establishes its own exact
-scope/preparation binding through the ordinary scientific owners.
-
-FS-3C integrates EpiZoo and EpiAgent source as code-only repository snapshots;
-see the [backend installation guide](backends.md). Independent research checkouts
-are not Agent import dependencies. Their scientific source, data, checkpoint and
-Git index/ref bytes remain preserved. FS-3C records one metadata exception: the
-independent EpiAgent `.git` container directory's timestamps changed; the cause
-is unproven and no timestamps were restored. Their original notebook data paths
-retain independent ownership.
-
-Optional EpiAgent assets now live under `resources/models/epiagent/` and
-`resources/references/epiagent/`; the model's `resources.json` records exact source
-and canonical identities. The full cCRE BED reuses the existing canonical human
-reference only after complete byte equality; its separate document-frequency array
-is retained unchanged. These assets do not become generic startup dependencies,
-a new Registry tool or a new entry in the existing nine-entry scientific library.
-
-## Verification and retention
-
-FS-2 checks relocated source/destination hashes, existing owner qualification,
-native runtime compatibility and bounded tests. A small native annotation fixture
-is explicitly simulated and establishes relocation behavior only. No new model
-training, paid provider calls, biological evaluation or general UAT qualification
-is implied.
-
-FS-3 retires the historical M14.3/M14.7 utilities, six UA3.5 runner/fixture files
-and four obsolete two-stage experiment assets after preserving native and cold
-recovery evidence and resolving callers. Maintained tests cover the relevant
-fresh-process zero-science recovery obligations. Current direct-v4 planning,
-production `PlanningScope` and independent scientific checks remain maintained.
-
-Current benchmark evidence readers take an explicit consolidated evidence path.
-New benchmark outputs and disposable workspaces belong outside the repository,
-in task-owned locations such as `agent-data/scratch/`. The old repository
-`evals/` and `outputs/` trees are retired. Source/Session history is never edited
-to create authority for a relocated scientific result.
-
-The seven FS-3 external-project exceptions and the loose human FASTA retain their
-independent ownership. FS-3C checks complete loose/canonical reference identity and
-FASTA/FAI geometry; matching bytes alone do not establish exclusive Agent ownership.
-The independent backend/data consumers remain untouched. Separate research projects,
-Conda/R installations, shared build directories and personal browser state are
-outside Agent cleanup. Exact findings and remaining exceptions are recorded in the
-FS-3C report under `acceptance/filesystem-cleanup/2026-10-21/fs3c/`.
-The [development guide](operating-and-development.md) records future placement
-and disposable-output cleanup conventions.
+Record new scientific qualifications under `acceptance/` and place disposable
+development outputs under `tmp/`. Historical records retain original file
+locations. [Development guide](operating-and-development.md)

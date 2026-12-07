@@ -182,8 +182,26 @@ _BARCODE_MESSAGES = {
 }
 
 
+def field_operand_message(requirement):
+    field = requirement.get('applicability', {}).get('observation_field')
+    if field is not None:
+        return 'preparation.referenceAnnotationField' if field['reference'] else 'preparation.sourceField'
+    return None
+
+
+def field_question_presentation(requirement):
+    if operand := field_operand_message(requirement):
+        return dict(operand_message=operand, question_message='preparation.chooseOperand'
+                    if requirement['kind'] == 'resource' else 'preparation.scalarQuestion')
+    if 'target_reference_counts' in requirement.get('applicability', {}):
+        return dict(question_message='clustering.referenceQuestion')
+    return {}
+
+
 def operand_label(requirement, language=None):
     name = requirement.get('member') or requirement['argument']
+    if field := field_operand_message(requirement):
+        return message(language, field)
     if name in _MEASUREMENT_FIELDS:
         return message(language, _MEASUREMENT_FIELDS[name])
     if name == 'kwargs' and any(o['handle'] in _BARCODE_MESSAGES for o in requirement.get('offers', ())):
@@ -238,9 +256,16 @@ def choice_message_id(requirement, option):
 
 def capture_labels(interaction, requirement, locale):
     """Freeze sparse fixed captions alongside the saved response, outside scientific identities."""
-    labels = {option['handle']: message(locale, identity) for option in choices(interaction)
-              if option.get('requirement_id') == requirement['requirement_id']
-              and (identity := choice_message_id(requirement, option))}
+    labels = {}
+    for option in choices(interaction):
+        if option.get('requirement_id') != requirement['requirement_id']:
+            continue
+        if identity := choice_message_id(requirement, option):
+            labels[option['handle']] = message(locale, identity)
+        elif field := field_choice_presentation(requirement, option):
+            labels[option['handle']] = field_choice_label(locale, **field)
+        elif field_operand_message(requirement) and option['action'] == 'parameter':
+            labels[option['handle']] = operand_label(requirement, locale)
     mapped = {}
     if requirement['tool_name'] == 'analyze_motif_enrichment' and requirement['argument'] == 'control_bindings':
         rows = requirement.get('applicability', {}).get('selection_mapping', ())
@@ -248,6 +273,24 @@ def capture_labels(interaction, requirement, locale):
             mapped['native_shuffle'] = message(locale, 'preparation.shuffledControl')
     return dict(requirement_id=requirement['requirement_id'], operand=operand_label(requirement, locale),
                 options=labels, mapped=mapped)
+
+
+def field_choice_presentation(requirement, option):
+    applicability = requirement.get('applicability', {})
+    field = applicability.get('observation_field')
+    if field is not None and option.get('source_field') is not None:
+        value = option['value']
+        return dict(label=value, count=field.get('counts', {}).get(value),
+                    previous_reference=value == field.get('previous_reference'))
+    if count := applicability.get('target_reference_counts', {}).get(option.get('choice_identity')):
+        return dict(label=option['value'], count=count['observed_categories'])
+    return None
+
+
+def field_choice_label(locale, label, count, previous_reference=False):
+    if count is not None:
+        label = message(locale, 'clarification.plotFieldCount', field=label, count=count)
+    return message(locale, 'preparation.previousReferenceField', field=label) if previous_reference else label
 
 
 def displayed_choice(choice, labels):

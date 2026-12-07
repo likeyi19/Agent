@@ -230,20 +230,44 @@ def test_gallery_preserves_all_distinct_figures_and_exact_group_association():
       const gallery=resultFigureGallery(selected);
       const cards=gallery.nodes.filter(n=>n.tag==='figure');
       const first=cards[0],image=first.nodes.find(n=>n.tag==='img');
-      const src=image.src;image.events.error();
+      const src=image.src;
+      const children=first.nodes.map(n=>n.tag);
+      image.events.error();
 
       return {selected:selected.map(a=>a.handle),cards:cards.length,src,hidden:image.hidden,
-        error:first.nodes.find(n=>n.tag==='figcaption').nodes.at(-1).textContent,
-        caption:first.nodes.find(n=>n.tag==='figcaption').nodes[0].textContent,
+        error:first.nodes.at(-1).textContent,children,
         notes:gallery.nodes.filter(n=>n.tag==='p').map(n=>n.textContent),views,empty:resultFigureGallery([])};
     ''')
     assert result['selected'] == ['same'] + [f'f{i}' for i in range(7)]
     assert result['cards'] == 8 and result['empty'] is None
     assert result['src'] == '/api/v1/session/r/same'
     assert result['hidden'] and 'unavailable' in result['error']
-    assert 'accepted native clustering groups' in result['caption']
+    assert result['children'] == ['div', 'img']
     assert result['notes'] == []
     assert result['views'] == []
+
+
+def test_summary_formats_scientific_values_and_semantics_without_changing_raw_values():
+    code = (functions('function summaryLocaleKey', 'function renderResultSelection')
+            + functions('function formatExecutionDuration', 'function updateProgressText'))
+    values = _javascript_value('(() => {' + code + '''
+      const rows = [
+        {key:'n_cells', value:2034},
+        {key:'nmi', value:0.6067253608278698},
+        {key:'statistic', value:0},
+        {key:'statistic', value:1.23456e-12},
+        {key:'assignment_rate', value:.123456, format:'percentage'},
+        {key:'elapsed', value:65.2, format:'duration'},
+        {key:'average_method', value:'arithmetic'},
+        {key:'cell_order_preserved', value:true},
+        {key:'metric_backend', value:'scikit-learn'}
+      ];
+      return [rows.map(r=>summaryFactValue(r,'en')), rows.map(r=>summaryFactValue(r,'zh-CN')),
+        summaryFactLabel({key:'n_predicted_clusters',label:'fallback'},'zh-CN'), rows[1].value];
+    })()''')
+    assert values[0] == ['2,034', '0.607', '0', '1.23E-12', '12.35%', '1m 05s', 'Arithmetic mean', 'Yes', 'scikit-learn']
+    assert values[1][6:9] == ['算术平均', '是', 'scikit-learn']
+    assert values[2:] == ['预测簇数', 0.6067253608278698]
 
 
 def test_annotation_levels_and_inspection_share_the_locale_bound_heading():
@@ -320,7 +344,7 @@ def test_summary_renders_selected_exact_metrics_and_keeps_accepted_evidence_inta
       return {nodes:dom['result-facts'].nodes,evidence:state.revision.result_groups[0].evidence};
     ''')
     rendered = json.dumps(result['nodes'])
-    assert '569' in rendered and '0.123456789012346' in rendered
+    assert '569' in rendered and '0.123' in rendered and '0.123456789012346' not in rendered
     assert result['evidence']['facts'][2]['value']['nmi'] == 0.1234567890123456
     assert '203' not in rendered and 'Saved scientific response' not in rendered
     assert 'B cells' in json.dumps(result['evidence'])

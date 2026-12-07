@@ -1901,13 +1901,14 @@ def build_default_tool_registry() -> ToolRegistry:
     )
     evaluation_spec = ToolSpec(
         scientific_contract=evaluation_owner.scientific_contract,
+        preparation_owner=evaluation_owner.prepare_operation,
         source_encodings={'analysis': ('h5ad',), 'ground_truth_dataset': ('h5ad',)}, source_input_types={'analysis': ('h5ad',), 'ground_truth_dataset': ('h5ad',)},
         name="evaluate_cell_clustering",
         function=evaluate_cell_clustering,
         required_arguments={
             "analysis_path": _planning_argument(
                 path_types,
-                "Fixed clustered or UMAP analysis whose clusters will be evaluated.",
+                "H5AD carrying the selected predicted clustering labels.",
                 source=composable,
                 artifacts=(
                     ArtifactSemanticKind.RAW_SCATAC,
@@ -1916,14 +1917,16 @@ def build_default_tool_registry() -> ToolRegistry:
             ),
             "reference_h5ad_path": _planning_argument(
                 path_types,
-                "Annotated raw scATAC dataset with identical ordered cell IDs.",
+                "H5AD carrying the reference labels on the same ordered cells. "
+                "One H5AD can carry the distinct columns for both ports.",
                 source=composable,
                 artifacts=(ArtifactSemanticKind.RAW_SCATAC,),
                 provenance=PlanningProvenanceRole.GROUND_TRUTH,
             ),
             "label_key": _planning_argument(
                 (str,),
-                "Ground-truth observation column used only for evaluation.",
+                "Exact observation column containing the requested reference annotations for comparison "
+                "with the fixed clustering.",
                 source=direct,
                 scientific_parameter=True,
                 observation_source="ground_truth_dataset",
@@ -1939,8 +1942,9 @@ def build_default_tool_registry() -> ToolRegistry:
             "cluster_key": _planning_argument(
                 (str,),
                 "Explicit observation key containing fixed predicted clusters.",
-                source=composable,
+                source=direct,
                 scientific_parameter=True,
+                observation_source="analysis",
             ),
             "overwrite": _planning_argument(
                 (bool,),
@@ -1985,7 +1989,8 @@ def build_default_tool_registry() -> ToolRegistry:
         planning=_tool_planning(
             PlanningToolRole.EVALUATION,
             "Evaluate already-fixed clusters against ordered ground-truth labels.",
-            "Ground-truth labels are evaluation-only and must not influence clustering.",
+            "Keep both operands fixed. A prior search that used the number of reference categories "
+            "conditions the interpretation of the agreement scores.",
             capability_ids=('embedding_analysis',),
         ),
         semantic_planning=SemanticToolSpec(
@@ -2002,8 +2007,10 @@ def build_default_tool_registry() -> ToolRegistry:
                     ),
                     accepted_upstream_types=(
                         "native_matrix_h5ad.v1",
+                        "raw_scatac_dataset.v1",
                     ),
-                    upstream_member_names=(("native_matrix_h5ad.v1", "analysis", "dataset"),),
+                    upstream_member_names=(("native_matrix_h5ad.v1", "analysis", "dataset"),
+                                           ("raw_scatac_dataset.v1", "analysis", "dataset")),
                 ),
                 SemanticConsumerPortSpec(
                     "ground_truth_dataset",

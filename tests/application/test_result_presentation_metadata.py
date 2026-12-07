@@ -82,3 +82,13 @@ def test_workflow_summary_uses_only_accepted_references_and_retains_independent_
     assert {(r['key'], r['value']) for r in projected} >= {('input_barcodes', 14), ('retained_barcodes', 8)}
     selected = revision_summary(groups, set(), [{'output': 'clusters', 'field': 'n_groups'}])
     assert [(r['field'], r['value'], r['sources']) for r in selected] == [('n_groups', 3, ['clusters'])]
+
+
+def test_summary_preserves_semantic_order_and_marks_known_proportions_for_display():
+    from agent.application.result_summary import revision_summary
+
+    scored = summary_group('score', dict(nmi=.607, ari=.455, ami=.603, assignment_rate=.85))
+    selected = [{'output': 'score', 'field': field} for field in ('assignment_rate', 'ami', 'ari')]
+    rows = revision_summary([scored], set(), selected)
+    assert [row['key'] for row in rows] == ['assignment_rate', 'ami', 'ari']
+    assert rows[0]['format'] == 'percentage' and rows[0]['value'] == .85

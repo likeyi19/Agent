@@ -362,6 +362,7 @@ class StepView(_JsonModel):
     training_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     inference_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     elapsed_seconds: int | None = dataclass_field(default=None, metadata={'omit_none': True})
+    error_code: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.step_id, 'step_id')
@@ -377,6 +378,7 @@ class StepView(_JsonModel):
             _text(self.function_name, 'native function', 256)
         if self.error_message is not None:
             _text(self.error_message, 'step error', 2048)
+        _optional_identifier(self.error_code, 'step error code')
 
 
 @dataclass(frozen=True)
@@ -408,6 +410,7 @@ class TurnView(_JsonModel):
     preparation_action: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     language_source: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    execution_errors: tuple[ClientError, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _optional_identifier(self.preparation_task_id, 'preparation_task_id')

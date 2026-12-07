@@ -23,7 +23,7 @@ from sklearn.metrics import (
     normalized_mutual_info_score,
 )
 
-from .embedding_analysis import _cell_order_digest, _read_analysis
+from .embedding_analysis import _cell_order_digest
 
 from .categorical import ordered_ids as _ordered_ids, label_token as _label_token, require_same_cells
 
@@ -76,7 +76,7 @@ class _EvaluationSnapshot:
     cell_order_sha256: str
     reference_labels_sha256: str
     predicted_labels_sha256: str
-    analysis_provenance_sha256: str
+    analysis_provenance_sha256: str | None
     software_versions: dict[str, str]
 
 
@@ -245,6 +245,29 @@ def _cluster_scores(true_tokens, predicted_tokens):
     return dict(nmi=nmi, ari=ari, ami=ami, homogeneity=homogeneity)
 
 
+def _reference_labels(reference, key):
+    if key not in reference.obs:
+        raise ValueError(f"Reference AnnData lacks label key {key!r}.")
+    return reference.obs[key].copy()
+
+
+def prepare_operation(arguments, context):
+    """Exclude the known prediction column from a shared source's reference choices."""
+    from dataclasses import replace
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
+
+    analysis, reference = arguments.get('analysis_path'), arguments.get('reference_h5ad_path')
+    if arguments.get('label_key') is not None or analysis is None or reference is None:
+        return arguments
+    if isinstance(analysis, (str, Path)) and isinstance(reference, (str, Path)):
+        analysis, reference = Path(analysis).resolve(), Path(reference).resolve()
+    if analysis == reference:
+        req, = parameter_requirements(context.tool, ('label_key',))
+        raise ScientificInputRequired(replace(req, applicability=dict(req.applicability,
+            excluded_source_fields=(arguments.get('cluster_key', 'leiden'),))))
+    return arguments
+
+
 def _evaluate_sources(
     analysis_path: str | Path,
     reference_h5ad_path: str | Path,
@@ -253,47 +276,53 @@ def _evaluate_sources(
 ) -> _EvaluationSnapshot:
     resolved_analysis = _resolve_h5ad(analysis_path, "analysis_path")
     resolved_reference = _resolve_h5ad(reference_h5ad_path, "reference_h5ad_path")
-    if resolved_analysis == resolved_reference:
-        raise ValueError("Analysis and reference h5ad paths must identify different files.")
+    shared_source = resolved_analysis == resolved_reference
     normalized_label_key = _validate_nonempty_key(label_key, "label_key")
     normalized_cluster_key = _validate_nonempty_key(cluster_key, "cluster_key")
+    if shared_source and normalized_cluster_key == normalized_label_key:
+        raise ValueError('Predicted clusters and reference annotations require distinct observation fields.')
     from .cell_result import unresolved_input
     from agent.tools.data.authority_context import current
     if unresolved_input(current(), resolved_analysis, normalized_cluster_key):
         raise ValueError('Select a retained clustering candidate or a matched clustering assignment before evaluation.')
 
-    analysis = _read_analysis(resolved_analysis)
     try:
-        native = analysis.uns.get('agent_native_invocation')
-        if not isinstance(native, Mapping):
-            raise ValueError('Clustering evaluation requires native invocation provenance')
-        analysis_ids = _ordered_ids(analysis.obs_names, source='Native analysis')
-        stage = 'umap' if str(native.get('function', '')).endswith('.tl.umap') else 'clustering'
-        provenance = native
+        analysis = ad.read_h5ad(resolved_analysis, backed='r')
+    except Exception as exc:
+        raise ValueError(f'Unable to read analysis artifact: {resolved_analysis}') from exc
+    try:
+        analysis_ids = _ordered_ids(analysis.obs_names, source='Analysis AnnData')
         if normalized_cluster_key not in analysis.obs:
             raise ValueError(f'Analysis artifact lacks cluster key {normalized_cluster_key!r}.')
         predicted = analysis.obs[normalized_cluster_key].copy()
-        analysis_provenance_sha256 = _canonical_digest(provenance)
+        if shared_source:
+            reference_labels = _reference_labels(analysis, normalized_label_key)
+
+        stage, analysis_provenance_sha256 = 'unspecified', None
+        native = analysis.uns.get('agent_native_invocation')
+        if isinstance(native, Mapping):
+            try:
+                analysis_provenance_sha256 = _canonical_digest(native)
+            except (TypeError, ValueError):
+                pass  # The optional invocation metadata does not describe the selected labels.
+            else:
+                stage = 'umap' if str(native.get('function', '')).endswith('.tl.umap') else 'clustering'
     finally:
         _close_adata(analysis)
 
-    try:
-        reference = ad.read_h5ad(resolved_reference, backed="r")
-    except Exception as exc:
-        raise ValueError(
-            f"Unable to read reference AnnData file: {resolved_reference}"
-        ) from exc
-    try:
-        reference_ids = _ordered_ids(reference.obs_names, source="Reference AnnData")
-        if normalized_label_key not in reference.obs:
+    if not shared_source:
+        try:
+            reference = ad.read_h5ad(resolved_reference, backed="r")
+        except Exception as exc:
             raise ValueError(
-                f"Reference AnnData lacks label key {normalized_label_key!r}."
-            )
-        reference_labels = reference.obs[normalized_label_key].copy()
-    finally:
-        _close_adata(reference)
-
-    require_same_cells(analysis_ids, reference_ids)
+                f"Unable to read reference AnnData file: {resolved_reference}"
+            ) from exc
+        try:
+            reference_ids = _ordered_ids(reference.obs_names, source="Reference AnnData")
+            reference_labels = _reference_labels(reference, normalized_label_key)
+        finally:
+            _close_adata(reference)
+        require_same_cells(analysis_ids, reference_ids)
 
     true_tokens = _normalized_labels(
         reference_labels, source=f"Reference label column {normalized_label_key!r}"
@@ -469,7 +498,7 @@ def _validate_report_structure(report: object) -> dict[str, object]:
         raise ValueError("Evaluation report metric backend version is invalid.")
     if validation != {"finite": True, "cell_order_preserved": True}:
         raise ValueError("Evaluation report validation flags are invalid.")
-    if provenance.get("analysis_stage") not in {"clustering", "umap"}:
+    if provenance.get("analysis_stage") not in {"clustering", "umap", "unspecified"}:
         raise ValueError("Evaluation report analysis stage is invalid.")
     for digest_name in (
         "cell_order_sha256",
@@ -478,6 +507,10 @@ def _validate_report_structure(report: object) -> dict[str, object]:
         "analysis_provenance_sha256",
     ):
         digest = provenance.get(digest_name)
+        if digest_name == "analysis_provenance_sha256" and provenance["analysis_stage"] == "unspecified":
+            if digest is not None:
+                raise ValueError("Unspecified analysis provenance cannot have an invocation digest.")
+            continue
         if not isinstance(digest, str) or len(digest) != 64:
             raise ValueError("Evaluation report provenance digest is invalid.")
         try:

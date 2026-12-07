@@ -152,12 +152,8 @@ function revisionPath(sessionId, revisionId) {
 
 function showError(error) {
   const banner = element("client-error");
-  bindLocaleText(banner, state.session?.language, locale => error ? errorText(error, locale) : "");
+  bindLocaleText(banner, state.session?.language, locale => error ? publicErrorMessage(error, locale) : "");
   banner.hidden = !error;
-}
-
-function errorText(error, language) {
-  return `${error.code || "CLIENT_ERROR"}: ${publicErrorMessage(error, language)}`;
 }
 
 function terminal(turn) {
@@ -737,33 +733,6 @@ function loadScientificPreview(image, url) {
   });
 }
 
-function figureQualification(artifact, language) {
-  const wording = id => uiMessage(language, id);
-  if (!artifact.figure) return wording("figure.historicalCaption");
-  const captions = {
-    regulatory_sequence_attribution: "figure.attributionCaption",
-    regulatory_motif_annotation: "figure.motifWindowCaption",
-    qc_metrics: "figure.qcCaption",
-    annotation_composition: "figure.compositionCaption",
-    marker_activity_dot: "figure.markerDotCaption",
-    marker_activity_heatmap: "figure.markerHeatmapCaption",
-    annotation_hierarchy: "figure.hierarchyCaption",
-    marker_activity_umap: "figure.markerUmapCaption",
-    annotation_umap: "figure.annotationUmapCaption",
-    umap_leiden: "figure.clusterUmapCaption",
-    umap_coordinates: "figure.coordinateCaption",
-    umap_categorical: "figure.categoricalCaption",
-    clustering_metrics: "figure.clusteringCaption",
-  };
-  let text = wording(captions[artifact.figure.kind] || "figure.genericCaption");
-  if (artifact.figure.ambiguous_marker_count > 0) {
-    const count = artifact.figure.ambiguous_marker_count;
-    text += uiMessage(language, "figure.ambiguousMarkers", {count});
-  }
-  if (artifact.figure.compatible_umap_available === false) text += " " + wording("figure.missingUmap");
-  return text;
-}
-
 function figureSourceUrl(sessionId, artifact) {
   const path = artifact.source_step?.figure_kind ? scientificArtifactPath : artifactPath;
   return `/api/v1${path(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
@@ -789,7 +758,7 @@ function artifactInspectButton(sessionId, artifact, title, language) {
   return button;
 }
 
-function resultFigureGallery(artifacts, language = null, reports = [],
+function resultFigureGallery(artifacts, language = null,
   figureName = (artifact, locale) => figureTitles(artifacts, locale).get(artifact.handle) || artifact.title) {
   if (!artifacts.length) return null;
   const section = document.createElement("section"); section.className = "result-figures";
@@ -837,28 +806,16 @@ function resultFigureGallery(artifacts, language = null, reports = [],
       image.loading = "eager";
       nextPreview = nextPreview.then(() => loadScientificPreview(image, url));
     } else image.src = url;
-    const caption = document.createElement("figcaption"); caption.className = "small";
-    caption.append(bindLocaleText(document.createElement("span"), language, locale => figureQualification(artifact, locale)));
-    const source = document.createElement("p"); source.className = "figure-source";
-    source.textContent = artifact.figure.figure_id || artifact.filename || artifact.handle;
-    if (artifact.figure.step_ids?.length) source.append(" · " + artifact.figure.step_ids.join(", "));
-    for (const report of reports.filter(r => r.turn_id === artifact.turn_id && r.revision_id === artifact.revision_id)) {
-      const link = document.createElement("a");
-      bindMessage(link, "figure.technicalReport", language);
-      link.href = "#report-" + report.handle;
-      link.addEventListener("click", () => { element("artifact-panel").open = true; });
-      source.append(" · ", link);
-    }
     const header = document.createElement("div"); header.className = "figure-tools";
     header.append(title, artifactInspectButton(sessionId, artifact, name, language));
     image.addEventListener("error", () => {
       image.hidden = true;
-      caption.append(" ", bindMessage(document.createElement("span"), "figure.previewUnavailable", language));
-    });
+      card.append(bindMessage(document.createElement("p"), "figure.previewUnavailable", language));
+    }, {once: true});
     if (overlays.length > 1 && choices.has(artifact.handle)) {
       overlayCards.push([card, artifact.handle]); card.hidden = artifact.handle !== selected.handle;
     }
-    card.append(header, image, caption); caption.append(source); section.append(card);
+    card.append(header, image); section.append(card);
   }
   return section;
 }
@@ -1168,9 +1125,17 @@ function summaryFactLabel(fact, language) {
 }
 
 function summaryFactValue(fact, language) {
+  if (typeof fact.value === "boolean") return uiMessage(language, fact.value ? "conversation.yes" : "conversation.no");
   if (typeof fact.value === "number") {
     if (fact.format === "duration") return formatExecutionDuration(Math.round(fact.value));
-    return new Intl.NumberFormat(displayLocale(language), {maximumSignificantDigits: 15}).format(fact.value);
+    const percent = fact.format === "percentage";
+    const scaled = Math.abs(fact.value) * (percent ? 100 : 1);
+    const precision = percent ? 2 : 3;
+    const notation = scaled !== 0 && scaled < 10 ** -precision
+      || scaled >= 10 ** 15 && !Number.isSafeInteger(fact.value) ? "scientific" : "standard";
+    const options = notation === "scientific"
+      ? {notation, maximumSignificantDigits: 3} : {maximumFractionDigits: precision};
+    return new Intl.NumberFormat(displayLocale(language), {style: percent ? "percent" : "decimal", ...options}).format(fact.value);
   }
   if (typeof fact.value === "string" && fact.key) {
     const statuses = {selected: "clustering.matched", unmatched: "clustering.unmatched",
@@ -1268,7 +1233,7 @@ function renderResultArtifacts(language, refresh = false) {
   const previousLevel = previousGallery && previousGallery.querySelector("select")?.value;
   const sequenceKinds = new Set(["regulatory_sequence_attribution", "regulatory_motif_annotation"]);
   const gallery = resultFigureGallery(figures.filter(file => !sequenceGallery || !sequenceKinds.has(file.figure?.kind)),
-    language, artifacts.filter(a => a.artifact_type === "analysis_report"), figureName);
+    language, figureName);
   if (previousSequence) {
     previousGallery?.remove();
     if (gallery) container.append(gallery);
@@ -2327,15 +2292,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "Das angeforderte Modellprofil wird nicht angeboten oder ist nicht verfügbar.",
     "error.multiInputRoleInvalid": "Die ausgewählten Eingaben benötigen unterschiedliche, unterstützte wissenschaftliche Rollen.",
     "error.multiInputSourceMismatch": "Der Plan verwendet die ausgewählten Eingaben nicht exakt in den deklarierten wissenschaftlichen Rollen.",
+    "error.planningInterrupted": "Die Planung wurde unterbrochen, bevor ein fortsetzbarer Plan gespeichert wurde.",
     "error.pngType": "Dieses Artefakt ist keine unterstützte PNG-Abbildung.",
     "error.processing": "Dieser Gesprächsschritt wird bereits verarbeitet.",
     "error.processingInterrupted": "Die Verarbeitung endete, bevor die Antwort gespeichert wurde. Vorhandene wissenschaftliche Ergebnisse bleiben erhalten. Erneutes Öffnen oder Wiederholen der Anfrage führt die Analyse nicht nochmals aus.",
     "error.referenceQualification": "Referenzqualifikation fehlgeschlagen. Prüfen Sie FASTA, den optionalen FAI-Index sowie die genauen Contigs und Koordinaten der Merkmale.",
     "error.requestFailed": "Die Anwendung konnte diese Anfrage nicht abschließen.",
     "error.requestSize": "Die Anfrage ist zu groß.",
+    "error.runCancelled": "Der Lauf wurde an einem Prüfpunkt abgebrochen.",
     "error.sameOrigin": "Verwenden Sie die Agent-Anwendung desselben Ursprungs.",
     "error.savedEvidence": "Die für diese Antwort gespeicherten Belege sind nicht verfügbar oder ungültig.",
+    "error.scientificArgumentsInvalid": "Die Argumente des wissenschaftlichen Werkzeugs sind ungültig.",
     "error.sendJson": "Senden Sie eine gültige JSON-Anfrage.",
+    "error.stepCancelled": "Der Lauf wurde abgebrochen, bevor dieser Schritt begonnen hat.",
     "error.turnConflict": "Diese Gesprächsschrittkennung gehört bereits zu einer anderen Übermittlung.",
     "error.unreachable": "Agent ist nicht erreichbar. Die ID des übermittelten Gesprächsschritts bleibt für Statusabfragen oder eine identische Wiederholung erhalten.",
     "error.unreadable": "Agent hat eine unlesbare Antwort zurückgegeben.",
@@ -2646,11 +2615,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "Populationsanalyse",
     "preparation.populationQuestion": "Wie wurden die Zellbarcodes in dieser Quelle ausgewählt?",
     "preparation.predictionGenes": "Wählen Sie mindestens ein Gen für unabhängige Vorhersagen. Jede Beschriftung zeigt die Rolle des Gens beim Training.",
+    "preparation.previousReferenceField": "{field} · Bereits als Referenz verwendet",
     "preparation.primaryPopulations": "Primärpopulationen",
     "preparation.provideOperand": "Geben Sie „{label}“ für diese Analyse an.",
     "preparation.publishedGroups": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}). Die Makro-cCRE-Paare wurden veröffentlicht.",
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
+    "preparation.referenceAnnotationField": "Referenzannotationsfeld",
     "preparation.referenceGenome": "Referenzgenom",
     "preparation.referenceGroups": "Wählen Sie die zu bewertenden Referenzzellgruppen aus.",
     "preparation.referenceMatrix": "Referenzmatrix",
@@ -2676,6 +2647,7 @@ const UI_CATALOG = {
     "preparation.shared": "Gemeinsam",
     "preparation.shuffledControl": "Nativ durchmischte Kontrolle",
     "preparation.skipUmap": "UMAP überspringen",
+    "preparation.sourceField": "Feld der Quelldaten",
     "preparation.species": "Art",
     "preparation.speciesSpecific": "Artspezifisch",
     "preparation.stateBMatrix": "Matrix für Zustand B",
@@ -2915,15 +2887,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision ausgewählt",
     "status.savedProgressRequiresRecovery": "Gespeicherter Fortschritt muss wiederhergestellt werden",
     "status.unavailable": "Nicht verfügbar",
+    "summary.field.assignmentRate": "Zuordnungsrate",
+    "summary.field.averageMethod": "Mittelungsverfahren",
+    "summary.field.cellOrderPreserved": "Zellreihenfolge beibehalten",
     "summary.field.density": "Dichte",
     "summary.field.embeddingDim": "Einbettungsdimensionen",
+    "summary.field.homogeneity": "Homogenität",
+    "summary.field.mappedFraction": "Anteil zugeordneter Merkmale",
     "summary.field.measurement": "Wissenschaftliche Messung",
+    "summary.field.metricBackend": "Metrik-Backend",
     "summary.field.modelState": "Trainingszustand des Modells",
     "summary.field.nGroups": "Gruppen",
     "summary.field.nNeighbors": "Nachbarn",
+    "summary.field.nPredictedClusters": "Vorhergesagte Cluster",
+    "summary.field.nReferenceClasses": "Referenzklassen",
     "summary.field.nnz": "Einträge ungleich null",
     "summary.field.preparation": "Aufbereitung der Modelleingabe",
     "summary.field.species": "Spezies",
+    "summary.value.averageMethod.arithmetic": "Arithmetisches Mittel",
     "summary.value.modelState.fineTuned": "Feinabgestimmt",
     "summary.value.modelState.initialized": "Initialisiert",
     "summary.value.modelState.posttrained": "Nachtrainiert",
@@ -3335,15 +3316,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "The requested model profile is not offered or is unavailable.",
     "error.multiInputRoleInvalid": "The selected inputs need distinct, supported scientific roles.",
     "error.multiInputSourceMismatch": "The plan does not consume the exact selected inputs in their declared scientific roles.",
+    "error.planningInterrupted": "Planning was interrupted before a resumable plan was persisted.",
     "error.pngType": "This artifact is not a supported PNG figure.",
     "error.processing": "This turn is already being processed.",
     "error.processingInterrupted": "Processing stopped before the response was saved. Existing scientific results are preserved. Reopening or retrying does not repeat execution.",
     "error.referenceQualification": "Reference qualification failed. Check the FASTA, optional FAI, and exact feature contigs and coordinates.",
     "error.requestFailed": "The application could not complete this request.",
     "error.requestSize": "The request is too large.",
+    "error.runCancelled": "Run cancellation was observed at a cooperative checkpoint.",
     "error.sameOrigin": "Use the same-origin Agent application.",
     "error.savedEvidence": "The saved evidence required for this answer is unavailable or invalid.",
+    "error.scientificArgumentsInvalid": "Scientific tool arguments are invalid.",
     "error.sendJson": "Send a valid JSON request.",
+    "error.stepCancelled": "The step was not started because run cancellation took effect.",
     "error.turnConflict": "This turn identifier already belongs to a different submission.",
     "error.unreachable": "Agent could not be reached. Your submitted turn ID is retained for polling or an exact retry.",
     "error.unreadable": "Agent returned an unreadable response.",
@@ -3654,11 +3639,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "population analysis",
     "preparation.populationQuestion": "How were the cell barcodes in this source selected?",
     "preparation.predictionGenes": "Select one or more genes for independent predictions. Each label shows its training role.",
+    "preparation.previousReferenceField": "{field} · Previously used as reference",
     "preparation.primaryPopulations": "primary populations",
     "preparation.provideOperand": "Please provide the {label} for this analysis.",
     "preparation.publishedGroups": "Published the confirmed grouping ({before} → {after} groups).",
     "preparation.publishedGroupsAndPairs": "Published the confirmed grouping ({before} → {after} groups). Macro-cCRE pairs were published.",
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
+    "preparation.referenceAnnotationField": "reference annotation field",
     "preparation.referenceGenome": "reference genome",
     "preparation.referenceGroups": "Select the reference cell groups to evaluate.",
     "preparation.referenceMatrix": "reference matrix",
@@ -3684,6 +3671,7 @@ const UI_CATALOG = {
     "preparation.shared": "Shared",
     "preparation.shuffledControl": "Native shuffled control",
     "preparation.skipUmap": "Skip UMAP",
+    "preparation.sourceField": "source field",
     "preparation.species": "species",
     "preparation.speciesSpecific": "Species-specific",
     "preparation.stateBMatrix": "State B matrix",
@@ -3923,15 +3911,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision selected",
     "status.savedProgressRequiresRecovery": "Saved progress requires recovery",
     "status.unavailable": "Unavailable",
+    "summary.field.assignmentRate": "Assignment rate",
+    "summary.field.averageMethod": "Metric averaging",
+    "summary.field.cellOrderPreserved": "Cell order preserved",
     "summary.field.density": "Density",
     "summary.field.embeddingDim": "Embedding dimensions",
+    "summary.field.homogeneity": "Homogeneity",
+    "summary.field.mappedFraction": "Mapped fraction",
     "summary.field.measurement": "Scientific measurement",
+    "summary.field.metricBackend": "Metric backend",
     "summary.field.modelState": "Model training state",
     "summary.field.nGroups": "Groups",
     "summary.field.nNeighbors": "Neighbors",
+    "summary.field.nPredictedClusters": "Predicted clusters",
+    "summary.field.nReferenceClasses": "Reference classes",
     "summary.field.nnz": "Nonzero entries",
     "summary.field.preparation": "Model input preparation",
     "summary.field.species": "Species",
+    "summary.value.averageMethod.arithmetic": "Arithmetic mean",
     "summary.value.modelState.fineTuned": "Fine-tuned",
     "summary.value.modelState.initialized": "Initialized",
     "summary.value.modelState.posttrained": "Post-trained",
@@ -4343,15 +4340,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "El perfil de modelo solicitado no se ofrece o no está disponible.",
     "error.multiInputRoleInvalid": "Las entradas seleccionadas necesitan funciones científicas distintas y compatibles.",
     "error.multiInputSourceMismatch": "El plan no utiliza las entradas exactas seleccionadas con las funciones científicas declaradas.",
+    "error.planningInterrupted": "La planificación se interrumpió antes de guardar un plan que pudiera reanudarse.",
     "error.pngType": "El artefacto no es una figura PNG compatible.",
     "error.processing": "Este turno ya se está procesando.",
     "error.processingInterrupted": "El procesamiento se detuvo antes de guardar la respuesta. Se conservan los resultados científicos existentes. Reabrir o reintentar no repite la ejecución.",
     "error.referenceQualification": "La referencia no superó la validación. Revise el FASTA, el FAI opcional y los cóntigs y coordenadas exactos de las características.",
     "error.requestFailed": "La aplicación no pudo completar esta solicitud.",
     "error.requestSize": "La solicitud es demasiado grande.",
+    "error.runCancelled": "La ejecución se canceló en un punto de control.",
     "error.sameOrigin": "Use la aplicación Agent del mismo origen.",
     "error.savedEvidence": "La evidencia guardada que requiere esta respuesta no está disponible o no es válida.",
+    "error.scientificArgumentsInvalid": "Los argumentos de la herramienta científica no son válidos.",
     "error.sendJson": "Envíe una solicitud JSON válida.",
+    "error.stepCancelled": "La ejecución se canceló antes de que comenzara este paso.",
     "error.turnConflict": "Este identificador de turno ya pertenece a otro envío.",
     "error.unreachable": "No se pudo contactar con Agent. Se conserva el ID del turno enviado para consultar su estado o reintentar el mismo envío.",
     "error.unreadable": "Agent devolvió una respuesta ilegible.",
@@ -4662,11 +4663,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "análisis de poblaciones",
     "preparation.populationQuestion": "¿Cómo se seleccionaron los códigos de barras celulares de esta fuente?",
     "preparation.predictionGenes": "Seleccione uno o más genes para predicciones independientes. Cada etiqueta indica su función en el entrenamiento.",
+    "preparation.previousReferenceField": "{field} · Usado antes como referencia",
     "preparation.primaryPopulations": "poblaciones principales",
     "preparation.provideOperand": "Indique el ajuste «{label}» para este análisis.",
     "preparation.publishedGroups": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}) junto con los pares de macro-cCRE.",
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
+    "preparation.referenceAnnotationField": "campo de anotación de referencia",
     "preparation.referenceGenome": "genoma de referencia",
     "preparation.referenceGroups": "Seleccione los grupos celulares de referencia que desea evaluar.",
     "preparation.referenceMatrix": "matriz de referencia",
@@ -4692,6 +4695,7 @@ const UI_CATALOG = {
     "preparation.shared": "Compartido",
     "preparation.shuffledControl": "Control con reordenación aleatoria nativa",
     "preparation.skipUmap": "Omitir UMAP",
+    "preparation.sourceField": "campo de los datos de origen",
     "preparation.species": "especie",
     "preparation.speciesSpecific": "Específico de especie",
     "preparation.stateBMatrix": "matriz del estado B",
@@ -4931,15 +4935,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revisión seleccionada",
     "status.savedProgressRequiresRecovery": "Es necesario recuperar el progreso guardado",
     "status.unavailable": "No disponible",
+    "summary.field.assignmentRate": "Tasa de asignación",
+    "summary.field.averageMethod": "Promedio de las métricas",
+    "summary.field.cellOrderPreserved": "Orden de las células conservado",
     "summary.field.density": "Densidad",
     "summary.field.embeddingDim": "Dimensiones de la representación",
+    "summary.field.homogeneity": "Homogeneidad",
+    "summary.field.mappedFraction": "Fracción mapeada",
     "summary.field.measurement": "Medición científica",
+    "summary.field.metricBackend": "Motor de cálculo de métricas",
     "summary.field.modelState": "Estado de entrenamiento del modelo",
     "summary.field.nGroups": "Grupos",
     "summary.field.nNeighbors": "Vecinos",
+    "summary.field.nPredictedClusters": "Grupos predichos",
+    "summary.field.nReferenceClasses": "Clases de referencia",
     "summary.field.nnz": "Entradas no nulas",
     "summary.field.preparation": "Preparación de la entrada del modelo",
     "summary.field.species": "Especie",
+    "summary.value.averageMethod.arithmetic": "Media aritmética",
     "summary.value.modelState.fineTuned": "Ajustado",
     "summary.value.modelState.initialized": "Inicializado",
     "summary.value.modelState.posttrained": "Con entrenamiento posterior",
@@ -5351,15 +5364,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "Le profil de modèle demandé n’est pas proposé ou est indisponible.",
     "error.multiInputRoleInvalid": "Les entrées sélectionnées doivent avoir des rôles scientifiques distincts et pris en charge.",
     "error.multiInputSourceMismatch": "Le plan n’utilise pas précisément les entrées sélectionnées dans les rôles scientifiques déclarés.",
+    "error.planningInterrupted": "La planification a été interrompue avant l’enregistrement d’un plan réutilisable.",
     "error.pngType": "Cet artefact n’est pas une figure PNG prise en charge.",
     "error.processing": "Ce tour de conversation est déjà en cours de traitement.",
     "error.processingInterrupted": "Le traitement s’est arrêté avant l’enregistrement de la réponse. Les résultats scientifiques existants sont conservés. Rouvrir la session ou réessayer ne relance pas l’exécution.",
     "error.referenceQualification": "Échec de la qualification de la référence. Vérifiez le fichier FASTA, l’index FAI facultatif, ainsi que les contigs et les coordonnées exactes des éléments.",
     "error.requestFailed": "L’application n’a pas pu traiter cette demande.",
     "error.requestSize": "La demande est trop volumineuse.",
+    "error.runCancelled": "L’exécution a été annulée à un point de contrôle.",
     "error.sameOrigin": "Utilisez l’application Agent de la même origine.",
     "error.savedEvidence": "Les éléments probants enregistrés nécessaires à cette réponse sont indisponibles ou invalides.",
+    "error.scientificArgumentsInvalid": "Les arguments de l’outil scientifique sont invalides.",
     "error.sendJson": "Envoyez une requête JSON valide.",
+    "error.stepCancelled": "L’exécution a été annulée avant le début de cette étape.",
     "error.turnConflict": "Cet identifiant de tour de conversation correspond déjà à un autre envoi.",
     "error.unreachable": "Agent est injoignable. L’ID du tour envoyé est conservé pour vérifier son état ou répéter exactement l’envoi.",
     "error.unreadable": "Agent a renvoyé une réponse illisible.",
@@ -5670,11 +5687,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "analyse de populations",
     "preparation.populationQuestion": "Comment les codes-barres cellulaires de cette source ont-ils été sélectionnés ?",
     "preparation.predictionGenes": "Sélectionnez un ou plusieurs gènes pour des prédictions indépendantes. Chaque libellé indique le rôle du gène dans l’entraînement.",
+    "preparation.previousReferenceField": "{field} · Déjà utilisé comme référence",
     "preparation.primaryPopulations": "populations principales",
     "preparation.provideOperand": "Indiquez votre choix pour « {label} » dans cette analyse.",
     "preparation.publishedGroups": "Regroupement confirmé publié (nombre de groupes : {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Regroupement confirmé publié (nombre de groupes : {before} → {after}). Les paires de macro-cCRE ont été publiées.",
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
+    "preparation.referenceAnnotationField": "champ d’annotation de référence",
     "preparation.referenceGenome": "génome de référence",
     "preparation.referenceGroups": "Sélectionnez les groupes de cellules de référence à évaluer.",
     "preparation.referenceMatrix": "matrice de référence",
@@ -5700,6 +5719,7 @@ const UI_CATALOG = {
     "preparation.shared": "Partagé",
     "preparation.shuffledControl": "Témoin mélangé par la méthode native",
     "preparation.skipUmap": "Ignorer l’UMAP",
+    "preparation.sourceField": "champ des données source",
     "preparation.species": "espèce",
     "preparation.speciesSpecific": "Spécifique à l’espèce",
     "preparation.stateBMatrix": "matrice de l’état B",
@@ -5939,15 +5959,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "Révision sélectionnée",
     "status.savedProgressRequiresRecovery": "L’avancement enregistré doit être récupéré",
     "status.unavailable": "Indisponible",
+    "summary.field.assignmentRate": "Taux d’affectation",
+    "summary.field.averageMethod": "Calcul de la moyenne",
+    "summary.field.cellOrderPreserved": "Ordre des cellules préservé",
     "summary.field.density": "Densité",
     "summary.field.embeddingDim": "Dimensions de la représentation",
+    "summary.field.homogeneity": "Homogénéité",
+    "summary.field.mappedFraction": "Fraction mise en correspondance",
     "summary.field.measurement": "Mesure scientifique",
+    "summary.field.metricBackend": "Moteur de calcul des métriques",
     "summary.field.modelState": "État d’entraînement du modèle",
     "summary.field.nGroups": "Groupes",
     "summary.field.nNeighbors": "Voisins",
+    "summary.field.nPredictedClusters": "Groupes prédits",
+    "summary.field.nReferenceClasses": "Classes de référence",
     "summary.field.nnz": "Entrées non nulles",
     "summary.field.preparation": "Préparation de l’entrée du modèle",
     "summary.field.species": "Espèce",
+    "summary.value.averageMethod.arithmetic": "Moyenne arithmétique",
     "summary.value.modelState.fineTuned": "Affiné",
     "summary.value.modelState.initialized": "Initialisé",
     "summary.value.modelState.posttrained": "Post-entraîné",
@@ -6359,15 +6388,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "要求したモデルプロファイルが提供されていないか、利用できません。",
     "error.multiInputRoleInvalid": "選択した入力には、それぞれ異なる、対応済みの解析上の役割が必要です。",
     "error.multiInputSourceMismatch": "計画では、選択した入力を宣言された解析上の役割どおりに使用していません。",
+    "error.planningInterrupted": "再開可能な計画が保存される前に、計画の作成が中断されました。",
     "error.pngType": "この成果物は対応する PNG 図ではありません。",
     "error.processing": "このターンはすでに処理中です。",
     "error.processingInterrupted": "応答を保存する前に処理が停止しました。既存の解析結果は保持されています。開き直したり再試行したりしても、解析は再実行されません。",
     "error.referenceQualification": "参照データの適格性を確認できませんでした。FASTA、任意の FAI、各特徴量の正確なコンティグと座標を確認してください。",
     "error.requestFailed": "アプリケーションがこの要求を完了できませんでした。",
     "error.requestSize": "要求のサイズが大きすぎます。",
+    "error.runCancelled": "実行はチェックポイントでキャンセルされました。",
     "error.sameOrigin": "同一オリジンの Agent アプリケーションを使用してください。",
     "error.savedEvidence": "この回答に必要な保存済みの根拠を利用できないか、根拠が無効です。",
+    "error.scientificArgumentsInvalid": "科学ツールの引数が無効です。",
     "error.sendJson": "有効な JSON 要求を送信してください。",
+    "error.stepCancelled": "実行がキャンセルされたため、このステップは開始されませんでした。",
     "error.turnConflict": "このターンの識別子は別の送信に使用されています。",
     "error.unreachable": "Agent に接続できません。状態確認または同一要求の再試行のため、送信したターンの ID を保持しています。",
     "error.unreadable": "Agent からの応答を読み取れませんでした。",
@@ -6678,11 +6711,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "集団の解析",
     "preparation.populationQuestion": "このソースの細胞バーコードはどのように選択しましたか？",
     "preparation.predictionGenes": "独立した予測に使用する遺伝子を1つ以上選択してください。各ラベルに学習での役割を示しています。",
+    "preparation.previousReferenceField": "{field} · 以前に参照として使用",
     "preparation.primaryPopulations": "主解析集団",
     "preparation.provideOperand": "この解析に使用する {label} を指定してください。",
     "preparation.publishedGroups": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。",
     "preparation.publishedGroupsAndPairs": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。macro-cCRE ペアも公開しました。",
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
+    "preparation.referenceAnnotationField": "参照アノテーションのフィールド",
     "preparation.referenceGenome": "参照ゲノム",
     "preparation.referenceGroups": "評価する参照細胞グループを選択してください。",
     "preparation.referenceMatrix": "参照行列",
@@ -6708,6 +6743,7 @@ const UI_CATALOG = {
     "preparation.shared": "共有",
     "preparation.shuffledControl": "ネイティブのシャッフル対照",
     "preparation.skipUmap": "UMAP をスキップ",
+    "preparation.sourceField": "元データのフィールド",
     "preparation.species": "生物種",
     "preparation.speciesSpecific": "種特異的",
     "preparation.stateBMatrix": "状態 B の行列",
@@ -6947,15 +6983,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "リビジョンを選択しました",
     "status.savedProgressRequiresRecovery": "保存された進捗の復旧が必要です",
     "status.unavailable": "利用不可",
+    "summary.field.assignmentRate": "割り当て率",
+    "summary.field.averageMethod": "指標の平均方法",
+    "summary.field.cellOrderPreserved": "細胞順序を保持",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "埋め込み次元数",
+    "summary.field.homogeneity": "均質性",
+    "summary.field.mappedFraction": "マッピング割合",
     "summary.field.measurement": "科学的測定",
+    "summary.field.metricBackend": "指標計算のバックエンド",
     "summary.field.modelState": "モデルの学習状態",
     "summary.field.nGroups": "グループ数",
     "summary.field.nNeighbors": "近傍数",
+    "summary.field.nPredictedClusters": "予測クラスター数",
+    "summary.field.nReferenceClasses": "参照クラス数",
     "summary.field.nnz": "非ゼロ要素数",
     "summary.field.preparation": "モデル入力の準備",
     "summary.field.species": "種",
+    "summary.value.averageMethod.arithmetic": "算術平均",
     "summary.value.modelState.fineTuned": "ファインチューニング済み",
     "summary.value.modelState.initialized": "初期化済み",
     "summary.value.modelState.posttrained": "事後学習済み",
@@ -7367,15 +7412,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "요청한 모델 프로필이 제공되지 않거나 사용할 수 없습니다.",
     "error.multiInputRoleInvalid": "선택한 입력마다 지원되는 서로 다른 분석 역할이 필요합니다.",
     "error.multiInputSourceMismatch": "계획에서 선택한 입력을 선언된 분석 역할에 맞게 사용하지 않습니다.",
+    "error.planningInterrupted": "재개할 수 있는 계획이 저장되기 전에 계획 수립이 중단되었습니다.",
     "error.pngType": "이 산출물은 지원되는 PNG 그림이 아닙니다.",
     "error.processing": "이 턴은 이미 처리 중입니다.",
     "error.processingInterrupted": "응답을 저장하기 전에 처리가 중단되었습니다. 기존 분석 결과는 보존되었습니다. 다시 열거나 재시도해도 분석을 다시 실행하지 않습니다.",
     "error.referenceQualification": "참조 데이터 적격성 확인에 실패했습니다. FASTA, 선택 사항인 FAI, 각 특성의 정확한 콘티그와 좌표를 확인하세요.",
     "error.requestFailed": "애플리케이션이 이 요청을 완료하지 못했습니다.",
     "error.requestSize": "요청 크기가 너무 큽니다.",
+    "error.runCancelled": "체크포인트에서 실행이 취소되었습니다.",
     "error.sameOrigin": "동일 출처의 Agent 애플리케이션을 사용하세요.",
     "error.savedEvidence": "이 답변에 필요한 저장된 근거를 사용할 수 없거나 근거가 유효하지 않습니다.",
+    "error.scientificArgumentsInvalid": "과학 도구의 인수가 유효하지 않습니다.",
     "error.sendJson": "유효한 JSON 요청을 보내세요.",
+    "error.stepCancelled": "실행이 취소되어 이 단계가 시작되지 않았습니다.",
     "error.turnConflict": "이 턴 식별자는 이미 다른 제출에 사용되었습니다.",
     "error.unreachable": "Agent에 연결할 수 없습니다. 상태 조회 또는 동일한 요청의 재시도를 위해 제출한 턴 ID를 보관합니다.",
     "error.unreadable": "Agent가 보낸 응답을 읽을 수 없습니다.",
@@ -7686,11 +7735,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "집단 분석",
     "preparation.populationQuestion": "이 소스의 세포 바코드는 어떻게 선택했나요?",
     "preparation.predictionGenes": "독립적인 예측에 사용할 유전자를 하나 이상 선택하세요. 각 레이블에 학습 시 역할이 표시됩니다.",
+    "preparation.previousReferenceField": "{field} · 이전에 참조로 사용",
     "preparation.primaryPopulations": "주 분석 집단",
     "preparation.provideOperand": "이 분석에 사용할 {label} 항목을 제공하세요.",
     "preparation.publishedGroups": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹).",
     "preparation.publishedGroupsAndPairs": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹). macro-cCRE 쌍도 게시했습니다.",
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
+    "preparation.referenceAnnotationField": "참조 주석 필드",
     "preparation.referenceGenome": "참조 유전체",
     "preparation.referenceGroups": "평가할 참조 세포 그룹을 선택하세요.",
     "preparation.referenceMatrix": "참조 행렬",
@@ -7716,6 +7767,7 @@ const UI_CATALOG = {
     "preparation.shared": "공유",
     "preparation.shuffledControl": "네이티브 셔플 대조군",
     "preparation.skipUmap": "UMAP 건너뛰기",
+    "preparation.sourceField": "원본 데이터 필드",
     "preparation.species": "종",
     "preparation.speciesSpecific": "종 특이적",
     "preparation.stateBMatrix": "상태 B 행렬",
@@ -7955,15 +8007,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "리비전이 선택됨",
     "status.savedProgressRequiresRecovery": "저장된 진행 상태를 복구해야 합니다",
     "status.unavailable": "이용 불가",
+    "summary.field.assignmentRate": "할당률",
+    "summary.field.averageMethod": "지표 평균 방식",
+    "summary.field.cellOrderPreserved": "세포 순서 유지",
     "summary.field.density": "밀도",
     "summary.field.embeddingDim": "임베딩 차원 수",
+    "summary.field.homogeneity": "동질성",
+    "summary.field.mappedFraction": "매핑 비율",
     "summary.field.measurement": "과학적 측정",
+    "summary.field.metricBackend": "지표 계산 백엔드",
     "summary.field.modelState": "모델 학습 상태",
     "summary.field.nGroups": "그룹 수",
     "summary.field.nNeighbors": "이웃 수",
+    "summary.field.nPredictedClusters": "예측 군집 수",
+    "summary.field.nReferenceClasses": "참조 클래스 수",
     "summary.field.nnz": "0이 아닌 항목 수",
     "summary.field.preparation": "모델 입력 준비",
     "summary.field.species": "종",
+    "summary.value.averageMethod.arithmetic": "산술 평균",
     "summary.value.modelState.fineTuned": "미세 조정 완료",
     "summary.value.modelState.initialized": "초기화 완료",
     "summary.value.modelState.posttrained": "후속 학습 완료",
@@ -8375,15 +8436,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "所请求的模型配置未提供或不可用。",
     "error.multiInputRoleInvalid": "所选输入需要各自独立且受支持的科学角色。",
     "error.multiInputSourceMismatch": "计划没有按声明的科学角色使用所选输入。",
+    "error.planningInterrupted": "规划在保存可继续的计划前中断。",
     "error.pngType": "此文件不是受支持的 PNG 图像。",
     "error.processing": "此回合正在处理中。",
     "error.processingInterrupted": "回复保存前处理中断。已有科学结果仍然保留。重新打开或重试不会重复执行。",
     "error.referenceQualification": "参考文件验证失败。请检查 FASTA、可选的 FAI，以及特征所在的 contig 和确切坐标。",
     "error.requestFailed": "应用未能完成此次请求。",
     "error.requestSize": "请求过大。",
+    "error.runCancelled": "运行已在检查点取消。",
     "error.sameOrigin": "请使用同源的 Agent 应用。",
     "error.savedEvidence": "回复所需的已保存证据不可用或无效。",
+    "error.scientificArgumentsInvalid": "科研工具的参数无效。",
     "error.sendJson": "请发送有效的 JSON 请求。",
+    "error.stepCancelled": "运行已取消，此步骤未启动。",
     "error.turnConflict": "此回合标识已用于另一项提交。",
     "error.unreachable": "无法连接 Agent。已保留提交的回合 ID，可继续查询或重试同一提交。",
     "error.unreadable": "无法读取 Agent 返回的响应。",
@@ -8694,11 +8759,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "序列组的分析方式",
     "preparation.populationQuestion": "这份数据中的细胞条形码是如何筛选的？",
     "preparation.predictionGenes": "请选择要独立预测的一个或多个基因。括号内为各基因的训练角色。",
+    "preparation.previousReferenceField": "{field} · 此前用作参考",
     "preparation.primaryPopulations": "主要序列组",
     "preparation.provideOperand": "请提供本次分析所用的「{label}」。",
     "preparation.publishedGroups": "已发布确认的分组（{before} → {after} 组）。",
     "preparation.publishedGroupsAndPairs": "已发布确认的分组（{before} → {after} 组）。已发布 macro-cCRE 配对。",
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
+    "preparation.referenceAnnotationField": "参考注释字段",
     "preparation.referenceGenome": "参考基因组",
     "preparation.referenceGroups": "请选择要评估的参考细胞群体。",
     "preparation.referenceMatrix": "参考矩阵",
@@ -8724,6 +8791,7 @@ const UI_CATALOG = {
     "preparation.shared": "共享",
     "preparation.shuffledControl": "原生随机打乱对照",
     "preparation.skipUmap": "跳过 UMAP",
+    "preparation.sourceField": "源数据字段",
     "preparation.species": "物种",
     "preparation.speciesSpecific": "物种特异",
     "preparation.stateBMatrix": "状态 B 矩阵",
@@ -8963,15 +9031,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "已选定结果版本",
     "status.savedProgressRequiresRecovery": "需要恢复已保存的进度",
     "status.unavailable": "不可用",
+    "summary.field.assignmentRate": "分配率",
+    "summary.field.averageMethod": "指标平均方式",
+    "summary.field.cellOrderPreserved": "细胞顺序一致",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入维度",
+    "summary.field.homogeneity": "同质性",
+    "summary.field.mappedFraction": "映射比例",
     "summary.field.measurement": "科研测量",
+    "summary.field.metricBackend": "指标计算后端",
     "summary.field.modelState": "模型训练状态",
     "summary.field.nGroups": "分组数",
     "summary.field.nNeighbors": "近邻数",
+    "summary.field.nPredictedClusters": "预测簇数",
+    "summary.field.nReferenceClasses": "参考类别数",
     "summary.field.nnz": "非零项数",
     "summary.field.preparation": "模型输入准备",
     "summary.field.species": "物种",
+    "summary.value.averageMethod.arithmetic": "算术平均",
     "summary.value.modelState.fineTuned": "已微调",
     "summary.value.modelState.initialized": "已初始化",
     "summary.value.modelState.posttrained": "已后训练",
@@ -9383,15 +9460,19 @@ const UI_CATALOG = {
     "error.modelUnavailable": "所要求的模型設定檔未列為選項或無法使用。",
     "error.multiInputRoleInvalid": "各項所選輸入須有相異且支援的科學用途。",
     "error.multiInputSourceMismatch": "此計畫未依宣告的科學用途使用確切的所選輸入。",
+    "error.planningInterrupted": "規劃在儲存可繼續的計畫前中斷。",
     "error.pngType": "此產物不是支援的 PNG 圖片。",
     "error.processing": "此回合正在處理中。",
     "error.processingInterrupted": "處理作業在儲存回應前已停止。現有科學結果已保留。重新開啟或重試都不會重新執行分析。",
     "error.referenceQualification": "參考資料未通過資格檢查。請確認 FASTA、選用的 FAI，以及各特徵的確切重疊群和座標。",
     "error.requestFailed": "應用程式無法完成此要求。",
     "error.requestSize": "要求內容過大。",
+    "error.runCancelled": "執行已在檢查點取消。",
     "error.sameOrigin": "請使用同源的 Agent 應用程式。",
     "error.savedEvidence": "此回答所需的已儲存證據無法使用或無效。",
+    "error.scientificArgumentsInvalid": "科研工具的參數無效。",
     "error.sendJson": "請送出有效的 JSON 要求。",
+    "error.stepCancelled": "執行已取消，此步驟未啟動。",
     "error.turnConflict": "此回合識別碼已屬於另一筆送出作業。",
     "error.unreachable": "無法連線至 Agent。已保留送出回合的 ID，以便查詢狀態或重試同一筆送出作業。",
     "error.unreadable": "無法讀取 Agent 傳回的回應。",
@@ -9702,11 +9783,13 @@ const UI_CATALOG = {
     "preparation.populationAnalysis": "族群分析",
     "preparation.populationQuestion": "此來源的細胞條碼是如何選取的？",
     "preparation.predictionGenes": "請選取一或多個基因，分別進行預測。各標籤皆會標示該基因在訓練中的角色。",
+    "preparation.previousReferenceField": "{field} · 此前用作參考",
     "preparation.primaryPopulations": "主要族群",
     "preparation.provideOperand": "請提供此分析的「{label}」。",
     "preparation.publishedGroups": "已發布確認的分組（群組數：{before} → {after}）。",
     "preparation.publishedGroupsAndPairs": "已發布確認的分組（群組數：{before} → {after}）及 macro-cCRE 配對。",
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
+    "preparation.referenceAnnotationField": "參考註釋欄位",
     "preparation.referenceGenome": "參考基因組",
     "preparation.referenceGroups": "請選取要評估的參考細胞分組。",
     "preparation.referenceMatrix": "參考矩陣",
@@ -9732,6 +9815,7 @@ const UI_CATALOG = {
     "preparation.shared": "共有",
     "preparation.shuffledControl": "原生隨機重排對照",
     "preparation.skipUmap": "略過 UMAP",
+    "preparation.sourceField": "來源資料欄位",
     "preparation.species": "物種",
     "preparation.speciesSpecific": "物種特有",
     "preparation.stateBMatrix": "狀態 B 矩陣",
@@ -9971,15 +10055,24 @@ const UI_CATALOG = {
     "status.revisionSelected": "已選取版本",
     "status.savedProgressRequiresRecovery": "需要還原已儲存的進度",
     "status.unavailable": "無法使用",
+    "summary.field.assignmentRate": "分配率",
+    "summary.field.averageMethod": "指標平均方式",
+    "summary.field.cellOrderPreserved": "細胞順序一致",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入維度",
+    "summary.field.homogeneity": "同質性",
+    "summary.field.mappedFraction": "映射比例",
     "summary.field.measurement": "科學測量",
+    "summary.field.metricBackend": "指標運算後端",
     "summary.field.modelState": "模型訓練狀態",
     "summary.field.nGroups": "分組數",
     "summary.field.nNeighbors": "近鄰數",
+    "summary.field.nPredictedClusters": "預測群集數",
+    "summary.field.nReferenceClasses": "參考類別數",
     "summary.field.nnz": "非零項數",
     "summary.field.preparation": "模型輸入準備",
     "summary.field.species": "物種",
+    "summary.value.averageMethod.arithmetic": "算術平均",
     "summary.value.modelState.fineTuned": "已微調",
     "summary.value.modelState.initialized": "已初始化",
     "summary.value.modelState.posttrained": "已後訓練",
@@ -10050,7 +10143,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -10157,9 +10250,13 @@ function chromeMessage(id, slots) {
   return uiMessage(document.documentElement.lang, id, slots);
 }
 
-function publicErrorMessage(error, language = document.documentElement.lang) {
+function publicErrorIdentity(error) {
   const candidates = Object.hasOwn(PUBLIC_ERROR_IDS, error.code) ? PUBLIC_ERROR_IDS[error.code] : [];
-  const id = candidates.find(key => UI_CATALOG.en[key] === error.message);
+  return candidates.find(key => UI_CATALOG.en[key] === error.message);
+}
+
+function publicErrorMessage(error, language = document.documentElement.lang) {
+  const id = publicErrorIdentity(error);
   if (id) return uiMessage(language, id);
   if (error.code === "UPLOAD_TOO_LARGE" && typeof error.message === "string") {
     const detailed = "error.uploadTooLargeDetailed";
@@ -10170,6 +10267,29 @@ function publicErrorMessage(error, language = document.documentElement.lang) {
     }
   }
   return error.message;
+}
+
+function diagnosticCodeText(text, code) {
+  const value = text.replace(/^Response unavailable: /, "");
+  return /^[A-Z][A-Z0-9_]+(?:; [A-Z][A-Z0-9_]+)*$/.test(value) && value.split("; ").includes(code);
+}
+
+function recordedErrorText(text, language, error) {
+  if (!text || !error) return false;
+  text = text.trim();
+  const identity = publicErrorIdentity(error);
+  const localized = UI_CATALOG[resolveLocale(language)]?.[identity];
+  return text === error.message || text === localized || text === `${error.code}: ${error.message}`
+    || diagnosticCodeText(text, error.code);
+}
+
+function turnDiagnostics(turn) {
+  const entries = [turn.error, turn.response?.error, ...(turn.execution_errors || [])].filter(Boolean);
+  const messages = entries.map(error => `${error.code}: ${error.message}`);
+  const code = entries[0]?.code;
+  const saved = turn.response?.text?.trim();
+  if (saved && saved !== code && diagnosticCodeText(saved, code)) messages.push(saved);
+  return [...new Set(messages)];
 }
 
 function stepStatusText(status, wording) {
@@ -10338,15 +10458,30 @@ function renderHistory({presentationOnly = false} = {}) {
     else if (options.length && ["input_role", "parameter"].includes(options[0].action)) options = options.slice(0, 1);
     const savedText = turn.response?.text?.trim() ? turn.response.text : "";
     const savedLanguage = turn.response?.language === "other" ? "" : turn.response?.language || "";
+    const error = turn.error || turn.response?.error;
     const archivedQuestion = Boolean(question && turn.response?.clarification?.choices?.length > 1);
-    const text = (archivedQuestion ? "" : savedText) || question?.text || (options.some((o) => o.action === "execute_preparation")
-      ? wording("conversation.readyToRun") : "");
+    const explanation = archivedQuestion || recordedErrorText(savedText, savedLanguage, error) ? "" : savedText;
+    const errorFallback = error && !explanation && !question?.text;
+    const failureText = locale => !error.message || diagnosticCodeText(error.message, error.code)
+      ? uiMessage(locale, "status.resultUnavailable") : publicErrorMessage(error, locale);
+    const text = explanation || question?.text || (errorFallback ? failureText(language)
+      : options.some((o) => o.action === "execute_preparation") ? wording("conversation.readyToRun") : "");
     const needsSourceUpload = currentQuestion && question.kind === "input_role" && turn.preparation_recheck;
     const stagedSource = question && (needsSourceUpload || options.some((o) => o.action === "upload_source"))
       && state.attachments.some((a) => a.status === "uploaded") && state.attachments.every((a) => a.status === "uploaded");
     if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
       response = messageNode("Agent", text, "assistant", text === savedText ? savedLanguage : question ? "" : displayLocale(language));
       if (!text) response.querySelector(".message-text").remove();
+      const questionMessage = (currentQuestion && question.question_message)
+        || (options.some(option => option.action === "visualization_field") && "clarification.plotField");
+      if (text && (errorFallback || questionMessage)) {
+        const node = response.querySelector(".message-text");
+        if (errorFallback) node.classList.add("turn-error");
+        node.removeAttribute("lang");
+        bindLocaleText(node.querySelector("p") || node, language, errorFallback ? failureText
+          : locale => uiMessage(locale, questionMessage, question?.operand_message
+          ? {label: uiMessage(locale, question.operand_message)} : {}));
+      }
       article.append(response);
       if (question || turn.response?.kind === "clarify") {
         const heading = document.createElement("h3");
@@ -10409,8 +10544,9 @@ function renderHistory({presentationOnly = false} = {}) {
             }
             if (option.action === "parameter") {
               const fields = document.createElement("fieldset");
-              fields.setAttribute("aria-label", question?.label || option.member || option.argument);
-              fields.append(requestedParameterControl(option, turn.turn_id, question?.label, language));
+              if (question?.operand_message) bindMessageLabel(fields, question.operand_message, language);
+              else fields.setAttribute("aria-label", question?.label || option.member || option.argument);
+              fields.append(requestedParameterControl(option, turn.turn_id, question?.label, language, question?.operand_message));
               choices.append(fields);
               continue;
             }
@@ -10419,7 +10555,15 @@ function renderHistory({presentationOnly = false} = {}) {
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
-            if (option.display_label) button.lang = resolveLocale(language);
+            if (option.field_presentation) {
+              const field = option.field_presentation;
+              bindLocaleText(button, language, locale => {
+                const caption = field.count == null ? field.label
+                  : uiMessage(locale, "clarification.plotFieldCount", {field: field.label, count: field.count});
+                return field.previous_reference
+                  ? uiMessage(locale, "preparation.previousReferenceField", {field: caption}) : caption;
+              });
+            } else if (option.display_label) button.lang = resolveLocale(language);
             else if (!option.action || option.description) button.lang = "";
             button.dataset.actionKey = `clarification-choice:${option.handle}`;
             button.dataset.handle = option.handle;
@@ -10461,7 +10605,10 @@ function renderHistory({presentationOnly = false} = {}) {
     const delivered = ["activated", "succeeded"].includes(turn.status) && turn.revision_id
       && turn.response && !turn.error && !turn.response.error;
     const notes = [];
-    if (!liveHere && !delivered && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale", "finalizing"].includes(turn.status))) notes.push(statusLabel(wording, turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps));
+    if (!liveHere && !delivered && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale", "finalizing"].includes(turn.status))) {
+      const label = statusLabel(wording, turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps);
+      if (label.replace(/[.。]$/, "") !== text.trim().replace(/[.。]$/, "")) notes.push(label);
+    }
     if (unused) notes.push(wording("conversation.unusedAttachments"));
     if (turn.revision_id && turn.steps?.some((step) => step.status === "SUCCEEDED" && step.annotation_progress?.continued_from_run_id)) {
       notes.push(wording("conversation.acceptedContinuation"));
@@ -10556,12 +10703,7 @@ function renderHistory({presentationOnly = false} = {}) {
         response.append(actions);
       }
     }
-    const error = turn.error || turn.response && turn.response.error;
     if (error) {
-      const note = document.createElement("div");
-      note.className = "turn-error";
-      note.textContent = errorText(error, language);
-      article.append(note);
       if ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response)) {
         const recover = document.createElement("button");
         recover.type = "button"; recover.className = "secondary";
@@ -10838,7 +10980,6 @@ function stepProgress(steps, status, expanded, language) {
     }
     const alerts = [];
     for (const [index, step] of steps.entries()) {
-      if (step.error_message) alerts.push(["turn-error", step.error_message]);
       if (!step.annotation_progress || status !== "running") continue;
       const annotation = step.annotation_progress;
       const prefix = steps.length > 1 ? names[index] + " · " : "";
@@ -11021,7 +11162,7 @@ function watchTurn(sessionId, turnId) {
       state.activeTurn = turn;
       if (!mergeTurn(turn)) renderExecution();
       saveConveniences();
-      showError(turn.error || turn.response && turn.response.error || null);
+      showError(null);
       if (!terminal(turn) && turn.revision_id && state.session && !state.session.revisions.some((revision) => revision.revision_id === turn.revision_id)) {
         // Scientific acceptance can precede the immutable response. Refresh its
         // authoritative result view without publishing pending delivery bytes.
@@ -11945,6 +12086,15 @@ function renderTurnRecords() {
       const run = document.createElement("div"); run.className = "turn-checkpoint";
       run.textContent = wording("native.runIdentity") + " · " + turn.run_id; metadata.append(run);
     }
+    const stepDiagnostics = (turn.steps || []).map(step => step.error_message
+      ? [step.error_code, step.error_message].filter(Boolean).join(": ") : "");
+    const diagnostics = turnDiagnostics(turn).filter(error => !stepDiagnostics.includes(error));
+    if (diagnostics.length) metadata.append(textList(diagnostics));
+    if (turn.steps?.length) {
+      metadata.append(textList(turn.steps.map((step, index) => [
+        stepLabel(step, language), stepStatusText(step.status, wording), stepDiagnostics[index]
+      ].filter(Boolean).join(" · "))));
+    }
     if (turn.revision_id) {
       const result = document.createElement("button");
       result.type = "button"; result.className = "secondary";
@@ -12584,7 +12734,7 @@ function indexedSelection(form, spec, wording, submit, endpoint, language = docu
   load(true);
 }
 
-function requestedParameterControl(option, questionTurnId, caption, language) {
+function requestedParameterControl(option, questionTurnId, caption, language, captionMessage) {
   const wording = (id) => uiMessage(language, id);
   const form = document.createElement("form");
   form.className = "requested-parameter";
@@ -12685,7 +12835,8 @@ function requestedParameterControl(option, questionTurnId, caption, language) {
     }
     apply.type = "submit"; bindMessage(apply, "editor.applyAndContinue", language);
     const label = document.createElement("label");
-    label.textContent = readableLabel(name);
+    if (captionMessage) label.append(bindMessage(document.createElement("span"), captionMessage, language));
+    else label.textContent = readableLabel(name);
     const input = document.createElement(type === "choice" || type === "boolean" ? "select" : "input");
     input.required = true;
     if (type === "choice") selectOptions(input, [["", wording("selection.chooseValue")], ...spec.choices.map((v, i) => [String(i), String(v)])]);

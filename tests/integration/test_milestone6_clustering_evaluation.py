@@ -10,6 +10,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import sparse
+from sklearn.metrics import (
+    adjusted_mutual_info_score, adjusted_rand_score, homogeneity_score,
+    normalized_mutual_info_score,
+)
 
 from agent.orchestration import (
     AgentPlan,
@@ -122,6 +126,110 @@ def test_verifier_independently_accepts_recomputed_metrics(tmp_path: Path) -> No
         check.name == "evaluation_metrics_recomputed" and check.passed
         for check in verification.checks
     )
+
+
+@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('native', [True, False])
+def test_explicit_operands_match_sklearn_for_both_source_layouts(tmp_path, shared, native):
+    reference, analysis, _ = _artifacts(tmp_path)
+    label = 'obs.细胞类型 Δ (reference)!'
+    predicted = ['0', '0', '0', '1', '1', '1', '2', '2']
+    truth = ad.read_h5ad(reference).obs['celltype']
+    clustered = ad.read_h5ad(analysis)
+    cluster = 'leiden' if native else 'Partition from another tool'
+    clustered.obs[cluster] = predicted
+    if not native:
+        del clustered.uns['agent_native_invocation']
+    if shared:
+        clustered.obs[label] = truth
+        reference = analysis
+    else:
+        annotated = ad.read_h5ad(reference)
+        annotated.obs[label] = truth
+        annotated.write_h5ad(reference)
+    clustered.write_h5ad(analysis)
+    result = evaluate_cell_clustering(analysis, reference, label, tmp_path / 'metrics', cluster_key=cluster)
+    assert result['label_key'] == label
+    assert result['analysis_path'] == str(analysis)
+    assert result['reference_h5ad_path'] == str(reference)
+    assert result['average_method'] == 'arithmetic'
+    assert {name: result[name] for name in ('nmi', 'ari', 'ami', 'homogeneity')} == pytest.approx({
+        'nmi': normalized_mutual_info_score(truth, predicted, average_method='arithmetic'),
+        'ari': adjusted_rand_score(truth, predicted),
+        'ami': adjusted_mutual_info_score(truth, predicted, average_method='arithmetic'),
+        'homogeneity': homogeneity_score(truth, predicted),
+    })
+    arguments = dict(analysis_path=str(analysis), reference_h5ad_path=str(reference),
+                     label_key=label, cluster_key=cluster, output_dir=str(tmp_path / 'metrics'))
+    assert verify_step(PlanStep('agreement', 'evaluate_cell_clustering', arguments), arguments, result,
+                       build_default_tool_registry()).passed
+    provenance = json.loads(Path(result['report_path']).read_text())['provenance']
+    assert provenance['analysis_stage'] == ('clustering' if native else 'unspecified')
+    assert (provenance['analysis_provenance_sha256'] is not None) == native
+
+
+def test_shared_source_requires_distinct_columns_and_complete_labels(tmp_path):
+    _, analysis, _ = _artifacts(tmp_path)
+    clustered = ad.read_h5ad(analysis)
+    clustered.obs['another grouping'] = clustered.obs['leiden'].copy()
+    clustered.write_h5ad(analysis)
+    with pytest.raises(ValueError, match='distinct observation fields'):
+        evaluate_cell_clustering(analysis, analysis, 'leiden', tmp_path / 'same-column')
+    with pytest.raises(ValueError, match='lacks cluster key'):
+        evaluate_cell_clustering(analysis, analysis, 'leiden', tmp_path / 'wrong-grouping',
+                                 cluster_key='missing grouping')
+    clustered.obs['reference'] = ['a', 'a', 'b', 'b', 'c', 'c', 'd', None]
+    clustered.write_h5ad(analysis)
+    with pytest.raises(ValueError, match='missing label values'):
+        evaluate_cell_clustering(analysis, analysis, 'reference', tmp_path / 'missing')
+
+
+def test_same_run_can_choose_a_retained_field_before_its_producer_runs(tmp_path):
+    from types import SimpleNamespace
+    from agent.application.scientific_preparation import source_field_offers
+
+    registry = build_default_tool_registry()
+    reference, _, _ = _artifacts(tmp_path)
+    data = ad.read_h5ad(reference)
+    field = 'obs. Group Δ!'
+    data.obs[field] = data.obs['celltype']
+    data.obs['leiden'] = data.obs['celltype']
+    data.write_h5ad(reference)
+    source = StepOutputRef('cluster', 'matrix_path')
+    selected = {'cluster': ('run_scanpy', dict(function_name='tl.leiden', input_path=str(reference)))}
+    interaction = SimpleNamespace(submission=None, snapshot={})
+    offers = source_field_offers(registry, interaction, (), registry.get('evaluate_cell_clustering'),
+                                'label_key', {'reference_h5ad_path': source}, selected)
+    assert {option['value'] for option in offers} == {'celltype', field}
+    chosen = next(option for option in offers if option['value'] == field)
+    assert chosen['label'] == 'obs.' + field
+    assert chosen['component']['path'] == str(reference)
+
+
+@pytest.mark.usefixtures('native_research_subprocess')
+def test_native_same_run_publication_supplies_both_evaluation_operands(tmp_path):
+    reference, _, _ = _artifacts(tmp_path)
+    data = ad.read_h5ad(reference)
+    data.obsm['X_spectral'] = np.array([[float(i // 2), (i % 2) / 10] for i in range(data.n_obs)])
+    data.write_h5ad(reference)
+    grouped = StepOutputRef('cluster', 'matrix_path')
+    steps = (
+        PlanStep('neighbors', 'run_snapatac2', dict(input_path=str(reference), output_dir=str(tmp_path / 'graph'),
+            function_name='pp.knn', kwargs={'use_rep': 'X_spectral', 'n_neighbors': 3})),
+        PlanStep('cluster', 'run_snapatac2', dict(input_path=StepOutputRef('neighbors', 'matrix_path'),
+            output_dir=str(tmp_path / 'grouped'), function_name='tl.leiden'), ('neighbors',)),
+        PlanStep('score', 'evaluate_cell_clustering', dict(analysis_path=grouped, reference_h5ad_path=grouped,
+            label_key='celltype', output_dir=str(tmp_path / 'metrics')), ('cluster',)),
+    )
+    plan = AgentPlan('shared-native', 'shared-source', 'integration', steps)
+    runtime = AgentRuntime(planner=FixedPlanner(plan), registry=build_default_tool_registry(),
+                          run_store=FileRunStore(tmp_path / 'store'))
+    run = runtime.run(AgentRequest('shared-source', 'Compare the new clusters with reference labels.', {}))
+    assert run.status is RunStatus.SUCCEEDED, run.to_dict()
+    score = run.steps[-1]
+    assert score.verification.passed
+    assert score.resolved_arguments['analysis_path'] == score.resolved_arguments['reference_h5ad_path']
+    assert score.result['n_cells'] == data.n_obs
 
 
 @pytest.mark.parametrize(

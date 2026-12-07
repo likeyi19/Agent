@@ -5,7 +5,9 @@ binding, compiler, Leiden/evaluation and verification use production code.
 """
 import json
 
+import anndata as ad
 from fastapi.testclient import TestClient
+import pandas as pd
 import pytest
 
 pytestmark = pytest.mark.usefixtures("native_research_subprocess")
@@ -14,6 +16,8 @@ from agent.application import InteractiveAgentApplication
 from agent.application.uploads import H5ADUploadAdmission
 from agent.providers import PlanningModelFactoryRegistry
 from agent.web.app import create_app
+from test_annotation_tissue_browser import serve
+from test_parameter_editor_browser import eventually, firefox
 from test_multi_input_scientific_roles import (
     LABEL, PROFILE, MultiInputModel, execute, multi_body, multi_input_harness,
     multi_input_work, upload_sources,
@@ -86,3 +90,76 @@ def test_source_field_role_assertion_preserves_native_cell_axis_qualification(tm
         public = harness.models[0].calls[0]['value']['dialogue']
         assert LABEL in public['source_fields'][1]['fields']
         assert LABEL not in public['source_fields'][0]['fields']
+
+
+def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox):
+    field = 'obs.细胞类型 Δ (reference)!'
+    predicted_field = 'External clustering (α)'
+    path = tmp_path / 'clustered.h5ad'
+    data = ad.AnnData(obs=pd.DataFrame({
+        predicted_field: ['a', 'a', 'b', 'b', 'c', 'c'],
+        field: ['x', 'x', 'x', 'y', 'y', 'z'],
+        'donor': ['p', 'q', 'p', 'q', 'p', 'q'],
+    }, index=[f'cell-{i}' for i in range(6)]))
+    data.write_h5ad(path)
+
+    class BrowserModel:
+        model_id = PROFILE.model_id
+
+        def complete(self, *, prompt, response_schema):
+            value = json.loads(prompt)
+            if 'turn_schema_version' in value:
+                return json.dumps(dict(turn_schema_version=1, language='zh-CN',
+                    decision=dict(kind='execute_plan', target='evaluate_cell_clustering', roles=[], arguments=[])))
+            if 'output_selection_schema_version' in value:
+                return json.dumps(dict(outputs=[dict(name='evaluation', step_id='score', output_key='report_path')]))
+            sources = [dict(target=port, source=dict(kind='input', input=argument))
+                       for port, argument in (('analysis', 'analysis_path'), ('ground_truth_dataset', 'reference_h5ad_path'),
+                                              ('cluster_key', 'cluster_key'))]
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                dict(step_id='score', tool='evaluate_cell_clustering', sources=sources, control_dependencies=[])])))
+
+    app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(PROFILE,),
+        default_profile_id=PROFILE.profile_id, approved_source_roots=(tmp_path,),
+        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: BrowserModel()}))
+    app.create_session('session')
+    question = app.submit_turn('session', 'question', '请比较聚类和参考注释。',
+        expected_generation=0, execution_inputs=dict(analysis_path=str(path), reference_h5ad_path=str(path),
+                                                     cluster_key=predicted_field))
+    assert question.status == 'clarification', question.to_dict()
+    assert {choice['value'] for choice in question.clarification_choices} == {field, 'donor'}
+    selected = next(choice for choice in question.clarification_choices if choice.get('value') == field)
+    assert selected['label'] == 'obs.' + field
+    assert selected['field_presentation']['count'] == 3
+    article = 'article[data-turn-id="question"]'
+    prompt_text = article + ' .assistant .message-text'
+    button = article + f' button[data-handle="{selected["handle"]}"]'
+    script = lambda code, *args: firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
+    browser_text = lambda selector: firefox.request('GET', firefox.element(selector) + '/text')
+    with serve(app) as port:
+        firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
+        eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
+        firefox.click('.conversation-navigation summary')
+        script("document.getElementById('session-input').value = 'session'; document.getElementById('reopen-form').requestSubmit();")
+        eventually(lambda: '参考注释字段' in browser_text(prompt_text))
+        script("document.querySelector('.conversation-navigation').open = false;")
+        assert browser_text(button) == field + '（3 个观测类别）'
+        firefox.screenshot(tmp_path / 'automatic-zh.png')
+        firefox.click('#language-toggle')
+        firefox.click('#language-menu [value="en"]')
+        assert 'reference annotation field' in browser_text(prompt_text)
+        assert browser_text(button) == field + ' (3 observed categories)'
+        firefox.screenshot(tmp_path / 'manual-en.png')
+        firefox.click(button)
+        sessions = app._application.sessions
+        state = eventually(lambda: (state if (state := sessions.load('session')).turns else None))
+        run = eventually(lambda: app._application.run_store.load(state.turns[-1].run_id))
+        run = eventually(lambda: (state if (state := app._application.run_store.load(run.run_id))
+                                   .lifecycle_status.value in ('SUCCEEDED', 'FAILED') else None))
+        assert run.lifecycle_status.value == 'SUCCEEDED', run.to_dict()
+        step, = run.steps
+        assert step.verification.passed
+        assert step.resolved_arguments['label_key'] == field
+        assert step.resolved_arguments['cluster_key'] == predicted_field
+        assert step.resolved_arguments['analysis_path'] == step.resolved_arguments['reference_h5ad_path'] == str(path)
+        assert sessions.load('session').interactions[0].presentation['text'] == question.response.text

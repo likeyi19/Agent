@@ -127,7 +127,9 @@ def test_theme_restores_only_the_independent_light_or_dark_preference():
 def test_terminal_poll_stops_and_transient_failure_remains_visible():
     code = (STATIC / 'app.js').read_text()
     assert 'if (terminal(turn))' in code
-    assert 'showError(turn.error || turn.response && turn.response.error || null)' in code
+    polling = code[code.index('function watchTurn'):code.index('async function openSession')]
+    assert 'showError(null)' in polling and 'showError(error)' in polling
+    assert 'showError(turn.error' not in polling
     assert 'if (!state.durableTurnIds.has(turnId))' in code
     assert 'No durable turn was found. Reopen the session to continue.' in code
 
@@ -378,11 +380,12 @@ def test_reopen_during_finalization_resumes_read_only_polling_without_submission
     ('unavailable', 'INTERACTIVE_PRESENTATION_UNAVAILABLE'),
     ('failed', 'INTERACTIVE_APPLICATION_FAILED'),
 ])
-def test_actual_terminal_errors_stop_polling_and_remain_visible(status, error):
+def test_terminal_errors_stop_polling_and_are_owned_by_the_turn(status, error):
     turn = dict(session_id='session', turn_id='turn', status=status, revision_id=None,
                 response=None, error=dict(code=error, message='Recorded failure.'), steps=[])
     result = _javascript_poll(turn)
-    assert result['errors'] == [turn['error']]
+    assert result['errors'] == [None]
+    assert result['merged'][0]['error'] == turn['error']
     assert result['delays'] == [] and result['state']['activeTurn'] is None
     assert result['state']['submission'] is None
     assert result['dom']['submit-turn']['disabled'] is False
@@ -768,7 +771,7 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
     """)
     assert value == dict(label=expected_name, elapsed=elapsed, percent=percent,
                          operations=['Cell embedding extraction'],
-                         errors=['Native input rejected'] if status == 'failed' else [])
+                         errors=[])
 
 
 def test_workflow_percentage_counts_only_finished_operations_and_completion_keeps_order():
@@ -802,7 +805,8 @@ def test_gallery_downloads_and_conversation_use_the_existing_result_owners():
     assert 'download.href' not in gallery
     assert 'viewArtifact(' not in gallery
     assert 'figure-preview' not in gallery
-    assert 'card.append(header, image, caption)' in gallery
+    assert 'card.append(header, image)' in gallery
+    assert 'figcaption' not in gallery and 'figure_id' not in gallery and 'technicalReport' not in gallery
     assert 'artifactInspectButton(sessionId, artifact, name, language)' in gallery
     conversation=code[code.index('function loadRequestedArtifacts'):code.index('function renderArtifacts')]
     assert 'message-artifacts' not in conversation and 'scientificFileGroups(' not in conversation
@@ -871,7 +875,7 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
 
 def test_marker_activity_viewer_does_not_require_categorical_sources():
     code=(STATIC/'app.js').read_text()
-    view=(code[code.index('function figureQualification'):code.index('function inspectFigureButton')]
+    view=(code[code.index('function figureSourceUrl'):code.index('function inspectFigureButton')]
           + code[code.index('async function viewArtifact('):code.index('function readableLabel(')])
     script='''
     const state={epoch:0,artifactEpoch:0,revisionEpoch:0,session:{session_id:'session'},

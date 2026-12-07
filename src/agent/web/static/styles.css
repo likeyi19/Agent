@@ -253,9 +253,6 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 .result-figures .figure-tools h4 { flex: 1 1 14rem; min-width: 0; }
 :root[data-theme="dark"] .inspect-figure { color: var(--on-action); background: var(--action); border-color: var(--action); }
 :root[data-theme="dark"] .inspect-figure:hover { background: var(--plate); }
-.result-figures figcaption { margin-top: 9px; color: var(--muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
-.figure-source { margin: 4px 0 0; font: 12px/1.5 var(--mono); }
-.figure-source a { font: 600 13px/1.5 var(--ui); }
 .result-caution { padding: 10px 12px; border-left: 3px solid var(--strong-line); background: var(--canvas); }
 .revision-summary { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 4px 8px; font-size: 12px; }
 .revision-summary dt { color: var(--muted); }

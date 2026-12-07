@@ -117,7 +117,7 @@ def scoped_source_admission(admitted, intake_owner, captured_source, paths):
     return scoped, applies
 
 
-def _field_object(tool, port, arguments, selected, registry, store):
+def _field_object(tool, port, arguments, selected, registry, store, *, retained_obs=False):
     from agent.schemas import StepOutputRef
     from .source_observations import existing_object
     source = arguments.get(port.members[0].field_name)
@@ -127,7 +127,20 @@ def _field_object(tool, port, arguments, selected, registry, store):
         producer, values = selected.get(source.step_id,(None,{}))
         if producer == 'extract_cell_embeddings' and source.output_key == 'analysis_path':
             source = values.get('input_path')
-    return existing_object(source, selected, registry, store=store)
+    observed = existing_object(source, selected, registry, store=store)
+    overwritten = set()
+    if retained_obs and observed is None:
+        from agent.tools.analysis.cell_result import grouping_key
+        from .source_observations import count_preserving_sources
+        for upstream in count_preserving_sources(source, selected, registry):
+            observed = existing_object(upstream, selected, registry, store=store)
+            if observed is not None or not isinstance(upstream, StepOutputRef):
+                break
+            producer, values = selected.get(upstream.step_id, (None, {}))
+            if producer is not None and values.get('function_name') is not None:
+                overwritten.add(grouping_key(producer.removeprefix('run_'), values['function_name'],
+                                             values.get('kwargs', {})))
+    return observed, overwritten
 
 
 def source_field_path(tool, argument, arguments, selected, registry=None, *, store=None):
@@ -137,7 +150,7 @@ def source_field_path(tool, argument, arguments, selected, registry=None, *, sto
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
     # Existing object resolution retains accepted publication authority. Future
     # outputs remain symbolic except the registered byte-transparent adapter.
-    value = _field_object(tool, port, arguments, selected,
+    value, _ = _field_object(tool, port, arguments, selected,
         registry or __import__('agent.orchestration.registry', fromlist=['build_default_tool_registry']).build_default_tool_registry(), store)
     return None if value is None else value.path
 
@@ -171,15 +184,46 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
                 label=identity['axis'] + '.' + name, argument=argument, value=name, source_field=identity,
                 component=dict(path=member['source_path'], sha256=member['source_sha256'])))
     if not offers:
-        observed = _field_object(tool, port, arguments, selected, registry, store)
+        observed, overwritten = _field_object(tool, port, arguments, selected, registry, store,
+                                               retained_obs=spec.planning.observation_axis == 'obs')
         if observed is not None:
             identity = dict(tool=tool.name, argument=argument, port=port.name,
                 axis=spec.planning.observation_axis, **observed.identity())
             for name in observed.fields(spec.planning.observation_axis):
+                if name in overwritten:
+                    continue  # A future producer may replace this ancestor's observation values.
                 offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
                     label=identity['axis'] + '.' + name, argument=argument, value=name,
                     source_field=identity, component=dict(path=observed.path, sha256=observed.sha256)))
     return offers
+
+
+def _field_presentation(tool, argument, offers, store):
+    from .source_observations import observed_category_counts
+
+    spec = tool.required_arguments.get(argument, tool.optional_arguments.get(argument))
+    if spec is None or spec.planning is None or spec.planning.observation_source is None:
+        return None
+    planning = spec.planning
+    role = planning.provenance_role
+    result = dict(axis=planning.observation_axis, reference=role in ('reference', 'ground_truth'))
+    if not offers or planning.observation_axis != 'obs':
+        return result
+    source = offers[0]['source_field']
+    pin = offers[0]['component']
+    result['counts'] = observed_category_counts(pin['path'], pin['sha256'], [option['value'] for option in offers])
+    if result['reference'] and (binding := source.get('accepted_binding')):
+        from .result_reading import analysis_lineage
+        # Source-bound choices previously made by the researcher can inform order.
+        # A prior use does not select the operand for a new objective.
+        for _, step, _ in analysis_lineage(store, binding['run_id'], binding['step_id'], cell_axis=True):
+            selection = step.result.get('parameters', {}).get('parameter_selection', {})
+            target = selection.get('target_source', {})
+            field = target.get('field')
+            if target.get('kind') == 'reference' and field in result['counts']:
+                result['previous_reference'] = field
+                break
+    return result
 
 
 def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
@@ -511,15 +555,24 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         dependencies=tuple(req.get('dependencies', ())))
                     requirements[index]=dict(req,**addressed.to_dict(),offers=offers)
                 continue
-            offers = () if req.get('applicability', {}).get('observed_selection') else source_field_offers(
-                app.registry, current, state.interactions, app.registry.get(operation.tool_name),
-                req['argument'], operation.arguments, selected)
+            if req.get('applicability', {}).get('observed_selection'):
+                continue
+            tool = app.registry.get(operation.tool_name)
+            offers = source_field_offers(app.registry, current, state.interactions, tool,
+                req['argument'], operation.arguments, selected, store=app.run_store)
+            if excluded := req.get('applicability', {}).get('excluded_source_fields'):
+                offers = [offer for offer in offers if offer['value'] not in excluded]
+            presentation = _field_presentation(tool, req['argument'], offers, app.run_store)
+            if presentation is not None:
+                req = requirements[index] = dict(req, applicability=dict(
+                    req.get('applicability', {}), observation_field=presentation))
             if offers:
+                previous = presentation.get('previous_reference')
+                offers.sort(key=lambda offer: offer['value'] != previous)
                 field_req = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                     req['native_function'], req['port'], req['argument'], 'resource',
                     member=req.get('member'), dependencies=tuple(req.get('dependencies', ())))
-                requirements[index] = dict(req, **field_req.to_dict(), offers=offers,
-                    messages=list(req.get('messages', ())) + ['Choose an exact observed field. Observed fields do not establish biological identity; bounded offers may omit private or unsupported metadata.'])
+                requirements[index] = dict(req, **field_req.to_dict(), offers=offers)
         requirements = [dict(req,
             source_dependencies=records.operation_sources(req['step_id'], analysis.operations, app.registry),
             source_steps=records.operation_dependencies(req['step_id'], analysis.operations)) for req in requirements]

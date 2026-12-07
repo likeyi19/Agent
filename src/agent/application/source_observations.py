@@ -19,6 +19,20 @@ def checksum_field(port):
     return members[0] if len(members)==1 else None
 
 
+def observed_category_counts(path, sha, fields):
+    """Read bounded, pinned category counts for display, without exposing labels."""
+    import h5py
+    from agent.tools.analysis.categorical import selected_observations
+
+    with h5py.File(checked_file(path, sha), 'r') as handle:
+        try:
+            frame = selected_observations(handle, fields)
+        except (ValueError, KeyError, TypeError, OSError):
+            frame = None
+    checked_file(path, sha)
+    return {} if frame is None else {name: int(frame[name].nunique()) for name in fields}
+
+
 @dataclass(frozen=True)
 class ExistingObject:
     path: str

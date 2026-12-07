@@ -1004,7 +1004,7 @@ class InteractiveAgentApplication:
         status = turn.status if turn is not None else interaction.status
         if response is not None and response.artifacts and response.kind == 'answer':
             status = response.status
-        steps, state_revision, error, run = (), None, None, None
+        steps, execution_errors, state_revision, error, run = (), (), None, None, None
         if run_id is not None:
             try:
                 run = self._application.run_store.load(run_id)
@@ -1026,6 +1026,7 @@ class InteractiveAgentApplication:
                 steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
                     function_name=_step_function(s, run),
                     error_message=public_error_message(s.error) if s.error else None,
+                    error_code=s.error.code if s.error else None,
                     annotation_progress=progress_view(self._application.run_store,run,s.step_id)
                         if s.tool_name=='annotate_scATAC_cell_types' else None,
                     executing=executing.get(s.step_id),
@@ -1039,7 +1040,9 @@ class InteractiveAgentApplication:
                     status = 'failed'
                     error = _fail('INTERACTIVE_APPLICATION_FAILED').error
                 if run.errors:
-                    error = ClientError(run.errors[0].code, public_error_message(run.errors[0]))
+                    execution_errors = tuple(dict.fromkeys(
+                        ClientError(e.code, public_error_message(e)) for e in run.errors))
+                    error = execution_errors[0]
         if (interaction is None and turn is not None and turn.request_id is None
                 and turn.status == 'activated' and turn.revision_id is not None):
             # Metadata-only navigation has no assistant wording to regenerate.
@@ -1136,6 +1139,8 @@ class InteractiveAgentApplication:
                 question = dict(requirement_id=current['requirement_id'],
                     text=saved_question or preparation.legacy_question_text(current, language),
                     label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'])
+                if is_head:
+                    question.update(preparation.field_question_presentation(current))
                 if preparation.is_annotation_tissue(current):
                     question['single_selection'] = True
                 if is_head:
@@ -1147,6 +1152,10 @@ class InteractiveAgentApplication:
                         choices = tuple(dict(c, display_label=preparation.legacy_enum_label(current, c['value'], language))
                                         if c.get('requirement_id') == current['requirement_id'] and 'value' in c else c
                                         for c in choices)
+                    choices = tuple(dict(c, field_presentation=field)
+                                    if c.get('requirement_id') == current['requirement_id']
+                                    and (field := preparation.field_choice_presentation(current, c)) else c
+                                    for c in choices)
                     origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
                     upload = current.get('applicability', {}).get('reference_upload')
                     if upload:
@@ -1176,7 +1185,8 @@ class InteractiveAgentApplication:
             preparation_task_id=None if interaction is None or interaction.preparation is None else interaction.preparation['task_id'],
             preparation_question=question, preparation_answers=answer_display, preparation_action=action,
             clarification_choices=choices or None, language=language,
-            language_source=interaction.language_source if interaction is not None else None)
+            language_source=interaction.language_source if interaction is not None else None,
+            execution_errors=tuple(e for e in execution_errors if e != error) or None)
 
     def turn(self, session_id, turn_id):
         _identifier(turn_id)

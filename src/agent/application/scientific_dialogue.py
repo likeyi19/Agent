@@ -1162,7 +1162,8 @@ ANSWER_INSTRUCTIONS = (
     'unavailable results explicitly and answer the parts supported by the remaining evidence.',
     'For execution outcomes, explain the observed status, actual methods and provenance. Distinguish current '
     'outputs and explicit choices from retained results, defaults and inherited settings. Use saved delivery '
-    'descriptors for figures and exports, and distinguish availability from confirmed transfer.',
+    'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
+    'in researcher-facing language and leave internal error codes and exception details to the technical record.',
     'When summary candidates are offered, select up to six IDs in order of relevance to the researcher’s '
     'objective. Prefer concise results over method or provenance details. For a plotting request, choose '
     'only context needed to read the figures. Do not repeat equivalent measurements from intermediate steps.',

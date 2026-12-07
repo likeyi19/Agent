@@ -61,12 +61,13 @@ def question_outcome(sessions, interaction, delivery):
 
 
 def offered_choices(response, language):
-    from agent.locales import message, resolve_locale
+    from agent.locales import resolve_locale
+    from .preparation_state import field_choice_label
 
     locale = resolve_locale(language)
     return tuple(dict(handle=c['handle'], action='visualization_field',
-        label=c['label'], display_label=message(locale, 'clarification.plotFieldCount',
-                                                field=c['label'], count=c['count']))
+        label=c['label'], display_label=field_choice_label(locale, c['label'], c['count']),
+        field_presentation=dict(label=c['label'], count=c['count']))
         for c in (response.visualization_options or ()))
 
 

@@ -343,9 +343,26 @@ scalar `uns` keys when a consumer explicitly registers that applicability;
 nested metadata is not an arbitrary scientific option. Current parameters without
 that Registry metadata retain their existing declaration/clarification behavior.
 Field names confer no biological identity or preference, even when only one field
-is offered. Counts are never loaded to populate field options. Bounded field
-lists disclose incompleteness and continue to accept explicitly named fields
-through the existing source and scientific checks.
+is offered. Preparation can display bounded observed category counts without
+loading the scientific matrix. A reference choice used in the exact accepted
+analysis lineage can be shown first when it is still present on the selected
+source. An explicit request binds the exact column name. In a field choice,
+an axis prefix in the display caption is separate from the underlying value
+and the source pin. Presentation follows the effective UI locale while saved
+historical questions and scientific identifiers retain their original text.
+
+Clustering evaluation accepts selected predicted and reference label columns
+from one H5AD or from separate H5ADs with unique, identical ordered cell IDs.
+The selected columns must be distinct in a shared file. Native invocation
+provenance is recorded when available. A grouping from an unresolved Agent
+target-count search still requires an accepted candidate. If reference category
+count guided the clustering search, agreement describes the fixed grouping
+conditional on that target.
+
+The Results summary displays the semantic selection of accepted facts with a
+shared fallback. It applies locale-aware display precision to counts, metrics
+and proportions without changing stored values. Figures retain their
+inspection controls. Technical reports are available in Downloads.
 
 Reference-dependent Gene Activity preparation observes conventional H5AD assembly
 claims (`uns.assembly`, `var.genome`, `uns.source.assembly/reference`) without

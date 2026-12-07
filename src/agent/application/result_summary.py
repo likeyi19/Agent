@@ -21,6 +21,7 @@ _OUTCOMES = {
 }
 _STRUCTURED = ('metrics', 'evaluation', 'evaluation_metrics', 'study_metrics',
                'grouping_summary', 'parameters')
+_PROPORTIONS = {'assignment_rate', 'mapped_fraction'}
 
 
 def candidates(evidence):
@@ -55,8 +56,12 @@ def candidates(evidence):
         if key == 'parameter_selection.status':
             name = 'match_status'
         label = labels.get(path) or _FIELD_LABELS.get(name, name.replace('_', ' ').capitalize())
-        yield dict(field=path, key=name, label=label, value=value,
-                   **({'format': 'duration'} if key in EXECUTION_DURATION_FIELDS else {})), priority
+        row = dict(field=path, key=name, label=label, value=value)
+        if key in EXECUTION_DURATION_FIELDS:
+            row['format'] = 'duration'
+        elif key in _PROPORTIONS:
+            row['format'] = 'percentage'
+        yield row, priority
 
     rows = []
     for key, value in facts.items():

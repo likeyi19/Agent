@@ -182,3 +182,51 @@ def test_classification_reuses_only_matching_cell_axis_and_origin(tmp_path):
     ad.AnnData(obs=obs.iloc[::-1],obsm={'X_umap':xy}).write_h5ad(coordinate)
     artifacts[-1]=artifact('native_matrix_h5ad','map',coordinate)
     assert classifier_projections(snapshot,'sca') == []
+
+
+def test_inference_counts_only_finished_batches_and_final_partial_batch(tmp_path, monkeypatch):
+    from torch.utils.data import DataLoader
+    from agent.tools._cancellation import ToolWorkCancelled, cancellation_scope
+
+    run = SimpleNamespace(run_id='embedding', lifecycle_status=SimpleNamespace(value='RUNNING'))
+    step = SimpleNamespace(step_id='embed', attempt_count=1, tool_name='extract_cell_embeddings',
+        resolved_arguments={'output_dir': str(tmp_path/'stage')}, status=SimpleNamespace(value='RUNNING'),
+        started_at=datetime.now(timezone.utc).isoformat())
+    value = progress.identity(run.run_id, step.step_id, 1, tmp_path/'stage')
+    loader = DataLoader(range(7), batch_size=3, shuffle=False)
+    clock = [20.]
+    monkeypatch.setattr(progress.time, 'monotonic', lambda: clock[0])
+    assert progress.observe_inference(loader) is loader
+
+    with progress.scope(value):
+        observed = progress.observe_inference(loader)
+        assert len(observed) == 3
+        batches = iter(observed)
+        assert next(batches).tolist() == [0, 1, 2]
+        assert progress.view(run, step)['completed'] == 0
+        clock[0] += 1
+        assert next(batches).tolist() == [3, 4, 5]
+        assert progress.view(run, step)['completed'] == 3
+        assert next(batches).tolist() == [6]
+        assert progress.view(run, step)['completed'] == 3  # Throttled.
+        clock[0] += 1
+        with pytest.raises(StopIteration):
+            next(batches)
+        progress.phase('saving_result')
+        saved = progress.step_fields(run, step)['inference_progress']
+        assert (saved['phase'], saved['completed'], saved['total'], saved['cells_per_second']) == (
+            'saving_result', 7, 7, 3.5)
+
+        batches = iter(progress.observe_inference(loader))
+        assert next(batches).tolist() == [0, 1, 2]
+        batches.close()  # The native consumer failed before finishing this batch.
+        assert progress.view(run, step)['completed'] == 0
+
+        batches = iter(progress.observe_inference(loader))
+        next(batches)
+        with cancellation_scope(lambda: True), pytest.raises(ToolWorkCancelled):
+            next(batches)
+        assert progress.view(run, step)['completed'] == 3
+
+    run.lifecycle_status.value = 'CANCELLED'
+    assert progress.step_fields(run, step) == {}

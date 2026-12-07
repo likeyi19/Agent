@@ -49,7 +49,7 @@ def test_missing_chain_keeps_mapped_strategy_until_researcher_switches(monkeypat
     entries = [ref, dict(kind='seam', id='seam')]
     monkeypatch.setattr(species_model, 'library', lambda: SimpleNamespace(entries=lambda: entries))
     context = SimpleNamespace(answers={})
-    inputs = dict(strategy='mapped', reference_species='human', assembly='danRer11', species='Danio rerio')
+    inputs = dict(strategy='mapped', reference_species='人类', assembly='danRer11', species='Danio rerio')
     with pytest.raises(ScientificInputRequired) as missing:
         species_model.prepare(species_model.INITIALIZE, inputs, context)
     requirement, = missing.value.requirements
@@ -57,10 +57,12 @@ def test_missing_chain_keeps_mapped_strategy_until_researcher_switches(monkeypat
     assert requirement.applicability['reference_upload']['species'] == 'Danio rerio'
     entries.append(genome)
     with pytest.raises(ScientificInputRequired) as missing:
-        species_model.prepare(species_model.INITIALIZE, inputs, context)
+        species_model.prepare(species_model.INITIALIZE, dict(inputs, species='NCBITaxon:7955'), context)
     requirement, = missing.value.requirements
     assert requirement.argument == 'chain_resource_id'
     assert missing.value.bindings['strategy'] == 'mapped'
+    assert missing.value.bindings['species'] == 'Danio rerio'
+    assert missing.value.bindings['reference_species'] == 'human'
     assert requirement.applicability['reference_upload']['destination_assembly'] == 'hg38'
     context.answers[requirement.argument] = requirement.offers[0]
     ready = species_model.prepare(species_model.INITIALIZE, missing.value.bindings, context)

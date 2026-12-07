@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -1019,15 +1019,19 @@ class InteractiveAgentApplication:
             if run is not None:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
                 from agent.orchestration.annotation_runs import progress_view
-                from agent.tools.training_progress import view as training_view
+                from agent.tools.training_progress import step_fields
                 executing = _executing_unit_steps(run) if status == 'running' and processing is not False else {}
+                now = datetime.now(timezone.utc)
                 steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
                     function_name=_step_function(s, run),
                     error_message=public_error_message(s.error) if s.error else None,
                     annotation_progress=progress_view(self._application.run_store,run,s.step_id)
                         if s.tool_name=='annotate_scATAC_cell_types' else None,
-                    training_progress=training_view(run,s) if processing is not False else None,
-                    executing=executing.get(s.step_id)) for s in run.steps)
+                    executing=executing.get(s.step_id),
+                    elapsed_seconds=max(0, int((now - datetime.fromisoformat(s.started_at)).total_seconds()))
+                        if status == 'running' and processing is not False and s.status.value == 'RUNNING'
+                        and s.started_at else None,
+                    **(step_fields(run, s) if processing is not False else {})) for s in run.steps)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
                 elif status == 'succeeded' and turn.status == 'failed':

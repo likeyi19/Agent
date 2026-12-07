@@ -164,8 +164,8 @@ def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):
     selected = {'init': (JOINT, dict(reference_species='human', species='Mus musculus', assembly='mm10'))}
     context = OperationPreparationContext(registry.get(POSTTRAIN), 'train', registry, selected, {}, {}, [], None, None, {})
 
-    def dataset(name, species, assembly, measurement=None):
-        data = ad.AnnData(np.ones((1, 1)), uns=dict(species=species, assembly=assembly))
+    def dataset(name, species, assembly, measurement=None, value=1.0):
+        data = ad.AnnData(np.full((1, 1), value), uns=dict(species=species, assembly=assembly))
         if measurement:
             data.uns['matrix_semantics'] = measurement
         path = tmp_path / (name + '.h5ad')
@@ -183,8 +183,11 @@ def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):
     assert ready['matrix_semantics'] == 'peak_counts'
     assert ready['partner_matrix_semantics'] == 'peak_counts'
     assert 'additional_matrix_semantics' not in ready
+    unspecified = {k: v for k, v in args.items() if k != 'partner_matrix_semantics'}
+    assert 'partner_matrix_semantics' not in prepare(POSTTRAIN, unspecified, context)
+    fractional = dataset('fractional', 'mouse', 'mm10', value=0.75)
     with pytest.raises(ScientificInputRequired) as exc:
-        prepare(POSTTRAIN, {k: v for k, v in args.items() if k != 'partner_matrix_semantics'}, context)
+        prepare(POSTTRAIN, dict(unspecified, partner_input_path=[partner, fractional]), context)
     assert exc.value.requirements[0].argument == 'partner_matrix_semantics'
     for key, value in [('input_path', partner), ('additional_input_path', [partner]), ('partner_input_path', [counts]),
                        ('partner_input_path', [dataset('wrong-assembly', 'mouse', 'hg38')])]:

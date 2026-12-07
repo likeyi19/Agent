@@ -55,7 +55,7 @@ def test_actions_and_pickers_use_their_scoped_owners():
     assert not {'registered-input-controls', 'shared-reference-controls', 'private-reference-choices'} & page.ancestors.keys()
     source = (STATIC / 'app.js').read_text()
     history = source[source.index('function renderHistory'):source.index('function updateControls')]
-    assert 'actions.append(steps)' in history and 'response.append(actions)' in history
+    assert '(liveHere ? stages : actions).append(progress)' in history and 'response.append(actions)' in history
     assert 'if (turn.steps?.length)' in history and 'stepProgress(turn.steps, turn.status, false, language)' in history
     assert '(response || article).append(steps)' not in history
     assert 'if (state.continuationRevision === resultRevision)' in history

@@ -145,6 +145,7 @@ def test_legacy_turn_view_has_explicit_unavailable_display_without_invented_utte
     lambda: ModelChoice('p\ninternal', 'Display', False),
     lambda: StepView('s', 'inspect_scATAC', 'INTERRUPTED', 1),
     lambda: StepView('s', 'inspect_scATAC', 'RUNNING', True),
+    lambda: StepView('s', 'inspect_scATAC', 'RUNNING', 1, elapsed_seconds=-1),
     lambda: SessionView('session', True, None),
     lambda: SessionView('session', 0, None, turns=(TurnView('other', 't', '', 0),)),
     lambda: SessionView('session', 0, None, revisions=(RevisionView('r', None, 't', True),)),

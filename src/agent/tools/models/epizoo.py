@@ -748,6 +748,7 @@ def embed_cells(
     cancer_type_ids=None,
 ) -> EpiZooEmbeddingResult:
     """Embed raw sparse scATAC cells with the validated EpiZoo pipeline."""
+    from agent.tools.training_progress import observe_inference, phase
 
     species_cfg = _normalize_species(species)
     if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)):
@@ -776,6 +777,7 @@ def embed_cells(
 
     _validate_loaded_model(model)
     input_obs_names = _obs_names_tuple(adata)
+    phase('preparing_data')
     cell_sentences, resources = prepare_sentences(adata, species_cfg, resources_dir)
     backend = _get_backend()
     dataset, collate = inference_dataset(cell_sentences, species_cfg, max_length,
@@ -795,7 +797,7 @@ def embed_cells(
     with _numpy_random_seed(random_seed), torch.no_grad():
         embeddings = backend.extract_cell_embeddings(
             model,
-            dataloader,
+            observe_inference(dataloader, cell_count=lambda batch: len(batch[0])),
             device=str(resolved_device),
             use_amp=bool(use_amp),
             return_numpy=True,

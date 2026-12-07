@@ -27,6 +27,19 @@ def test_prepare_genome_ignores_other_installed_resource_kinds(monkeypatch):
     assert epizoo_sequence.prepare_genome(arguments, SimpleNamespace(), 'mouse') == arguments
 
 
+def test_training_binds_native_species_for_the_selected_representation(monkeypatch):
+    entry = dict(kind='representation_model', label='Mouse EpiZoo', id='mouse-model',
+                 resource=dict(method='epizoo', species='mouse', assembly='mm10'))
+    monkeypatch.setattr(epizoo_sequence.shared, 'library', lambda: SimpleNamespace(entries=lambda: (entry,)))
+    genome = dict(kind='genome', id='mouse-genome', resource=dict(
+        assembly='mm10', species=dict(taxonomy_id=10090, scientific_name='Mus musculus')))
+    monkeypatch.setattr(sequence_reference, 'qualified_genome_entries', lambda: (genome,))
+    context = SimpleNamespace(coordinate_arguments=lambda args, _source: args, existing=lambda _source: None)
+    arguments = dict(input_path='cells', species='小鼠', assembly='mm10')
+    prepared = epizoo_sequence.prepare_training(arguments, context)
+    assert prepared == dict(arguments, species='mouse', representation_model_resource_id='mouse-model')
+
+
 def test_frozen_group_arguments_match_the_published_list(tmp_path):
     supplied = dict(output_dir=str(tmp_path), groups=['Asc', 'Ogc'])
     frozen = freeze_json_mapping(supplied, 'test arguments')

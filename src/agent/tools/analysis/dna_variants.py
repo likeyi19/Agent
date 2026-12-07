@@ -318,7 +318,7 @@ def prepare_operation(arguments, context):
     if not args.get('variants') and not args.get('variant_path'):
         raise ScientificInputRequired(*parameter_requirements(context.tool, ('variant_path',)), bindings=args)
     if adapted and training is None:
-        return _prepare_population(_prepare_measurement(args, context), context, source)
+        return _prepare_population(representation._prepare_measurement(args, context, args), context, source)
     _model_options(args, catalog, entries, training, adapted)
     visible = dict(args, variant_path=variant_source.path) if variant_source else args
     try:
@@ -329,7 +329,7 @@ def prepare_operation(arguments, context):
         if isinstance(exc, (ScientificInputRequired, ScientificDiagnostic)):
             raise
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
-    args = _prepare_population(_prepare_measurement(args, context), context, source)
+    args = _prepare_population(representation._prepare_measurement(args, context, args), context, source)
     if source and cancer.is_cancer(training):
         positions = None
         scope = _population_scope(args)
@@ -341,20 +341,6 @@ def prepare_operation(arguments, context):
     elif training or not args.get('trained_model_path'):
         _require_cancer_model(args)
     return args
-
-
-def _prepare_measurement(args, context):
-    from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
-
-    try:
-        return representation._prepare_measurement(args, context, args)
-    except ScientificInputRequired as exc:
-        requirement, = exc.requirements
-        key = requirement.argument
-        offers = tuple(dict(handle=value, label=value, parameter_change={key: value})
-                       for value in requirement.choices)
-        raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=offers,
-                                      messages=requirement.messages), bindings=args) from exc
 
 
 def _population_scope(args):

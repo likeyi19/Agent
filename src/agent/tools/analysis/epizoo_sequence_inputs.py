@@ -93,15 +93,17 @@ def _extract_embeddings(args, source, scratch):
         naming = args.get('matrix_semantics', recorded)
         if any(value is not None and value not in RAW_PEAK_MEASUREMENTS for value in (recorded, naming)):
             raise ValueError('The selected matrix declares a measurement other than raw peak counts')
-        options['matrix_semantics'] = naming if naming in rep.MEASUREMENTS else 'peak_counts'
-        if slot != 'X' or (recorded and recorded != options['matrix_semantics']):
+        if naming is not None:
+            options['matrix_semantics'] = naming if naming in rep.MEASUREMENTS else 'peak_counts'
+        if slot != 'X' or (recorded and recorded != options.get('matrix_semantics')):
             import anndata as ad
 
             original = ad.read_h5ad(measured)
             counts = original.X if slot == 'X' else original.layers[slot]
-            adapted = ad.AnnData(counts, obs=original.obs.copy(),
-                                 var=original.var.copy(), uns={'assembly': args['assembly'],
-                                                               'matrix_semantics': options['matrix_semantics']})
+            metadata = {'assembly': args['assembly']}
+            if 'matrix_semantics' in options:
+                metadata['matrix_semantics'] = options['matrix_semantics']
+            adapted = ad.AnnData(counts, obs=original.obs.copy(), var=original.var.copy(), uns=metadata)
             measured = str(scratch / 'representation-counts.h5ad')
             adapted.write_h5ad(measured)
     result = rep.execute(rep.EMBED, dict(options, input_path=measured, method='epizoo',

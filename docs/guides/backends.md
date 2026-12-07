@@ -13,7 +13,15 @@ update. A zero-update checkpoint remains available for inference. Its report sho
 that training completed with zero updates. Older records can have an unrecorded
 update count. Embedding reports use the selected checkpoint's training history.
 
-Preparation binds the installed resource ID and asks for a choice if multiple versions fit. Supply the measurement of an unlabelled matrix when asked. Normalized or imputed values are unsuitable for model TF-IDF. Select the saved model to embed another compatible dataset. The
+Agent's EpiAgent embedding extraction uses batch size 64 and a single-process
+DataLoader (`num_workers=0`) by default. An explicit batch size takes precedence.
+The Buenrostro2018 long-sequence RTX 4090 benchmark measured 3.31 cells/s and
+18.02 GiB peak reserved VRAM at batch 64, compared with 3.39 cells/s and 6.44 GiB
+at batch 4. EpiZoo embedding extraction defaults to batch 4. Training uses its
+own operation defaults. AI Research displays completed inference cells and elapsed
+time while the model runs, followed by result saving and publication checks.
+
+Preparation binds the installed resource ID and asks for a choice if multiple versions fit. An unlabeled matrix with finite nonnegative integer-valued accessibility can enter count-based preprocessing with its measurement left unspecified. Fractional values without a measurement may require clarification. Use already normalized native TF-IDF only with operations that explicitly support it. Select the saved model to embed another compatible dataset. The
 compact H5AD preserves observation order and exposes `X_epiagent` or `X_epizoo`
 to compatible native analysis functions. EpiZoo UFE training defaults to FFT/LoRA/LoRA
 in embedding, transformer and decoder order. All eight strategies are available

@@ -108,6 +108,23 @@ _POPULATION_LABELS = {
     'depth_prefiltered': 'preparation.depthFiltered',
     'multiple_samples': 'preparation.barcodesFromMultipleSamples',
 }
+_MEASUREMENT_FIELDS = {
+    'matrix_semantics': 'preparation.inputMatrix',
+    'reference_matrix_semantics': 'preparation.referenceMatrix',
+    'validation_matrix_semantics': 'preparation.validationMatrix',
+    'additional_matrix_semantics': 'preparation.additionalMatrix',
+    'partner_matrix_semantics': 'preparation.partnerMatrix',
+    'state_b_matrix_semantics': 'preparation.stateBMatrix',
+}
+_MEASUREMENT_LABELS = {
+    'peak_counts': 'preparation.peakCounts',
+    'fragment_counts': 'preparation.fragmentCounts',
+    'binary_accessibility': 'preparation.binaryAccessibility',
+    'insertion_counts': 'preparation.insertionCounts',
+    'paired_insertion_counts': 'preparation.pairedInsertionCounts',
+    'summed_peak_signal': 'preparation.summedPeakSignal',
+    'native_tfidf': 'preparation.nativeTfidf',
+}
 _OPERAND_LABELS = {
     'sequence_model_resource': 'preparation.trainedSequenceModel',
     'sequence_ids': 'preparation.dnaRecords',
@@ -156,6 +173,8 @@ _BARCODE_MESSAGES = {
 
 def operand_label(requirement, language=None):
     name = requirement.get('member') or requirement['argument']
+    if name in _MEASUREMENT_FIELDS:
+        return message(language, _MEASUREMENT_FIELDS[name])
     if name == 'kwargs' and any(o['handle'] in _BARCODE_MESSAGES for o in requirement.get('offers', ())):
         return message(language, 'preparation.barcodeExtraction')
     if name == 'clusters' and requirement.get('applicability', {}).get('grouping_field', 'louvain') != 'louvain':
@@ -179,6 +198,8 @@ def choice_message_id(requirement, option):
         return 'preparation.tissueUnrestricted'
     if argument == 'qc_population':
         return _POPULATION_LABELS.get(value)
+    if argument in _MEASUREMENT_FIELDS:
+        return _MEASUREMENT_LABELS.get(value if isinstance(value, str) else handle)
     if handle in _BARCODE_MESSAGES and argument == 'kwargs':
         return _BARCODE_MESSAGES[handle]
     if requirement.get('applicability', {}).get('observed_selection'):
@@ -304,6 +325,11 @@ def question_text(requirement, language=None):
         return message(language, 'preparation.populationQuestion')
     if name == 'effective_genome_size':
         return message(language, 'preparation.genomeSizeQuestion')
+    if name in _MEASUREMENT_FIELDS:
+        tfidf = 'native_tfidf' in requirement.get('choices', ()) or any(
+            offer.get('parameter_change', {}).get(name) == 'native_tfidf' for offer in requirement.get('offers', ()))
+        return message(language, 'preparation.inputMatrixTfidfQuestion' if tfidf
+                       else 'preparation.inputMatrixQuestion', matrix=label)
     if requirement['kind'] == 'input_resource':
         return message(language, 'preparation.configuredResource')
     if requirement['kind'] in ('resource', 'external_input', 'input_role'):

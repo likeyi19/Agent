@@ -176,6 +176,7 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
     else:
         values, sizes = epizoox.embed(model, sentences, mapped_indices=None, joint=joint,
             device=opts['device'], batch_size=opts['batch_size'], max_length=opts['max_length'])
+        phase('saving_result')
         role, = populations
         source, = datasets
         provenance.update(embedding_dim=values.shape[1], n_features=record['n_features'], dataset_role=role,

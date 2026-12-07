@@ -1,4 +1,4 @@
-"""Transient native training observations, scoped to a single execution attempt."""
+"""Transient scientific execution observations, scoped to a single attempt."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -7,20 +7,21 @@ import json
 from pathlib import Path
 import time
 
-_scope = ContextVar('training_attempt', default=None)
+_scope = ContextVar('scientific_progress_attempt', default=None)
 TRAINING_FUNCTIONS = {
     'epiagent': {'train.fine_tune_epiagent_for_' + task for task in ('UFE', 'SCA', 'RDI', 'OSP')},
     'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train',
                'train.EpiZooSeqTrainer.train', 'train.EpiZooCancerTrainer.train'},
 }
 _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
-           'saving_checkpoint', 'evaluating_reference', 'verifying_publication'}
+           'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'inference', 'saving_result'}
+_EMBEDDING = 'extract_cell_embeddings'
 
 
 def target(tool, args):
     if tool == 'invoke_native_function':
         return args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
-    return tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
+    return tool in (_EMBEDDING, 'posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
                     'integrate_reference_data', 'train_osp_model', 'train_pt_model', 'train_regulatory_sequence_model')
 
 
@@ -71,6 +72,10 @@ def phase(name):
     _set_phase(current(), name)
 
 
+def _due(done, total, now, last):
+    return done in (0, 1, total) or now - last >= 1.5
+
+
 def observe_trainer(owner):
     value = current()
     if value is None:
@@ -80,7 +85,7 @@ def observe_trainer(owner):
     def iteration(done, total, updates):
         nonlocal last
         now = time.monotonic()
-        if done not in (0, 1, total) and now - last < 1.5:
+        if not _due(done, total, now, last):
             return
         observation = dict(phase='iterations_complete' if done == total else 'training',
                            completed=done, total=total)
@@ -91,6 +96,44 @@ def observe_trainer(owner):
 
     owner._iteration_observer = iteration
     owner._checkpoint_observer = lambda: _set_phase(value, 'saving_checkpoint')
+
+
+def observe_inference(loader, *, cell_count=len):
+    """Observe an ordered native loop that finishes each batch before advancing."""
+    value = current()
+    return loader if value is None else _InferenceBatches(loader, cell_count, value)
+
+
+class _InferenceBatches:
+    def __init__(self, loader, cell_count, value):
+        self.loader = loader
+        self.cell_count = cell_count
+        self.identity = value
+
+    def __len__(self):
+        return len(self.loader)
+
+    def __iter__(self):
+        from agent.tools._cancellation import cancellation_checkpoint
+
+        total = len(self.loader.dataset)
+        start = last = time.monotonic()
+        completed = 0
+        _write(self.identity, dict(phase='inference', completed=0, total=total,
+                                   inference_started=start, inference_seconds=0.0))
+        cancellation_checkpoint()
+        for batch in self.loader:
+            count = self.cell_count(batch)
+            yield batch
+            # Both native loops consume the GPU output on the host before
+            # requesting the next batch. An exception or break never resumes here.
+            completed += count
+            now = time.monotonic()
+            if completed == count or _due(completed, total, now, last):
+                _write(self.identity, dict(phase='inference', completed=completed, total=total,
+                                           inference_started=start, inference_seconds=now - start))
+                last = now
+            cancellation_checkpoint()
 
 
 def view(run, step):
@@ -108,6 +151,7 @@ def view(run, step):
         if obs['phase'] not in _PHASES:
             return None
         elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(step.started_at)
+        embedding = step.tool_name == _EMBEDDING
         result = dict(phase=obs['phase'], elapsed_seconds=max(0, int(elapsed.total_seconds())))
         done, total = obs.get('completed'), obs.get('total')
         if type(done) is int and type(total) is int and total > 0 and 0 <= done <= total:
@@ -115,6 +159,24 @@ def view(run, step):
             updates, skipped = obs.get('updates'), obs.get('skipped')
             if type(updates) is int and type(skipped) is int and 0 <= updates <= done and updates + skipped == done:
                 result.update(updates=updates, skipped=skipped)
+            seconds = obs.get('inference_seconds')
+            if embedding and type(seconds) in (int, float) and 0 <= seconds < float('inf'):
+                started = obs.get('inference_started')
+                live = time.monotonic()
+                inference_elapsed = (max(seconds, live - started)
+                    if obs['phase'] == 'inference' and type(started) in (int, float) and 0 <= started <= live
+                    else seconds)
+                result['inference_elapsed_seconds'] = int(inference_elapsed)
+                if seconds > 0 and done:
+                    result['cells_per_second'] = round(done / seconds, 1)
         return result
     except (OSError, KeyError, TypeError, ValueError):
         return None
+
+
+def step_fields(run, step):
+    progress = view(run, step)
+    if progress is None:
+        return {}
+    key = 'inference_progress' if step.tool_name == _EMBEDDING else 'training_progress'
+    return {key: progress}

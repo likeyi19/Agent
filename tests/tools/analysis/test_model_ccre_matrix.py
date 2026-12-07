@@ -27,13 +27,13 @@ def test_many_to_many_projection_preserves_signals_cells_and_half_open_boundarie
 
 
 @pytest.mark.parametrize(('observed', 'declared', 'accepted'), [
-    (None, None, False),
+    (None, None, True),
     ('normalized', 'fragment_counts', False),
     ('imputed', 'peak_counts', False),
     (None, 'fragment_counts', True),
     ('binary_accessibility', None, True),
 ])
-def test_ordered_features_require_measured_accessibility(tmp_path, observed, declared, accepted):
+def test_ordered_features_use_known_or_numerically_compatible_accessibility(tmp_path, observed, declared, accepted):
     data = ad.AnnData(sparse.csr_matrix([[0.0], [1.0]]),
                       obs=pd.DataFrame(index=['zero', 'observed']),
                       var=pd.DataFrame(index=['chr1:5-10']))
@@ -55,3 +55,14 @@ def test_ordered_features_require_measured_accessibility(tmp_path, observed, dec
     else:
         with pytest.raises(ValueError, match='requires measured accessibility'):
             measured_input(*args, **options)
+
+
+def test_unlabelled_fractional_values_are_not_admitted_by_alignment(tmp_path):
+    data = ad.AnnData(sparse.csr_matrix([[0.75]]), var=pd.DataFrame(index=['chr1:5-10']))
+    path = tmp_path / 'matrix.h5ad'
+    data.write_h5ad(path)
+    bed = tmp_path / 'vocabulary.bed'
+    bed.write_text('chr1\t5\t10\n')
+    with pytest.raises(ValueError, match='requires count-like accessibility'):
+        measured_input(path, sha256(path.read_bytes()).hexdigest(), {'path': str(bed)}, context=None,
+                       assembly='hg38', reference_assembly='hg38')

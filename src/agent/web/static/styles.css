@@ -579,9 +579,18 @@ summary::-webkit-details-marker { display: none; }
 #result-figures { margin: 18px 0; }
 .scientific-result { margin: 16px 0; overflow-wrap: anywhere; }
 .scientific-result > summary { font-weight: 600; }
-.execution-progress { width: 100%; padding: .5rem 0; }
+.execution-progress { display: grid; gap: 5px; font-size: .85rem; margin: 0 0 .45rem; }
+.execution-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.execution-operation { overflow-wrap: anywhere; }
+.execution-duration, .execution-percentage { color: var(--muted); white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; }
+.execution-percentage { inline-size: 6ch; }
+.execution-progress-track { height: .3rem; overflow: hidden; border-radius: 99px; background: var(--line); }
+.execution-progress-track > span {
+  display: block; height: 100%; background: var(--accent); transform-origin: left center;
+  transform: scaleX(var(--completed-fraction, 0));
+}
+.execution-progress-track:dir(rtl) > span { transform-origin: right center; }
 .step-progress-summary { margin: 0 0 .35rem; font-size: .85rem; overflow-wrap: anywhere; }
-.step-progress-bar { display: block; width: 100%; height: .5rem; margin: 0 0 .4rem; }
 .operation-running::before {
   content: "";
   display: inline-block;
@@ -592,6 +601,7 @@ summary::-webkit-details-marker { display: none; }
   background: var(--accent);
 }
 @media (prefers-reduced-motion: no-preference) {
+  .execution-progress-track > span { transition: transform 350ms cubic-bezier(.2,.75,.2,1); }
   .operation-running::before { animation: activity-pulse 1.4s ease-in-out infinite alternate; }
   @keyframes activity-pulse { to { opacity: .35; } }
   #language-menu:not([hidden]) { animation: form-appear 145ms ease-out; }

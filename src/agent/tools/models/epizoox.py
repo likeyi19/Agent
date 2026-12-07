@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
-from agent.tools.training_progress import observe_trainer, phase
+from agent.tools.training_progress import observe_inference, observe_trainer, phase
 from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, _validate_checkpoint_state_dict
 from .scientific_figures import panels, save
 
@@ -217,7 +217,7 @@ def embed(model, ranked, *, mapped_indices, device, max_length, batch_size, join
         dataset = InferenceCellDatasetJoint(ranked, max_length=max_length, **joint)
     loader = DataLoader(dataset, batch_size=batch_size,
                         collate_fn=inference_collate_fn_x, shuffle=False)
-    values = extract_cell_embeddings(model, loader, device=device, show_progress=False)
+    values = extract_cell_embeddings(model, observe_inference(loader), device=device, show_progress=False)
     if values.shape != (len(ranked), model.cfg.emb_dim) or not np.isfinite(values).all():
         raise ValueError('Invalid EpiZooX embedding shape or values.')
     return values, sizes

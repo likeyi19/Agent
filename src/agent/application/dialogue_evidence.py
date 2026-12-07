@@ -480,7 +480,8 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 structured = structured or isinstance(declaration, ExplicitArgument)
                 if declaration.argument == 'function_name':
                     functions.append(_serialize(vars(declaration)))
-        from .structured_parameters import bound_records, matches, effective_value, preparation_parameter_values
+        from .structured_parameters import (bound_records, matches, effective_value,
+                                            preparation_parameter_values, project_species_parameter)
         registry = sessions._application.registry
         consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions, interaction=interaction)
         rows = bound_records(admitted, state.interactions, registry, interaction=interaction)
@@ -517,14 +518,16 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 # to agree on the selected annotation scope.
                 if _bytes(expected) != _bytes(declared) or _bytes(resolved_value) != _bytes(planned_value):
                     raise ValueError('Declaration differs from exact accepted execution.')
-            else:
+            elif name == 'kwargs':
                 for value in (expected, planned_value, resolved_value):
-                    if name == 'kwargs':
-                        if not isinstance(value, Mapping) or any(k not in value or _bytes(value[k]) != _bytes(v)
-                                                               for k, v in declared.items()):
-                            raise ValueError('Declaration differs from exact accepted execution.')
-                    elif _bytes(value) != _bytes(declared):
+                    if not isinstance(value, Mapping) or any(k not in value or _bytes(value[k]) != _bytes(v)
+                                                           for k, v in declared.items()):
                         raise ValueError('Declaration differs from exact accepted execution.')
+            else:
+                projected = project_species_parameter(registry, step.tool_name, name, declared, planned_value)
+                if (_bytes(expected) != _bytes(declared) or _bytes(projected) != _bytes(planned_value)
+                        or _bytes(planned_value) != _bytes(resolved_value)):
+                    raise ValueError('Declaration differs from exact accepted execution.')
             names[name] = 'explicit_user_instruction'
         for name, expected in prepared.items():
             for arguments in (planned.arguments, resolved):

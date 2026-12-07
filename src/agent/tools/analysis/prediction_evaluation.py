@@ -223,9 +223,13 @@ def prepare_pt_reference(predicted, reference, args, checksum, catalog):
     full.X = full.X.tocsr()
     full.uns.update(assembly=assembly, matrix_semantics='native_tfidf',
                     **{role+'_sha256': item['sha256'] for role, item in bindings.items()})
-    return full, dict(route=route, transform='epiagent.preprocessing.global_TFIDF',
+    provenance = dict(route=route, transform='epiagent.preprocessing.global_TFIDF',
         canonical_features=full.n_vars, source_sha256=checksum, measured_source_sha256=pin,
-        input_measurement=measurement or route, model_resource=entry['id']), {**pins, path: pin}
+        model_resource=entry['id'])
+    measurement = 'fragment_counts' if route == 'fragment_overlap_counts' else measurement
+    if measurement is not None:
+        provenance['input_measurement'] = measurement
+    return full, provenance, {**pins, path: pin}
 
 
 def _execute(args, execution_identity):

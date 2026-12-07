@@ -1568,7 +1568,8 @@ function readableLabel(value, language) {
     umap_categorical: "results.umapCategoricalField", annotation_umap: "results.umapCellTypeAnnotation",
     qc_metrics: "results.qcMeasurements", annotation_composition: "results.cellTypeComposition",
     marker_activity_umap: "results.umapMarkerActivity", marker_activity_dot: "results.markerActivityDotPlot",
-    marker_activity_heatmap: "results.markerActivityHeatmap", annotation_hierarchy: "results.annotationHierarchy"};
+    marker_activity_heatmap: "results.markerActivityHeatmap", annotation_hierarchy: "results.annotationHierarchy",
+    annotate_scATAC_cell_types: "editor.cellTypeAnnotation", extract_cell_embeddings: "progress.embeddingInference"};
   if (Object.hasOwn(scientificLabels, value)) return uiMessage(language, scientificLabels[value]);
   const label = String(value).replace(/_/g, " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
@@ -1743,7 +1744,7 @@ function saveAttachments() {
     state.attachments.map((a) => ({ resource: a.resource, label: a.label, size: a.size, selectedAfter: a.selectedAfter })))); } catch (_) {}
 }
 
-function renderAttachments() {
+function renderAttachments(refreshHistory = true) {
   const language = state.session?.language;
   element("chat-attachments").replaceChildren(...state.attachments.map((a) => {
     const row = document.createElement("li");
@@ -1786,8 +1787,8 @@ function renderAttachments() {
     row.append(remove); return row;
   }));
   const pending = state.session?.turns.find((turn) => turn.turn_id === state.session.active_preparation_turn_id) || state.session?.turns.at(-1);
-  if (pending?.preparation_question?.kind === "input_role"
-      || pending?.clarification_choices?.some((row) => ["input_role", "upload_source"].includes(row.action))) renderHistory();
+  if (refreshHistory && (pending?.preparation_question?.kind === "input_role"
+      || pending?.clarification_choices?.some((row) => ["input_role", "upload_source"].includes(row.action)))) renderHistory();
   bindLocaleText(element("chat-attachment-status"), language, locale => state.attachments.some((a) => a.status !== "uploaded")
     ? uiMessage(locale, "attachment.waitForUploads")
     : state.attachments.length ? uiMessage(locale, "attachment.eligibilityNotice") : "");
@@ -2546,6 +2547,7 @@ const UI_CATALOG = {
     "native.validated": "Validiert",
     "native.value": "Wert",
     "preparation.addPopulation": "Fügen Sie die Populationen einzeln zur Auswahlliste hinzu und schließen Sie die Auswahl ab.",
+    "preparation.additionalMatrix": "zusätzlichen Trainingsmatrix",
     "preparation.allCategories": "Alle Kategorien",
     "preparation.analyzeIndependently": "Einzeln analysieren",
     "preparation.anatomy": "Aktuelle anatomische Beschreibung: {anatomy}.",
@@ -2560,6 +2562,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Barcodes aus einem BAM-Tag extrahieren",
     "preparation.barcodesFromMultipleSamples": "Barcodes aus mehreren Proben",
     "preparation.basisForTheEffectiveGenomeSize": "Grundlage für die effektive Genomgröße",
+    "preparation.binaryAccessibility": "Binäre Zugänglichkeit (0 oder 1)",
     "preparation.ccreGroups": "Wählen Sie für „{label}“ mindestens eine Option. Jede Option zeigt die Anzahl gemeinsamer und artspezifischer cCRE-Token.",
     "preparation.cellGroupingField": "Feld für die Zellgruppierung",
     "preparation.cellSelectionHistory": "Bisherige Zellauswahl",
@@ -2580,19 +2583,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "Bereits nach Fragmentzahl gefilterte Barcodes",
     "preparation.dnaRecords": "DNA-Einträge",
     "preparation.effectiveGenomeSize": "Effektive Genomgröße",
+    "preparation.fragmentCounts": "Fragmentzählwerte",
     "preparation.geneAnnotationReference": "Genannotationsreferenz",
     "preparation.generateUmap": "UMAP erzeugen",
     "preparation.genomeSizeQuestion": "Welche effektive Genomgröße in Basen soll MACS3 für dieses Assembly und diesen Analyseumfang verwenden?",
     "preparation.goOperands": "Wählen Sie für „{label}“ mindestens eine Option für die GO-Anreicherung.",
     "preparation.groupingField": "Gruppierungsfeld",
+    "preparation.inputMatrix": "Eingabematrix",
+    "preparation.inputMatrixQuestion": "Was stellen die Werte in der {matrix} dar?",
+    "preparation.inputMatrixTfidfQuestion": "Was stellen die Werte in der {matrix} dar? Davon hängt ab, ob die Analyse TF-IDF anwendet oder die bereits normalisierten Werte übernimmt.",
+    "preparation.insertionCounts": "Insertionszählwerte",
     "preparation.louvainClusters": "Louvain-Cluster",
     "preparation.macroCcreGroups": "Makro-cCRE-Gruppen",
     "preparation.motifOperand": "Wählen Sie „{label}“ für die Motivanreicherung aus.",
+    "preparation.nativeTfidf": "Bereits mit nativem TF-IDF normalisierte Zugänglichkeit",
     "preparation.numberOfClusters": "Anzahl der Cluster",
     "preparation.oneBasedClosed": "Einsbasiert, geschlossen",
     "preparation.orientedGenomicWindows": "Orientierte genomische Fenster",
+    "preparation.pairedInsertionCounts": "Zählwerte für Paired-End-Insertionen",
     "preparation.pairingDirections": "Paarungsrichtungen",
+    "preparation.partnerMatrix": "Matrix der Partnerart",
     "preparation.partnerSpeciesGeneAnnotation": "Genannotation der Partnerart",
+    "preparation.peakCounts": "Zählwerte pro Peak",
     "preparation.poolSelectedPopulations": "Ausgewählte Populationen zusammenfassen",
     "preparation.populationAnalysis": "Populationsanalyse",
     "preparation.populationQuestion": "Wie wurden die Zellbarcodes in dieser Quelle ausgewählt?",
@@ -2604,6 +2616,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
     "preparation.referenceGenome": "Referenzgenom",
     "preparation.referenceGroups": "Wählen Sie die zu bewertenden Referenzzellgruppen aus.",
+    "preparation.referenceMatrix": "Referenzmatrix",
     "preparation.refinedGroups": "Verfeinerte Gruppen",
     "preparation.regulatoryCategory": "Regulatorische Kategorie",
     "preparation.regulatoryGroups": "Regulatorische Gruppen",
@@ -2628,7 +2641,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "UMAP überspringen",
     "preparation.species": "Art",
     "preparation.speciesSpecific": "Artspezifisch",
+    "preparation.stateBMatrix": "Matrix für Zustand B",
     "preparation.studyGeneIdentifierColumn": "Spalte der Studien-Genkennungen",
+    "preparation.summedPeakSignal": "Summiertes Zugänglichkeitssignal überlappender Peaks",
     "preparation.tissueHelp": "Die Gewebeauswahl grenzt die Suche nach möglichen Identitäten ein. Bei unbekanntem Gewebe können Sie Markerbelege aus allen Geweben verwenden.",
     "preparation.tissueQuestion": "Wählen Sie den Gewebeumfang für die Zelltypannotation.",
     "preparation.tissueScope": "Gewebeumfang",
@@ -2648,13 +2663,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Fügen Sie eine wiederverwendbare Referenz im Format {format} für {species} hinzu.",
     "preparation.uploadIndexed": "Fügen Sie eine indizierte Referenz für {species} ({assembly}) hinzu.",
     "preparation.uploadRelationships": "Laden Sie eine versionierte TSV-Datei mit Genbeziehungen für {species} und {partner_species} hoch.",
+    "preparation.validationMatrix": "Validierungsmatrix",
     "preparation.zeroBasedHalfOpen": "Nullbasiert, halboffen",
     "progress.alsoRunning": "Läuft ebenfalls: ",
     "progress.branch": "Zweig: ",
     "progress.childSteps": "Abgeschlossene native Teilschritte: {completed_children}",
     "progress.elapsed": "Vergangene Zeit: {elapsed_seconds} s",
+    "progress.embeddingInference": "Extraktion von Zelleinbettungen",
     "progress.evaluatingReference": "Referenz wird ausgewertet",
     "progress.failed": "Fehlgeschlagen",
+    "progress.inferenceCells": "{completed}/{total} Zellen",
     "progress.interruptedNoAutomaticRetry": "Unterbrochen. Keine automatische Wiederholung.",
     "progress.iterations": "Iterationen: {completed}/{total}",
     "progress.level": "Ebene {level}",
@@ -2673,6 +2691,7 @@ const UI_CATALOG = {
     "progress.running": "Läuft",
     "progress.runningOperation": "Läuft: ",
     "progress.savingCheckpoint": "Prüfpunkt wird gespeichert",
+    "progress.savingResult": "Ergebnis wird gespeichert",
     "progress.skipped": "Übersprungen",
     "progress.skippedUpdates": "Übersprungen: {skipped}",
     "progress.stepDetails": "Schrittdetails",
@@ -3466,6 +3485,7 @@ const UI_CATALOG = {
     "native.validated": "Validated",
     "native.value": "Value",
     "preparation.addPopulation": "Add each population to the pending list, then finish the selection.",
+    "preparation.additionalMatrix": "additional training matrix",
     "preparation.allCategories": "All categories",
     "preparation.analyzeIndependently": "Analyze independently",
     "preparation.anatomy": "Current anatomical description: {anatomy}.",
@@ -3480,6 +3500,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extract barcodes from a BAM tag",
     "preparation.barcodesFromMultipleSamples": "Barcodes from multiple samples",
     "preparation.basisForTheEffectiveGenomeSize": "basis for the effective genome size",
+    "preparation.binaryAccessibility": "Binary accessibility (0 or 1)",
     "preparation.ccreGroups": "Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.",
     "preparation.cellGroupingField": "cell grouping field",
     "preparation.cellSelectionHistory": "cell selection history",
@@ -3500,19 +3521,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "Barcodes already filtered by fragment count",
     "preparation.dnaRecords": "DNA records",
     "preparation.effectiveGenomeSize": "effective genome size",
+    "preparation.fragmentCounts": "Fragment counts",
     "preparation.geneAnnotationReference": "gene annotation reference",
     "preparation.generateUmap": "Generate UMAP",
     "preparation.genomeSizeQuestion": "What effective genome size in bases should MACS3 use for this assembly and analysis scope?",
     "preparation.goOperands": "Select one or more {label} for GO enrichment.",
     "preparation.groupingField": "grouping field",
+    "preparation.inputMatrix": "input matrix",
+    "preparation.inputMatrixQuestion": "What do the values in the {matrix} represent?",
+    "preparation.inputMatrixTfidfQuestion": "What do the values in the {matrix} represent? This determines whether the analysis applies TF-IDF or uses the supplied normalized values.",
+    "preparation.insertionCounts": "Insertion counts",
     "preparation.louvainClusters": "Louvain clusters",
     "preparation.macroCcreGroups": "macro-cCRE groups",
     "preparation.motifOperand": "Select the {label} for motif enrichment.",
+    "preparation.nativeTfidf": "Accessibility already normalized with native TF-IDF",
     "preparation.numberOfClusters": "number of clusters",
     "preparation.oneBasedClosed": "One-based, closed",
     "preparation.orientedGenomicWindows": "oriented genomic windows",
+    "preparation.pairedInsertionCounts": "Paired-end insertion counts",
     "preparation.pairingDirections": "pairing directions",
+    "preparation.partnerMatrix": "partner-species matrix",
     "preparation.partnerSpeciesGeneAnnotation": "partner species gene annotation",
+    "preparation.peakCounts": "Counts per peak",
     "preparation.poolSelectedPopulations": "Pool selected populations",
     "preparation.populationAnalysis": "population analysis",
     "preparation.populationQuestion": "How were the cell barcodes in this source selected?",
@@ -3524,6 +3554,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
     "preparation.referenceGenome": "reference genome",
     "preparation.referenceGroups": "Select the reference cell groups to evaluate.",
+    "preparation.referenceMatrix": "reference matrix",
     "preparation.refinedGroups": "refined groups",
     "preparation.regulatoryCategory": "regulatory category",
     "preparation.regulatoryGroups": "regulatory groups",
@@ -3548,7 +3579,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "Skip UMAP",
     "preparation.species": "species",
     "preparation.speciesSpecific": "Species-specific",
+    "preparation.stateBMatrix": "State B matrix",
     "preparation.studyGeneIdentifierColumn": "study gene identifier column",
+    "preparation.summedPeakSignal": "Accessibility signal summed across overlapping peaks",
     "preparation.tissueHelp": "A tissue scope narrows the search for candidate identities. If the tissue is unknown, you can use marker evidence from all tissues.",
     "preparation.tissueQuestion": "Choose the tissue scope for cell-type annotation.",
     "preparation.tissueScope": "tissue scope",
@@ -3568,13 +3601,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Add a reusable {format} reference for {species}.",
     "preparation.uploadIndexed": "Add an indexed reference for {species} ({assembly}).",
     "preparation.uploadRelationships": "Upload a versioned gene relationship TSV for {species} and {partner_species}.",
+    "preparation.validationMatrix": "validation matrix",
     "preparation.zeroBasedHalfOpen": "Zero-based, half-open",
     "progress.alsoRunning": "Also running: ",
     "progress.branch": "Branch: ",
     "progress.childSteps": "Native child steps completed: {completed_children}",
     "progress.elapsed": "{elapsed_seconds} s elapsed",
+    "progress.embeddingInference": "Cell embedding extraction",
     "progress.evaluatingReference": "Evaluating reference",
     "progress.failed": "Failed",
+    "progress.inferenceCells": "{completed}/{total} cells",
     "progress.interruptedNoAutomaticRetry": "Interrupted. No automatic retry.",
     "progress.iterations": "{completed}/{total} iterations",
     "progress.level": "Level {level}",
@@ -3593,6 +3629,7 @@ const UI_CATALOG = {
     "progress.running": "Running",
     "progress.runningOperation": "Running: ",
     "progress.savingCheckpoint": "Saving checkpoint",
+    "progress.savingResult": "Saving result",
     "progress.skipped": "Skipped",
     "progress.skippedUpdates": "{skipped} skipped",
     "progress.stepDetails": "Step details",
@@ -4386,6 +4423,7 @@ const UI_CATALOG = {
     "native.validated": "Validado",
     "native.value": "Valor",
     "preparation.addPopulation": "Añada cada población a la lista pendiente y después finalice la selección.",
+    "preparation.additionalMatrix": "matriz adicional de entrenamiento",
     "preparation.allCategories": "Todas las categorías",
     "preparation.analyzeIndependently": "Analizar por separado",
     "preparation.anatomy": "Descripción anatómica actual: {anatomy}.",
@@ -4400,6 +4438,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extraer códigos de barras de una etiqueta BAM",
     "preparation.barcodesFromMultipleSamples": "Códigos de barras de varias muestras",
     "preparation.basisForTheEffectiveGenomeSize": "criterio para el tamaño efectivo del genoma",
+    "preparation.binaryAccessibility": "Accesibilidad binaria (0 o 1)",
     "preparation.ccreGroups": "Seleccione una o más opciones de {label}. Cada opción indica el número de tokens cCRE compartidos y específicos de especie.",
     "preparation.cellGroupingField": "campo de agrupación celular",
     "preparation.cellSelectionHistory": "historial de selección celular",
@@ -4420,19 +4459,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "Códigos de barras ya filtrados por número de fragmentos",
     "preparation.dnaRecords": "registros de DNA",
     "preparation.effectiveGenomeSize": "tamaño efectivo del genoma",
+    "preparation.fragmentCounts": "Recuentos de fragmentos",
     "preparation.geneAnnotationReference": "referencia de anotación génica",
     "preparation.generateUmap": "Generar UMAP",
     "preparation.genomeSizeQuestion": "¿Qué tamaño efectivo del genoma, en bases, debe usar MACS3 para este ensamblaje y ámbito de análisis?",
     "preparation.goOperands": "Seleccione una o más opciones de {label} para el enriquecimiento GO.",
     "preparation.groupingField": "campo de agrupación",
+    "preparation.inputMatrix": "matriz de entrada",
+    "preparation.inputMatrixQuestion": "¿Qué representan los valores de la {matrix}?",
+    "preparation.inputMatrixTfidfQuestion": "¿Qué representan los valores de la {matrix}? Esto determina si el análisis aplica TF-IDF o utiliza los valores ya normalizados.",
+    "preparation.insertionCounts": "Recuentos de inserciones",
     "preparation.louvainClusters": "clústeres de Louvain",
     "preparation.macroCcreGroups": "grupos de macro-cCRE",
     "preparation.motifOperand": "Seleccione la opción de {label} para el enriquecimiento de motivos.",
+    "preparation.nativeTfidf": "Accesibilidad ya normalizada con TF-IDF nativo",
     "preparation.numberOfClusters": "número de clústeres",
     "preparation.oneBasedClosed": "Base uno, intervalo cerrado",
     "preparation.orientedGenomicWindows": "ventanas genómicas orientadas",
+    "preparation.pairedInsertionCounts": "Recuentos de inserciones de extremos pareados",
     "preparation.pairingDirections": "direcciones de emparejamiento",
+    "preparation.partnerMatrix": "matriz de la especie asociada",
     "preparation.partnerSpeciesGeneAnnotation": "anotación génica de la especie asociada",
+    "preparation.peakCounts": "Recuentos por pico",
     "preparation.poolSelectedPopulations": "Combinar las poblaciones seleccionadas",
     "preparation.populationAnalysis": "análisis de poblaciones",
     "preparation.populationQuestion": "¿Cómo se seleccionaron los códigos de barras celulares de esta fuente?",
@@ -4444,6 +4492,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
     "preparation.referenceGenome": "genoma de referencia",
     "preparation.referenceGroups": "Seleccione los grupos celulares de referencia que desea evaluar.",
+    "preparation.referenceMatrix": "matriz de referencia",
     "preparation.refinedGroups": "grupos refinados",
     "preparation.regulatoryCategory": "categoría reguladora",
     "preparation.regulatoryGroups": "grupos reguladores",
@@ -4468,7 +4517,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "Omitir UMAP",
     "preparation.species": "especie",
     "preparation.speciesSpecific": "Específico de especie",
+    "preparation.stateBMatrix": "matriz del estado B",
     "preparation.studyGeneIdentifierColumn": "columna de identificadores de genes del estudio",
+    "preparation.summedPeakSignal": "Suma de la señal de accesibilidad de picos solapados",
     "preparation.tissueHelp": "Especificar un tejido acota la búsqueda de identidades candidatas. Si no se conoce el tejido, puede usar evidencia de marcadores de todos los tejidos.",
     "preparation.tissueQuestion": "Elija el ámbito de tejidos para la anotación de tipos celulares.",
     "preparation.tissueScope": "ámbito de tejidos",
@@ -4488,13 +4539,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Añada una referencia {format} reutilizable para {species}.",
     "preparation.uploadIndexed": "Añada una referencia indexada para {species} ({assembly}).",
     "preparation.uploadRelationships": "Cargue un TSV con versión que relacione los genes de {species} y {partner_species}.",
+    "preparation.validationMatrix": "matriz de validación",
     "preparation.zeroBasedHalfOpen": "Base cero, intervalo semiabierto",
     "progress.alsoRunning": "También en ejecución: ",
     "progress.branch": "Rama: ",
     "progress.childSteps": "Pasos nativos secundarios completados: {completed_children}",
     "progress.elapsed": "Tiempo transcurrido: {elapsed_seconds} s",
+    "progress.embeddingInference": "Extracción de representaciones celulares",
     "progress.evaluatingReference": "Evaluando la referencia",
     "progress.failed": "Fallido",
+    "progress.inferenceCells": "{completed}/{total} células",
     "progress.interruptedNoAutomaticRetry": "Interrumpido. No se reintentará automáticamente.",
     "progress.iterations": "Iteraciones: {completed}/{total}",
     "progress.level": "Nivel {level}",
@@ -4513,6 +4567,7 @@ const UI_CATALOG = {
     "progress.running": "En ejecución",
     "progress.runningOperation": "En ejecución: ",
     "progress.savingCheckpoint": "Guardando el punto de control",
+    "progress.savingResult": "Guardando el resultado",
     "progress.skipped": "Omitido en la ejecución",
     "progress.skippedUpdates": "Omisiones: {skipped}",
     "progress.stepDetails": "Detalles del paso",
@@ -5306,6 +5361,7 @@ const UI_CATALOG = {
     "native.validated": "Validé",
     "native.value": "Valeur",
     "preparation.addPopulation": "Ajoutez chaque population à la liste en attente, puis terminez la sélection.",
+    "preparation.additionalMatrix": "matrice d’entraînement supplémentaire",
     "preparation.allCategories": "Toutes les catégories",
     "preparation.analyzeIndependently": "Analyser séparément",
     "preparation.anatomy": "Description anatomique actuelle : {anatomy}.",
@@ -5320,6 +5376,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extraire les codes-barres d’une balise BAM",
     "preparation.barcodesFromMultipleSamples": "Codes-barres de plusieurs échantillons",
     "preparation.basisForTheEffectiveGenomeSize": "base de calcul de la taille effective du génome",
+    "preparation.binaryAccessibility": "Accessibilité binaire (0 ou 1)",
     "preparation.ccreGroups": "Faites votre sélection pour « {label} » (un ou plusieurs choix). Chaque option indique le nombre de jetons cCRE partagés et spécifiques à l’espèce.",
     "preparation.cellGroupingField": "champ de regroupement des cellules",
     "preparation.cellSelectionHistory": "historique de sélection des cellules",
@@ -5340,19 +5397,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "Codes-barres déjà filtrés selon le nombre de fragments",
     "preparation.dnaRecords": "enregistrements DNA",
     "preparation.effectiveGenomeSize": "taille effective du génome",
+    "preparation.fragmentCounts": "Comptages de fragments",
     "preparation.geneAnnotationReference": "référence d’annotation des gènes",
     "preparation.generateUmap": "Générer une projection UMAP",
     "preparation.genomeSizeQuestion": "Quelle taille effective du génome, en bases, MACS3 doit-il utiliser pour cet assemblage et ce périmètre d’analyse ?",
     "preparation.goOperands": "Faites votre sélection pour « {label} » en vue de l’enrichissement GO (un ou plusieurs choix).",
     "preparation.groupingField": "champ de regroupement",
+    "preparation.inputMatrix": "matrice d’entrée",
+    "preparation.inputMatrixQuestion": "Que représentent les valeurs de la {matrix} ?",
+    "preparation.inputMatrixTfidfQuestion": "Que représentent les valeurs de la {matrix} ? Cela détermine si l’analyse applique TF-IDF ou utilise les valeurs déjà normalisées.",
+    "preparation.insertionCounts": "Comptages d’insertions",
     "preparation.louvainClusters": "clusters de Louvain",
     "preparation.macroCcreGroups": "groupes de macro-cCRE",
     "preparation.motifOperand": "Faites votre sélection pour « {label} » en vue de l’enrichissement en motifs.",
+    "preparation.nativeTfidf": "Accessibilité déjà normalisée avec le TF-IDF natif",
     "preparation.numberOfClusters": "nombre de clusters",
     "preparation.oneBasedClosed": "Indexation à partir de 1, intervalle fermé",
     "preparation.orientedGenomicWindows": "fenêtres génomiques orientées",
+    "preparation.pairedInsertionCounts": "Comptages d’insertions en lecture appariée",
     "preparation.pairingDirections": "directions d’appariement",
+    "preparation.partnerMatrix": "matrice de l’espèce partenaire",
     "preparation.partnerSpeciesGeneAnnotation": "annotation des gènes de l’espèce partenaire",
+    "preparation.peakCounts": "Comptages par pic",
     "preparation.poolSelectedPopulations": "Regrouper les populations sélectionnées",
     "preparation.populationAnalysis": "analyse de populations",
     "preparation.populationQuestion": "Comment les codes-barres cellulaires de cette source ont-ils été sélectionnés ?",
@@ -5364,6 +5430,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
     "preparation.referenceGenome": "génome de référence",
     "preparation.referenceGroups": "Sélectionnez les groupes de cellules de référence à évaluer.",
+    "preparation.referenceMatrix": "matrice de référence",
     "preparation.refinedGroups": "groupes affinés",
     "preparation.regulatoryCategory": "catégorie régulatrice",
     "preparation.regulatoryGroups": "groupes régulateurs",
@@ -5388,7 +5455,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "Ignorer l’UMAP",
     "preparation.species": "espèce",
     "preparation.speciesSpecific": "Spécifique à l’espèce",
+    "preparation.stateBMatrix": "matrice de l’état B",
     "preparation.studyGeneIdentifierColumn": "colonne des identifiants de gènes de l’étude",
+    "preparation.summedPeakSignal": "Somme des signaux d’accessibilité des pics chevauchants",
     "preparation.tissueHelp": "Restreindre les tissus permet de cibler la recherche d’identités candidates. Si le tissu est inconnu, vous pouvez utiliser les données sur les marqueurs de tous les tissus.",
     "preparation.tissueQuestion": "Choisissez les tissus à prendre en compte pour l’annotation des types cellulaires.",
     "preparation.tissueScope": "tissus pris en compte",
@@ -5408,13 +5477,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Ajoutez une référence réutilisable au format {format} pour {species}.",
     "preparation.uploadIndexed": "Ajoutez une référence indexée pour {species} ({assembly}).",
     "preparation.uploadRelationships": "Téléversez un fichier TSV versionné décrivant les relations entre gènes de {species} et {partner_species}.",
+    "preparation.validationMatrix": "matrice de validation",
     "preparation.zeroBasedHalfOpen": "Indexation à partir de 0, intervalle semi-ouvert",
     "progress.alsoRunning": "Également en cours : ",
     "progress.branch": "Branche : ",
     "progress.childSteps": "Sous-étapes natives terminées : {completed_children}",
     "progress.elapsed": "Temps écoulé : {elapsed_seconds} s",
+    "progress.embeddingInference": "Extraction des représentations cellulaires",
     "progress.evaluatingReference": "Évaluation de la référence",
     "progress.failed": "Échec",
+    "progress.inferenceCells": "{completed}/{total} cellules",
     "progress.interruptedNoAutomaticRetry": "Interruption. Aucun nouvel essai automatique.",
     "progress.iterations": "Itérations : {completed}/{total}",
     "progress.level": "Niveau {level}",
@@ -5433,6 +5505,7 @@ const UI_CATALOG = {
     "progress.running": "En cours",
     "progress.runningOperation": "En cours : ",
     "progress.savingCheckpoint": "Enregistrement du point de contrôle",
+    "progress.savingResult": "Enregistrement du résultat",
     "progress.skipped": "Ignoré",
     "progress.skippedUpdates": "Éléments ignorés : {skipped}",
     "progress.stepDetails": "Détails de l’étape",
@@ -6226,6 +6299,7 @@ const UI_CATALOG = {
     "native.validated": "検証済み",
     "native.value": "値",
     "preparation.addPopulation": "各集団を候補リストに追加し、選択を完了してください。",
+    "preparation.additionalMatrix": "追加学習行列",
     "preparation.allCategories": "すべてのカテゴリー",
     "preparation.analyzeIndependently": "個別に解析",
     "preparation.anatomy": "現在の解剖学的記述：{anatomy}。",
@@ -6240,6 +6314,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "BAM タグからバーコードを抽出",
     "preparation.barcodesFromMultipleSamples": "複数サンプルのバーコード",
     "preparation.basisForTheEffectiveGenomeSize": "有効ゲノムサイズの根拠",
+    "preparation.binaryAccessibility": "二値のアクセシビリティ（0 または 1）",
     "preparation.ccreGroups": "{label} を1つ以上選択してください。各選択肢には、共有および種特異的な cCRE トークンの数を示しています。",
     "preparation.cellGroupingField": "細胞グループのフィールド",
     "preparation.cellSelectionHistory": "細胞選択の履歴",
@@ -6260,19 +6335,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "フラグメント数でフィルタリング済みのバーコード",
     "preparation.dnaRecords": "DNA レコード",
     "preparation.effectiveGenomeSize": "有効ゲノムサイズ",
+    "preparation.fragmentCounts": "フラグメントのカウント",
     "preparation.geneAnnotationReference": "遺伝子アノテーション参照データ",
     "preparation.generateUmap": "UMAP を生成",
     "preparation.genomeSizeQuestion": "このアセンブリと解析範囲に対し、MACS3 に指定する有効ゲノムサイズは何塩基ですか？",
     "preparation.goOperands": "GO エンリッチメントに使用する {label} を1つ以上選択してください。",
     "preparation.groupingField": "グループ化フィールド",
+    "preparation.inputMatrix": "入力行列",
+    "preparation.inputMatrixQuestion": "{matrix}の値は何を表していますか？",
+    "preparation.inputMatrixTfidfQuestion": "{matrix}の値は何を表していますか？回答によって、TF-IDF 正規化を行うか、正規化済みの値を使うかが決まります。",
+    "preparation.insertionCounts": "挿入部位のカウント",
     "preparation.louvainClusters": "Louvain クラスター",
     "preparation.macroCcreGroups": "macro-cCRE グループ",
     "preparation.motifOperand": "モチーフエンリッチメントに使用する {label} を選択してください。",
+    "preparation.nativeTfidf": "ネイティブの TF-IDF で正規化済みのアクセシビリティ",
     "preparation.numberOfClusters": "クラスター数",
     "preparation.oneBasedClosed": "1始まりの閉区間",
     "preparation.orientedGenomicWindows": "向きを考慮したゲノムウィンドウ",
+    "preparation.pairedInsertionCounts": "ペアエンド挿入のカウント",
     "preparation.pairingDirections": "ペアリングの方向",
+    "preparation.partnerMatrix": "ペア種の行列",
     "preparation.partnerSpeciesGeneAnnotation": "相手種の遺伝子アノテーション",
+    "preparation.peakCounts": "ピークごとのカウント",
     "preparation.poolSelectedPopulations": "選択した集団をまとめる",
     "preparation.populationAnalysis": "集団の解析",
     "preparation.populationQuestion": "このソースの細胞バーコードはどのように選択しましたか？",
@@ -6284,6 +6368,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
     "preparation.referenceGenome": "参照ゲノム",
     "preparation.referenceGroups": "評価する参照細胞グループを選択してください。",
+    "preparation.referenceMatrix": "参照行列",
     "preparation.refinedGroups": "細分化したグループ",
     "preparation.regulatoryCategory": "制御カテゴリー",
     "preparation.regulatoryGroups": "制御グループ",
@@ -6308,7 +6393,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "UMAP をスキップ",
     "preparation.species": "生物種",
     "preparation.speciesSpecific": "種特異的",
+    "preparation.stateBMatrix": "状態 B の行列",
     "preparation.studyGeneIdentifierColumn": "解析対象遺伝子の識別子列",
+    "preparation.summedPeakSignal": "重複ピークのアクセシビリティ信号の合計",
     "preparation.tissueHelp": "組織の範囲を指定すると、候補となる細胞型を絞り込めます。組織が不明な場合は、全組織のマーカー情報を使用できます。",
     "preparation.tissueQuestion": "細胞型アノテーションに使用する組織の範囲を選択してください。",
     "preparation.tissueScope": "組織の範囲",
@@ -6328,13 +6415,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "{species} の再利用可能な {format} 参照データを追加してください。",
     "preparation.uploadIndexed": "{species}（{assembly}）のインデックス付き参照データを追加してください。",
     "preparation.uploadRelationships": "{species} と {partner_species} のバージョン付き遺伝子関係 TSV をアップロードしてください。",
+    "preparation.validationMatrix": "検証行列",
     "preparation.zeroBasedHalfOpen": "0始まりの半開区間",
     "progress.alsoRunning": "同時に実行中：",
     "progress.branch": "分岐：",
     "progress.childSteps": "完了したネイティブの子ステップ：{completed_children}",
     "progress.elapsed": "経過時間：{elapsed_seconds} 秒",
+    "progress.embeddingInference": "細胞埋め込みの抽出",
     "progress.evaluatingReference": "参照データを評価中",
     "progress.failed": "失敗",
+    "progress.inferenceCells": "{completed}/{total} 細胞",
     "progress.interruptedNoAutomaticRetry": "中断されました。自動再試行は行いません。",
     "progress.iterations": "反復：{completed}/{total} 回",
     "progress.level": "階層 {level}",
@@ -6353,6 +6443,7 @@ const UI_CATALOG = {
     "progress.running": "実行中",
     "progress.runningOperation": "実行中：",
     "progress.savingCheckpoint": "チェックポイントを保存中",
+    "progress.savingResult": "結果を保存中",
     "progress.skipped": "スキップ済み",
     "progress.skippedUpdates": "スキップ：{skipped} 回",
     "progress.stepDetails": "ステップの詳細",
@@ -7146,6 +7237,7 @@ const UI_CATALOG = {
     "native.validated": "검증됨",
     "native.value": "값",
     "preparation.addPopulation": "각 집단을 대기 목록에 추가한 뒤 선택을 완료하세요.",
+    "preparation.additionalMatrix": "추가 학습 행렬",
     "preparation.allCategories": "모든 범주",
     "preparation.analyzeIndependently": "개별 분석",
     "preparation.anatomy": "현재 해부학적 설명: {anatomy}.",
@@ -7160,6 +7252,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "BAM 태그에서 바코드 추출",
     "preparation.barcodesFromMultipleSamples": "여러 시료의 바코드",
     "preparation.basisForTheEffectiveGenomeSize": "유효 유전체 크기 산정 근거",
+    "preparation.binaryAccessibility": "이진 접근성(0 또는 1)",
     "preparation.ccreGroups": "{label} 항목을 하나 이상 선택하세요. 각 선택 항목에는 공유 및 종 특이적 cCRE 토큰 수가 표시됩니다.",
     "preparation.cellGroupingField": "세포 그룹 필드",
     "preparation.cellSelectionHistory": "세포 선택 이력",
@@ -7180,19 +7273,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "단편 수로 이미 필터링한 바코드",
     "preparation.dnaRecords": "DNA 레코드",
     "preparation.effectiveGenomeSize": "유효 유전체 크기",
+    "preparation.fragmentCounts": "절편 카운트",
     "preparation.geneAnnotationReference": "유전자 주석 참조 데이터",
     "preparation.generateUmap": "UMAP 생성",
     "preparation.genomeSizeQuestion": "이 어셈블리와 분석 범위에서 MACS3에 사용할 유효 유전체 크기는 몇 염기인가요?",
     "preparation.goOperands": "GO 풍부도 분석에 사용할 {label} 항목을 하나 이상 선택하세요.",
     "preparation.groupingField": "그룹화 필드",
+    "preparation.inputMatrix": "입력 행렬",
+    "preparation.inputMatrixQuestion": "{matrix}의 값은 무엇을 나타내나요?",
+    "preparation.inputMatrixTfidfQuestion": "{matrix}의 값은 무엇을 나타내나요? 이 답변에 따라 TF-IDF를 적용할지, 이미 정규화된 값을 사용할지 결정됩니다.",
+    "preparation.insertionCounts": "삽입 위치 카운트",
     "preparation.louvainClusters": "Louvain 클러스터",
     "preparation.macroCcreGroups": "macro-cCRE 그룹",
     "preparation.motifOperand": "모티프 풍부도 분석에 사용할 {label} 항목을 선택하세요.",
+    "preparation.nativeTfidf": "기본 TF-IDF로 이미 정규화된 접근성",
     "preparation.numberOfClusters": "클러스터 수",
     "preparation.oneBasedClosed": "1부터 시작하는 닫힌 구간",
     "preparation.orientedGenomicWindows": "방향을 고려한 유전체 구간",
+    "preparation.pairedInsertionCounts": "쌍끝 삽입 카운트",
     "preparation.pairingDirections": "짝짓기 방향",
+    "preparation.partnerMatrix": "짝을 이루는 종의 행렬",
     "preparation.partnerSpeciesGeneAnnotation": "상대 종의 유전자 주석",
+    "preparation.peakCounts": "피크별 카운트",
     "preparation.poolSelectedPopulations": "선택한 집단 합치기",
     "preparation.populationAnalysis": "집단 분석",
     "preparation.populationQuestion": "이 소스의 세포 바코드는 어떻게 선택했나요?",
@@ -7204,6 +7306,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
     "preparation.referenceGenome": "참조 유전체",
     "preparation.referenceGroups": "평가할 참조 세포 그룹을 선택하세요.",
+    "preparation.referenceMatrix": "참조 행렬",
     "preparation.refinedGroups": "세분화된 그룹",
     "preparation.regulatoryCategory": "조절 범주",
     "preparation.regulatoryGroups": "조절 그룹",
@@ -7228,7 +7331,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "UMAP 건너뛰기",
     "preparation.species": "종",
     "preparation.speciesSpecific": "종 특이적",
+    "preparation.stateBMatrix": "상태 B 행렬",
     "preparation.studyGeneIdentifierColumn": "연구 대상 유전자 식별자 열",
+    "preparation.summedPeakSignal": "겹치는 피크의 접근성 신호 합계",
     "preparation.tissueHelp": "조직 범위를 지정하면 후보 세포 정체성의 검색 범위를 좁힐 수 있습니다. 조직을 모르면 모든 조직의 마커 근거를 사용할 수 있습니다.",
     "preparation.tissueQuestion": "세포 유형 주석에 사용할 조직 범위를 선택하세요.",
     "preparation.tissueScope": "조직 범위",
@@ -7248,13 +7353,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "{species}에 대해 재사용 가능한 {format} 참조 데이터를 추가하세요.",
     "preparation.uploadIndexed": "{species}({assembly})의 인덱싱된 참조 데이터를 추가하세요.",
     "preparation.uploadRelationships": "{species} 및 {partner_species}의 버전이 명시된 유전자 관계 TSV를 업로드하세요.",
+    "preparation.validationMatrix": "검증 행렬",
     "preparation.zeroBasedHalfOpen": "0부터 시작하는 반열린 구간",
     "progress.alsoRunning": "함께 실행 중: ",
     "progress.branch": "분기: ",
     "progress.childSteps": "완료된 네이티브 하위 단계: {completed_children}",
     "progress.elapsed": "경과 시간: {elapsed_seconds}초",
+    "progress.embeddingInference": "세포 임베딩 추출",
     "progress.evaluatingReference": "참조 데이터 평가 중",
     "progress.failed": "실패",
+    "progress.inferenceCells": "{completed}/{total}개 세포",
     "progress.interruptedNoAutomaticRetry": "중단되었습니다. 자동으로 다시 시도하지 않습니다.",
     "progress.iterations": "반복: {completed}/{total}회",
     "progress.level": "수준 {level}",
@@ -7273,6 +7381,7 @@ const UI_CATALOG = {
     "progress.running": "실행 중",
     "progress.runningOperation": "실행 중: ",
     "progress.savingCheckpoint": "체크포인트 저장 중",
+    "progress.savingResult": "결과 저장 중",
     "progress.skipped": "건너뜀",
     "progress.skippedUpdates": "건너뜀: {skipped}회",
     "progress.stepDetails": "단계 세부 정보",
@@ -8066,6 +8175,7 @@ const UI_CATALOG = {
     "native.validated": "已验证",
     "native.value": "值",
     "preparation.addPopulation": "请逐项添加要分析的群体，然后确认列表。",
+    "preparation.additionalMatrix": "补充训练矩阵",
     "preparation.allCategories": "所有类别",
     "preparation.analyzeIndependently": "分别分析",
     "preparation.anatomy": "当前数据的组织描述：{anatomy}。",
@@ -8080,6 +8190,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "从 BAM 标签提取条形码",
     "preparation.barcodesFromMultipleSamples": "条形码来自多个样本",
     "preparation.basisForTheEffectiveGenomeSize": "有效基因组大小的依据",
+    "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.ccreGroups": "请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。",
     "preparation.cellGroupingField": "细胞分组字段",
     "preparation.cellSelectionHistory": "细胞筛选历史",
@@ -8100,19 +8211,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "条形码已按片段数预筛选",
     "preparation.dnaRecords": "DNA 序列记录",
     "preparation.effectiveGenomeSize": "有效基因组大小",
+    "preparation.fragmentCounts": "片段计数",
     "preparation.geneAnnotationReference": "基因注释参考",
     "preparation.generateUmap": "生成 UMAP",
     "preparation.genomeSizeQuestion": "在此组装和分析范围内，MACS3 应使用多少碱基作为有效基因组大小？",
     "preparation.goOperands": "请选择用于 GO 富集分析的一个或多个{label}。",
     "preparation.groupingField": "分组字段",
+    "preparation.inputMatrix": "输入矩阵",
+    "preparation.inputMatrixQuestion": "{matrix}中的数值代表什么？",
+    "preparation.inputMatrixTfidfQuestion": "{matrix}中的数值代表什么？这将决定分析是进行 TF-IDF 归一化，还是直接使用已有的归一化数值。",
+    "preparation.insertionCounts": "插入位点计数",
     "preparation.louvainClusters": "Louvain 簇",
     "preparation.macroCcreGroups": "宏观 cCRE 分组",
     "preparation.motifOperand": "请选择用于 motif 富集分析的{label}。",
+    "preparation.nativeTfidf": "已使用原生 TF-IDF 归一化的可及性",
     "preparation.numberOfClusters": "聚类数",
     "preparation.oneBasedClosed": "一基闭区间",
     "preparation.orientedGenomicWindows": "带方向的基因组窗口",
+    "preparation.pairedInsertionCounts": "双端插入计数",
     "preparation.pairingDirections": "配对方向",
+    "preparation.partnerMatrix": "配对物种的矩阵",
     "preparation.partnerSpeciesGeneAnnotation": "伙伴物种基因注释",
+    "preparation.peakCounts": "各峰的计数",
     "preparation.poolSelectedPopulations": "合并所选序列组",
     "preparation.populationAnalysis": "序列组的分析方式",
     "preparation.populationQuestion": "这份数据中的细胞条形码是如何筛选的？",
@@ -8124,6 +8244,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
     "preparation.referenceGenome": "参考基因组",
     "preparation.referenceGroups": "请选择要评估的参考细胞群体。",
+    "preparation.referenceMatrix": "参考矩阵",
     "preparation.refinedGroups": "细化分组",
     "preparation.regulatoryCategory": "调控元件类别",
     "preparation.regulatoryGroups": "调控元件分组",
@@ -8148,7 +8269,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "跳过 UMAP",
     "preparation.species": "物种",
     "preparation.speciesSpecific": "物种特异",
+    "preparation.stateBMatrix": "状态 B 矩阵",
     "preparation.studyGeneIdentifierColumn": "目标基因标识符列",
+    "preparation.summedPeakSignal": "重叠峰的可及性信号之和",
     "preparation.tissueHelp": "组织范围可以缩小 marker 候选身份的搜索范围。如果不知道组织，可以使用全部组织的 marker 证据。",
     "preparation.tissueQuestion": "请选择细胞类型注释的组织范围。",
     "preparation.tissueScope": "组织范围",
@@ -8168,13 +8291,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "请为 {species} 添加可重复使用的 {format} 参考文件。",
     "preparation.uploadIndexed": "请添加带索引的 {species}（{assembly}）参考序列。",
     "preparation.uploadRelationships": "请上传 {species} 和 {partner_species} 的带版本信息的基因关系 TSV。",
+    "preparation.validationMatrix": "验证矩阵",
     "preparation.zeroBasedHalfOpen": "零基半开区间",
     "progress.alsoRunning": "同时运行：",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成 {completed_children} 个原生子步骤",
     "progress.elapsed": "已用 {elapsed_seconds} 秒",
+    "progress.embeddingInference": "细胞嵌入提取",
     "progress.evaluatingReference": "评估参考数据",
     "progress.failed": "失败",
+    "progress.inferenceCells": "{completed}/{total} 个细胞",
     "progress.interruptedNoAutomaticRetry": "已中断。不会自动重试。",
     "progress.iterations": "迭代 {completed}/{total}",
     "progress.level": "第 {level} 层",
@@ -8193,6 +8319,7 @@ const UI_CATALOG = {
     "progress.running": "正在运行",
     "progress.runningOperation": "正在运行：",
     "progress.savingCheckpoint": "保存检查点",
+    "progress.savingResult": "正在保存结果",
     "progress.skipped": "已跳过",
     "progress.skippedUpdates": "跳过 {skipped} 次",
     "progress.stepDetails": "执行步骤",
@@ -8986,6 +9113,7 @@ const UI_CATALOG = {
     "native.validated": "已驗證",
     "native.value": "值",
     "preparation.addPopulation": "請將各族群加入待選清單，再完成選取。",
+    "preparation.additionalMatrix": "補充訓練矩陣",
     "preparation.allCategories": "所有類別",
     "preparation.analyzeIndependently": "分別分析",
     "preparation.anatomy": "目前的解剖構造描述：{anatomy}。",
@@ -9000,6 +9128,7 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "從 BAM 標記擷取條碼",
     "preparation.barcodesFromMultipleSamples": "來自多個樣本的條碼",
     "preparation.basisForTheEffectiveGenomeSize": "有效基因組大小的依據",
+    "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.ccreGroups": "請選取一或多個「{label}」選項。每個選項都會顯示共有及物種特有的 cCRE 詞元數。",
     "preparation.cellGroupingField": "細胞分組欄位",
     "preparation.cellSelectionHistory": "細胞篩選歷程",
@@ -9020,19 +9149,28 @@ const UI_CATALOG = {
     "preparation.depthFiltered": "已依片段數篩選的條碼",
     "preparation.dnaRecords": "DNA 紀錄",
     "preparation.effectiveGenomeSize": "有效基因組大小",
+    "preparation.fragmentCounts": "片段計數",
     "preparation.geneAnnotationReference": "基因註釋參考資料",
     "preparation.generateUmap": "產生 UMAP",
     "preparation.genomeSizeQuestion": "針對此組裝版本和分析範圍，MACS3 應採用多少個鹼基作為有效基因組大小？",
     "preparation.goOperands": "請為 GO 富集分析選取一或多個「{label}」選項。",
     "preparation.groupingField": "分組欄位",
+    "preparation.inputMatrix": "輸入矩陣",
+    "preparation.inputMatrixQuestion": "{matrix}中的數值代表什麼？",
+    "preparation.inputMatrixTfidfQuestion": "{matrix}中的數值代表什麼？這將決定分析是進行 TF-IDF 正規化，還是直接使用已有的正規化數值。",
+    "preparation.insertionCounts": "插入位點計數",
     "preparation.louvainClusters": "Louvain 群集",
     "preparation.macroCcreGroups": "macro-cCRE 分組",
     "preparation.motifOperand": "請為序列基序富集分析選取「{label}」。",
+    "preparation.nativeTfidf": "已使用原生 TF-IDF 正規化的可及性",
     "preparation.numberOfClusters": "群集數",
     "preparation.oneBasedClosed": "從 1 起算的閉區間",
     "preparation.orientedGenomicWindows": "具方向性的基因組視窗",
+    "preparation.pairedInsertionCounts": "雙端插入計數",
     "preparation.pairingDirections": "配對方向",
+    "preparation.partnerMatrix": "配對物種的矩陣",
     "preparation.partnerSpeciesGeneAnnotation": "配對物種的基因註釋",
+    "preparation.peakCounts": "各峰的計數",
     "preparation.poolSelectedPopulations": "合併所選族群",
     "preparation.populationAnalysis": "族群分析",
     "preparation.populationQuestion": "此來源的細胞條碼是如何選取的？",
@@ -9044,6 +9182,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
     "preparation.referenceGenome": "參考基因組",
     "preparation.referenceGroups": "請選取要評估的參考細胞分組。",
+    "preparation.referenceMatrix": "參考矩陣",
     "preparation.refinedGroups": "細分後的分組",
     "preparation.regulatoryCategory": "調控類別",
     "preparation.regulatoryGroups": "調控分組",
@@ -9068,7 +9207,9 @@ const UI_CATALOG = {
     "preparation.skipUmap": "略過 UMAP",
     "preparation.species": "物種",
     "preparation.speciesSpecific": "物種特有",
+    "preparation.stateBMatrix": "狀態 B 矩陣",
     "preparation.studyGeneIdentifierColumn": "研究基因識別碼欄位",
+    "preparation.summedPeakSignal": "重疊峰的可及性訊號總和",
     "preparation.tissueHelp": "限定組織範圍可縮小候選細胞身分的搜尋範圍。若組織未知，可使用所有組織的標記證據。",
     "preparation.tissueQuestion": "請選擇細胞類型註釋的組織範圍。",
     "preparation.tissueScope": "組織範圍",
@@ -9088,13 +9229,16 @@ const UI_CATALOG = {
     "preparation.uploadGo": "請為 {species} 新增可重複使用的 {format} 參考資料。",
     "preparation.uploadIndexed": "請為 {species}（{assembly}）新增已建立索引的參考資料。",
     "preparation.uploadRelationships": "請上傳附版本的 TSV，記錄 {species} 與 {partner_species} 之間的基因關係。",
+    "preparation.validationMatrix": "驗證矩陣",
     "preparation.zeroBasedHalfOpen": "從 0 起算的半開區間",
     "progress.alsoRunning": "同時執行中：",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成的原生子步驟：{completed_children}",
     "progress.elapsed": "經過時間：{elapsed_seconds} 秒",
+    "progress.embeddingInference": "細胞嵌入擷取",
     "progress.evaluatingReference": "正在評估參考資料",
     "progress.failed": "失敗",
+    "progress.inferenceCells": "{completed}/{total} 個細胞",
     "progress.interruptedNoAutomaticRetry": "已中斷，不會自動重試。",
     "progress.iterations": "迭代次數：{completed}/{total}",
     "progress.level": "層級 {level}",
@@ -9113,6 +9257,7 @@ const UI_CATALOG = {
     "progress.running": "執行中",
     "progress.runningOperation": "執行中：",
     "progress.savingCheckpoint": "正在儲存檢查點",
+    "progress.savingResult": "正在儲存結果",
     "progress.skipped": "已略過",
     "progress.skippedUpdates": "略過次數：{skipped}",
     "progress.stepDetails": "步驟詳細資料",
@@ -9569,7 +9714,6 @@ function renderHistory({presentationOnly = false} = {}) {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
   const history = element("conversation-history");
-  inlineActivity.querySelector(".activity-stages").replaceChildren();
   const captured = captureConversationUi(history);
   const focusedControl = history.contains(document.activeElement) ? document.activeElement : null;
   const previousQuestions = new Map(Array.from(history.querySelectorAll(".clarification-choices"), choices =>
@@ -9577,6 +9721,9 @@ function renderHistory({presentationOnly = false} = {}) {
   const followLatest = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
   const scrollTop = history.scrollTop;
   const previousLast = history.lastElementChild?.dataset.turnId;
+  const stages = inlineActivity.querySelector(".activity-stages");
+  const previousProgress = stages.querySelector(".execution-steps");
+  stages.replaceChildren();
   const turns = state.session ? state.session.turns.filter((turn) => turn.utterance || turn.response || turn.rerun_revision_id
     || turn.run_id || turn.preparation_answers?.length || turn.preparation_action || turn.preparation_question) : [];
   const acceptedInputs = new Map(turns.filter((turn) => turn.revision_id && turn.preparation_task_id)
@@ -9766,8 +9913,10 @@ function renderHistory({presentationOnly = false} = {}) {
     const status = document.createElement("p");
     status.className = "turn-status-note";
     const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn);
+    const delivered = ["activated", "succeeded"].includes(turn.status) && turn.revision_id
+      && turn.response && !turn.error && !turn.response.error;
     const notes = [];
-    if (!liveHere && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale"].includes(turn.status))) notes.push(statusLabel(wording, turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps));
+    if (!liveHere && !delivered && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale", "finalizing"].includes(turn.status))) notes.push(statusLabel(wording, turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps));
     if (unused) notes.push(wording("conversation.unusedAttachments"));
     if (turn.revision_id && turn.steps?.some((step) => step.status === "SUCCEEDED" && step.annotation_progress?.continued_from_run_id)) {
       notes.push(wording("conversation.acceptedContinuation"));
@@ -9842,14 +9991,18 @@ function renderHistory({presentationOnly = false} = {}) {
       article.append(status);
     }
     if (turn.steps?.length) {
-      const progress = stepProgress(turn.steps, turn.status, false, language);
-      const steps = progress.querySelector("details");
-      steps.querySelector("summary").dataset.actionKey = "execution-steps";
-      actions.append(steps);
-      if (liveHere) inlineActivity.querySelector(".activity-stages").append(progress);
+      const key = JSON.stringify([turn.session_id, turn.turn_id]);
+      if (liveHere && previousProgress?.dataset.interaction === key) {
+        previousProgress.updateSteps(turn.steps, turn.status, language);
+        stages.append(previousProgress);
+      } else {
+        const progress = stepProgress(turn.steps, turn.status, false, language);
+        progress.dataset.interaction = key;
+        (liveHere ? stages : actions).append(progress);
+      }
     }
     if (actions.childElementCount) {
-      if (liveHere) inlineActivity.querySelector(".activity-stages").append(actions);
+      if (liveHere) stages.append(actions);
       else {
         if (!response) {
           response = messageNode("Agent", "", "assistant", language);
@@ -9959,37 +10112,120 @@ function updateControls() {
   element("complete-fastq-collection").textContent = uiMessage(state.session?.language, completing ? "attachment.completingLibrary" : "attachment.completeFastqLibrary");
 }
 
-function stepLabel(step) {
-  if (step.tool_name === "annotate_scATAC_cell_types") return step.tool_name;
-  return step.function_name || readableLabel(step.tool_name);
+function stepLabel(step, language) {
+  return step.function_name || readableLabel(step.tool_name, language);
 }
 
-function trainingProgressView(progress, language) {
+function formatExecutionDuration(seconds) {
+  const elapsed = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(elapsed / 86400);
+  const hours = Math.floor(elapsed / 3600) % 24;
+  const minutes = Math.floor(elapsed / 60) % 60;
+  const remainder = elapsed % 60;
+  const pad = (value) => String(value).padStart(2, "0");
+  if (days) return `${days}d ${pad(hours)}h ${pad(minutes)}m`;
+  if (hours) return `${hours}h ${pad(minutes)}m ${pad(remainder)}s`;
+  if (minutes) return `${minutes}m ${pad(remainder)}s`;
+  return `${remainder}s`;
+}
+
+function updateProgressText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function executionProgressPanel() {
+  const panel = document.createElement("div"); panel.className = "execution-progress";
+  const row = document.createElement("div"); row.className = "execution-progress-row";
+  const label = document.createElement("span"); label.className = "execution-operation";
+  const duration = document.createElement("span"); duration.className = "execution-duration";
+  duration.setAttribute("aria-live", "off");
+  row.append(label, duration);
+  const measure = document.createElement("div"); measure.className = "execution-progress-row";
+  const bar = document.createElement("div"); bar.className = "execution-progress-track";
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  const fill = document.createElement("span");
+  bar.append(fill);
+  const percentage = document.createElement("span"); percentage.className = "execution-percentage";
+  percentage.setAttribute("aria-hidden", "true");
+  measure.append(bar, percentage);
+  measure.hidden = true;
+  panel.append(row, measure);
+
+  let anchor = null, timer = null, shown = null;
+  function showElapsed() {
+    if (!anchor || !panel.isConnected) {
+      clearInterval(timer);
+      timer = null;
+      return;
+    }
+    const seconds = Math.floor(anchor.seconds + (performance.now() - anchor.at) / 1000);
+    updateProgressText(duration, formatExecutionDuration(seconds));
+    duration.title = uiMessage(anchor.language, "progress.elapsed", {elapsed_seconds: seconds});
+  }
+  panel.updateProgress = (detail, language) => {
+    if (!detail) {
+      anchor = null;
+      clearInterval(timer);
+      timer = null;
+      return;
+    }
+    updateProgressText(label, detail.name);
+    if (Number.isSafeInteger(detail.elapsed) && detail.elapsed >= 0) {
+      const now = performance.now();
+      const projected = anchor?.key === detail.key ? anchor.seconds + (now - anchor.at) / 1000 : null;
+      const seconds = projected !== null && Math.floor(projected) === detail.elapsed ? projected : detail.elapsed;
+      anchor = {seconds, at: now, key: detail.key, language};
+      updateProgressText(duration, formatExecutionDuration(seconds));
+      duration.title = uiMessage(language, "progress.elapsed", {elapsed_seconds: Math.floor(seconds)});
+      if (timer === null) timer = setInterval(showElapsed, 1000);
+    } else {
+      anchor = null;
+      clearInterval(timer);
+      timer = null;
+      duration.title = "";
+      updateProgressText(duration, "");
+    }
+    const {completed, total} = detail;
+    const known = Number.isSafeInteger(total) && total > 0 &&
+      Number.isSafeInteger(completed) && completed >= 0 && completed <= total;
+    if (measure.hidden === known) measure.hidden = !known;
+    if (!known) {
+      shown = null;
+      return;
+    }
+    const fraction = completed / total;
+    const percent = completed === total ? 100 : Math.min(99, Math.floor(fraction * 100));
+    updateProgressText(percentage, new Intl.NumberFormat(displayLocale(language), {style: "percent"}).format(percent / 100));
+    if (bar.getAttribute("aria-label") !== detail.name) bar.setAttribute("aria-label", detail.name);
+    if (bar.getAttribute("aria-valuenow") !== String(percent)) bar.setAttribute("aria-valuenow", String(percent));
+    if (shown?.key !== detail.key || shown.fraction !== fraction) {
+      fill.style.setProperty("--completed-fraction", fraction);
+      shown = {key: detail.key, fraction};
+    }
+  };
+  return panel;
+}
+
+function scientificProgress(progress, language, operation, key) {
   const phases = {
     preparing_data: "progress.preparingData", loading_model: "progress.loadingModel",
     iterations_complete: "progress.trainingFinalizing",
     preparing_ot: "progress.preparingOptimalTransport", training: "progress.training",
     saving_checkpoint: "progress.savingCheckpoint", evaluating_reference: "progress.evaluatingReference",
-    verifying_publication: "progress.verifyingPublication"
+    verifying_publication: "progress.verifyingPublication", inference: "progress.embeddingInference",
+    saving_result: "progress.savingResult"
   };
-  const box = document.createElement("div");
-  box.className = "step-progress-summary";
-  const parts = [uiMessage(language, phases[progress.phase] || "progress.running")];
-  const {completed, total, updates, skipped} = progress;
-  const counted = Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(completed) && completed >= 0 && completed <= total;
-  if (counted) parts.push(uiMessage(language, "progress.iterations", {completed, total}));
-  if (Number.isSafeInteger(updates)) parts.push(uiMessage(language, "progress.optimizerUpdates", {updates}));
-  if (Number.isSafeInteger(skipped)) parts.push(uiMessage(language, "progress.skippedUpdates", {skipped}));
-  parts.push(uiMessage(language, "progress.elapsed", {elapsed_seconds: progress.elapsed_seconds}));
-  box.textContent = parts.join(" · ");
-  if (counted) {
-    const bar = document.createElement("progress");
-    bar.className = "step-progress-bar";
-    bar.max = total; bar.value = completed;
-    bar.setAttribute("aria-label", uiMessage(language, "progress.trainingIterations"));
-    box.append(bar);
-  }
-  return box;
+  const inference = progress.phase === "inference";
+  const working = inference || progress.phase === "training";
+  return {
+    name: working && operation ? operation : uiMessage(language, phases[progress.phase] || "progress.running"),
+    elapsed: inference ? progress.inference_elapsed_seconds ?? progress.elapsed_seconds : progress.elapsed_seconds,
+    key: JSON.stringify([key, progress.phase]),
+    completed: working ? progress.completed : null,
+    total: working ? progress.total : null
+  };
 }
 
 function annotationProgressText(progress, status, language) {
@@ -10011,73 +10247,64 @@ function annotationProgressText(progress, status, language) {
 }
 
 function stepProgress(steps, status, expanded, language) {
-  const wording = (id) => uiMessage(language, id);
-  const section = document.createElement("div");
-  if (!steps.length) return section;
-  const summary = document.createElement("p"); summary.className = "step-progress-summary";
-  section.append(summary);
-
-  const completed = steps.filter((step) => step.status === "SUCCEEDED").length;
-  const running = status === "running" ? steps.filter((step) => step.executing ?? (step.status === "RUNNING")) : [];
-  const current = running.at(-1);
-  const position = current ? steps.indexOf(current) + 1 : completed;
-  const interrupted = status === "interrupted";
-  const cancelled = status === "cancelled";
-  const effectiveStatus = (step) => {
-    if (cancelled && ["PENDING", "RUNNING", "SKIPPED"].includes(step.status)) return "CANCELLED";
-    if (interrupted && step.status === "RUNNING") return "INTERRUPTED";
-    if (running.includes(step)) return "RUNNING";
-    if (status === "running" && step.executing === false) return "NATIVE_UNIT_ACTIVE";
-    return step.status;
-  };
-  if (steps.length === 1) {
-    summary.textContent = stepLabel(steps[0]) + " · " + stepStatusText(effectiveStatus(steps[0]), wording);
-    if (current) summary.className += " operation-running";
-  } else {
-    summary.textContent = position + "/" + steps.length;
-    if (interrupted) summary.textContent += " · " + wording("progress.interruptedNoAutomaticRetry");
-    else if (cancelled) summary.textContent += " · " + wording("status.cancelled");
-    else if (status === "failed") summary.textContent += " · " + wording("progress.failed");
-    else if (current) {
-      summary.textContent += " · " + wording("progress.runningOperation") + stepLabel(current);
-      if (running.length > 1) {
-        summary.textContent += " · " + wording("progress.alsoRunning") + running.slice(0, -1).map(stepLabel).join(", ");
-      }
-    } else if (completed === steps.length) summary.textContent += " · " + wording("progress.stepsCompleted");
-    const bar = document.createElement("progress"); bar.className = "step-progress-bar";
-    bar.max = steps.length; bar.value = position;
-    bar.setAttribute("aria-label", wording("progress.stepProgress"));
-    bar.setAttribute("aria-valuetext", summary.textContent);
-    section.append(bar);
-  }
+  const section = document.createElement("div"); section.className = "execution-steps";
+  const panel = executionProgressPanel();
+  const notes = document.createElement("div");
   const details = document.createElement("details"); details.open = expanded;
   details.dataset.detailKey = "execution-steps";
-  const title = document.createElement("summary"); title.textContent = wording("progress.stepDetails");
+  const title = document.createElement("summary"); title.dataset.actionKey = "execution-steps";
   const list = document.createElement("ol"); list.className = "step-detail-list";
-  for (const step of steps) {
-    const statusCode = effectiveStatus(step);
-    const text = stepLabel(step) + " · " + stepStatusText(statusCode, wording);
-    const item = document.createElement("li"); item.textContent = text;
-    if (step.error_message) { const error = document.createElement("p"); error.className = "turn-error"; error.textContent = step.error_message; item.append(error); }
-    const progressTarget = status === "running" ? section : item;
-    if (step.training_progress) progressTarget.append(trainingProgressView(step.training_progress, language));
-    if (step.annotation_progress) {
-      const progress = step.annotation_progress;
-      const activity = document.createElement("p");
-      activity.className = "step-progress-summary";
-      activity.textContent = (steps.length > 1 ? stepLabel(step) + " · " : "") +
-        annotationProgressText(progress, statusCode.toLowerCase(), language);
-      progressTarget.append(activity);
-      const note = document.createElement("p");
-      const branch = progress.branch_id ? wording("progress.branch") + progress.branch_id : null;
-      const operation = progress.operation_id ? wording("progress.operationId") + progress.operation_id : null;
-      const outcome = progress.outcome ? wording("progress.recordedOutcome") + progress.outcome : null;
-      note.textContent = [branch, operation, outcome].filter(Boolean).join(" · ");
-      if (note.textContent) item.append(note);
+  details.append(title, list);
+  section.append(notes, details);
+  let displayedNames = "", displayedNotes = "";
+
+  section.updateSteps = (steps, status, language) => {
+    const wording = (id) => uiMessage(language, id);
+    const names = steps.map(step => stepLabel(step, language));
+    const operation = status === "running"
+      ? steps.findLast(step => step.executing ?? step.status === "RUNNING") : null;
+    const observation = operation?.inference_progress || operation?.training_progress;
+    const key = operation && JSON.stringify([operation.step_id, operation.attempts]);
+    const progress = observation ? scientificProgress(observation, language, stepLabel(operation, language), key)
+      : operation ? {
+        name: stepLabel(operation, language), elapsed: operation.elapsed_seconds, key,
+        completed: steps.length > 1 ? steps.filter(step => step.status === "SUCCEEDED").length : null,
+        total: steps.length
+      } : null;
+    panel.updateProgress(progress, language);
+    if (progress && panel.parentElement !== section) section.prepend(panel);
+    if (!progress) panel.remove();
+    updateProgressText(title, wording("progress.stepDetails"));
+    const namesKey = JSON.stringify(names);
+    if (namesKey !== displayedNames) {
+      displayedNames = namesKey;
+      list.replaceChildren(...names.map(name => {
+        const item = document.createElement("li"); item.textContent = name; return item;
+      }));
     }
-    list.append(item);
-  }
-  details.append(title, list); section.append(details); return section;
+    const alerts = [];
+    for (const [index, step] of steps.entries()) {
+      if (step.error_message) alerts.push(["turn-error", step.error_message]);
+      if (!step.annotation_progress || status !== "running") continue;
+      const annotation = step.annotation_progress;
+      const prefix = steps.length > 1 ? names[index] + " · " : "";
+      alerts.push(["step-progress-summary", prefix + annotationProgressText(annotation, step.status.toLowerCase(), language)]);
+      const branch = annotation.branch_id ? wording("progress.branch") + annotation.branch_id : null;
+      const operation = annotation.operation_id ? wording("progress.operationId") + annotation.operation_id : null;
+      const outcome = annotation.outcome ? wording("progress.recordedOutcome") + annotation.outcome : null;
+      const note = [branch, operation, outcome].filter(Boolean).join(" · ");
+      if (note) alerts.push(["step-progress-summary", note]);
+    }
+    const notesKey = JSON.stringify(alerts);
+    if (notesKey !== displayedNotes) {
+      displayedNotes = notesKey;
+      notes.replaceChildren(...alerts.map(([css, text]) => {
+        const note = document.createElement("p"); note.className = css; note.textContent = text; return note;
+      }));
+    }
+  };
+  section.updateSteps(steps, status, language);
+  return section;
 }
 
 function placeActivity() {
@@ -10093,31 +10320,66 @@ function renderExecution() {
   localizeChrome(language);
   placeActivity();
   const status = element("turn-status"), turn = state.activeTurn;
-  status.textContent = state.posting ? uiMessage(language, "progress.submittingRequest") : turn
+  updateProgressText(status, state.posting ? uiMessage(language, "progress.submittingRequest") : turn
     ? statusLabel(id => uiMessage(language, id), turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps)
-    : uiMessage(language, "progress.ready");
+    : uiMessage(language, "progress.ready"));
   status.classList.toggle("operation-running", Boolean(turn && !terminal(turn)));
   updateControls();
 }
 
+function sameRunningPresentation(previous, turn) {
+  if (previous?.status !== "running" || turn.status !== "running" || terminal(turn)) return false;
+  const {steps: previousSteps, state_revision: previousRevision, ...before} = previous;
+  const {steps, state_revision, ...after} = turn;
+  return JSON.stringify(before) === JSON.stringify(after);
+}
+
 function mergeTurn(turn) {
   if (!state.session || turn.session_id !== state.session.session_id) return;
+  // A queue receipt has no captured attachment identities and does not own a message.
+  if (turn.submitted_attachment_ids === undefined && !state.durableTurnIds.has(turn.turn_id)) return;
+  const firstCapture = !state.durableTurnIds.has(turn.turn_id);
+  state.durableTurnIds.add(turn.turn_id);
   const turns = [...state.session.turns];
   const index = turns.findIndex((item) => item.turn_id === turn.turn_id);
+  const previous = turns[index];
   if (index === -1) turns.push(turn); else turns[index] = turn;
   const latest = turns.at(-1)?.turn_id === turn.turn_id;
   const language = latest && turn.language_source ? turn.language : state.session.language;
   const languageChanged = resolveLocale(language) !== resolveLocale(state.session.language);
   state.session = { ...state.session, turns, language };
-  // A 202 receipt is transient. Clear only references echoed by a captured turn.
-  if (state.submission && state.submission.body.turn_id === turn.turn_id && turn.attachments) {
-    const captured = new Set(turn.submitted_attachment_ids ?? turn.attachments.map((a) => a.resource_id));
+  if (firstCapture && state.submission?.body.turn_id === turn.turn_id) {
+    const composer = element("turn-form").closest(".composer");
+    const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const before = motion ? composer.getBoundingClientRect().height : 0;
+    const captured = new Set(turn.submitted_attachment_ids);
+    const submittedText = state.submission.body.utterance;
+    if (submittedText && element("utterance").value === submittedText) setComposerDraft("");
     state.attachments = state.attachments.filter((a) => !a.resource || !captured.has(a.resource.resource_id));
-    saveAttachments(); renderAttachments(); inputContext();
+    closeParameters();
+    state.selectedResults = [];
+    state.continuationRevision = null;
+    saveAttachments();
+    renderAttachments(false);
+    inputContext();
+    if (motion) {
+      const after = composer.getBoundingClientRect().height;
+      if (before !== after) composer.animate([{height: `${before}px`}, {height: `${after}px`}],
+        {duration: 175, easing: "cubic-bezier(.2,.75,.2,1)"});
+    }
   }
   if (languageChanged) refreshSessionChrome(language);
-  renderHistory();
+  const progress = inlineActivity.querySelector(".execution-steps");
+  const progressOnly = !firstCapture && !languageChanged && turn.steps?.length && progress?.isConnected
+      && progress.dataset.interaction === JSON.stringify([turn.session_id, turn.turn_id])
+      && sameRunningPresentation(previous, turn);
+  if (progressOnly) {
+    progress.updateSteps(turn.steps, turn.status, turn.language || language);
+  } else {
+    renderHistory();
+  }
   if (element("turn-history-dialog").open) renderTurnRecords();
+  return progressOnly;
 }
 
 function stopPolling() {
@@ -10203,8 +10465,7 @@ function watchTurn(sessionId, turnId) {
       const turn = await api(`${turnPath(sessionId, turnId)}/status`);
       if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
       state.activeTurn = turn;
-      mergeTurn(turn);
-      renderExecution();
+      if (!mergeTurn(turn)) renderExecution();
       saveConveniences();
       showError(turn.error || turn.response && turn.response.error || null);
       if (!terminal(turn) && turn.revision_id && state.session && !state.session.revisions.some((revision) => revision.revision_id === turn.revision_id)) {
@@ -10255,7 +10516,7 @@ function watchTurn(sessionId, turnId) {
         return;
       }
     }
-    state.timer = setTimeout(tick, POLL_INTERVAL_MS);
+    state.timer = setTimeout(tick, state.durableTurnIds.has(turnId) ? POLL_INTERVAL_MS : 150);
   };
   tick();
 }
@@ -10319,10 +10580,6 @@ async function postSubmission(submission) {
   try {
     await api(`${sessionPath(submission.sessionId)}/turns`, "POST", submission.body);
     if (epoch !== state.epoch) return;
-    if (element("utterance").value === submission.body.utterance) setComposerDraft("");
-    closeParameters();
-    state.selectedResults = [];
-    state.continuationRevision = null;
     watchTurn(submission.sessionId, submission.body.turn_id);
   } catch (error) {
     if (epoch !== state.epoch) return;
@@ -12334,6 +12591,7 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
     if (selectedCompanion()) body.input_set_id = element("input-choice").value;
   }
   else if (element("input-choice").value && !selectedCompanion()) body.input_set_id = element("input-choice").value;
+  if (document.activeElement === element("submit-turn")) element("utterance").focus({preventScroll: true});
   startSubmission(body);
 }
 
@@ -13013,9 +13271,19 @@ async function nativePoll() {
     if (sessionId !== nativeView.session.session_id || callId !== nativeView.active) return;
     nativeView.session = session; nativeRenderResults();
     const call = session.calls.find(r => r.call_id === callId);
-    element('native-status').dataset.call = callId;
-    element('native-status').replaceChildren(bindLocaleText(nativeText('span', ''), nativeLanguage(), locale => nativeCallStatus(call?.status || 'submitted', locale)));
-    if (call?.training_progress) element('native-status').append(trainingProgressView(call.training_progress, nativeLanguage()));
+    const status = element('native-status');
+    if (status.dataset.call !== callId || !status.firstElementChild) {
+      status.dataset.call = callId;
+      status.replaceChildren(nativeText('span', ''));
+    }
+    bindLocaleText(status.firstElementChild, nativeLanguage(), locale => nativeCallStatus(call?.status || 'submitted', locale));
+    const panel = status.querySelector('.execution-progress');
+    if (call?.training_progress) {
+      const view = panel || status.appendChild(executionProgressPanel());
+      view.updateProgress(scientificProgress(call.training_progress, nativeLanguage(), call.function, callId), nativeLanguage());
+    } else {
+      panel?.remove();
+    }
     if (call && ['succeeded','failed','cancelled','interrupted','awaiting_acceptance'].includes(call.status)) {
       nativeView.active = null; element('native-cancel').hidden = true; nativeAvailability(); nativeRefreshSources(); return;
     }

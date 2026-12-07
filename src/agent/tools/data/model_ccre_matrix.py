@@ -15,6 +15,29 @@ MEASUREMENTS = ('peak_counts', 'fragment_counts', 'binary_accessibility', 'inser
                 'paired_insertion_counts', 'summed_peak_signal')
 
 
+def count_like_matrix(handle):
+    """Check numeric compatibility with count-based preprocessing without assigning a measurement."""
+    import h5py
+    from agent.tools._cancellation import cancellation_checkpoint
+    from agent.tools.analysis.peak_h5ad import metadata_item
+
+    values = metadata_item(handle, 'X')
+    if isinstance(values, h5py.Group) and values.attrs.get('encoding-type') in ('csr_matrix', 'csc_matrix', b'csr_matrix', b'csc_matrix'):
+        values = metadata_item(handle, 'X/data')
+    if not isinstance(values, h5py.Dataset) or values.ndim not in (1, 2):
+        return None
+    if values.dtype.kind not in 'biuf':
+        return False
+    rows = max(1, 1_000_000 // (max(1, values.shape[1]) if values.ndim == 2 else 1))
+    for start in range(0, len(values), rows):
+        cancellation_checkpoint()
+        block = values[start:start + rows]
+        if (block < 0).any() or (values.dtype.kind == 'f' and
+                                 (not np.isfinite(block).all() or (block != np.floor(block)).any())):
+            return False
+    return True
+
+
 def _vocabulary(vocabulary):
     target = pd.read_csv(vocabulary, sep='\t', header=None, usecols=[0, 1, 2],
                          names=['chrom', 'start', 'end'], dtype={'chrom': str})
@@ -148,7 +171,11 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
                 raise ValueError('Native count matrix differs from the model vocabulary')
             return matrix,'fragment_overlap_counts',source,source_sha
     if not measured:
-        raise ValueError('Model preprocessing requires measured accessibility with a known measurement')
+        if measurement or declared_measurement:
+            raise ValueError('Model preprocessing requires measured accessibility compatible with count-based normalization')
+        with h5py.File(path, 'r') as handle:
+            if not count_like_matrix(handle):
+                raise ValueError('Model preprocessing requires count-like accessibility, a supported measurement declaration, or source fragments')
     data = ad.read_h5ad(path)
     coordinate_source = 'var_columns' if {'chrom', 'start', 'end'} <= set(data.var) else 'feature_names'
     matrix, route = prepare_matrix(data, vocabulary['path'], assembly=assembly,

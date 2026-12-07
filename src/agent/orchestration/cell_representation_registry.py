@@ -70,7 +70,8 @@ def tool_specs():
                                         source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,)),
                         output_dir=arg((str,Path),'Managed scientific output directory.'),
                         method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if human_only else ('epiagent','epizoo'),**direct_choice),
-                        species=arg((str,),'Model feature space.',choices=('human',) if human_only else ('human','mouse'),**direct_choice),
+                        species=arg((str,), 'Species of the input cells. Use a species name or taxonomy identifier.',
+                                    scientific_parameter=True, conversational_exact_string=True),
                         assembly=arg((str,),'Genomic assembly of the selected matrix.',choices=('hg38',) if human_only else ('hg38','mm10'),**direct_choice))
         optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only and name not in ko.TOOLS else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
@@ -92,16 +93,16 @@ def tool_specs():
             for key in ('method','species','assembly'):
                 optional[key] = required.pop(key)
         if name in (*species_models.MODELS, owner.EMBED):
-            for key in ('species','assembly'):
-                optional[key] = arg((str,), 'Exact dataset '+key+' or the value inherited from the selected species model.',
-                                    scientific_parameter=True, conversational_exact_string=True)
+            optional['assembly'] = arg((str,), 'Exact dataset assembly or the value inherited from the selected species model.',
+                                       scientific_parameter=True, conversational_exact_string=True)
         if name in species_models.INITIALIZERS:
             from dataclasses import replace
             optional['input_path'] = required.pop('input_path')
             ports[0] = replace(ports[0], required=False)
             del optional['method'], optional['matrix_semantics'], optional['max_length']
             optional['strategy'] = arg((str,), 'Choose native mapped or de novo parameter transfer.',choices=('mapped','de_novo'),**direct_choice)
-            optional['reference_species'] = arg((str,), 'Reference branch for mapped transfer.',choices=('human','mouse'),**direct_choice)
+            optional['reference_species'] = arg((str,), 'Species of the official EpiZoo reference branch for mapped transfer.',
+                                                 scientific_parameter=True, conversational_exact_string=True)
             optional['vocabulary_path'] = arg((str,Path),'Ordered target peak BED.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.SCATAC_REGULATORY_REGIONS,))
             ports.append(Consumer('vocabulary',(member('dataset','vocabulary_path'),),False,
                 request_sources=(request('vocabulary_path',rm('dataset','vocabulary_path')),)))
@@ -348,7 +349,7 @@ def tool_specs():
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics','partner_matrix_semantics','dataset_role', 'state_b_matrix_semantics', *(('method','species','assembly','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method','species','assembly') if name in (*ko.TOOLS, owner.TRAIN) else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
+            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset({'species'}) | frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics','partner_matrix_semantics','dataset_role', 'state_b_matrix_semantics', *(('method','assembly','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method','assembly') if name in (*ko.TOOLS, owner.TRAIN) else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
             source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},

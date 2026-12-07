@@ -187,5 +187,5 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
             assembly='mm10', files=dict(checkpoint=chk))) for key, chk in [('mouse', checkpoint), ('other', {'sha256':'b'*64})])
         cross = dict(args, method='epizoo', species='mouse', assembly='mm10', model_resource_id='mouse')
         assert owner.prepare_operation(cross, context, tool=consumer)['model_resource_id'] == 'mouse'
-        with pytest.raises(ScientificDiagnostic, match='unavailable'):
+        with pytest.raises(ScientificDiagnostic, match='specified model resource'):
             owner.prepare_operation(dict(cross, model_resource_id='other'), context, tool=consumer)

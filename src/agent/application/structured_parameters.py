@@ -379,6 +379,16 @@ def check_plan(plan, rows, inputs, registry, admitted, *, prepared_values=None):
             raise IntentError('planning_failed')
 
 
+def project_species_parameter(registry, tool, name, declared, planned):
+    """Use the plan's spelling only for a registered, equivalent species declaration."""
+    if (declared != planned and name in ('species', 'reference_species')
+            and name in registry.get(tool).application_inputs):
+        from agent.tools.data.scatac_reference import species_match
+        if species_match(planned, declared):
+            return planned
+    return declared
+
+
 def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_values=()):
     """Final admission asserts the same rows consumed by compiler binding."""
     from agent.orchestration.native_parameters import resolved_parameter
@@ -386,6 +396,7 @@ def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_valu
     for row in (*rows,*prepared_values):
         step,expected=resolved_parameter(plan.steps,row,registry,admitted,row['value'],prepared_values=prepared_values)
         actual=_serialize(step.arguments.get(row['argument']))
+        expected = project_species_parameter(registry, step.tool_name, row['argument'], expected, actual)
         if step.tool_name == 'annotate_scATAC_cell_types' and row['argument'] == 'tissue' and actual != expected:
             from agent.tools.analysis.unified_annotation import tissue_scope
             from agent.tools.data.scatac_reference import standardized_scope_mappings

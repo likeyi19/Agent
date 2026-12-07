@@ -933,7 +933,8 @@ def prepare_training(arguments, context):
                 requirement, = parameter_requirements(context.tool, ('representation_model_resource_id',))
                 labels = tuple(entry['label'] for entry in options.values())
                 raise ScientificInputRequired(replace(requirement, choices=labels), bindings=arguments)
-        arguments = dict(arguments, representation_model_resource_id=requested)
+        arguments = dict(arguments, representation_model_resource_id=requested,
+                         species=options[requested]['resource']['species'])
     observed = context.existing(source)
     if observed is not None:
         obs, var = scatac_regulatory_sequences._metadata(observed.path)

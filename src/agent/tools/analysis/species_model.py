@@ -8,6 +8,7 @@ import time
 from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools.data.authority_context import current
 from agent.tools.data.model_ccre_matrix import measured_input
+from agent.tools.data.scatac_reference import canonical_species, species_match
 from .sequence_prediction import library, read, write
 
 INITIALIZE = 'initialize_epizoo_species_model'
@@ -76,9 +77,11 @@ def prepare(tool, args, context):
             observed = context.coordinate_context(args['input_path'])
             if observed.get('assembly'):
                 args['assembly'] = observed['assembly']
+        species = args.get('species')
         genomes = [e for e in entries if e['kind']=='genome' and
                    args.get('assembly') in (None,e['resource']['assembly']) and
-                   (not args.get('species') or args['species'] in genome_species_names(e['resource']['species']))]
+                   (not species or species_match(species, e['resource']['species'])
+                    or species in genome_species_names(e['resource']['species']))]
         def request_reference(key, message, *, alternative=(), **details):
             raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource',
                 applicability={'reference_upload': details}, messages=(message,), offers=alternative), bindings=args)
@@ -86,7 +89,6 @@ def prepare(tool, args, context):
             for field in ('species', 'assembly'):
                 if not args.get(field):
                     question(field, 'Specify the target ' + field + ' for the reference genome.')
-            from agent.tools.data.scatac_reference import canonical_species
             request_reference('genome_resource_id', 'Upload a reusable reference FASTA for '
                 + args['species'] + ' (' + args['assembly'] + ').', kind='genome',
                 species=args['species'], assembly=args['assembly'],
@@ -108,7 +110,7 @@ def prepare(tool, args, context):
             args.pop('chain_resource_id', None)
         branch = args.get('reference_species')
         candidates = [e for e in entries if e['kind']=='representation_model' and
-             e['resource']['method']=='epizoo' and (not branch or e['resource']['species']==branch) and
+             e['resource']['method']=='epizoo' and (not branch or species_match(branch, e['resource']['species'])) and
              e['resource']['files']['checkpoint']['sha256']==OFFICIAL_CHECKPOINT]
         if args.get('strategy')=='de_novo' and not args.get('model_resource_id') and candidates:
             # Both branch resources contain the same official checkpoint. No branch rows are read.
@@ -121,7 +123,9 @@ def prepare(tool, args, context):
         else:
             ref = select('model_resource_id',candidates,'official pretrained EpiZoo')
             destination = ref['resource']['assembly']
-            destination_species = branch
+            destination_species = ref['resource']['species'] if branch else None
+            if branch:
+                args['reference_species'] = destination_species
         if mapped:
             anchor_genome = (inherited.get('genome_resource') or inherited.get('genome_resource_id')) if adapted else None
             anchor_fai = library().get(anchor_genome)['resource']['genome']['fai']['sha256'] if anchor_genome else None
@@ -130,7 +134,8 @@ def prepare(tool, args, context):
                       e['resource']['input_fai']['sha256']==genome['genome']['fai']['sha256'] and
                       e['resource']['destination_assembly']==destination and
                       (not anchor_fai or e['resource']['destination_fai']['sha256'] == anchor_fai) and
-                      destination_species in genome_species_names(e['resource']['destination_species'])]
+                      (species_match(destination_species, e['resource']['destination_species'])
+                       or destination_species in genome_species_names(e['resource']['destination_species']))]
             if not chains:
                 request_reference('chain_resource_id', 'Upload a reusable liftOver chain from '
                     + args['assembly'] + ' to ' + destination + ' for mapped transfer.',
@@ -203,9 +208,10 @@ def prepare(tool, args, context):
     for key in ('method','species','assembly'):
         value = 'epizoo' if key=='method' else inherited.get(key)
         if value is not None:
-            if key == 'species' and args.get(key) not in (None, value) and (inherited.get('genome_resource') or inherited.get('genome_resource_id')):
-                genome = library().get(inherited.get('genome_resource') or inherited['genome_resource_id'])['resource']
-                if args[key] in genome_species_names(genome['species']):
+            if key == 'species' and args.get(key) not in (None, value):
+                genome_id = inherited.get('genome_resource') or inherited.get('genome_resource_id')
+                identity = library().get(genome_id)['resource']['species'] if genome_id else value
+                if species_match(args[key], identity) or (genome_id and args[key] in genome_species_names(identity)):
                     args[key] = value
             if args.get(key) not in (None,value):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED','Selected model and '+key+' differ.')
@@ -214,11 +220,8 @@ def prepare(tool, args, context):
     additional = args.get('additional_input_path')
     if tool == POSTTRAIN and additional:
         for source in additional if isinstance(additional, (list,tuple)) else (additional,):
-            props = context.properties(source, ('measurement.X','fragment_storage'))
-            if not props.get('fragment_storage') and props.get('measurement.X') in (None,'unspecified_retained_measurement'):
-                if not args.get('additional_matrix_semantics'):
-                    from .cell_representation import MEASUREMENTS
-                    question('additional_matrix_semantics','Select the measurement of the additional training data.',MEASUREMENTS)
+            _prepare_measurement(dict(args, additional_input_path=source), context, result,
+                input_key='additional_input_path', measurement_key='additional_matrix_semantics', shared_declaration=True)
     return result
 
 
@@ -236,6 +239,9 @@ def execute(tool, args, identity):
     bound = inspect.signature(getattr(rep,tool)).bind(**args)
     bound.apply_defaults()
     opts = bound.arguments
+    if tool == rep.EMBED:
+        phase('preparing_data')
+        opts['batch_size'] = rep.embedding_batch_size('epizoo', opts['batch_size'])
     root = Path(opts['output_dir'])
     root.mkdir(exist_ok=True, parents=True)
     if any(root.iterdir()):
@@ -444,6 +450,7 @@ def execute(tool, args, identity):
                     indices=pd.read_csv(pins['mapping.tsv']['path'],sep='\t').target_index
                 values,sizes=native.embed(model,ranked,mapped_indices=indices,device=opts['device'],
                                           batch_size=opts['batch_size'],max_length=opts['max_length'])
+                phase('saving_result')
                 obs=data.obs.copy()
                 if indices is not None:
                     obs['epizoo_mapped_accessible_features']=sizes
@@ -457,6 +464,8 @@ def execute(tool, args, identity):
     if tool in MODELS:
         torch.save(model.state_dict(),root/'model.pth')
         write(root/'training.json',record)
+    if tool == rep.EMBED:
+        phase('verifying_publication')
     outputs = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest=dict(arguments=args,result=dict(status='success',method='epizoo',species=provenance['species'],
         n_cells=n_cells,runtime_seconds=time.monotonic()-start),sources=file_closure(sources),

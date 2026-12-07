@@ -692,66 +692,75 @@ def test_failure_without_run_does_not_claim_science_failed():
         'Analysis failed','Answer unavailable']
 
 
-@pytest.mark.parametrize('status,language,states,position,summary', [
-    ('validated', 'en', ['PENDING'] * 10, 0, '0/10'),
-    ('running', 'zh', ['RUNNING'] + ['PENDING'] * 9, 1, '1/10 · 正在运行：pp.import_fragments'),
-    ('running', 'en', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 6, '6/10 · Running: pp.select_features'),
-    ('running', 'zh', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 6, '6/10 · 正在运行：pp.select_features'),
-    ('running', 'en', ['RUNNING', 'SUCCEEDED', 'PENDING', 'SUCCEEDED', 'PENDING',
-                       'PENDING', 'RUNNING', 'PENDING', 'PENDING', 'PENDING'], 7,
-     '7/10 · Running: tl.spectral · Also running: pp.import_fragments'),
-    ('running', 'en', ['SUCCEEDED'] * 5 + ['PENDING'] * 5, 5, '5/10'),
-    ('running', 'en', ['SUCCEEDED'] * 9 + ['RUNNING'], 10, '10/10 · Running: tl.umap'),
-    ('succeeded', 'en', ['SUCCEEDED'] * 10, 10, '10/10 · Steps completed'),
-    ('failed', 'en', ['SUCCEEDED'] * 5 + ['FAILED'] + ['SKIPPED'] * 4, 5, '5/10 · Failed'),
-    ('cancelled', 'en', ['SUCCEEDED'] * 5 + ['SKIPPED'] * 5, 5, '5/10 · Cancelled'),
-    ('interrupted', 'en', ['SUCCEEDED'] * 5 + ['RUNNING'] + ['PENDING'] * 4, 5, '5/10 · Interrupted. No automatic retry.'),
-    ('running', 'en', [], None, ''),
-    ('running', 'en', ['RUNNING'], None, 'pp.import_fragments · Running'),
-    ('succeeded', 'en', ['SUCCEEDED'], None, 'pp.import_fragments · Succeeded'),
-    ('failed', 'en', ['FAILED'], None, 'pp.import_fragments · Failed'),
-    ('cancelled', 'zh', ['SKIPPED'], None, 'pp.import_fragments · 已取消'),
-])
-def test_scientific_step_progress_caption_matches_bar_and_keeps_order(status, language, states, position, summary):
+def _execution_progress_javascript(body):
     code = (STATIC / 'app.js').read_text()
-    functions = code[code.index('function stepLabel'):code.index('function renderExecution')]
+    functions = code[code.index('function stepLabel'):code.index('function placeActivity')]
     labels = code[code.index('function readableLabel'):code.index('function statusLabel')]
-    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
-    operations = ['pp.import_fragments', 'metrics.tsse', 'pp.filter_cells', 'Call scATAC peaks',
-                  'pp.make_peak_matrix', 'pp.select_features', 'tl.spectral', 'pp.knn', 'tl.leiden', 'tl.umap']
-    steps = [dict(tool_name='call_scATAC_peaks' if i == 3 else 'run_snapatac2',
-                  function_name=None if i == 3 else operations[i], status=state,
-                  error_message='Native input rejected' if state == 'FAILED' else None)
-             for i, state in enumerate(states)]
-    script = '''(() => {
-      const document={createElement(tag){return {tag,children:[],dataset:{},attrs:{},textContent:'',
-        append(...items){this.children.push(...items)},setAttribute(k,v){this.attrs[k]=v}}}};
-    ''' + labels + locale + functions + 'const [summary, ...rest] = stepProgress(...' + json.dumps([
-        steps, status, True, language]) + ''').children;
-      const bar = rest.find(item => item.tag === "progress");
-      const details = rest.find(item => item.tag === "details");
-      const rows = details?.children[1].children || [];
-      return {summary:summary?.textContent || '', activity:summary?.className?.includes('operation-running') ?? false,
-        bar:bar ? {tag:bar.tag, value:bar.value, max:bar.max, accessibleText:bar.attrs["aria-valuetext"]} : null,
-        open:details?.open ?? false, labels:rows.map(row=>row.textContent),
-        errors:rows.flatMap(row=>row.children.map(p=>p.textContent))};
-    })()'''
-    value = _javascript_value(script)
-    assert value['summary'] == summary
-    if not states:
-        assert value['bar'] is None and not value['labels']
-        return
-    if len(states) == 1:
-        assert value['bar'] is None and value['labels'] == [summary]
-        assert value['activity'] == (status == 'running')
-        return
-    assert value['bar'] == dict(tag='progress', value=position, max=len(states), accessibleText=summary)
-    assert value['open'] and [label.split(' · ')[0] for label in value['labels']] == operations
+    script = """(() => {
+      const performance = {now: () => 1000};
+      const setInterval = () => 1, clearInterval = () => {};
+      const document = {createElement(tag) {
+        return {tag, children:[], dataset:{}, attrs:{}, style:{setProperty(){}}, textContent:'',
+          append(...items){this.children.push(...items)}, prepend(item){this.children.unshift(item)},
+          replaceChildren(...items){this.children = items}, remove(){},
+          setAttribute(k,v){this.attrs[k]=v}, getAttribute(k){return this.attrs[k]}};
+      }};
+    """ + labels + functions + body + "})()"
+    return _javascript_value(script)
+
+
+def test_compact_execution_duration_boundaries():
+    assert _execution_progress_javascript("""
+      return [0,18,59,60,132,3599,3600,3845,86399,86400,90000].map(formatExecutionDuration);
+    """) == ['0s','18s','59s','1m 00s','2m 12s','59m 59s','1h 00m 00s',
+              '1h 04m 05s','23h 59m 59s','1d 00h 00m','1d 01h 00m']
+
+
+@pytest.mark.parametrize('status,phase,expected_name,percent,elapsed', [
+    ('running', 'inference', 'Cell embedding extraction', '57%', '2s'),
+    ('running', 'training', 'Cell embedding extraction', '57%', '5s'),
+    ('running', 'saving_result', 'Saving result', None, '5s'),
+    ('running', None, 'Cell embedding extraction', None, '5s'),
+    ('activated', None, None, None, None),
+    ('failed', None, None, None, None),
+    ('cancelled', None, None, None, None),
+])
+def test_scientific_execution_progress_displays_only_measured_percentage(status, phase, expected_name, percent, elapsed):
+    step = dict(tool_name='extract_cell_embeddings', status='RUNNING', elapsed_seconds=5, attempts=1)
+    if phase:
+        key = 'training_progress' if phase == 'training' else 'inference_progress'
+        step[key] = dict(phase=phase, completed=4, total=7, elapsed_seconds=5, inference_elapsed_seconds=2,
+                         cells_per_second=2, updates=3, skipped=1)
     if status == 'failed':
-        assert value['labels'][5] == 'pp.select_features · Failed'
-        assert value['errors'] == ['Native input rejected']
-    if status in ('cancelled', 'interrupted'):
-        assert value['labels'][5] == f'pp.select_features · {status.capitalize()}'
+        step['error_message'] = 'Native input rejected'
+    value = _execution_progress_javascript('const section = stepProgress(' + json.dumps([step]) + ', ' +
+        json.dumps(status) + """, true, "en");
+        const details = section.children.at(-1);
+        const progress = section.children.find(node => node.className === "execution-progress");
+        const row = progress?.children[0], measure = progress?.children[1];
+        return {label: row?.children[0].textContent ?? null, elapsed: row?.children[1].textContent ?? null,
+          percent: measure && !measure.hidden ? measure.children[1].textContent : null,
+          operations: details.children[1].children.map(row => row.textContent),
+          errors: section.children.at(-2).children.map(note => note.textContent)};
+    """)
+    assert value == dict(label=expected_name, elapsed=elapsed, percent=percent,
+                         operations=['Cell embedding extraction'],
+                         errors=['Native input rejected'] if status == 'failed' else [])
+
+
+def test_workflow_percentage_counts_only_finished_operations_and_completion_keeps_order():
+    value = _execution_progress_javascript("""
+      const steps = ["SUCCEEDED","RUNNING","PENDING"].map((status, i) => ({
+        status, function_name: ["pp.import_fragments","pp.select_features","tl.umap"][i], elapsed_seconds: 18}));
+      const active = stepProgress(steps, "running", true, "en");
+      const final = stepProgress(steps.map(s => ({...s,status:"SUCCEEDED"})), "succeeded", true, "en");
+      const [row, measure] = active.children[0].children;
+      return {name:row.children[0].textContent, percent: measure.children[1].textContent,
+         finalProgress:final.children.some(node => node.className === "execution-progress"),
+         names:final.children.at(-1).children[1].children.map(item => item.textContent)};
+    """)
+    assert value == dict(name='pp.select_features', percent='33%', finalProgress=False,
+                         names=['pp.import_fragments', 'pp.select_features', 'tl.umap'])
 
 
 def test_workflow_overview_combines_repeated_counts_and_supports_nonclustering_results():

@@ -199,3 +199,33 @@ def test_accepted_annotation_preserves_exact_parameter_attribution():
     step.resolved_arguments = dict(planned.arguments, tissue='ALL')
     with pytest.raises(_Unavailable, match='session_parameter_binding_mismatch'):
         _explicit_user_parameter_facts(sessions, state, run, step, planned)
+
+
+@pytest.mark.parametrize('literal', ['人类', 'Homo sapiens', '9606'])
+def test_embedding_evidence_reuses_scoped_species_projection(literal):
+    from agent.application.dialogue_evidence import _Unavailable, _explicit_user_parameter_facts
+    from agent.application.session_state import Interaction
+    from agent.schemas import PlanStep
+
+    tool = 'extract_cell_embeddings'
+    registry = build_default_tool_registry()
+    sessions = SimpleNamespace(_application=SimpleNamespace(registry=registry))
+    utterance = f'{literal} EpiAgent'
+    admitted = dict(kind='execute', operation='plan', request_id='embedding',
+        inputs={'species': literal, 'method': 'epiagent'}, arguments=[
+            dict(tool=tool, argument='species', literal=literal, start=0, end=len(literal)),
+            dict(tool=tool, argument='method', literal='EpiAgent', start=len(literal)+1,
+                 end=len(utterance), value='epiagent')])
+    interaction = Interaction('turn', utterance, None, 0, {}, status='admitted', admitted=admitted)
+    state = SimpleNamespace(turns=(SimpleNamespace(turn_id='turn', run_id='embedding:run'),),
+                            interactions=(interaction,))
+    planned = PlanStep('embedding', tool, {'species': 'human', 'method': 'epiagent'})
+    run = SimpleNamespace(run_id='embedding:run', request_id='embedding', plan=SimpleNamespace(steps=(planned,)))
+    step = SimpleNamespace(tool_name=tool, step_id=planned.step_id, resolved_arguments=planned.arguments)
+    fact, = _explicit_user_parameter_facts(sessions, state, run, step, planned)
+    assert fact.value['parameters'] == dict(species='explicit_user_instruction', method='explicit_user_instruction')
+    assert interaction.admitted['inputs']['species'] == literal
+    for altered in ({'species': 'mouse'}, {'species': literal}, {'method': 'epizoo'}):
+        step.resolved_arguments = dict(planned.arguments) | altered
+        with pytest.raises(_Unavailable, match='session_parameter_binding_mismatch'):
+            _explicit_user_parameter_facts(sessions, state, run, step, planned)

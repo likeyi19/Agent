@@ -336,6 +336,8 @@ class StepView(_JsonModel):
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
     training_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
+    inference_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
+    elapsed_seconds: int | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.step_id, 'step_id')
@@ -343,6 +345,8 @@ class StepView(_JsonModel):
         if self.status not in ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'SKIPPED'):
             raise ValueError('Invalid interactive step status.')
         _natural(self.attempts, 'step attempts')
+        if self.elapsed_seconds is not None:
+            _natural(self.elapsed_seconds, 'step elapsed time')
         if self.executing is not None:
             _boolean(self.executing, 'currently executing operation')
         if self.function_name is not None:

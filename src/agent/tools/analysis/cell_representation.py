@@ -9,8 +9,9 @@ from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools._file_identity import file_closure, snapshots, unchanged
 from agent.tools._native_process import call
-from agent.tools.data.model_ccre_matrix import MEASUREMENTS
+from agent.tools.data.model_ccre_matrix import MEASUREMENTS, count_like_matrix
 from agent.tools.data.authority_context import current
+from agent.tools.data.scatac_reference import canonical_species, species_match
 from . import cancer_context as cancer, cross_species_cells as cross, knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
@@ -66,7 +67,7 @@ def representation_resources(catalog, method, species, assembly, *, classifier=F
     return {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
             and ('classes' in e['resource'].get('files', {})) == classifier
             and (not classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
-            and e['resource']['method'] == method and e['resource']['species'] == species
+            and e['resource']['method'] == method and species_match(species, e['resource']['species'])
             and (not assembly or e['resource']['assembly'] == assembly)}
 
 
@@ -87,6 +88,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 cancer_parent = value['training']
     cancer_model = cancer_parent or arguments.get('model_type') == cancer.MODEL_TYPE
     if cancer_model:
+        if species_match(arguments.get('species'), 'human'):
+            arguments['species'] = 'human'
         for field, value in dict(method='epizoo', species='human', assembly='hg38').items():
             if arguments.get(field) not in (None, value):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
@@ -107,13 +110,19 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if tool in ko.TOOLS:
         arguments = {'method':'epiagent','species':'human','assembly':'hg38',**arguments}
     method, species = arguments.get('method'), arguments.get('species')
-    if tool in HUMAN_ONLY and (method not in (None, 'epiagent') or species not in (None, 'human') or
-                        arguments.get('assembly') not in (None, 'hg38')):
-        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
-    if tool == EMBED and (not method or not species):
-        field, choices = ('method', ('epiagent', 'epizoo')) if not method else ('species', ('human',) if method == 'epiagent' else ('human', 'mouse'))
-        raise ScientificInputRequired(ScientificInputRequirement(field, field, 'scalar', choices=choices,
-            messages=('Select the '+field+' for embedding extraction.',)), bindings=arguments)
+    if tool in HUMAN_ONLY:
+        if method not in (None, 'epiagent') or arguments.get('assembly') not in (None, 'hg38') or (
+                species is not None and not species_match(species, 'human')):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
+        if species is not None:
+            arguments['species'] = species = 'human'
+    if tool == EMBED and not method:
+        raise ScientificInputRequired(ScientificInputRequirement('method', 'method', 'scalar',
+            choices=('epiagent', 'epizoo'), messages=('Select the method for embedding extraction.',)), bindings=arguments)
+    if method and not species:
+        choices = ('human',) if method == 'epiagent' else ('human', 'mouse')
+        raise ScientificInputRequired(ScientificInputRequirement('species', 'species', 'scalar', choices=choices,
+            messages=('Select the species of the input cells.',)), bindings=arguments)
     if not method or not species:
         return arguments
     from agent.tools._native_process import NativeExecutionError
@@ -177,14 +186,16 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         saved, pin = accepted.path, accepted.sha256
     model_owns_resource = False
     inherited = None
+    producer = None
     if isinstance(saved, StepOutputRef):
         producer = context.selected.get(saved.step_id)
         if producer and (producer[0] != MODEL_SOURCE.get(tool) or
-                tool != EMBED and producer[1].get('species') not in (None, species)):
+                tool != EMBED and producer[1].get('species') is not None
+                and not species_match(producer[1]['species'], species)):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training task or species is incompatible.')
         if producer and producer[0] == MODEL_SOURCE.get(tool) and producer[1].get('method') not in (None, method):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
-        if producer and producer[0] == MODEL_SOURCE.get(tool) and producer[1].get('species') == species:
+        if producer and producer[0] == MODEL_SOURCE.get(tool) and species_match(producer[1].get('species'), species):
             model_owns_resource = True
             inherited = producer[1].get('model_resource_id')
     base_checkpoint = None
@@ -196,12 +207,13 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                     f"k must be an integer between 1 and {manifest['result']['n_cells']}, inclusive.")
         training = manifest['training']
-        if tool != EMBED and training['species'] != species:
+        same_species = species_match(training['species'], species)
+        if tool != EMBED and not same_species:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected checkpoint species differs.')
         if training['method'] != method:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
         base_checkpoint = training['resources']['checkpoint']['sha256']
-        if training['species'] == species:
+        if same_species:
             model_owns_resource = True
             inherited = training['model_resource']
     if model_owns_resource:
@@ -216,12 +228,23 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if model_owns_resource and chosen is None:
         # The preceding training step will supply its prepared resource in the publication.
         result.pop('model_resource_id', None)
+        if producer is not None:
+            result['species'] = producer[1]['species']
     else:
         if chosen is None and len(ids) == 1:
             chosen = ids[0]
         if chosen not in ids:
-            if chosen or not ids:
-                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Required model resource is unavailable for the selected method, assembly and species.')
+            if not ids:
+                if not applicable and canonical_species(species) is None:
+                    message = f'The declared species {species!r} could not be resolved to a compatible model species.'
+                elif base_checkpoint:
+                    message = 'Compatible preprocessing for the selected checkpoint is unavailable.'
+                else:
+                    message = f'A compatible model resource is unavailable for {method}, species {species!r} and assembly {arguments.get("assembly") or "unspecified"}.'
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', message)
+            if chosen:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'The specified model resource is not among the compatible installed resources.')
             raise ScientificInputRequired(ScientificInputRequirement('model_resource_id','model_resource_id','scalar',choices=ids,
                 messages=('Select the installed preprocessing and model resource.',)))
         try:
@@ -230,6 +253,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                        'Required model or preprocessing files are unavailable or have changed.') from exc
         result['model_resource_id'] = chosen
+        result['species'] = applicable[chosen]['resource']['species']
         if tool == EMBED and not result.get('assembly'):
             result['assembly'] = applicable[chosen]['resource']['assembly']
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT) and 'max_length' in arguments:
@@ -265,14 +289,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 raise ScientificInputRequired(ScientificInputRequirement('validation_label_column',
                     'validation_label_column', 'scalar', messages=('Select the validation observation column containing cell type names.',)),
                     bindings=result)
-            val = dict(arguments, input_path=arguments['validation_path'], matrix_semantics=arguments.get('validation_matrix_semantics'))
-            try:
-                validated = _prepare_measurement(val, context, {})
-            except ScientificInputRequired:
-                raise ScientificInputRequired(ScientificInputRequirement('validation_matrix_semantics','validation_matrix_semantics','scalar',
-                    choices=MEASUREMENTS, messages=('Select the validation matrix measurement.',)), bindings=result)
-            if 'matrix_semantics' in validated:
-                result['validation_matrix_semantics'] = validated['matrix_semantics']
+            result = _prepare_measurement(arguments, context, result,
+                input_key='validation_path', measurement_key='validation_matrix_semantics')
     result = _prepare_measurement(arguments, context, result, rdi=tool == RDI,
                                   native_tfidf=tool in HUMAN_ONLY and tool not in ko.TOOLS)
     if tool == TRAIN and cancer_model:
@@ -409,19 +427,23 @@ def _prepare_osp_query(arguments, training, context):
 
 def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False,
                          input_key='input_path', measurement_key='matrix_semantics', shared_declaration=False):
-    measurements = (*MEASUREMENTS, "native_tfidf") if rdi or native_tfidf else MEASUREMENTS
+    import h5py
+    from agent.tools._file_identity import checked_file
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
     from agent.schemas import PriorOutputRef
+
+    accepts_tfidf = rdi or native_tfidf
+    measurements = (*MEASUREMENTS, 'native_tfidf') if accepts_tfidf else MEASUREMENTS
+    source = arguments.get(input_key)
     fields = ('measurement.X','fragment_storage')
     if rdi:
         batch_field = 'obs.' + arguments.get('batch_label', 'dataset')
         fields += (batch_field,)
-    props = context.properties(arguments.get(input_key), fields)
+    props = context.properties(source, fields)
     if rdi and props.get(batch_field) is False:
         raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
             messages=('Select the observation column identifying the reference batches.',)), bindings=result)
     fragments = props.get('fragment_storage')
-    source = arguments.get(input_key)
     if not fragments and isinstance(source, PriorOutputRef):
         from agent.orchestration.verification_authority import _load_context
         from agent.tools.analysis.native_gene_activity import population_ancestry
@@ -434,13 +456,27 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         observed = props.get('measurement.X')
         if observed == 'unspecified_retained_measurement':
             observed = None
-        declared = arguments.get(measurement_key)
+        choice = getattr(context, 'answers', {}).get(measurement_key, {})
+        selected = choice.get('parameter_change', {}).get(measurement_key)
+        declared = selected or arguments.get(measurement_key)
         if observed and (observed not in measurements or not shared_declaration and declared and observed != declared):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model preprocessing requires measured accessibility. The selected matrix has measurement ' + observed)
-        if not observed and not declared:
-            raise ScientificInputRequired(ScientificInputRequirement(measurement_key,measurement_key,'scalar',
-                choices=measurements, messages=('Select the measurement represented by the input matrix.',)), bindings=result)
-        if not shared_declaration:
+        if not (observed or declared) and source is not None:
+            existing = context.existing(source)
+            if existing is not None and h5py.is_hdf5(existing.path):
+                with h5py.File(existing.path, 'r') as handle:
+                    count_like = count_like_matrix(handle)
+                checked_file(existing.path, existing.sha256)
+                if count_like is False:
+                    values = ('summed_peak_signal', 'native_tfidf') if accepts_tfidf else ('summed_peak_signal',)
+                    offers = tuple(dict(handle=value, label=value, parameter_change={measurement_key: value})
+                                   for value in values)
+                    raise ScientificInputRequired(ScientificInputRequirement(measurement_key, measurement_key, 'resource',
+                        offers=offers, messages=('Identify the measured accessibility signal or supply a compatible input.',)),
+                        bindings=result)
+        if selected and shared_declaration:
+            result[measurement_key] = selected
+        elif (observed or declared) and not shared_declaration:
             result[measurement_key] = observed or declared
     return result
 
@@ -678,10 +714,16 @@ def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_m
 
 
 def extract_cell_embeddings(input_path, output_dir, method=None, species=None, assembly=None, *, trained_model_path=None,
-                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=4,
+                            trained_model_sha256=None, model_resource_id=None, matrix_semantics=None, batch_size=None,
                             max_length=8192, device='cuda', seed=0, dataset_role=None, model_dtype=None,
                             cancer_column=None, cancer_label=None):
     return execute(EMBED, locals())
+
+
+def embedding_batch_size(method, batch_size):
+    if batch_size is not None:
+        return batch_size
+    return 64 if method == 'epiagent' else 4
 
 
 def fine_tune_foundation_model(input_path, output_dir, method=None, species=None, assembly=None, steps=None, *,
@@ -822,12 +864,14 @@ def _execute(tool, args, execution_identity):
     owner = OWNERS[tool]
     training = tool in TRAINERS
     from agent.tools.training_progress import phase, observe_trainer
-    if training: phase('preparing_data')
+    if training or tool == EMBED: phase('preparing_data')
     function = globals()[tool]
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
     options = effective.arguments
     method, species = options['method'], options['species']
+    if tool == EMBED:
+        options['batch_size'] = embedding_batch_size(method, options['batch_size'])
     cancer_model = options.get('model_type') == cancer.MODEL_TYPE
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
@@ -869,10 +913,11 @@ def _execute(tool, args, execution_identity):
             method = method or saved['method']
             species = species or saved['species']
             options['assembly'] = options['assembly'] or saved['assembly']
-        if saved['method'] != method or tool != EMBED and saved['species'] != species:
+        same_species = species_match(saved['species'], species)
+        if saved['method'] != method or tool != EMBED and not same_species:
             raise ValueError('Selected model method differs from the trained checkpoint')
         sources.update([str(path), *(r['path'] for r in manifest['files'])])
-        if saved['species'] == species:
+        if same_species:
             if resource_id is None:
                 resource_id = saved['model_resource']
             if resource_id != saved['model_resource']:
@@ -907,8 +952,9 @@ def _execute(tool, args, execution_identity):
         raise ValueError('Prepare and select the representation model resource before execution')
     entry = catalog.get(resource_id)
     resource = catalog.check(entry)
-    if entry['kind'] != 'representation_model' or resource['method'] != method or resource['species'] != species:
+    if entry['kind'] != 'representation_model' or resource['method'] != method or not species_match(species, resource['species']):
         raise ValueError('Prepared model resource does not match the selected method and species')
+    options['species'] = species = resource['species']
     library_classifier = tool == PREDICT and saved is None
     official = bool(resource.get('official_classifier'))
     if ('classes' in resource['files']) != library_classifier:
@@ -1018,6 +1064,9 @@ def _execute(tool, args, execution_identity):
     provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
+    measurement = 'fragment_counts' if route == 'fragment_overlap_counts' else options['matrix_semantics']
+    if measurement is not None:
+        provenance['input_measurement'] = measurement
     cancer_ids = None
     if cancer_model:
         if saved:
@@ -1048,7 +1097,7 @@ def _execute(tool, args, execution_identity):
             if official:
                 classes = encoded_classes
     n_cells = data.n_obs if data is not None else 0
-    if training: phase('loading_model')
+    if training or tool == EMBED: phase('loading_model')
     if tool in ko.TOOLS:
         provenance['setting_sources'] = {
             k: ('execution_argument' if args.get(k) is not None else
@@ -1082,7 +1131,6 @@ def _execute(tool, args, execution_identity):
         n_cells = ko.run(tool,data,checkpoint,bindings,options,publications,root,provenance,gene_rows,baseline_publication)
     elif tool in (OSP_TRAIN, OSP_PREDICT):
         from agent.tools.models import epiagent_osp
-        provenance['input_measurement'] = options['matrix_semantics'] or route
         if tool == OSP_TRAIN:
             record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, bindings)
         else:
@@ -1107,6 +1155,8 @@ def _execute(tool, args, execution_identity):
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training)
         else:
             model = epiagent.load_model(checkpoint, device, continuous=tool == IMPUTE)
+        if tool == EMBED:
+            phase('preparing_data')
         counts, sentences = epiagent.prepare(data, frequency, continuous=continuous)
     elif classifier and not training:
         from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
@@ -1235,6 +1285,7 @@ def _execute(tool, args, execution_identity):
                                         cancer_type_ids=cancer_ids, **common).embeddings
         if values.shape != (data.n_obs, 512) or not np.isfinite(values).all():
             raise ValueError('Invalid ordered cell representation')
+        phase('saving_result')
         h5ad_provenance = dict(provenance)
         if cancer_model:
             mapping = h5ad_provenance.pop('cancer_label_mapping')
@@ -1245,7 +1296,7 @@ def _execute(tool, args, execution_identity):
                    uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
-    if training: phase('verifying_publication')
+    if training or tool == EMBED: phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_closure(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,

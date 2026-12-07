@@ -964,11 +964,34 @@ class PlanExecutor:
 
         observe_cancellation("after_preflight_and_restoration")
 
+        from .clustering_dependencies import MESSAGE, WAITING, pending_grouping
+        planned = {member.step_id: member for member in plan.steps}
+        deferred = {}
+        deferred_results = {}
         for unit in units:
             step = unit[-1]
             if failed_step_id is not None or cancelled:
                 break
             if step.step_id in results_by_id:
+                continue
+            if source := pending_grouping(unit[0], planned, verified_results, deferred):
+                for member in unit:
+                    # Retain the already resolvable source bindings for ordinary
+                    # admission checks, without invoking the scientific consumer.
+                    available = {key: value for key, value in member.arguments.items()
+                        if not isinstance(value, StepOutputRef) or value.step_id in verified_results}
+                    resolved = self._resolve_arguments(
+                        replace(member, arguments=available), verified_results, trace)
+                    error = AgentError(
+                        ErrorCategory.USER_INPUT_ERROR, WAITING, MESSAGE, step_id=member.step_id,
+                        tool_name=member.tool_name, details={'search_step_id': source})
+                    now = _utc_now()
+                    deferred[member.step_id] = source
+                    deferred_results[member.step_id] = StepExecutionResult(
+                        member.step_id, member.tool_name, StepStatus.SKIPPED,
+                        resolved_arguments=resolved, error=error, started_at=now, finished_at=now, duration_seconds=0.0)
+                    trace.add(TraceEventType.STEP_SKIPPED, MESSAGE, step_id=member.step_id,
+                              details={'reason': WAITING, 'search_step_id': source})
                 continue
             started_at = _utc_now()
             started_clock = perf_counter()
@@ -1392,6 +1415,9 @@ class PlanExecutor:
             ):
                 break
 
+        # A deferred prerequisite is derived again from verified outputs on recovery.
+        # Publish the ordinary SKIPPED checkpoints only in the terminal result.
+        results_by_id.update(deferred_results)
         if cancelled:
             for step in plan.steps:
                 if step.step_id in results_by_id:
@@ -1490,7 +1516,9 @@ class PlanExecutor:
                 ExecutionProgress(
                     "EXECUTION_COMPLETED",
                     preflight,
-                    outcome.step_results,
+                    snapshot() if not deferred else tuple(
+                        StepExecutionResult(step.step_id, step.tool_name, StepStatus.PENDING)
+                        if step.step_id in deferred else results_by_id[step.step_id] for step in plan.steps),
                     outcome.errors,
                     outcome.trace,
                     outcome.cancelled,

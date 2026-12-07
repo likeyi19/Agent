@@ -16,7 +16,7 @@ _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
 def grouping_key(package, function, kwargs):
     """Installed native grouping slots, including Scanpy's restricted suffix."""
     supported = {'snapatac2': ('tl.leiden', 'tl.dbscan'),
-                 'scanpy': ('tl.leiden',),
+                 'scanpy': ('tl.leiden', 'tl.louvain'),
                  'episcanpy': ('tl.leiden', 'tl.louvain', 'tl.kmeans', 'tl.hc')}
     if function not in supported.get(package, ()):
         return None
@@ -25,6 +25,49 @@ def grouping_key(package, function, kwargs):
     if package != 'snapatac2' and kwargs.get('restrict_to') is not None and key == default:
         key += '_R'
     return key
+
+
+def unresolved_grouping(tool, result):
+    """The written grouping slot remains unavailable after an unmatched search."""
+    if tool not in NATIVE:
+        return None
+    parameters = result.get('parameters', {})
+    selection = parameters.get('parameter_selection', {})
+    if (selection.get('strategy'), selection.get('parameter'), selection.get('status')) != (
+            'target_count', 'resolution', 'unmatched'):
+        return None
+    package, _, function = result.get('function_name', '').partition('.')
+    return grouping_key(package, function, parameters.get('kwargs', {}))
+
+
+def unresolved_input(context, path, field):
+    """Check a named observation operand against verified native ancestry."""
+    if context is None:
+        return False
+    from pathlib import Path
+    sources = {}
+    selected = None
+    for proof in context.proofs.values():
+        for tool in NATIVE:
+            if proof.kind != 'native_' + tool.removeprefix('run_') + '_matrix':
+                continue
+            result = proof.result_metadata
+            if not result.get('matrix_sha256'):
+                continue
+            sources[result['matrix_sha256']] = (tool, result)
+            if Path(result['matrix_path']) == Path(path):
+                selected = result['matrix_sha256']
+    seen = set()
+    while selected in sources and selected not in seen:
+        seen.add(selected)
+        tool, result = sources[selected]
+        if unresolved_grouping(tool, result) == field:
+            return True
+        descriptor = describe(tool, result)
+        if not descriptor or not descriptor['preserves_cell_identity'] or descriptor['grouping'] == field:
+            break
+        selected = result['source_identity']['sha256']
+    return False
 
 
 def representation_key(package, function, kwargs):
@@ -202,7 +245,13 @@ def native_group_rows(context, path, sha, source_sha, cell_ids):
     root, ancestors = lineage(sha)
     if root != lineage(source_sha)[0]:
         raise ValueError('Clustering must retain the exact original count-file identity')
-    groups = next(((result, desc) for _, result, desc in ancestors if desc['grouping']), None)
+    groups = None
+    for tool, result, descriptor in ancestors:
+        if unresolved_grouping(tool, result):
+            break
+        if descriptor['grouping']:
+            groups = (result, descriptor)
+            break
     if groups is None:
         raise ValueError('Selected native publication has no verified written clustering slot.')
     from .categorical import observations, require_same_cells

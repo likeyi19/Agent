@@ -8,6 +8,8 @@ from collections.abc import Mapping
 
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.native_parameters import declaration_input
+from agent.tools.analysis.native_clustering import TARGET_PARAMETERS
+from agent.tools.analysis.target_cluster_count import CANDIDATE_SOURCE, DEFAULTS as TARGET_DEFAULTS, TARGET_FIELDS
 from .turn_decisions import ExplicitArgument, IntentError, argument_identity
 
 
@@ -444,6 +446,10 @@ def catalog(registry, tool_name=None, function=None):
             for key in dict(tool.native_functions.functions)[function]:
                 row = dict(argument=key, description=descriptions.get(key, 'Native ' + key), types=[])
                 row.update(metadata.get(key, {}))
+                if 'editor_types' in row:
+                    row['types'] = row.pop('editor_types')
+                if 'editor_choices' in row:
+                    row['choices'] = row.pop('editor_choices')
                 kwargs.append(row)
             item['kwargs'] = kwargs
         if rows or functions:
@@ -606,6 +612,29 @@ def result_parameters(sessions, session_id, revision_id):
         spec = spec[0] if spec else dict(parameters=[])
         recorded = _serialize(step.result.get('parameters', {}))
         native_kwargs = {**arguments.get('kwargs', {}), **recorded.get('effective_native_parameters', {})}
+        aliases = set()
+        if step.tool_name in {'run_scanpy', 'run_episcanpy', 'run_snapatac2'}:
+            aliases = {'use_rep', 'counting_strategy'}.intersection(field['argument'] for field in spec.get('kwargs', ()))
+            for name in aliases:
+                if arguments.get(name) is not None:
+                    native_kwargs.setdefault(name, arguments[name])
+        target_parameter = TARGET_PARAMETERS.get((step.tool_name.removeprefix('run_'), function))
+        selection = recorded.get('parameter_selection') or {}
+        target_search = selection.get('strategy') == 'target_count'
+        target_settings = selection.get('settings', {})
+        target_source = selection.get('target_source', {})
+        target_values = dict(TARGET_DEFAULTS, target_count_source='explicit')
+        if target_search:
+            target_values.update(target_count_source=target_source['kind'])
+            target_values.update({name: target_settings[key] for name, key in zip(
+                TARGET_DEFAULTS, ('lower', 'upper', 'max_trials'), strict=True) if key in target_settings})
+            if target_source['kind'] == 'reference':
+                target_values['target_reference_field'] = target_source['field']
+            else:
+                target_values['target_cluster_count'] = selection['target_count']
+        strategy = (('target_count' if target_search else 'fixed' if target_parameter in arguments.get('kwargs', {})
+                     and selection.get('origin') != 'retained_fitted' else
+                     arguments.get('parameter_selection', 'native_defaults')) if target_parameter else None)
         fields = []
         for kwarg, rows in ((False, spec['parameters']), (True, spec.get('kwargs', ()))):
             for field in rows:
@@ -621,12 +650,30 @@ def result_parameters(sessions, session_id, revision_id):
                     values['maximum_levels'] = hierarchy['maximum_levels']
                     if 'marker_reference' in hierarchy:
                         values.update({k: hierarchy['marker_reference'][k] for k in ('species', 'tissue')})
-                if function and not kwarg and name not in values:
+                if not kwarg and target_parameter and name in TARGET_FIELDS | {'parameter_selection', 'target_candidate_trial'}:
+                    if name in TARGET_DEFAULTS and target_parameter != 'resolution':
+                        continue
+                    if name in target_values:
+                        values[name] = target_values[name]
+                    if name == 'parameter_selection' and strategy != 'fixed':
+                        values[name] = strategy
+                    if name == 'target_candidate_trial':
+                        nearest = selection.get('nearest', ()) if selection.get('status') == 'unmatched' else ()
+                        if not nearest:
+                            continue
+                        field = dict(field, choices=[row['trial'] for row in nearest], target_trials=nearest)
+                        values.pop(name, None)
+                    if name == 'parameter_selection' and (step.tool_name, function) == ('run_scanpy', 'tl.louvain'):
+                        field = dict(field, choices=[v for v in field['choices'] if v != 'asw'])
+                elif function and not kwarg and name not in values:
+                    continue
+                if not kwarg and name == 'target_count_conflict':
                     continue
                 # Current installed defaults are not evidence of a past execution.
                 field = {k:v for k,v in field.items() if k != 'default_when_omitted'}
                 value = values.get(name)
                 editable = value is None or isinstance(value, (str, int, float, bool)) or (
+                    kwarg and isinstance(value, (list, dict))) or (
                     isinstance(value, list) and (all(isinstance(v, str) for v in value) or
                     all(type(v) in (int, float) for v in value)))
                 if step.tool_name == 'annotate_scATAC_cell_types':
@@ -636,10 +683,15 @@ def result_parameters(sessions, session_id, revision_id):
                 if step.step_id in children:
                     operation = children[step.step_id]['operation_id']
                     editable = editable and (kwarg or operation != 'activity' and name in {'count_slot','parameter_selection'})
-                fields.append(dict(field, kwarg=kwarg, recorded=name in values,
-                    value=value, editable=editable))
+                supplied = (name in arguments.get('kwargs', {}) or name in aliases and arguments.get(name) is not None
+                            if kwarg else name in arguments)
+                fields.append(dict(field, kwarg=kwarg, recorded=name in values, value=value, editable=editable,
+                    supplied=supplied, **({'presentation_alias': True} if not kwarg and name in aliases else {})))
         item = dict(step_id=step.step_id, tool=step.tool_name, native_function=function,
                     parameters=fields, recorded=recorded)
+        if strategy is not None and step.step_id not in children:
+            item['clustering'] = dict(strategy=strategy, native_parameter=target_parameter,
+                selected_value=selection.get('selected_value'), reference=target_source if target_source.get('kind') == 'reference' else None)
         if step.step_id in children:
             child = children[step.step_id]
             item.update({k: v for k, v in child.items() if k != 'step'})
@@ -701,7 +753,7 @@ def prepare_result_edit(sessions, interaction):
     stored = {s.step_id:s for s in run.steps}
     baseline = []
     for step in run.plan.steps:
-        recorded = stored[step.step_id].result.get('parameters', {})
+        recorded = (stored[step.step_id].result or {}).get('parameters', {})
         selection = recorded.get('parameter_selection')
         args = dict(step.arguments)
         if selection is not None:
@@ -736,7 +788,7 @@ def prepare_result_edit(sessions, interaction):
     # than merely changing a sibling kwarg. A simultaneous numeric edit prevails.
     revised=[]
     for step in plan.steps:
-        selected=stored[step.step_id].result.get('parameters',{}).get('parameter_selection')
+        selected=(stored[step.step_id].result or {}).get('parameters',{}).get('parameter_selection')
         args=dict(step.arguments)
         if step.tool_name == 'call_scATAC_peaks':
             from agent.tools.analysis import macs3
@@ -745,8 +797,59 @@ def prepare_result_edit(sessions, interaction):
                 macs3.revise_size_settings(args, edits)
             except ValueError as exc:
                 raise ParameterEditUnavailable(str(exc)) from exc
-        if selected is not None:
-            parameter=selected['parameter']
+        target_parameter = TARGET_PARAMETERS.get((step.tool_name.removeprefix('run_'), args.get('function_name')))
+        step_edits = {row['argument']: row['value'] for row in ordinary if row['step_id'] == step.step_id}
+        # A result edit to the shared native control also replaces a carried
+        # scalar declaration. Fresh calls still reject conflicting declarations.
+        if (step.tool_name == 'run_snapatac2' and args.get('counting_strategy') is not None
+                and 'counting_strategy' in step_edits.get('kwargs', {}) and 'counting_strategy' not in step_edits):
+            args['counting_strategy'] = step_edits['kwargs']['counting_strategy']
+        target_options = TARGET_FIELDS.intersection(step_edits)
+        if target_parameter:
+            trial = step_edits.get('target_candidate_trial')
+            if trial is not None:
+                if set(step_edits) != {'target_candidate_trial'} or not any(
+                        row['trial'] == trial for row in (selected or {}).get('nearest', ())):
+                    raise ParameterEditUnavailable('Select one retained trial without changing its recorded search inputs.')
+            elif step_edits:
+                for key in (*CANDIDATE_SOURCE, 'target_candidate_trial'):
+                    args.pop(key, None)
+            if step_edits and trial is None:
+                policy_edit = step_edits.get('parameter_selection')
+                explicit_native = target_parameter in step_edits.get('kwargs', {})
+                has_target = (selected or {}).get('strategy') == 'target_count'
+                requested_target = policy_edit == 'target_count' or bool(target_options)
+                if requested_target and (explicit_native or policy_edit in ('asw', 'native_defaults')):
+                    raise ParameterEditUnavailable('Choose either a target-count search or explicit native settings for this edit.')
+                if requested_target or has_target and policy_edit is None and not explicit_native:
+                    args['parameter_selection'] = 'target_count'
+                    args.pop('target_count_conflict', None)
+                    args.pop('parameter_origin', None)
+                    args.pop('require_asw', None)
+                    args['kwargs'] = {k: v for k, v in args.get('kwargs', {}).items() if k != target_parameter}
+                    if 'target_count_source' not in step_edits:
+                        source_edits = {'target_cluster_count', 'target_reference_field'} & target_options
+                        if len(source_edits) == 2:
+                            raise ParameterEditUnavailable('Choose the target count source for this edit.')
+                        if source_edits:
+                            args['target_count_source'] = 'explicit' if 'target_cluster_count' in source_edits else 'reference'
+                    from agent.tools.analysis.target_cluster_count import validate_policy
+                    try:
+                        validate_policy(step.tool_name.removeprefix('run_'), args['function_name'], args, target_parameter)
+                    except ValueError as exc:
+                        raise ParameterEditUnavailable(str(exc)) from exc
+                    mode = args.get('target_count_source')
+                    by_reference = mode == 'reference' or mode is None and args.get('target_reference_field') is not None
+                    needed = 'target_reference_field' if by_reference else 'target_cluster_count'
+                    if args.get(needed) is None:
+                        raise ParameterEditUnavailable('Supply a target count or an exact reference label field for this edit.')
+                elif has_target:
+                    for key in ('target_count_conflict', *TARGET_FIELDS):
+                        args.pop(key, None)
+                    if explicit_native and policy_edit is None:
+                        args.pop('parameter_selection', None)
+        if selected is not None or target_parameter:
+            parameter = selected['parameter'] if selected is not None else target_parameter
             edits=[row for row in ordinary if row['step_id']==step.step_id]
             explicit=any(row['argument']=='kwargs' and parameter in row['value'] for row in edits)
             policy=next((row['value'] for row in edits if row['argument']=='parameter_selection'),None)
@@ -832,7 +935,19 @@ def prepare_result_edit(sessions, interaction):
             else:
                 for key in owner.PLOT_SOURCE:
                     args.pop(key, None)
-        if step.tool_name == 'annotate_scATAC_cell_types':
+        if args.get('target_candidate_trial') is not None and not any(
+                row['step_id'] == step.step_id and row['argument'] == 'target_candidate_trial' for row in ordinary):
+            for key in (*CANDIDATE_SOURCE, 'target_candidate_trial'):
+                args.pop(key, None)
+        if 'target_candidate_trial' in args:
+            edits = [row for row in ordinary if row['step_id'] == step.step_id]
+            parents = set(step.depends_on) | {value.step_id for value in args.values() if isinstance(value, StepOutputRef)}
+            if len(edits) != 1 or parents.intersection(affected):
+                raise ParameterEditUnavailable('Accept the retained trial with its existing graph and upstream results.')
+            prior = bind_output(sessions._application.run_store, registry, run.run_id, step.step_id, 'matrix')
+            args.update(target_candidate_path=PriorOutputRef(prior, 'manifest_path'),
+                        target_candidate_sha256=PriorOutputRef(prior, 'manifest_sha256'))
+        if step.tool_name == 'annotate_scATAC_cell_types' and stored[step.step_id].result is not None:
             prior = bind_output(sessions._application.run_store,registry,run.run_id,step.step_id,'annotation')
             args['previous_annotation_path']=PriorOutputRef(prior,'manifest_path')
             if any(r['step_id'] == step.step_id and r['argument'] in ('species', 'tissue') for r in ordinary):
@@ -870,7 +985,7 @@ def prepare_result_edit(sessions, interaction):
                     args[name] = str(new_root / Path(value).relative_to(old_root))
                 except ValueError as exc:
                     raise ParameterEditUnavailable('This analysis used an output location outside its managed run. It cannot be reused for an edit.') from exc
-        source = stored[step.step_id].result.get('source_identity', {})
+        source = (stored[step.step_id].result or {}).get('source_identity', {})
         if (isinstance(source, dict) or hasattr(source, 'get')) and source.get('sha256') and 'input_sha256' in registry.get(step.tool_name).optional_arguments:
             if not isinstance(args.get('input_path'), (StepOutputRef, PriorOutputRef)):
                 args['input_sha256'] = source['sha256']
@@ -878,6 +993,11 @@ def prepare_result_edit(sessions, interaction):
     plan = replace(plan, plan_id=request_id + ':accepted-edit', request_id=request_id, steps=tuple(steps))
     outputs = [dict(name=o.name, step_id=o.step_id, output_key=o.output_key)
                for o in revision.outputs if o.run_id == run.run_id and o.step_id in affected]
+    from agent.orchestration.clustering_dependencies import deferred_source
+    origin = sessions.load(sid).turn(revision.turn_id)
+    outputs.extend(dict(name=selection.name, step_id=selection.step_id, output_key=selection.output_key)
+                   for selection in origin.selections
+                   if selection.step_id in affected and deferred_source(stored[selection.step_id]))
     retained = [dict(name=o.name, run_id=o.run_id, step_id=o.step_id, output_key=o.output_key,
                      accepted_step_sha256=o.accepted_step_sha256) for o in revision.outputs
                 if not (o.run_id == run.run_id and o.step_id in affected)]

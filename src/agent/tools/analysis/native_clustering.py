@@ -1,4 +1,4 @@
-"""One bounded ASW scan inside the existing native matrix worker.
+"""Native clustering parameter selection inside the shared matrix worker.
 
 Native packages own clustering; sklearn owns silhouette. Graph descriptions are
 carried only from the invocation's verified input publication, never loose uns.
@@ -16,16 +16,23 @@ ELIGIBLE = {
     ('episcanpy', 'tl.kmeans'): 'num_clusters',
     ('episcanpy', 'tl.hc'): 'num_clusters',
 }
+TARGET_PARAMETERS = {**ELIGIBLE, ('scanpy', 'tl.louvain'): 'resolution'}
 SEED = 0
 MAX_SAMPLE = 2000
 
 
 def selection_contract(package, function):
-    operand=ELIGIBLE.get((package,function))
-    if operand is None:return {}
-    return {'asw':{'parameter':operand,'input':'obsm.X_pca' if operand=='num_clusters' else 'exact_graph_representation',
-                   'overridden_by':('explicit_parameter','native_defaults'),
-                   'if_unavailable':'ask_required_value' if operand=='num_clusters' else 'implicit_native_default_only'}}
+    target = TARGET_PARAMETERS.get((package, function))
+    if target is None:
+        return {}
+    selection = {'target_count': dict(parameter=target, method='binary_search' if target == 'resolution' else 'direct')}
+    operand = ELIGIBLE.get((package, function))
+    if operand is not None:
+        selection['asw'] = {'parameter': operand,
+            'input': 'obsm.X_pca' if operand == 'num_clusters' else 'exact_graph_representation',
+            'overridden_by': ('explicit_parameter', 'native_defaults'),
+            'if_unavailable': 'ask_required_value' if operand == 'num_clusters' else 'implicit_native_default_only'}
+    return selection
 
 
 def candidates(parameter, n_cells):
@@ -180,8 +187,16 @@ def evaluation_input(a, package, name, kwargs, graphs):
     return values, record, None
 
 
-def invoke(function, a, package, name, kwargs, policy, graphs, *, require_asw=False, parameter_origin=None):
+def invoke(function, a, package, name, kwargs, policy, graphs, *, require_asw=False, parameter_origin=None, target_arguments=None, retained_candidate=None):
     """Return the native result and evidence; retain winning labels without replay."""
+    if policy == 'target_count':
+        try:
+            from .target_cluster_count import invoke as invoke_target_count
+        except ImportError:  # Isolated native matrix worker.
+            from target_cluster_count import invoke as invoke_target_count
+        parameter = TARGET_PARAMETERS[(package, name)]
+        return invoke_target_count(function, a, package, name, kwargs, parameter, target_arguments, graphs,
+                                   retained=retained_candidate)
     import anndata as ad
     import numpy as np
     import pandas as pd

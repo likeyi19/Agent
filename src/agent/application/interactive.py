@@ -251,6 +251,11 @@ def _revision_methods(run, revision, annotation_facts):
                 context['activity_use_x'] = measurement['effective_parameters']['use_x']
 
         selection = recorded.get('parameter_selection') or {}
+        if selection.get('strategy') == 'target_count':
+            context.update({key: selection[key] for key in
+                ('search_method', 'target_count', 'actual_count', 'trial_count')
+                if selection.get(key) is not None})
+            context['target_status'] = selection['status']
         origins = {selection.get('parameter'): selection.get('origin')}
         origins.update({key: 'agent_selected' for key in (recorded.get('agent_selected_parameters') or {})})
         if 'genome_size_origin' in recorded:
@@ -520,6 +525,35 @@ class InteractiveAgentApplication:
         except (ValueError, TypeError, KeyError) as exc:
             raise _fail('INTERACTIVE_SESSION_INVALID') from exc
 
+    @staticmethod
+    def _clustering_summary(tool, evidence):
+        from agent.tools.analysis.cell_result import NATIVE, grouping_key
+        if tool not in NATIVE:
+            return None
+        facts = {fact['field']: fact['value'] for fact in evidence['facts'] if fact['status'] == 'available'}
+        package, _, function = facts.get('function_name', '').partition('.')
+        parameters = facts.get('parameters', {})
+        kwargs = parameters.get('kwargs', {})
+        if grouping_key(package, function, kwargs) is None:
+            return None
+        selection = parameters.get('parameter_selection', {})
+        target = selection.get('strategy') == 'target_count'
+        grouping = parameters.get('grouping_summary') or facts.get('grouping_summary', {})
+        count = selection.get('actual_count') if target else grouping.get('n_groups')
+        if target:
+            strategy = 'target_count'
+        elif selection.get('origin') in ('automatic', 'retained_fitted'):
+            strategy = 'asw'
+        elif selection.get('origin') == 'explicit' or 'resolution' in kwargs or 'num_clusters' in kwargs:
+            strategy = 'fixed'
+        else:
+            strategy = 'native_defaults'
+        resolution = None if target and selection.get('parameter') == 'resolution' and selection.get('selected_value') is None else (
+            parameters.get('effective_native_parameters', {}).get('resolution', kwargs.get('resolution')))
+        return {key: value for key, value in dict(
+            actual_count=count, selected_resolution=resolution, clustering_strategy=strategy,
+            match_status=selection.get('status') if target else None).items() if value is not None}
+
     def revision(self, session_id, revision_id):
         """Project one exact accepted revision, never reconstruct its science."""
         _identifier(revision_id)
@@ -568,6 +602,9 @@ class InteractiveAgentApplication:
                     summary_limitations=[RESULT_LIMITATIONS[group['tool']]]
                         if included and group['tool'] in RESULT_LIMITATIONS else [],
                     evidence=evidence if included else None))
+                if included and (clustering := self._clustering_summary(group['tool'], evidence)) is not None:
+                    groups[-1]['clustering_summary'] = clustering
+                    groups[-1]['summary_fields'] = ['n_cells']
                 if group['tool'] == 'annotate_scATAC_cell_types':
                     facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
                     locator = next(o for o in revision.outputs if o.name == source['output_name'])

@@ -400,7 +400,7 @@ def _verified_evidence_snapshot(
 
 def _cell_results(run_result):
     """Use the common capability contract on freshly verified execution records."""
-    from agent.tools.analysis.cell_result import describe, file, unit_input_step
+    from agent.tools.analysis.cell_result import describe, file, unit_input_step, unresolved_grouping
     from agent.schemas import StepOutputRef
     rows = {s.step_id: s for s in run_result.steps}
     planned = {s.step_id: s for s in run_result.plan.steps}
@@ -412,7 +412,7 @@ def _cell_results(run_result):
             raise ValueError('Cyclic scientific figure ancestry')
         visiting.add(sid)
         step = rows[sid]
-        desc = describe(step.tool_name, step.result)
+        desc = describe(step.tool_name, step.result) if step.result is not None else None
         if desc is None:
             visiting.remove(sid)
             return None
@@ -443,7 +443,8 @@ def _cell_results(run_result):
                     cell_origin = parent_view['cell_source_sha256']
                 if desc['preserves_counts']:
                     origin = parent_view['source_sha256']
-                    grouping = grouping or parent_view['groups']
+                    if not unresolved_grouping(step.tool_name, step.result):
+                        grouping = grouping or parent_view['groups']
         result = dict(**desc, file=artifact, source_sha256=origin,
                       cell_source_sha256=cell_origin, groups=grouping)
         views[sid] = result

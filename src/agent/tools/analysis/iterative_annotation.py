@@ -62,6 +62,9 @@ def coordinate(arguments, execution_identity):
     if args.get('input_sha256', source['sha256']) != source['sha256']:
         raise AuthorityError('Original annotation source changed')
     if 'group_column' in args:
+        from .cell_result import unresolved_input
+        if unresolved_input(current(), source['path'], args['group_column']):
+            raise ValueError('Select a retained clustering candidate or a matched clustering assignment before annotation.')
         if 'grouping_path' in args:
             raise ValueError('Select the original source column or an accepted native grouping, not both')
         grouping = None

@@ -720,10 +720,15 @@ dialog::backdrop { background: rgb(0 0 0 / 40%); }
 
 #parameter-dialog section { margin-block: 1rem; }
 #parameter-dialog .parameter-row { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) 9rem; gap: 4px 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+#parameter-dialog .parameter-row.single-type { grid-template-columns: minmax(0, 1fr); }
+#parameter-dialog .parameter-row[hidden] { display: none; }
 #parameter-dialog .parameter-row p { grid-column: 1 / -1; margin: 0; }
 #parameter-dialog input, #parameter-dialog select { width: 100%; min-width: 0; }
 #parameter-dialog summary { padding-block: 6px; overflow-wrap: anywhere; }
 #parameter-dialog .parameter-row label, #parameter-dialog .parameter-row input { font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+#parameter-dialog .parameter-row input::placeholder { color: var(--muted); }
+#parameter-dialog .nullable-parameter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
+#parameter-dialog .set-parameter-null { min-width: 36px; padding-inline: 9px; }
 .parameter-row label { margin-bottom: 0; }
 .parameter-row label :is(input,select) { margin-top: 4px; }
 .parameter-row .field-error, .requested-parameter .field-error { color: var(--error); font-size: 13px; }

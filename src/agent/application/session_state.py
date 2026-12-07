@@ -129,6 +129,7 @@ class SessionTurn:
     run_result_sha256: str | None = None
     completion_files: tuple[CompletionFile, ...] = ()
     retained_outputs: tuple[OutputLocator, ...] = ()
+    published_selections: tuple[OutputSelection, ...] = ()
 
     def __post_init__(self):
         text(self.turn_id)
@@ -140,6 +141,9 @@ class SessionTurn:
             if value is not None:
                 sha(value)
         _unique(self.selections, OutputSelection, 'name')
+        _unique(self.published_selections, OutputSelection, 'name')
+        if self.published_selections and self.status not in {'ready', 'activated', 'stale'}:
+            raise SessionError('Published selections require recorded application completion.')
         _unique(self.completion_files, CompletionFile, 'path')
         _unique(self.retained_outputs, OutputLocator, 'name')
         if {o.name for o in self.retained_outputs} & {o.name for o in self.selections}:
@@ -149,7 +153,8 @@ class SessionTurn:
             raise SessionError('Unknown turn status.')
         if self.request_id is None:
             if (self.request_sha256 is not None or self.run_id is not None or self.selections
-                    or self.completion_files or self.retained_outputs or self.run_result_sha256 is not None
+                    or self.completion_files or self.retained_outputs or self.published_selections
+                    or self.run_result_sha256 is not None
                     or self.status not in {'activated', 'clarification', 'failed', 'cancelled'}
                     or (self.status != 'activated' and self.revision_id is not None)):
                 raise SessionError('Invalid navigation-only turn.')
@@ -338,14 +343,15 @@ class AnalysisSession:
             if r.parent_revision_id is not None and r.parent_revision_id not in revisions:
                 raise SessionError('Unknown or nonhistorical revision parent.')
             t = turns.get(r.turn_id)
+            selections = () if t is None else t.published_selections or t.selections
             if (t is None or t.status not in {'activated', 'stale'} or t.revision_id != r.revision_id
                     or t.request_id != r.request_id or t.run_id != r.run_id
                     or t.base_revision_id != r.parent_revision_id
                     or t.run_result_sha256 != r.run_result_sha256
-                    or tuple((o.name, o.step_id, o.output_key) for o in r.outputs[:len(t.selections)])
-                    != tuple((s.name, s.step_id, s.output_key) for s in t.selections)
-                    or any(o.run_id != r.run_id for o in r.outputs[:len(t.selections)])
-                    or r.outputs[len(t.selections):] != t.retained_outputs):
+                    or tuple((o.name, o.step_id, o.output_key) for o in r.outputs[:len(selections)])
+                    != tuple((s.name, s.step_id, s.output_key) for s in selections)
+                    or any(o.run_id != r.run_id for o in r.outputs[:len(selections)])
+                    or r.outputs[len(selections):] != t.retained_outputs):
                 raise SessionError('Revision/turn binding mismatch.')
             revisions[r.revision_id] = r
         for t in self.turns:
@@ -436,9 +442,11 @@ class AnalysisSession:
                 if f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
                 or getattr(i, f.name) is not None} for i in self.interactions)
         for turn in value['turns']:
-            for selection in turn['selections']:
+            for selection in (*turn['selections'], *turn['published_selections']):
                 if selection['use'] is None:
                     del selection['use']
+            if not turn['published_selections']:
+                del turn['published_selections']
             if not turn['retained_outputs']:
                 del turn['retained_outputs']
         return value
@@ -457,8 +465,10 @@ class AnalysisSession:
                 data.setdefault('use', None)
             if model is cls and type(data) is dict and 'interactions' not in data:
                 data = dict(data, interactions=[])
-            if model is SessionTurn and type(data) is dict and 'retained_outputs' not in data:
-                data = dict(data, retained_outputs=[])
+            if model is SessionTurn and type(data) is dict:
+                data = dict(data)
+                data.setdefault('retained_outputs', [])
+                data.setdefault('published_selections', [])
             if model is Interaction and type(data) is dict:
                 data = dict(data)
                 for key in ('guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'):
@@ -475,6 +485,7 @@ class AnalysisSession:
             'revisions': (AnalysisRevision, {'outputs': (OutputLocator, None)}),
             'turns': (SessionTurn, {'selections': (OutputSelection, None),
                                     'completion_files': (CompletionFile, None),
+                                    'published_selections': (OutputSelection, None),
                                     'retained_outputs': (OutputLocator, None)}),
             'navigation': (Navigation, None),
             'interactions': (Interaction, None),

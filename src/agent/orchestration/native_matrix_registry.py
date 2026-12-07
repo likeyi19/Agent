@@ -2,6 +2,8 @@
 from pathlib import Path
 from collections.abc import Mapping
 from agent.tools.analysis import native_matrix
+from agent.tools.analysis.native_clustering import TARGET_PARAMETERS
+from agent.tools.analysis.target_cluster_count import TARGET_FIELDS, CANDIDATE_SOURCE
 
 
 def classify(exception):
@@ -56,11 +58,32 @@ def tool_spec(owner):
             'Only an explicit features_by_cells declaration transposes the task-local AnnData before source-slot/cell selection.',
             choices=('cells_by_features', 'features_by_cells'), scientific_parameter=True)
         optional['parameter_selection'] = arg((str,),
-            'AI Research automatically selects omitted eligible clustering parameters by bounded ASW after method selection. '
-            'Use native_defaults only when the researcher requests native defaults; asw requests bounded selection. '
-            'Explicit resolution/num_clusters always prevails. Other functions retain native defaults. '
-            'epiScanpy kmeans/hc require num_clusters when native_defaults is requested.',
-            choices=('asw', 'native_defaults'), scientific_parameter=True, conversational_choice=True)
+            'AI Research uses ASW for eligible omitted parameters. Set target_count only for a requested cluster count '
+            'or explicit reference matching. Use target_cluster_count for an integer and target_count_source=reference '
+            'for observed reference categories. Capture target_reference_field only when explicitly named. '
+            'Use native_defaults only if requested. Preserve conflicting declarations for scoped resolution. '
+            'Never plan individual search trials.',
+            choices=('asw', 'native_defaults', 'target_count'), scientific_parameter=True, conversational_choice=True)
+        optional.update(
+            target_cluster_count=arg((int,), 'Researcher-requested positive integer cluster count. Omit for reference-category matching.',
+                scientific_parameter=True, minimum=1),
+            target_count_source=arg((str,), 'Use reference for requested matching of observed categories, or explicit for an integer.',
+                choices=('explicit', 'reference'), scientific_parameter=True, conversational_choice=True),
+            target_reference_field=arg((str,), 'Exact explicitly named reference obs field. Omit when the annotation field has not been identified.',
+                scientific_parameter=True, conversational_exact_string=True),
+            target_resolution_min=arg((int, float), 'Explicitly requested nonnegative lower resolution bound; omission uses 0.',
+                scientific_parameter=True, minimum=0),
+            target_resolution_max=arg((int, float), 'Explicitly requested upper resolution bound; omission uses 3.',
+                scientific_parameter=True, minimum=0),
+            target_max_trials=arg((int,), 'Explicitly requested maximum native clustering trials; omission uses 30.',
+                scientific_parameter=True, minimum=1),
+            target_count_conflict=arg((str,), 'Answer only when resolving an offered conflict with explicitly requested clustering settings.',
+                choices=('target_count', 'explicit'), scientific_parameter=True, conversational_choice=True),
+            target_candidate_trial=arg((int,), 'Application-bound retained trial selected from an accepted unmatched result.',
+                scientific_parameter=True, minimum=1),
+            target_candidate_path=arg((str, Path), 'Application-bound manifest of the accepted unmatched native search.'),
+            target_candidate_sha256=arg((str,), 'Application-bound accepted unmatched native search manifest checksum.'),
+        )
         optional['require_asw'] = arg((bool,), 'Internal flag for an explicit ASW request.')
         optional['parameter_origin'] = arg((str,), 'Internal provenance for a carried-forward fitted value.',choices=('retained_fitted',))
     if any('use_rep' in members for members in owner.FUNCTIONS.values()):
@@ -133,6 +156,10 @@ def tool_spec(owner):
             return base_scalar(key, **kw)
         functions={'root_cell':('tl.dpt',),'qc_population':('pp.import_fragments','pp.filter_cells'),
                    'qc_thresholds':('pp.import_fragments','pp.filter_cells')}.get(key,tuple(owner.FUNCTIONS))
+        if key in TARGET_FIELDS or key in ('target_count_conflict', 'target_candidate_trial'):
+            functions = tuple(function for package, function in TARGET_PARAMETERS if package == owner.package)
+            if key.startswith('target_resolution_') or key == 'target_max_trials' or key == 'target_candidate_trial':
+                functions = tuple(function for function in functions if TARGET_PARAMETERS[owner.package, function] == 'resolution')
         return scalar_port(owner.TOOL,functions,key,**kw)
     ports = [Consumer('dataset', (member('dataset', 'input_path'),), True,
         request_sources=(request('input_path', rm('dataset', 'input_path')),),
@@ -140,7 +167,10 @@ def tool_spec(owner):
             + (('native_fragments_file.v1',) if owner.package == 'snapatac2' else ())),
         *(scalar(k, required=k in required) for k in (*required, *optional)
             if k not in {'input_path', 'second_path', 'grouping_path', 'require_asw', 'qc_selection', 'parameter_origin',
-                         'continuous_operations', 'local_peaks', *raw_fields})]
+                         'continuous_operations', 'local_peaks', *CANDIDATE_SOURCE, *raw_fields})]
+    if owner.package != 'Signac':
+        ports.append(Consumer('target_candidate', (member('path', CANDIDATE_SOURCE[0]), member('sha256', CANDIDATE_SOURCE[1])),
+            False, accepted_upstream_types=(owner.CONTRACT,)))
     if owner.package == 'scanpy':
         ports.append(Consumer('grouping', (member('dataset', 'grouping_path'),), False,
             request_sources=(request('grouping_path', rm('dataset', 'grouping_path')),),
@@ -216,7 +246,8 @@ def tool_spec(owner):
     notes = tuple(sentence + '.' for sentence in raw_guidance.strip().rstrip('.').split('. '))
     from agent.application.native_raw_handoff import prepare_operation
     return ToolSpec(source_encodings={p.name:((('h5ad','bam','fragments') if owner.package=='snapatac2' else ('h5ad',)) if p.name in ('dataset','second') else {'chrom_sizes':('fai','chromosome_sizes_tsv'),'gene_anno':('gtf','gff'),'peaks':('bed',),'whitelist':('barcode_whitelist',)}[p.name]) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, source_input_types={p.name: (('h5ad','bam','external_fragments') if owner.package=='snapatac2' and p.name=='dataset' else ('h5ad',) if p.name in ('dataset','second') else ('attachment','scientific_reference')) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, preparation_owner=prepare_operation, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items()), parameter_metadata=owner.parameter_metadata, output_available=owner.output_available),scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
-        application_inputs=frozenset({*raw_fields,'kwargs',
+        application_inputs=frozenset({*raw_fields, 'kwargs',
+            *({*CANDIDATE_SOURCE, 'target_candidate_trial'} if owner.package != 'Signac' else set()),
             *({'species','assembly'} if owner.package in ('snapatac2','episcanpy') else set()),
             *({'qc_selection','tissue_context'} if owner.package=='snapatac2' else set())}),
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('result.h5ad',)),

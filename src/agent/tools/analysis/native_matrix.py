@@ -28,6 +28,8 @@ from .native_publication import NativePublication
 from .sequence_prediction import arguments as path_arguments, library, read, write
 from .sequence_reference import metadata_declarations
 
+from .target_cluster_count import TARGET_FIELDS, CANDIDATE_SOURCE, active as target_active, requested_policy
+
 HANDOFF_ARGUMENTS = frozenset({'function_name', 'kwargs', 'parameter_selection', 'parameter_origin', 'require_asw', 'use_rep'})
 
 
@@ -529,7 +531,7 @@ class MatrixPackage:
         function=arguments.get('function_name');kwargs=arguments.get('kwargs',{})
         if function is not None and not self.parameter_selection_applicable(arguments):
             raise ScientificDiagnostic('NATIVE_PARAMETER_SELECTION_NOT_APPLICABLE',
-                'Parameter selection applies only to the six adapted native clustering functions.')
+                'Parameter selection applies only to adapted native clustering functions.')
         if arguments.get('root_cell') is not None and function!='tl.dpt':
             raise ScientificDiagnostic('NATIVE_ROOT_NOT_APPLICABLE','root_cell applies only to DPT.')
         if function is None or 'input_path' not in arguments:
@@ -540,7 +542,11 @@ class MatrixPackage:
         if self.package=='snapatac2' and function in RAW_FUNCTIONS:
             from .snapatac_raw import prepare_operation
             return prepare_operation(arguments,context)
-        if arguments.get('require_asw') and arguments.get('parameter_selection')=='asw':
+        from .native_clustering import TARGET_PARAMETERS
+        from .target_cluster_count import prepare as prepare_target_count
+        arguments = prepare_target_count(self.package, function, arguments, context,
+                                         TARGET_PARAMETERS.get((self.package, function)))
+        if not target_active(arguments) and arguments.get('require_asw') and arguments.get('parameter_selection')=='asw':
             policy=self.scientific_contract(arguments).selection.get('asw',{})
             if policy.get('parameter')=='resolution' and 'resolution' not in kwargs:
                 value=arguments.get('input_path')
@@ -646,10 +652,13 @@ class MatrixPackage:
         return True
 
     def parameter_selection_applicable(self, args):
-        from .native_clustering import ELIGIBLE
-        selection = args.get('parameter_selection')
-        return selection is None or ((self.package, args.get('function_name')) in ELIGIBLE
-            and selection in ('asw', 'native_defaults'))
+        from .native_clustering import ELIGIBLE, TARGET_PARAMETERS
+        method = (self.package, args.get('function_name'))
+        selection = requested_policy(args)
+        if selection == 'target_count' or any(key in args for key in TARGET_FIELDS):
+            return method in TARGET_PARAMETERS
+        return (selection is None or selection == 'asw' and method in ELIGIBLE
+                or selection == 'native_defaults' and method in TARGET_PARAMETERS)
 
     def native_arguments(self, args):
         function = args.get('function_name')
@@ -666,7 +675,13 @@ class MatrixPackage:
             if function in FUNCTIONS and any(k in args for k in ('gene_activity', 'cell_subset', 'input_orientation')):
                 raise ValueError('AnnData input adaptations apply to native matrix consumers, not raw functions')
         if not self.parameter_selection_applicable(args):
-            raise ValueError('Parameter selection applies only to the six adapted native clustering functions')
+            raise ValueError('Parameter selection applies only to adapted native clustering functions')
+        from .native_clustering import TARGET_PARAMETERS
+        from .target_cluster_count import validate_policy
+        parameter = TARGET_PARAMETERS.get((self.package, function))
+        validate_policy(self.package, function, args, parameter)
+        if requested_policy(args) == 'target_count' and parameter in kwargs and not args.get('target_count_conflict'):
+            raise ValueError('Resolve the conflicting explicit native parameter and target cluster count before execution.')
         if args.get('use_rep') is not None:
             if 'use_rep' not in self.FUNCTIONS[function]:
                 raise ValueError('Representation selection requires a native use_rep parameter')
@@ -762,9 +777,11 @@ class MatrixPackage:
                 implementation_paths.append(script.with_name('native_gene_activity.py'))
             if not raw_call:
                 implementation_paths.extend(script.with_name(name) for name in ('native_clustering.py', 'cell_result.py'))
+                if target_active(args):
+                    implementation_paths.append(script.with_name('target_cluster_count.py'))
         implementation = _pins(implementation_paths)
         request = dict(stage=str(stage), package=self.package, version=self.version,
-            function_name=args['function_name'], kwargs=self.native_arguments(args), second_matrix=bool(args.get('second_path')))
+            function_name=args['function_name'], kwargs=dict(self.native_arguments(args)), second_matrix=bool(args.get('second_path')))
         if self.package == 'episcanpy' and args['function_name'] == 'tl.geneactivity':
             request['gene_anno_path'] = args['gene_anno_path']
             request['activity_inputs'] = {k: args[k] for k in ('species', 'assembly', 'count_slot', 'matrix_semantics') if k in args}
@@ -772,6 +789,27 @@ class MatrixPackage:
             source = _pins([args['input_path']])[0]
             request.update(source_sha256=source['sha256'], parameter_selection=args.get('parameter_selection'),
                            require_asw=args.get('require_asw',False),parameter_origin=args.get('parameter_origin'))
+            if target_active(args):
+                request['parameter_selection'] = 'target_count'
+                request['target_arguments'] = {key: args[key] for key in TARGET_FIELDS if key in args}
+                from .native_clustering import TARGET_PARAMETERS
+                request['kwargs'].pop(TARGET_PARAMETERS[self.package, args['function_name']], None)
+                if 'target_candidate_trial' in args:
+                    if not all(args.get(key) for key in CANDIDATE_SOURCE):
+                        raise ValueError('An exact accepted unmatched publication is required to accept a trial.')
+                    path, sha = (args[key] for key in CANDIDATE_SOURCE)
+                    context = current()
+                    if context is None or (str(path), sha) not in context.accepted:
+                        raise AuthorityError('Select a trial from an exact accepted unmatched search Revision.')
+                    old = self.verify_publication(path, expected_sha256=sha)
+                    prior = old['parameters'].get('parameter_selection', {})
+                    if (old['source_identity']['sha256'] != source['sha256'] or prior.get('strategy') != 'target_count'
+                            or prior.get('status') != 'unmatched'):
+                        raise ValueError('Candidate source is not the unmatched search on this exact input.')
+                    request['retained_candidate'] = dict(path=old['matrix_path'], sha256=old['matrix_sha256'],
+                        evidence=prior, trial=args['target_candidate_trial'])
+            elif request['parameter_selection'] == 'target_count':
+                request['parameter_selection'] = None
             context = current()
             if context is not None:
                 context.validate_anchors()
@@ -927,6 +965,7 @@ class MatrixPackage:
                 and not (self.package == 'episcanpy' and function in ('tl.kmeans', 'tl.hc')
                          and 'num_clusters' not in kwargs)
                 and args.get('grouping_path') is None
+                and not target_active(args)
                 and kwargs.get('inplace', True) is not False and not kwargs.get('copy', False))
 
     def _execute_continuous(self, args, execution_identity):
@@ -1186,6 +1225,14 @@ class MatrixPackage:
             if args.get('input_orientation') == 'features_by_cells':
                 summary['parameters']['input_orientation'] = 'explicit native AnnData transpose: features_by_cells to cells_by_features'
             selection = receipt.get('parameter_selection')
+            if selection and selection.get('strategy') == 'target_count':
+                parameter = selection['parameter']
+                summary['parameters']['kwargs'] = dict(selection['native_kwargs'])
+                if selection['selected_value'] is not None:
+                    summary['parameters']['kwargs'][parameter] = selection['selected_value']
+                if selection['status'] == 'unmatched' and parameter == 'resolution':
+                    summary['limitations'] = ('The bounded search found no exact match. A matching resolution may exist. '
+                                              'Retained trials are available through the result parameter editor.')
             if selection and selection['origin'] == 'automatic':
                 summary['parameters']['kwargs'] = dict(kwargs, **{selection['parameter']: selection['selected_value']})
                 summary['limitations'] = LIMITATIONS + ' Bounded ASW selection is an internal separation criterion, not biological validation.'
@@ -1212,6 +1259,11 @@ class MatrixPackage:
             if '_grouping_projection' in effective:
                 pin = effective['_grouping_projection']['source']
                 expected[pin['path']] = pin
+            if args.get('target_candidate_trial') is not None:
+                candidate = _pins([args['target_candidate_path']])[0]
+                if candidate['sha256'] != args['target_candidate_sha256']:
+                    raise AuthorityError('Accepted candidate manifest changed during selection')
+                expected[candidate['path']] = candidate
             sources = _pins(expected)
             if sources != sorted(expected.values(), key=lambda r: r['path']):
                 raise AuthorityError('Source or runtime changed during invocation')
@@ -1219,7 +1271,10 @@ class MatrixPackage:
 
     def invoke(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None, matrix_semantics=None, use_rep=None, parameter_selection=None, root_cell=None,
                gene_activity=None, cell_subset=None, input_orientation=None, grouping_path=None, group_column=None, require_asw=None,
-               parameter_origin=None, continuous_operations=None):
+               parameter_origin=None, continuous_operations=None,
+               target_cluster_count=None, target_count_source=None, target_reference_field=None,
+               target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
+               target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
         return self.execute({k: v for k, v in locals().items() if k != "self" and v is not None})
 
     def invoke_signac(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None, matrix_semantics=None, second_path=None, second_sha256=None, second_count_slot=None):
@@ -1228,7 +1283,10 @@ class MatrixPackage:
     def invoke_episcanpy(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None,
                          matrix_semantics=None, use_rep=None, parameter_selection=None, root_cell=None, gene_anno_path=None,
                          gene_anno_sha256=None, species=None, assembly=None, gene_activity=None, cell_subset=None, input_orientation=None, require_asw=None,
-                         parameter_origin=None, continuous_operations=None):
+                         parameter_origin=None, continuous_operations=None,
+                         target_cluster_count=None, target_count_source=None, target_reference_field=None,
+                         target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
+                         target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
         return self.execute({k: v for k, v in locals().items() if k != 'self' and v is not None})
 
     def invoke_snapatac2(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None, use_rep=None,
@@ -1237,7 +1295,9 @@ class MatrixPackage:
                         whitelist_sha256=None, species=None, assembly=None, fragment_order=None, counting_strategy=None,
                         qc_thresholds=None, parameter_selection=None, gene_activity=None, cell_subset=None, input_orientation=None, require_asw=None,
                         qc_population=None,qc_selection=None,parameter_origin=None,continuous_operations=None,local_peaks=None,
-                        tissue_context=None):
+                        tissue_context=None, target_cluster_count=None, target_count_source=None, target_reference_field=None,
+                        target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
+                        target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
         return self.execute({k: v for k, v in locals().items() if k != 'self' and v is not None})
 
 
@@ -1430,6 +1490,7 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     'pp.pca': ('n_comps', 'zero_center', 'svd_solver', 'random_state', 'return_info', 'use_highly_variable', 'dtype', 'copy', 'chunked', 'chunk_size'),
     'pp.neighbors': ('n_neighbors', 'n_pcs', 'use_rep', 'knn', 'random_state', 'method', 'metric', 'metric_kwds', 'key_added', 'copy'),
     'tl.leiden': ('resolution', 'restrict_to', 'random_state', 'key_added', 'directed', 'use_weights', 'n_iterations', 'neighbors_key', 'obsp', 'copy'),
+    'tl.louvain': ('resolution', 'random_state', 'restrict_to', 'key_added', 'flavor', 'directed', 'use_weights', 'neighbors_key', 'obsp', 'copy'),
     'tl.umap': ('min_dist', 'spread', 'n_components', 'maxiter', 'alpha', 'gamma', 'negative_sample_rate', 'init_pos', 'random_state', 'a', 'b', 'copy', 'method', 'neighbors_key'),
     'tl.tsne': ('n_pcs', 'use_rep', 'perplexity', 'early_exaggeration', 'learning_rate', 'random_state', 'use_fast_tsne', 'n_jobs', 'copy', 'metric'),
     'tl.paga': ('groups', 'use_rna_velocity', 'model', 'neighbors_key', 'copy'),

@@ -96,6 +96,13 @@ def choices(interaction):
         offers = req.get('offers', ())
         if req['kind'] in ('scope', 'scalar') and req.get('choices'):
             offers = [dict(handle=str(value), label=str(value), value=value) for value in req['choices']]
+            if req['argument'] == 'target_reference_field':
+                counts = req['applicability'].get('target_reference_counts', {})
+                for option in offers:
+                    count = counts.get(option['value'])
+                    if count is not None:
+                        option['label'] = f"{option['value']} · {count['observed_categories']}"
+
         for index, option in enumerate(offers):
             public = {key: value for key, value in option.items() if key not in ({'component','source','role'} if req['kind'] == 'input_role' else {'component'})}
             options.append({**identity, **public, 'choice_identity': option['handle'], 'handle': token + '.' + str(index)})
@@ -161,6 +168,10 @@ _OPERAND_LABELS = {
     'pool': 'preparation.populationAnalysis',
     'tissue': 'preparation.tissueScope',
     'num_clusters': 'preparation.numberOfClusters',
+    'target_cluster_count': 'clustering.targetCount',
+    'target_count_source': 'clustering.countSource',
+    'target_reference_field': 'clustering.referenceField',
+    'target_count_conflict': 'clustering.strategy',
     'barcode_tag': 'preparation.barcodeTag',
     'barcode_regex': 'preparation.barcodeRegex',
 }
@@ -196,6 +207,9 @@ def choice_message_id(requirement, option):
         return 'conversation.attachAFile'
     if is_annotation_tissue(requirement) and value == 'ALL':
         return 'preparation.tissueUnrestricted'
+    if argument in ('target_count_conflict', 'target_count_source'):
+        return {'target_count': 'clustering.targetStrategy', 'reference': 'clustering.referenceCount',
+                'explicit': 'clustering.explicitCount' if argument == 'target_count_source' else 'clustering.explicitSettings'}.get(value)
     if argument == 'qc_population':
         return _POPULATION_LABELS.get(value)
     if argument in _MEASUREMENT_FIELDS:
@@ -321,6 +335,10 @@ def question_text(requirement, language=None):
             lines.append(message(language, 'preparation.anatomy', anatomy=anatomy))
         lines.append(message(language, 'preparation.tissueHelp'))
         return '\n\n'.join(lines)
+    if name == 'target_reference_field':
+        return message(language, 'clustering.referenceQuestion')
+    if name == 'target_count_conflict':
+        return message(language, 'clustering.conflictQuestion')
     if name == 'qc_population':
         return message(language, 'preparation.populationQuestion')
     if name == 'effective_genome_size':

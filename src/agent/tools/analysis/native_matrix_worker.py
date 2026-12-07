@@ -140,12 +140,20 @@ def invoke_operation(a, req, stage, request_sha):
     if correct_peak_parser:
         native_peak_parser = function.__globals__['_peaks_to_IntervalTree']
         function.__globals__['_peaks_to_IntervalTree'] = _episcanpy_peak_intervals
+    retained = None
+    if candidate := req.get('retained_candidate'):
+        path = Path(candidate['path'])
+        with path.open('rb') as handle:
+            if hashlib.file_digest(handle, 'sha256').hexdigest() != candidate['sha256']:
+                raise ValueError('Accepted candidate H5AD bytes changed.')
+        retained = (ad.read_h5ad(path), candidate['evidence'], candidate['trial'])
     try:
         invoking = time.perf_counter()
         native_started_at = datetime.now(timezone.utc).isoformat()
         result, selection = invoke(function, a, package, name, call_kwargs,
                                    req.get('parameter_selection'), valid_graphs(a,graphs),
-                                   require_asw=req.get('require_asw',False),parameter_origin=req.get('parameter_origin'))
+                                   require_asw=req.get('require_asw',False), parameter_origin=req.get('parameter_origin'),
+                                   target_arguments=req.get('target_arguments'), retained_candidate=retained)
         invoked = time.perf_counter()
         native_finished_at = datetime.now(timezone.utc).isoformat()
     finally:
@@ -208,6 +216,11 @@ def invoke_operation(a, req, stage, request_sha):
         elif name == 'tl.spectral': slots += ['obsm.X_spectral', 'uns.spectral_eigenvalue']
         elif name == 'pp.knn': slots += ['obsp.distances']
         elif name == 'pp.mnc_correct': slots += ['obsm.' + (kwargs.get('key_added') or kwargs.get('use_rep', 'X_spectral') + '_mnn')]
+    if selection and selection.get('strategy') == 'target_count' and selection['status'] == 'unmatched' and selection['parameter'] == 'resolution':
+        from target_cluster_count import CANDIDATE_SLOT
+        grouping = grouping_key(package, name, kwargs)
+        slots = [slot for slot in slots if slot not in ('obs.' + grouping, 'uns.' + name.split('.')[1])]
+        slots.extend(['uns.' + CANDIDATE_SLOT] if selection['nearest'] else [])
     representation=representation_key(package,name,kwargs)
     if not independent and representation:
         slots=list(dict.fromkeys([*slots,'obsm.'+representation]))
@@ -247,11 +260,14 @@ def invoke_operation(a, req, stage, request_sha):
     effective = {k: p.default for k, p in inspect.signature(function).parameters.items()
         if p.default is not inspect.Parameter.empty}
     effective.update(kwargs)
+    if selection and selection.get('strategy') == 'target_count' and selection['selected_value'] is None:
+        effective.pop(selection['parameter'], None)
     receipt['effective_parameters'] = effective
     grouping = grouping_key(package, name, kwargs)
     if grouping and 'obs.' + grouping in slots:
         from categorical import grouping_summary
-        receipt['grouping_summary'] = grouping_summary(a.obs[grouping], grouping, dbscan=name == 'tl.dbscan')
+        receipt['grouping_summary'] = grouping_summary(a.obs[grouping], grouping,
+            dbscan=name == 'tl.dbscan' or (package == 'snapatac2' and (selection or {}).get('strategy') == 'target_count'))
     if package=='episcanpy' and name=='tl.rank_features':
         slot=kwargs.get('key_added','rank_features_groups') or 'rank_genes_groups'
         actual=a.uns.get(slot,{}).get('params',{}).get('method')
@@ -470,12 +486,26 @@ def main(request_path):
 def parameter_metadata(package, name):
     """Signature/default introspection only; never loads researcher data."""
     import importlib
-    fn = importlib.import_module(package)
-    for component in name.split('.'):
-        fn = getattr(fn, component)
     sys.path.insert(0, str(Path(__file__).parent))
     from native_callable_worker import signature_metadata
-    return signature_metadata(fn)
+
+    def parameters(module):
+        fn = importlib.import_module(module)
+        for component in name.split('.'):
+            fn = getattr(fn, component)
+        return signature_metadata(fn)
+
+    metadata = parameters(package)
+    if package == 'episcanpy' and name in ('pp.neighbors', 'tl.tsne'):
+        # These unannotated wrappers forward their operands. Keep the outer
+        # signature and defaults, and use the delegated data-only editor types.
+        delegated = parameters('scanpy')
+        for key, field in metadata.items():
+            editor = delegated.get(key, {})
+            for hint in ('editor_types', 'editor_choices', 'nullable'):
+                if hint in editor:
+                    field.setdefault(hint, editor[hint])
+    return metadata
 
 
 if __name__ == '__main__':

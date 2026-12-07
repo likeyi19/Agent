@@ -1507,7 +1507,11 @@ def verify_run(
         for step_id, values in grouped.items()
         if step_id in plan_by_id and len(values) == 1
     }
-    for step in plan.steps:
+    from .clustering_dependencies import exact_deferred
+    verified = {key: result.result for key, result in unique_results.items()
+                if result.status is StepStatus.SUCCEEDED and result.verification and result.verification.passed}
+    deferred = {}
+    for step in plan.stable_topological_steps():
         result = unique_results.get(step.step_id)
         if result is None:
             continue
@@ -1525,6 +1529,11 @@ def verify_run(
             f"Step {step.step_id!r} status and payload are inconsistent.",
             "STEP_STATUS_INCONSISTENT",
         )
+        if exact_deferred(step, result, plan_by_id, verified, deferred):
+            deferred[step.step_id] = result.error.details['search_step_id']
+            checks.add(f"{step.step_id}_grouping_deferred", True,
+                       "Step is waiting for a selected native clustering result.", "", "STEP_NOT_SUCCEEDED")
+            continue
         checks.add(
             f"{step.step_id}_succeeded",
             result.status is StepStatus.SUCCEEDED,

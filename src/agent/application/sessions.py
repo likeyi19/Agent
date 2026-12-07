@@ -389,10 +389,16 @@ class AnalysisSessions:
         interaction = next((item for item in captured.interactions if item.turn_id == turn_id), None)
         from .dialogue_execution import execution_submission
         submission = None if interaction is None else execution_submission(interaction)
+        published = ()
         if result.status is ApplicationStatus.SUCCEEDED:
             files = self._completion_files(result)
             anchor = digest(result.run_result.to_dict())
             locators = self._locators(turn, run)
+            selected = {(s.name, s.step_id, s.output_key): s for s in turn.selections}
+            delivery = tuple(selected.get((o.name, o.step_id, o.output_key), OutputSelection(o.name, o.step_id, o.output_key))
+                             for o in locators if o.run_id == run.run_id)
+            if delivery != turn.selections:
+                published = delivery
             if turn.retained_outputs:
                 from agent.orchestration.prior_outputs import validate_active_outputs
                 validate_active_outputs(locators, self._application.run_store, self._application.registry)
@@ -432,7 +438,7 @@ class AnalysisSessions:
             if current.status in {'activated', 'stale', 'ready', 'failed', 'cancelled', 'planned'}:
                 return state
             return _replace_turn(state, replace(current, status=status,
-                                completion_files=files, run_result_sha256=anchor))
+                                completion_files=files, run_result_sha256=anchor, published_selections=published))
         return self._store._update(session_id, change)
 
     def complete_presentation(self, session_id, turn_id):
@@ -457,15 +463,30 @@ class AnalysisSessions:
         if result.status is not RunStatus.SUCCEEDED or run.request.mode is not RunMode.EXECUTE:
             raise SessionError('Revision requires a successful executed run.')
         steps = {s.step_id: s for s in run.steps}
+        from agent.orchestration.clustering_dependencies import deferred_source
         locators = []
+        searches = set()
         for selection in turn.selections:
             step = steps.get(selection.step_id)
+            if step is not None and (search := deferred_source(step)):
+                searches.add(search)
+                continue
             if (step is None or step.status is not StepStatus.SUCCEEDED or step.result is None
                     or step.verification is None or not step.verification.passed
                     or selection.output_key not in step.result):
                 raise SessionError('Output selection does not locate an accepted step result.')
             locators.append(OutputLocator(selection.name, run.run_id, step.step_id,
                                            selection.output_key, digest(step.to_dict())))
+        names = {selection.name for selection in turn.selections} | {output.name for output in turn.retained_outputs}
+        for search in sorted(searches):
+            if any(output.step_id == search and output.output_key == 'matrix_path' for output in locators):
+                continue
+            step = steps[search]
+            name = search + '_clustering_search'
+            while name in names:
+                name += '_'
+            names.add(name)
+            locators.append(OutputLocator(name, run.run_id, search, 'matrix_path', digest(step.to_dict())))
         for output in turn.retained_outputs:
             self._validate_locator(output)
         return tuple(locators) + turn.retained_outputs

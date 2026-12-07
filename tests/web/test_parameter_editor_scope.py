@@ -134,11 +134,22 @@ def test_revision_editor_preserves_supply_states_and_typed_choice_values():
     }
     state.parameterEditor.rows = [
       row('omitted', 'auto', 'auto', '', ''),
-      row('nullable', 'auto', 'null', '', ''),
+      {...row('nullable', 'auto', 'auto', '', ''), nullValue:true, edited:true},
       row('text', 'auto', 'string', '', '', {types:['str']}),
       row('number', 'auto', 'number', '', '0'),
       row('choice', 'choice', 'choice', '', '1', {choices:['7', 7]}),
       row('original', 'number', 'number', '4', '4', {recorded:true, value:4}),
+      {...row('default_null', 'integer', 'integer', '', '', {recorded:true,value:null}), nullValue:true},
+      {...row('explicit_null', 'integer', 'integer', '', '', {recorded:true,value:null}), nullValue:true, edited:true},
+      {...row('cleared_number', 'integer', 'integer', '5', '', {recorded:true,value:5,supplied:true}), nullValue:true, edited:true},
+      row('null_text', 'string', 'string', '', 'null', {recorded:true,value:null,types:['str']}),
+      {...row('empty_text', 'string', 'string', '', '', {recorded:true,value:null}), edited:true},
+      {...row('retained_null', 'integer', 'integer', '', '', {recorded:true,value:null,supplied:true}), nullValue:true, edited:true},
+      row('empty_array', 'array', 'array', '', '[]', {recorded:true,value:null}),
+      row('empty_object', 'object', 'object', '', '{}', {recorded:true,value:null}),
+      row('tuple_operand', 'array', 'array', '', '["Label",["a"]]', {recorded:true,value:null}),
+      {...row('cleared_array', 'array', 'array', '["old"]', '', {recorded:true,value:['old']}), nullValue:true, edited:true},
+      {...row('cleared_object', 'object', 'object', '{}', '', {recorded:true,value:{}}), nullValue:true, edited:true},
     ];
     const overrides = collectedParameters();
     const invalid = row('invalid', 'auto', 'number', '', 'A');
@@ -150,4 +161,24 @@ def test_revision_editor_preserves_supply_states_and_typed_choice_values():
     result = _javascript_value('(() => {' + serializer + script + '})()')
     assert result == dict(rejected=True, overrides=[dict(tool='run_scanpy',
         step_id='scale', native_function='pp.scale', argument='kwargs',
-        value={'nullable': None, 'text': '', 'number': 0, 'choice': 7})])
+        value={'nullable': None, 'text': '', 'number': 0, 'choice': 7,
+               'explicit_null': None, 'cleared_number': None, 'null_text': 'null', 'empty_text': '',
+               'empty_array': [], 'empty_object': {}, 'tuple_operand': ['Label', ['a']],
+               'cleared_array': None, 'cleared_object': None})])
+
+
+def test_shared_parameter_modes_describe_only_concrete_json_types():
+    from agent.tools.analysis.native_callable_worker import signature_metadata
+
+    def operation(count: int | None = None, group: tuple[str, list[str]] | None = None,
+                  settings: dict[str, str] | None = None, dimensions: int | list[int] | None = None):
+        pass
+
+    specs = signature_metadata(operation)
+    assert all(spec['nullable'] for spec in specs.values())
+    code = (STATIC / 'app.js').read_text()
+    modes = code[code.index('function editorValueTypes('):code.index('const targetSearchAdvanced')]
+    values = [dict(types=spec['editor_types'], nullable=spec['nullable']) for spec in specs.values()]
+    assert _javascript_value(modes + f'{json.dumps(values)}.map(editorValueTypes)') == [
+        ['integer'], ['array'], ['object'], ['integer', 'array'],
+    ]

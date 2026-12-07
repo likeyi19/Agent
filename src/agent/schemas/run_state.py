@@ -641,9 +641,12 @@ class PersistedRunState:
             if self.request.mode is not RunMode.EXECUTE:
                 raise ValueError("SUCCEEDED state requires EXECUTE mode.")
             if len(self.steps) != len(self.plan.steps) or any(
-                result.status is not StepStatus.SUCCEEDED for result in self.steps
+                result.status is not StepStatus.SUCCEEDED and not (
+                    result.status is StepStatus.SKIPPED and result.error is not None
+                    and result.error.code == 'CLUSTER_GROUPING_UNRESOLVED')
+                for result in self.steps
             ):
-                raise ValueError("SUCCEEDED state requires every step to succeed.")
+                raise ValueError("SUCCEEDED state requires successful or verified deferred steps.")
             if (
                 self.run_verification is None
                 or not self.run_verification.passed

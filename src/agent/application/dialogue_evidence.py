@@ -834,8 +834,9 @@ def completion_fields(view, run, values, method_fields):
                 continue
             if field == 'parameter_selection' and isinstance(item, Mapping):
                 for name in ('origin', 'status', 'parameter', 'criterion', 'sample_count',
-                             'selected_value', 'native_method_parameters'):
-                    if name in item:
+                             'selected_value', 'native_method_parameters', 'strategy', 'search_method', 'target_count',
+                             'target_source', 'actual_count', 'matched', 'trial_count', 'nearest', 'accepted_trial'):
+                    if name in item and item[name] is not None:
                         yield 'parameters.parameter_selection.' + name, item[name], child + '/' + name
                 representation = (item.get('input') or {}).get('representation')
                 if representation is not None:
@@ -1505,8 +1506,9 @@ def field_semantics(registry, tool, field, *, function=None):
     elif field == 'parameters.effective_native_parameters':
         meaning = 'Effective native invocation settings recorded for this operation, including defaults and applied choices.'
     elif field.startswith('parameters.parameter_selection.'):
-        meaning = ('Recorded parameter-selection evidence for this operation and evaluated population. '
-                   'ASW is an internal separation criterion. It does not establish biological correctness.')
+        meaning = ('Recorded native clustering parameter selection for the exact population. Target-count search uses only '
+                   'the observed number of clusters. An unmatched search may offer retained trials and establishes no impossibility. '
+                   'ASW measures internal separation. Neither criterion establishes biological correctness.')
     elif field == 'grouping_summary':
         meaning = ('Observed group sizes for the named native assignment on this operation’s exact cell axis. '
                    'Missing labels are counted separately. Groups are computational assignments.')

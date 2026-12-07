@@ -229,6 +229,10 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
 
 
 def select_native_parameters(tool, arguments):
+    from agent.tools.analysis.target_cluster_count import requested_policy
+    selection = tool.selected_scientific_contract(arguments).selection
+    if 'target_count' in selection and requested_policy(arguments) == 'target_count':
+        return dict(arguments, parameter_selection='target_count')
     strategy=tool.selected_scientific_contract({'function_name':arguments.get('function_name')}).selection.get('asw')
     if strategy is None:
         return arguments

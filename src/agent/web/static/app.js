@@ -564,13 +564,15 @@ function renderResultMethods(revision, wording) {
     recorded_effective: "results.recordedEffectiveValue", recorded_invocation: "results.recordedInvocation",
     automatic: "results.selectedByAsw", retained_fitted: "results.retainedFittedValue",
     explicit: "results.explicitValue", native_default: "results.recordedNativeDefault",
-    agent_selected: "results.selectedByAgent",
+    agent_selected: "results.selectedByAgent", target_count: "clustering.targetStrategy",
   };
   const contextLabels = {n_cells: "results.cells", n_features: "results.features", n_peaks: "results.peaks",
     input_barcodes: "results.qcInputBarcodes", output_barcodes: "results.qcRetainedBarcodes",
     n_branches: "results.nBranches", levels_reached: "results.levelsReached", terminal_populations: "results.terminalPopulations",
     method: "editor.annotationMethod", marker_reference: "editor.markerReference", activity_function: "editor.geneActivityFunction",
-    activity_use_x: "editor.geneActivityUseX"};
+    activity_use_x: "editor.geneActivityUseX", search_method: "clustering.strategy",
+    target_count: "clustering.targetCount", actual_count: "clustering.actualCount",
+    trial_count: "clustering.trials", target_status: "clustering.matchStatus"};
   const scope = element("methods-scope");
   bindLocaleText(scope, state.session?.language, locale => uiMessage(locale, "results.executionStepsForThisRevision")
     + (revision.parent_revision_id ? " · " + uiMessage(locale, "results.parentMethods") : ""));
@@ -591,7 +593,14 @@ function renderResultMethods(revision, wording) {
       const label = document.createElement("dt");
       if (contextLabels[key]) label.dataset.presentationText = contextLabels[key];
       label.textContent = contextLabels[key] ? wording(contextLabels[key]) : readableLabel(key);
-      const row = document.createElement("dd"); row.textContent = String(value);
+      const row = document.createElement("dd");
+      const message = key === "search_method" ? {
+        binary_search: "clustering.binarySearch", direct_native_count: "clustering.directCount"
+      }[value] : key === "target_status" ? {
+        selected: "clustering.matched", unmatched: "clustering.unmatched", candidate_accepted: "clustering.candidateAccepted"
+      }[value] : null;
+      row.textContent = message ? wording(message) : String(value);
+      if (message) row.dataset.presentationText = message;
       values.append(label, row);
     }
     for (const parameter of method.parameters) {
@@ -1164,7 +1173,22 @@ function workflowSummaryFacts(groups, language) {
       if (fact.field === "n_cells" && populations.some(({group: filter, population}) =>
         (group.handle === filter.handle || derivesFrom(group, filter.handle) || derivesFrom(filter, group.handle))
         && [population.input_barcodes, population.output_barcodes].includes(fact.value))) continue;
-      add(fact.field, group.evidence.field_labels[fact.field] || readableLabel(fact.field), fact.value, group.label);
+      const label = group.clustering_summary && fact.field === "n_cells" ? uiMessage(language, "results.cells")
+        : group.evidence.field_labels[fact.field] || readableLabel(fact.field);
+      add(fact.field, label, fact.value, group.label);
+    }
+    const clustering = group.clustering_summary || {};
+    const labels = {actual_count: "clustering.actualCount", selected_resolution: "clustering.selectedResolution",
+      clustering_strategy: "clustering.strategy", match_status: "clustering.matchStatus"};
+    const status = {selected: "clustering.matched", unmatched: "clustering.unmatched",
+      candidate_accepted: "clustering.candidateAccepted"};
+    for (const [field, label] of Object.entries(labels)) {
+      const value = clustering[field];
+      if (value == null) continue;
+      const display = field === "match_status" ? uiMessage(language, status[value])
+        : field === "clustering_strategy" ? clusteringStrategyLabel(value, clustering.selected_resolution == null ? "num_clusters" : "resolution", id => uiMessage(language, id))
+        : value;
+      add(field, uiMessage(language, label), display, group.label);
     }
   }
   return [...rows.values()];
@@ -1204,7 +1228,7 @@ function renderResultSelection() {
       heading.textContent = fn?.value || group.label;
       section.append(heading);
     }
-    if (group.evidence?.facts.some((f) => f.field === "n_features" && f.value === 0 && f.status === "available")) {
+    if (!group.clustering_summary && group.evidence?.facts.some((f) => f.field === "n_features" && f.value === 0 && f.status === "available")) {
       const context = document.createElement("p"); context.className = "muted small";
       bindMessage(context, "results.noFeatureMatrix", language);
       section.append(context);
@@ -2148,6 +2172,36 @@ const UI_CATALOG = {
     "clarification.continue": "Bestätigen und fortfahren",
     "clarification.pending": "Rückfrage",
     "clarification.roleFile": "Datei für {role}",
+    "clustering.actualCount": "Tatsächliche Clusterzahl",
+    "clustering.aswStrategy": "ASW-Auswahl",
+    "clustering.binarySearch": "Binäre Suche",
+    "clustering.candidate": "Gespeichertes Ergebnis",
+    "clustering.candidateAccepted": "Gespeichertes Ergebnis angenommen",
+    "clustering.candidateLabel": "{count} Cluster · Auflösung {resolution}",
+    "clustering.conflictQuestion": "Welche Einstellungen sollen für das Clustering gelten?",
+    "clustering.countSource": "Quelle der Zielzahl",
+    "clustering.directCount": "Direkte native Clusterzahl",
+    "clustering.explicitCount": "Vorgegebene Zahl verwenden",
+    "clustering.explicitSettings": "Angegebene native Einstellungen verwenden",
+    "clustering.fixedCount": "Feste Clusterzahl",
+    "clustering.fixedResolution": "Feste Auflösung",
+    "clustering.lowerResolution": "Untere Auflösungsgrenze",
+    "clustering.matchStatus": "Übereinstimmung",
+    "clustering.matched": "Exakte Übereinstimmung",
+    "clustering.maxTrials": "Maximale Zahl der Versuche",
+    "clustering.nativeDefaults": "Native Standardwerte",
+    "clustering.observedCategories": "{count} beobachtete Kategorien",
+    "clustering.recordedValue": "Erfasster Wert {value}",
+    "clustering.referenceCount": "Beobachtete Referenzkategorien zählen",
+    "clustering.referenceField": "Referenzlabel-Feld",
+    "clustering.referenceQuestion": "Welches Referenzlabel-Feld soll die Zielzahl bestimmen? Die angezeigten Zahlen geben die beobachteten Kategorien an.",
+    "clustering.selectedResolution": "Gewählte Auflösung",
+    "clustering.strategy": "Strategie für Clusterparameter",
+    "clustering.targetCount": "Zielzahl der Cluster",
+    "clustering.targetStrategy": "Suche nach Zielzahl der Cluster",
+    "clustering.trials": "Suchversuche",
+    "clustering.unmatched": "Keine exakte Übereinstimmung gefunden",
+    "clustering.upperResolution": "Obere Auflösungsgrenze",
     "composer.hint": "Beschreiben Sie eine Analyse, fragen Sie nach einem Ergebnis oder beantworten Sie die Frage von Agent…",
     "composer.keyboardHelp": "Enter zum Senden · Umschalt+Enter für einen Zeilenumbruch",
     "composer.resizeHeight": "Höhe des Nachrichtenfelds anpassen",
@@ -2207,6 +2261,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "Funktion für diesen Wert auswählen",
     "editor.chooseTrueOrFalse": "Wählen Sie wahr oder falsch.",
     "editor.cluster": "Cluster",
+    "editor.enterAJsonArray": "Geben Sie ein JSON-Array ein.",
     "editor.enterAJsonObject": "Geben Sie ein JSON-Objekt ein.",
     "editor.enterAValueOfAtLeastMinimum": "Geben Sie einen Wert von mindestens {minimum} ein.",
     "editor.enterCommaSeparatedNumbers": "Geben Sie durch Kommas getrennte Zahlen ein.",
@@ -2214,6 +2269,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "Wählen Sie die für diesen Parameter angeforderte native Funktion.",
     "editor.geneActivityFunction": "Gene-Activity-Funktion",
     "editor.geneActivityUseX": "Gene Activity: use_x",
+    "editor.jsonArray": "JSON-Array",
     "editor.jsonObject": "JSON-Objekt",
     "editor.keepRecorded": "Geben Sie {name} ein oder behalten Sie den gespeicherten Wert bei.",
     "editor.markerReference": "Markerreferenz",
@@ -2238,6 +2294,7 @@ const UI_CATALOG = {
     "editor.selectAll": "Alle auswählen",
     "editor.selectedAnalysis": "Ausgewählte Analyse: {selected} · Nur Änderungen werden übermittelt. Unveränderte Schritte werden nach Möglichkeit wiederverwendet.",
     "editor.set": "{name} festlegen",
+    "editor.setNull": "{name} explizit auf null setzen",
     "editor.sharedPreparation": "Gemeinsame Vorbereitung",
     "editor.staleDialog": "Das Gespräch hat sich geändert. Öffnen Sie den Parameterdialog für das gewünschte Ergebnis erneut.",
     "editor.supplyRequestedParameter": "Angeforderten Parameter angeben",
@@ -2546,6 +2603,25 @@ const UI_CATALOG = {
     "native.uploading": "Wird hochgeladen…",
     "native.validated": "Validiert",
     "native.value": "Wert",
+    "parameterHelp.clusterCount": "Anzahl der Cluster, die an die native Funktion übergeben wird.",
+    "parameterHelp.components": "Anzahl der Hauptkomponenten für die Erstellung des Nachbarschaftsgraphen.",
+    "parameterHelp.countingStrategy": "Legt fest, ob Fragmente, Insertionen oder gepaarte Insertionen gezählt werden.",
+    "parameterHelp.directedGraph": "Behandelt Kanten des Graphen als gerichtet.",
+    "parameterHelp.distanceMetric": "Distanzmaß zum Vergleich von Zellen.",
+    "parameterHelp.edgeWeights": "Verwendet die Kantengewichte des Graphen beim Clustering.",
+    "parameterHelp.hardNeighborCutoff": "Beschränkt jede Zelle auf die angeforderte Anzahl nächster Nachbarn.",
+    "parameterHelp.iterations": "Anzahl der Iterationen, die an die native Funktion übergeben wird.",
+    "parameterHelp.metricOptions": "Spezifische Optionen für das gewählte Distanzmaß.",
+    "parameterHelp.neighbors": "Anzahl der nächsten Nachbarn, die pro Zelle berücksichtigt werden.",
+    "parameterHelp.neighborsKey": "Schlüssel des gespeicherten Nachbarschaftsgraphen.",
+    "parameterHelp.neighborsMethod": "Verfahren zum Ableiten der Graphverbindungen aus Nachbardistanzen.",
+    "parameterHelp.pairwiseKey": "Schlüssel der paarweisen Adjazenzmatrix in {slot}.",
+    "parameterHelp.randomSeed": "Startwert für reproduzierbare Zufallsentscheidungen.",
+    "parameterHelp.representation": "Verwenden Sie den genauen Schlüssel der Repräsentation aus den Eingabedaten.",
+    "parameterHelp.resolution": "Die Auflösung bestimmt, wie fein der Graph unterteilt wird.",
+    "parameterHelp.restrictGroups": "Beschränkt das Clustering auf ausgewählte Kategorien einer Beobachtungsspalte.",
+    "parameterHelp.resultKey": "Datenschlüssel, unter dem diese Funktion ihr Ergebnis speichert.",
+    "parameterHelp.returnCopy": "Fordert eine Kopie von der nativen Funktion an.",
     "preparation.addPopulation": "Fügen Sie die Populationen einzeln zur Auswahlliste hinzu und schließen Sie die Auswahl ab.",
     "preparation.additionalMatrix": "zusätzlichen Trainingsmatrix",
     "preparation.allCategories": "Alle Kategorien",
@@ -3086,6 +3162,36 @@ const UI_CATALOG = {
     "clarification.continue": "Confirm and continue",
     "clarification.pending": "Clarification needed",
     "clarification.roleFile": "{role} file",
+    "clustering.actualCount": "Actual cluster count",
+    "clustering.aswStrategy": "ASW selection",
+    "clustering.binarySearch": "Binary search",
+    "clustering.candidate": "Retained candidate",
+    "clustering.candidateAccepted": "Retained candidate accepted",
+    "clustering.candidateLabel": "{count} clusters · resolution {resolution}",
+    "clustering.conflictQuestion": "Which settings should clustering use?",
+    "clustering.countSource": "Target count source",
+    "clustering.directCount": "Direct native count",
+    "clustering.explicitCount": "Use a specified count",
+    "clustering.explicitSettings": "Use the requested native settings",
+    "clustering.fixedCount": "Fixed cluster count",
+    "clustering.fixedResolution": "Fixed resolution",
+    "clustering.lowerResolution": "Lower resolution bound",
+    "clustering.matchStatus": "Match status",
+    "clustering.matched": "Exact match",
+    "clustering.maxTrials": "Maximum search trials",
+    "clustering.nativeDefaults": "Native defaults",
+    "clustering.observedCategories": "{count} observed categories",
+    "clustering.recordedValue": "Recorded value {value}",
+    "clustering.referenceCount": "Count observed reference categories",
+    "clustering.referenceField": "Reference label field",
+    "clustering.referenceQuestion": "Which reference label field should determine the target cluster count? The numbers beside the fields count observed categories.",
+    "clustering.selectedResolution": "Selected resolution",
+    "clustering.strategy": "Clustering parameter strategy",
+    "clustering.targetCount": "Target cluster count",
+    "clustering.targetStrategy": "Target cluster count search",
+    "clustering.trials": "Search trials",
+    "clustering.unmatched": "No exact match found",
+    "clustering.upperResolution": "Upper resolution bound",
     "composer.hint": "Describe an analysis, ask about a result, or answer Agent’s question…",
     "composer.keyboardHelp": "Enter to send · Shift+Enter for a new line",
     "composer.resizeHeight": "Resize message height",
@@ -3145,6 +3251,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "Choose the function for this value",
     "editor.chooseTrueOrFalse": "Choose true or false.",
     "editor.cluster": "Cluster",
+    "editor.enterAJsonArray": "Enter a JSON array.",
     "editor.enterAJsonObject": "Enter a JSON object.",
     "editor.enterAValueOfAtLeastMinimum": "Enter a value of at least {minimum}.",
     "editor.enterCommaSeparatedNumbers": "Enter comma-separated numbers.",
@@ -3152,6 +3259,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "Choose the requested native function for this parameter.",
     "editor.geneActivityFunction": "Gene Activity function",
     "editor.geneActivityUseX": "Gene Activity use_x",
+    "editor.jsonArray": "JSON array",
     "editor.jsonObject": "JSON object",
     "editor.keepRecorded": "Enter {name}, or keep its recorded value unchanged.",
     "editor.markerReference": "Marker reference",
@@ -3176,6 +3284,7 @@ const UI_CATALOG = {
     "editor.selectAll": "Select all",
     "editor.selectedAnalysis": "Selected analysis {selected} · Only changes are submitted. Unchanged steps are reused where supported.",
     "editor.set": "Set {name}",
+    "editor.setNull": "Set {name} to explicit null",
     "editor.sharedPreparation": "Shared preparation",
     "editor.staleDialog": "The conversation changed. Reopen the parameter dialog for the result you want.",
     "editor.supplyRequestedParameter": "Supply requested parameter",
@@ -3484,6 +3593,25 @@ const UI_CATALOG = {
     "native.uploading": "Uploading…",
     "native.validated": "Validated",
     "native.value": "Value",
+    "parameterHelp.clusterCount": "Number of clusters passed to the native function.",
+    "parameterHelp.components": "Number of principal components used to build the neighbor graph.",
+    "parameterHelp.countingStrategy": "Choose whether to count fragments, insertions, or paired insertions.",
+    "parameterHelp.directedGraph": "Treat graph edges as directed.",
+    "parameterHelp.distanceMetric": "Distance metric used to compare cells.",
+    "parameterHelp.edgeWeights": "Use the weights of graph edges in clustering.",
+    "parameterHelp.hardNeighborCutoff": "Limit each cell to the nearest neighbors requested.",
+    "parameterHelp.iterations": "Number of iterations passed to the native function.",
+    "parameterHelp.metricOptions": "Options specific to the selected distance metric.",
+    "parameterHelp.neighbors": "Number of nearest neighbors considered for each cell.",
+    "parameterHelp.neighborsKey": "Key of the stored neighbor graph to use.",
+    "parameterHelp.neighborsMethod": "Method for turning neighbor distances into graph connectivities.",
+    "parameterHelp.pairwiseKey": "Key of the pairwise adjacency matrix in {slot}.",
+    "parameterHelp.randomSeed": "Seed for reproducible random choices.",
+    "parameterHelp.representation": "Use the exact representation key from the input data.",
+    "parameterHelp.resolution": "Resolution controls how finely the graph is partitioned.",
+    "parameterHelp.restrictGroups": "Limit clustering to selected categories in an observation field.",
+    "parameterHelp.resultKey": "Data key under which this function stores its result.",
+    "parameterHelp.returnCopy": "Request a copy from the native function.",
     "preparation.addPopulation": "Add each population to the pending list, then finish the selection.",
     "preparation.additionalMatrix": "additional training matrix",
     "preparation.allCategories": "All categories",
@@ -4024,6 +4152,36 @@ const UI_CATALOG = {
     "clarification.continue": "Confirmar y continuar",
     "clarification.pending": "Se necesita una aclaración",
     "clarification.roleFile": "Archivo de {role}",
+    "clustering.actualCount": "Número real de grupos",
+    "clustering.aswStrategy": "Selección mediante ASW",
+    "clustering.binarySearch": "Búsqueda binaria",
+    "clustering.candidate": "Candidato conservado",
+    "clustering.candidateAccepted": "Se aceptó el candidato conservado",
+    "clustering.candidateLabel": "{count} grupos · resolución {resolution}",
+    "clustering.conflictQuestion": "¿Qué configuración debe usar el agrupamiento?",
+    "clustering.countSource": "Origen del número objetivo",
+    "clustering.directCount": "Número nativo directo",
+    "clustering.explicitCount": "Usar un número definido",
+    "clustering.explicitSettings": "Usar la configuración nativa solicitada",
+    "clustering.fixedCount": "Número fijo de grupos",
+    "clustering.fixedResolution": "Resolución fija",
+    "clustering.lowerResolution": "Límite inferior de resolución",
+    "clustering.matchStatus": "Estado de coincidencia",
+    "clustering.matched": "Coincidencia exacta",
+    "clustering.maxTrials": "Máximo de intentos",
+    "clustering.nativeDefaults": "Valores nativos predeterminados",
+    "clustering.observedCategories": "{count} categorías observadas",
+    "clustering.recordedValue": "Valor registrado {value}",
+    "clustering.referenceCount": "Contar las categorías de referencia observadas",
+    "clustering.referenceField": "Campo de etiquetas de referencia",
+    "clustering.referenceQuestion": "¿Qué campo de etiquetas de referencia determina el número objetivo? Los números indican las categorías observadas.",
+    "clustering.selectedResolution": "Resolución seleccionada",
+    "clustering.strategy": "Estrategia de agrupamiento",
+    "clustering.targetCount": "Número objetivo de grupos",
+    "clustering.targetStrategy": "Búsqueda por número objetivo de grupos",
+    "clustering.trials": "Intentos de búsqueda",
+    "clustering.unmatched": "No se encontró una coincidencia exacta",
+    "clustering.upperResolution": "Límite superior de resolución",
     "composer.hint": "Describa un análisis, pregunte por un resultado o responda a la pregunta de Agent…",
     "composer.keyboardHelp": "Intro para enviar · Mayús+Intro para un salto de línea",
     "composer.resizeHeight": "Ajustar la altura del campo del mensaje",
@@ -4083,6 +4241,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "Elegir la función para este valor",
     "editor.chooseTrueOrFalse": "Elija verdadero o falso.",
     "editor.cluster": "Clúster",
+    "editor.enterAJsonArray": "Introduce una matriz JSON.",
     "editor.enterAJsonObject": "Introduzca un objeto JSON.",
     "editor.enterAValueOfAtLeastMinimum": "Introduzca un valor mayor o igual que {minimum}.",
     "editor.enterCommaSeparatedNumbers": "Introduzca números separados por comas.",
@@ -4090,6 +4249,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "Elija la función nativa solicitada para este parámetro.",
     "editor.geneActivityFunction": "Función de actividad génica",
     "editor.geneActivityUseX": "use_x de actividad génica",
+    "editor.jsonArray": "Matriz JSON",
     "editor.jsonObject": "Objeto JSON",
     "editor.keepRecorded": "Introduzca {name} o conserve el valor registrado.",
     "editor.markerReference": "Referencia de marcadores",
@@ -4114,6 +4274,7 @@ const UI_CATALOG = {
     "editor.selectAll": "Seleccionar todo",
     "editor.selectedAnalysis": "Análisis seleccionado: {selected} · Solo se envían los cambios. Los pasos sin cambios se reutilizan cuando es posible.",
     "editor.set": "Establecer {name}",
+    "editor.setNull": "Establecer {name} en null explícitamente",
     "editor.sharedPreparation": "Preparación compartida",
     "editor.staleDialog": "La conversación ha cambiado. Vuelva a abrir el diálogo de parámetros del resultado deseado.",
     "editor.supplyRequestedParameter": "Indicar el parámetro solicitado",
@@ -4422,6 +4583,25 @@ const UI_CATALOG = {
     "native.uploading": "Cargando archivo…",
     "native.validated": "Validado",
     "native.value": "Valor",
+    "parameterHelp.clusterCount": "Número de grupos que se pasa a la función nativa.",
+    "parameterHelp.components": "Número de componentes principales para construir el grafo de vecinos.",
+    "parameterHelp.countingStrategy": "Elige si se cuentan fragmentos, inserciones o inserciones pareadas.",
+    "parameterHelp.directedGraph": "Trata las aristas del grafo como dirigidas.",
+    "parameterHelp.distanceMetric": "Métrica de distancia usada para comparar células.",
+    "parameterHelp.edgeWeights": "Usa los pesos de las aristas del grafo para el agrupamiento.",
+    "parameterHelp.hardNeighborCutoff": "Limita cada célula al número solicitado de vecinos más cercanos.",
+    "parameterHelp.iterations": "Número de iteraciones que se pasa a la función nativa.",
+    "parameterHelp.metricOptions": "Opciones propias de la métrica de distancia seleccionada.",
+    "parameterHelp.neighbors": "Número de vecinos más cercanos que se consideran para cada célula.",
+    "parameterHelp.neighborsKey": "Clave del grafo de vecinos guardado que se va a usar.",
+    "parameterHelp.neighborsMethod": "Método para convertir las distancias entre vecinos en conexiones del grafo.",
+    "parameterHelp.pairwiseKey": "Clave de la matriz de adyacencia por pares en {slot}.",
+    "parameterHelp.randomSeed": "Semilla para reproducir las decisiones aleatorias.",
+    "parameterHelp.representation": "Usa la clave exacta de la representación en los datos de entrada.",
+    "parameterHelp.resolution": "La resolución controla el nivel de detalle de la partición del grafo.",
+    "parameterHelp.restrictGroups": "Limita el agrupamiento a las categorías seleccionadas de un campo de observación.",
+    "parameterHelp.resultKey": "Clave de datos con la que esta función guarda su resultado.",
+    "parameterHelp.returnCopy": "Solicita una copia a la función nativa.",
     "preparation.addPopulation": "Añada cada población a la lista pendiente y después finalice la selección.",
     "preparation.additionalMatrix": "matriz adicional de entrenamiento",
     "preparation.allCategories": "Todas las categorías",
@@ -4962,6 +5142,36 @@ const UI_CATALOG = {
     "clarification.continue": "Confirmer et continuer",
     "clarification.pending": "Précision nécessaire",
     "clarification.roleFile": "Fichier pour {role}",
+    "clustering.actualCount": "Nombre réel de groupes",
+    "clustering.aswStrategy": "Sélection par ASW",
+    "clustering.binarySearch": "Recherche dichotomique",
+    "clustering.candidate": "Candidat conservé",
+    "clustering.candidateAccepted": "Candidat conservé accepté",
+    "clustering.candidateLabel": "{count} groupes · résolution {resolution}",
+    "clustering.conflictQuestion": "Quels paramètres de regroupement utiliser ?",
+    "clustering.countSource": "Source du nombre cible",
+    "clustering.directCount": "Nombre natif direct",
+    "clustering.explicitCount": "Utiliser un nombre spécifié",
+    "clustering.explicitSettings": "Utiliser les paramètres natifs demandés",
+    "clustering.fixedCount": "Nombre fixe de groupes",
+    "clustering.fixedResolution": "Résolution fixe",
+    "clustering.lowerResolution": "Borne inférieure de résolution",
+    "clustering.matchStatus": "État de correspondance",
+    "clustering.matched": "Correspondance exacte",
+    "clustering.maxTrials": "Nombre maximal d’essais",
+    "clustering.nativeDefaults": "Valeurs natives par défaut",
+    "clustering.observedCategories": "{count} catégories observées",
+    "clustering.recordedValue": "Valeur enregistrée {value}",
+    "clustering.referenceCount": "Compter les catégories de référence observées",
+    "clustering.referenceField": "Champ des étiquettes de référence",
+    "clustering.referenceQuestion": "Quel champ d’étiquettes de référence doit déterminer le nombre cible ? Les nombres indiquent les catégories observées.",
+    "clustering.selectedResolution": "Résolution choisie",
+    "clustering.strategy": "Stratégie de paramétrage du regroupement",
+    "clustering.targetCount": "Nombre cible de groupes",
+    "clustering.targetStrategy": "Recherche du nombre cible de groupes",
+    "clustering.trials": "Essais de recherche",
+    "clustering.unmatched": "Aucune correspondance exacte trouvée",
+    "clustering.upperResolution": "Borne supérieure de résolution",
     "composer.hint": "Décrivez une analyse, posez une question sur un résultat ou répondez à la question d’Agent…",
     "composer.keyboardHelp": "Entrée pour envoyer · Maj+Entrée pour un saut de ligne",
     "composer.resizeHeight": "Ajuster la hauteur du champ de message",
@@ -5021,6 +5231,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "Choisir la fonction pour cette valeur",
     "editor.chooseTrueOrFalse": "Choisissez vrai ou faux.",
     "editor.cluster": "Cluster",
+    "editor.enterAJsonArray": "Saisissez un tableau JSON.",
     "editor.enterAJsonObject": "Saisissez un objet JSON.",
     "editor.enterAValueOfAtLeastMinimum": "Saisissez une valeur supérieure ou égale à {minimum}.",
     "editor.enterCommaSeparatedNumbers": "Saisissez des nombres séparés par des virgules.",
@@ -5028,6 +5239,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "Choisissez la fonction native demandée pour ce paramètre.",
     "editor.geneActivityFunction": "Fonction Gene Activity",
     "editor.geneActivityUseX": "Option use_x de Gene Activity",
+    "editor.jsonArray": "Tableau JSON",
     "editor.jsonObject": "Objet JSON",
     "editor.keepRecorded": "Saisissez {name} ou conservez la valeur enregistrée.",
     "editor.markerReference": "Référence de marqueurs",
@@ -5052,6 +5264,7 @@ const UI_CATALOG = {
     "editor.selectAll": "Tout sélectionner",
     "editor.selectedAnalysis": "Analyse sélectionnée : {selected} · Seules les modifications sont envoyées. Les étapes inchangées sont réutilisées lorsque cela est possible.",
     "editor.set": "Définir {name}",
+    "editor.setNull": "Définir explicitement {name} sur null",
     "editor.sharedPreparation": "Préparation commune",
     "editor.staleDialog": "La conversation a changé. Rouvrez les paramètres du résultat souhaité.",
     "editor.supplyRequestedParameter": "Indiquer le paramètre demandé",
@@ -5360,6 +5573,25 @@ const UI_CATALOG = {
     "native.uploading": "Téléversement…",
     "native.validated": "Validé",
     "native.value": "Valeur",
+    "parameterHelp.clusterCount": "Nombre de groupes transmis à la fonction native.",
+    "parameterHelp.components": "Nombre de composantes principales utilisées pour construire le graphe de voisinage.",
+    "parameterHelp.countingStrategy": "Choisissez de compter les fragments, les insertions ou les insertions appariées.",
+    "parameterHelp.directedGraph": "Traite les arêtes du graphe comme orientées.",
+    "parameterHelp.distanceMetric": "Métrique de distance utilisée pour comparer les cellules.",
+    "parameterHelp.edgeWeights": "Utilise les poids des arêtes du graphe pour le regroupement.",
+    "parameterHelp.hardNeighborCutoff": "Limite chaque cellule au nombre demandé de plus proches voisins.",
+    "parameterHelp.iterations": "Nombre d’itérations transmis à la fonction native.",
+    "parameterHelp.metricOptions": "Options propres à la métrique de distance sélectionnée.",
+    "parameterHelp.neighbors": "Nombre de plus proches voisins pris en compte pour chaque cellule.",
+    "parameterHelp.neighborsKey": "Clé du graphe de voisinage enregistré à utiliser.",
+    "parameterHelp.neighborsMethod": "Méthode de conversion des distances entre voisins en connexions du graphe.",
+    "parameterHelp.pairwiseKey": "Clé de la matrice d’adjacence par paires dans {slot}.",
+    "parameterHelp.randomSeed": "Graine pour rendre les choix aléatoires reproductibles.",
+    "parameterHelp.representation": "Utilisez la clé exacte de la représentation dans les données d’entrée.",
+    "parameterHelp.resolution": "La résolution règle la finesse du partitionnement du graphe.",
+    "parameterHelp.restrictGroups": "Limite le regroupement aux catégories sélectionnées d’un champ d’observation.",
+    "parameterHelp.resultKey": "Clé des données sous laquelle la fonction enregistre son résultat.",
+    "parameterHelp.returnCopy": "Demande une copie à la fonction native.",
     "preparation.addPopulation": "Ajoutez chaque population à la liste en attente, puis terminez la sélection.",
     "preparation.additionalMatrix": "matrice d’entraînement supplémentaire",
     "preparation.allCategories": "Toutes les catégories",
@@ -5900,6 +6132,36 @@ const UI_CATALOG = {
     "clarification.continue": "確認して続行",
     "clarification.pending": "追加の確認が必要です",
     "clarification.roleFile": "{role} ファイル",
+    "clustering.actualCount": "実際のクラスター数",
+    "clustering.aswStrategy": "ASW による選択",
+    "clustering.binarySearch": "二分探索",
+    "clustering.candidate": "保存された候補",
+    "clustering.candidateAccepted": "保存された候補を採用しました",
+    "clustering.candidateLabel": "{count} クラスター · 解像度 {resolution}",
+    "clustering.conflictQuestion": "どのクラスタリング設定を使いますか？",
+    "clustering.countSource": "目標数の指定方法",
+    "clustering.directCount": "ネイティブのクラスター数を直接指定",
+    "clustering.explicitCount": "指定した数を使う",
+    "clustering.explicitSettings": "指定されたネイティブ設定を使う",
+    "clustering.fixedCount": "固定クラスター数",
+    "clustering.fixedResolution": "固定解像度",
+    "clustering.lowerResolution": "解像度の下限",
+    "clustering.matchStatus": "一致状況",
+    "clustering.matched": "完全一致",
+    "clustering.maxTrials": "最大試行回数",
+    "clustering.nativeDefaults": "ネイティブの既定値",
+    "clustering.observedCategories": "観測されたカテゴリ数 {count}",
+    "clustering.recordedValue": "記録値 {value}",
+    "clustering.referenceCount": "観測された参照カテゴリを数える",
+    "clustering.referenceField": "参照ラベルのフィールド",
+    "clustering.referenceQuestion": "どの参照ラベルのフィールドで目標数を決定しますか？各フィールドの横に観測されたカテゴリ数が表示されます。",
+    "clustering.selectedResolution": "選択した解像度",
+    "clustering.strategy": "クラスタリングのパラメーター選択",
+    "clustering.targetCount": "目標クラスター数",
+    "clustering.targetStrategy": "目標クラスター数の探索",
+    "clustering.trials": "探索の試行回数",
+    "clustering.unmatched": "完全一致は見つかりませんでした",
+    "clustering.upperResolution": "解像度の上限",
     "composer.hint": "解析内容を記述するか、結果について質問するか、Agent の質問に回答してください…",
     "composer.keyboardHelp": "Enter で送信 · Shift+Enter で改行",
     "composer.resizeHeight": "メッセージ入力欄の高さを調整",
@@ -5959,6 +6221,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "この値を適用する関数を選択",
     "editor.chooseTrueOrFalse": "true または false を選んでください。",
     "editor.cluster": "クラスター",
+    "editor.enterAJsonArray": "JSON 配列を入力してください。",
     "editor.enterAJsonObject": "JSON オブジェクトを入力してください。",
     "editor.enterAValueOfAtLeastMinimum": "{minimum} 以上の値を入力してください。",
     "editor.enterCommaSeparatedNumbers": "数値をコンマ区切りで入力してください。",
@@ -5966,6 +6229,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "このパラメーターに対応する要求済みのネイティブ関数を選択してください。",
     "editor.geneActivityFunction": "Gene Activity 関数",
     "editor.geneActivityUseX": "Gene Activity の use_x",
+    "editor.jsonArray": "JSON 配列",
     "editor.jsonObject": "JSON オブジェクト",
     "editor.keepRecorded": "{name} を入力するか、記録された値をそのまま使用してください。",
     "editor.markerReference": "マーカー参照データ",
@@ -5990,6 +6254,7 @@ const UI_CATALOG = {
     "editor.selectAll": "すべて選択",
     "editor.selectedAnalysis": "選択した解析 {selected} · 変更点のみ送信します。対応する場合は未変更のステップを再利用します。",
     "editor.set": "{name} を設定",
+    "editor.setNull": "{name} を明示的な null に設定",
     "editor.sharedPreparation": "共通の準備",
     "editor.staleDialog": "会話が変更されました。対象の結果でパラメーターダイアログを開き直してください。",
     "editor.supplyRequestedParameter": "要求されたパラメーターを指定",
@@ -6298,6 +6563,25 @@ const UI_CATALOG = {
     "native.uploading": "アップロードしています…",
     "native.validated": "検証済み",
     "native.value": "値",
+    "parameterHelp.clusterCount": "ネイティブ関数に渡すクラスタ数です。",
+    "parameterHelp.components": "近傍グラフの作成に使用する主成分の数です。",
+    "parameterHelp.countingStrategy": "フラグメント、挿入、ペア挿入のどれを数えるかを選びます。",
+    "parameterHelp.directedGraph": "グラフの辺を有向として扱います。",
+    "parameterHelp.distanceMetric": "細胞間の比較に使用する距離尺度です。",
+    "parameterHelp.edgeWeights": "クラスタリングでグラフの辺の重みを使用します。",
+    "parameterHelp.hardNeighborCutoff": "各細胞について指定した数の最近傍に限定します。",
+    "parameterHelp.iterations": "ネイティブ関数に渡す反復回数です。",
+    "parameterHelp.metricOptions": "選択した距離尺度に固有のオプションです。",
+    "parameterHelp.neighbors": "各細胞について考慮する最近傍の数です。",
+    "parameterHelp.neighborsKey": "使用する保存済み近傍グラフのキーです。",
+    "parameterHelp.neighborsMethod": "近傍間の距離をグラフの接続に変換する方法です。",
+    "parameterHelp.pairwiseKey": "{slot} にあるペアごとの隣接行列のキーです。",
+    "parameterHelp.randomSeed": "乱数による選択を再現するためのシードです。",
+    "parameterHelp.representation": "入力データにある表現のキーを正確に指定します。",
+    "parameterHelp.resolution": "解像度はグラフをどの程度細かく分割するかを制御します。",
+    "parameterHelp.restrictGroups": "指定した観測フィールドのカテゴリだけをクラスタリングします。",
+    "parameterHelp.resultKey": "関数が結果を保存するデータキーです。",
+    "parameterHelp.returnCopy": "ネイティブ関数にコピーを返すよう指定します。",
     "preparation.addPopulation": "各集団を候補リストに追加し、選択を完了してください。",
     "preparation.additionalMatrix": "追加学習行列",
     "preparation.allCategories": "すべてのカテゴリー",
@@ -6838,6 +7122,36 @@ const UI_CATALOG = {
     "clarification.continue": "확인하고 계속",
     "clarification.pending": "추가 확인 필요",
     "clarification.roleFile": "{role} 파일",
+    "clustering.actualCount": "실제 클러스터 수",
+    "clustering.aswStrategy": "ASW 선택",
+    "clustering.binarySearch": "이진 탐색",
+    "clustering.candidate": "보관한 후보",
+    "clustering.candidateAccepted": "보관한 후보를 채택함",
+    "clustering.candidateLabel": "클러스터 {count}개 · 해상도 {resolution}",
+    "clustering.conflictQuestion": "어떤 클러스터링 설정을 사용할까요?",
+    "clustering.countSource": "목표 수의 출처",
+    "clustering.directCount": "네이티브 클러스터 수 직접 지정",
+    "clustering.explicitCount": "지정한 수 사용",
+    "clustering.explicitSettings": "요청한 네이티브 설정 사용",
+    "clustering.fixedCount": "고정 클러스터 수",
+    "clustering.fixedResolution": "고정 해상도",
+    "clustering.lowerResolution": "해상도 하한",
+    "clustering.matchStatus": "일치 상태",
+    "clustering.matched": "정확히 일치",
+    "clustering.maxTrials": "최대 시도 횟수",
+    "clustering.nativeDefaults": "네이티브 기본값",
+    "clustering.observedCategories": "관찰된 범주 {count}개",
+    "clustering.recordedValue": "기록된 값 {value}",
+    "clustering.referenceCount": "관찰된 참조 범주 수 계산",
+    "clustering.referenceField": "참조 레이블 필드",
+    "clustering.referenceQuestion": "목표 수를 결정할 참조 레이블 필드를 선택하세요. 필드 옆 숫자는 관찰된 범주 수입니다.",
+    "clustering.selectedResolution": "선택된 해상도",
+    "clustering.strategy": "클러스터링 매개변수 전략",
+    "clustering.targetCount": "목표 클러스터 수",
+    "clustering.targetStrategy": "목표 클러스터 수 탐색",
+    "clustering.trials": "탐색 시도 횟수",
+    "clustering.unmatched": "정확히 일치하는 결과를 찾지 못함",
+    "clustering.upperResolution": "해상도 상한",
     "composer.hint": "분석 내용을 설명하거나 결과에 관해 질문하거나 Agent의 질문에 답하세요…",
     "composer.keyboardHelp": "Enter로 전송 · Shift+Enter로 줄 바꿈",
     "composer.resizeHeight": "메시지 입력란 높이 조절",
@@ -6897,6 +7211,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "이 값을 적용할 함수 선택",
     "editor.chooseTrueOrFalse": "true 또는 false를 선택하세요.",
     "editor.cluster": "클러스터",
+    "editor.enterAJsonArray": "JSON 배열을 입력하세요.",
     "editor.enterAJsonObject": "JSON 객체를 입력하세요.",
     "editor.enterAValueOfAtLeastMinimum": "{minimum} 이상의 값을 입력하세요.",
     "editor.enterCommaSeparatedNumbers": "숫자를 쉼표로 구분해 입력하세요.",
@@ -6904,6 +7219,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "이 매개변수에 해당하는 요청된 네이티브 함수를 선택하세요.",
     "editor.geneActivityFunction": "Gene Activity 함수",
     "editor.geneActivityUseX": "Gene Activity의 use_x",
+    "editor.jsonArray": "JSON 배열",
     "editor.jsonObject": "JSON 객체",
     "editor.keepRecorded": "{name} 값을 입력하거나 기록된 값을 그대로 두세요.",
     "editor.markerReference": "마커 참조 데이터",
@@ -6928,6 +7244,7 @@ const UI_CATALOG = {
     "editor.selectAll": "모두 선택",
     "editor.selectedAnalysis": "선택한 분석 {selected} · 변경 사항만 제출합니다. 지원되는 경우 변경하지 않은 단계를 재사용합니다.",
     "editor.set": "{name} 설정",
+    "editor.setNull": "{name}을(를) 명시적 null로 설정",
     "editor.sharedPreparation": "공통 준비",
     "editor.staleDialog": "대화가 변경되었습니다. 원하는 결과의 매개변수 대화 상자를 다시 여세요.",
     "editor.supplyRequestedParameter": "요청된 매개변수 입력",
@@ -7236,6 +7553,25 @@ const UI_CATALOG = {
     "native.uploading": "업로드 중…",
     "native.validated": "검증됨",
     "native.value": "값",
+    "parameterHelp.clusterCount": "네이티브 함수에 전달되는 클러스터 수입니다.",
+    "parameterHelp.components": "이웃 그래프를 구성하는 데 사용할 주성분 수입니다.",
+    "parameterHelp.countingStrategy": "절편, 삽입 또는 쌍을 이룬 삽입 중 무엇을 집계할지 선택합니다.",
+    "parameterHelp.directedGraph": "그래프의 간선을 방향이 있는 것으로 처리합니다.",
+    "parameterHelp.distanceMetric": "세포를 비교하는 데 사용하는 거리 척도입니다.",
+    "parameterHelp.edgeWeights": "클러스터링에 그래프의 간선 가중치를 사용합니다.",
+    "parameterHelp.hardNeighborCutoff": "각 세포의 이웃을 지정한 수의 최근접 이웃으로 제한합니다.",
+    "parameterHelp.iterations": "네이티브 함수에 전달되는 반복 횟수입니다.",
+    "parameterHelp.metricOptions": "선택한 거리 척도에 적용할 옵션입니다.",
+    "parameterHelp.neighbors": "각 세포에서 고려할 최근접 이웃 수입니다.",
+    "parameterHelp.neighborsKey": "사용할 저장된 이웃 그래프의 키입니다.",
+    "parameterHelp.neighborsMethod": "이웃 간 거리를 그래프 연결로 변환하는 방법입니다.",
+    "parameterHelp.pairwiseKey": "{slot}에 있는 쌍별 인접 행렬의 키입니다.",
+    "parameterHelp.randomSeed": "무작위 선택을 재현하기 위한 시드입니다.",
+    "parameterHelp.representation": "입력 데이터에 있는 표현의 정확한 키를 사용하세요.",
+    "parameterHelp.resolution": "해상도는 그래프를 얼마나 세밀하게 분할할지 제어합니다.",
+    "parameterHelp.restrictGroups": "관측 필드에서 선택한 범주에만 클러스터링을 적용합니다.",
+    "parameterHelp.resultKey": "함수가 결과를 저장할 데이터 키입니다.",
+    "parameterHelp.returnCopy": "네이티브 함수에 복사본을 요청합니다.",
     "preparation.addPopulation": "각 집단을 대기 목록에 추가한 뒤 선택을 완료하세요.",
     "preparation.additionalMatrix": "추가 학습 행렬",
     "preparation.allCategories": "모든 범주",
@@ -7776,6 +8112,36 @@ const UI_CATALOG = {
     "clarification.continue": "确认并继续",
     "clarification.pending": "需要补充信息",
     "clarification.roleFile": "{role}文件",
+    "clustering.actualCount": "实际聚类数",
+    "clustering.aswStrategy": "ASW 选参",
+    "clustering.binarySearch": "二分搜索",
+    "clustering.candidate": "保留的候选结果",
+    "clustering.candidateAccepted": "已接受保留的候选结果",
+    "clustering.candidateLabel": "{count} 个聚类 · 分辨率 {resolution}",
+    "clustering.conflictQuestion": "使用哪种聚类设置？",
+    "clustering.countSource": "目标数量来源",
+    "clustering.directCount": "直接传入原生簇数参数",
+    "clustering.explicitCount": "使用指定数量",
+    "clustering.explicitSettings": "使用指定的原生设置",
+    "clustering.fixedCount": "固定聚类数",
+    "clustering.fixedResolution": "固定分辨率",
+    "clustering.lowerResolution": "分辨率下限",
+    "clustering.matchStatus": "匹配状态",
+    "clustering.matched": "精确匹配",
+    "clustering.maxTrials": "最大试验次数",
+    "clustering.nativeDefaults": "原生默认值",
+    "clustering.observedCategories": "实际出现 {count} 个类别",
+    "clustering.recordedValue": "已记录的值 {value}",
+    "clustering.referenceCount": "统计参考标签的实际类别",
+    "clustering.referenceField": "参考标签字段",
+    "clustering.referenceQuestion": "使用哪个参考标签字段确定目标聚类数？字段旁的数字表示实际出现的类别数。",
+    "clustering.selectedResolution": "所选分辨率",
+    "clustering.strategy": "聚类参数策略",
+    "clustering.targetCount": "目标聚类数",
+    "clustering.targetStrategy": "目标聚类数搜索",
+    "clustering.trials": "搜索试验次数",
+    "clustering.unmatched": "未找到精确匹配",
+    "clustering.upperResolution": "分辨率上限",
     "composer.hint": "描述分析任务、询问结果，或回答 Agent 的问题…",
     "composer.keyboardHelp": "Enter 发送 · Shift+Enter 换行",
     "composer.resizeHeight": "调整消息输入框高度",
@@ -7835,6 +8201,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "选择此值对应的函数",
     "editor.chooseTrueOrFalse": "请选择 true 或 false。",
     "editor.cluster": "簇",
+    "editor.enterAJsonArray": "请输入 JSON 数组。",
     "editor.enterAJsonObject": "请输入 JSON 对象。",
     "editor.enterAValueOfAtLeastMinimum": "请输入不小于 {minimum} 的值。",
     "editor.enterCommaSeparatedNumbers": "请输入用逗号分隔的数字。",
@@ -7842,6 +8209,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "请选择此参数对应的原生函数。",
     "editor.geneActivityFunction": "Gene Activity 函数",
     "editor.geneActivityUseX": "Gene Activity 的 use_x 设置",
+    "editor.jsonArray": "JSON 数组",
     "editor.jsonObject": "JSON 对象",
     "editor.keepRecorded": "请输入 {name}，或保留已记录的值。",
     "editor.markerReference": "标志参考",
@@ -7866,6 +8234,7 @@ const UI_CATALOG = {
     "editor.selectAll": "全选",
     "editor.selectedAnalysis": "所选分析 {selected} · 提交修改项，支持复用的步骤将沿用原结果。",
     "editor.set": "设置 {name}",
+    "editor.setNull": "将 {name} 设为显式 null",
     "editor.sharedPreparation": "共享准备",
     "editor.staleDialog": "对话已更改。请为所需结果重新打开参数对话框。",
     "editor.supplyRequestedParameter": "提供所需参数",
@@ -8174,6 +8543,25 @@ const UI_CATALOG = {
     "native.uploading": "正在上传…",
     "native.validated": "已验证",
     "native.value": "值",
+    "parameterHelp.clusterCount": "传给原生函数的聚类数。",
+    "parameterHelp.components": "构建邻居图时使用的主成分数量。",
+    "parameterHelp.countingStrategy": "选择统计片段、插入位点还是成对插入位点。",
+    "parameterHelp.directedGraph": "将图中的边视为有向边。",
+    "parameterHelp.distanceMetric": "比较细胞时使用的距离度量。",
+    "parameterHelp.edgeWeights": "聚类时使用图的边权重。",
+    "parameterHelp.hardNeighborCutoff": "将每个细胞的邻居限制为指定数量的最近邻。",
+    "parameterHelp.iterations": "传给原生函数的迭代次数。",
+    "parameterHelp.metricOptions": "所选距离度量专用的选项。",
+    "parameterHelp.neighbors": "为每个细胞考虑的最近邻数量。",
+    "parameterHelp.neighborsKey": "指定要使用的已保存邻居图键名。",
+    "parameterHelp.neighborsMethod": "从邻居距离计算图连接的方法。",
+    "parameterHelp.pairwiseKey": "{slot} 中成对邻接矩阵的键名。",
+    "parameterHelp.randomSeed": "用于复现随机选择的种子。",
+    "parameterHelp.representation": "使用输入数据中的表示键名，保留原有拼写。",
+    "parameterHelp.resolution": "分辨率控制图划分的细致程度。",
+    "parameterHelp.restrictGroups": "仅对观测字段中选定的类别执行聚类。",
+    "parameterHelp.resultKey": "此函数保存结果所用的数据键名。",
+    "parameterHelp.returnCopy": "请求原生函数返回副本。",
     "preparation.addPopulation": "请逐项添加要分析的群体，然后确认列表。",
     "preparation.additionalMatrix": "补充训练矩阵",
     "preparation.allCategories": "所有类别",
@@ -8714,6 +9102,36 @@ const UI_CATALOG = {
     "clarification.continue": "確認並繼續",
     "clarification.pending": "需要補充說明",
     "clarification.roleFile": "{role} 檔案",
+    "clustering.actualCount": "實際分群數",
+    "clustering.aswStrategy": "ASW 選參",
+    "clustering.binarySearch": "二分搜尋",
+    "clustering.candidate": "保留的候選結果",
+    "clustering.candidateAccepted": "已接受保留的候選結果",
+    "clustering.candidateLabel": "{count} 個分群 · 解析度 {resolution}",
+    "clustering.conflictQuestion": "要使用哪種分群設定？",
+    "clustering.countSource": "目標數量來源",
+    "clustering.directCount": "直接傳入原生分群數參數",
+    "clustering.explicitCount": "使用指定數量",
+    "clustering.explicitSettings": "使用指定的原生設定",
+    "clustering.fixedCount": "固定分群數",
+    "clustering.fixedResolution": "固定解析度",
+    "clustering.lowerResolution": "解析度下限",
+    "clustering.matchStatus": "相符狀態",
+    "clustering.matched": "精確相符",
+    "clustering.maxTrials": "最多試驗次數",
+    "clustering.nativeDefaults": "原生預設值",
+    "clustering.observedCategories": "實際出現 {count} 個類別",
+    "clustering.recordedValue": "已記錄的值 {value}",
+    "clustering.referenceCount": "統計參考標籤的實際類別",
+    "clustering.referenceField": "參考標籤欄位",
+    "clustering.referenceQuestion": "要用哪個參考標籤欄位來決定目標分群數？欄位旁的數字表示實際出現的類別數。",
+    "clustering.selectedResolution": "所選解析度",
+    "clustering.strategy": "分群參數策略",
+    "clustering.targetCount": "目標分群數",
+    "clustering.targetStrategy": "目標分群數搜尋",
+    "clustering.trials": "搜尋試驗次數",
+    "clustering.unmatched": "未找到精確相符的結果",
+    "clustering.upperResolution": "解析度上限",
     "composer.hint": "請說明分析需求、詢問結果，或回答 Agent 的問題…",
     "composer.keyboardHelp": "Enter 傳送 · Shift+Enter 換行",
     "composer.resizeHeight": "調整訊息輸入框高度",
@@ -8773,6 +9191,7 @@ const UI_CATALOG = {
     "editor.chooseFunction": "為此值選擇函式",
     "editor.chooseTrueOrFalse": "請選擇真或假。",
     "editor.cluster": "群集",
+    "editor.enterAJsonArray": "請輸入 JSON 陣列。",
     "editor.enterAJsonObject": "請輸入 JSON 物件。",
     "editor.enterAValueOfAtLeastMinimum": "請輸入大於或等於 {minimum} 的值。",
     "editor.enterCommaSeparatedNumbers": "請輸入數字並以逗號分隔。",
@@ -8780,6 +9199,7 @@ const UI_CATALOG = {
     "editor.functionRequired": "請為此參數選擇要求的原生函式。",
     "editor.geneActivityFunction": "基因活性函式",
     "editor.geneActivityUseX": "基因活性 use_x",
+    "editor.jsonArray": "JSON 陣列",
     "editor.jsonObject": "JSON 物件",
     "editor.keepRecorded": "請輸入 {name}，或保留原先記錄的值。",
     "editor.markerReference": "標記參考資料",
@@ -8804,6 +9224,7 @@ const UI_CATALOG = {
     "editor.selectAll": "全選",
     "editor.selectedAnalysis": "所選分析：{selected} · 僅送出變更。支援重複使用的未變更步驟將沿用。",
     "editor.set": "設定 {name}",
+    "editor.setNull": "將 {name} 設為顯式 null",
     "editor.sharedPreparation": "共用準備作業",
     "editor.staleDialog": "對話已變更。請為所需的結果重新開啟參數對話框。",
     "editor.supplyRequestedParameter": "提供所要求的參數",
@@ -9112,6 +9533,25 @@ const UI_CATALOG = {
     "native.uploading": "正在上傳…",
     "native.validated": "已驗證",
     "native.value": "值",
+    "parameterHelp.clusterCount": "傳給原生函式的分群數。",
+    "parameterHelp.components": "建立鄰居圖時使用的主成分數量。",
+    "parameterHelp.countingStrategy": "選擇統計片段、插入位點或成對插入位點。",
+    "parameterHelp.directedGraph": "將圖中的邊視為有向邊。",
+    "parameterHelp.distanceMetric": "比較細胞時使用的距離度量。",
+    "parameterHelp.edgeWeights": "分群時使用圖的邊權重。",
+    "parameterHelp.hardNeighborCutoff": "將每個細胞的鄰居限制為指定數量的最近鄰。",
+    "parameterHelp.iterations": "傳給原生函式的迭代次數。",
+    "parameterHelp.metricOptions": "所選距離度量專用的選項。",
+    "parameterHelp.neighbors": "每個細胞納入考量的最近鄰數量。",
+    "parameterHelp.neighborsKey": "指定要使用的已儲存鄰居圖鍵名。",
+    "parameterHelp.neighborsMethod": "從鄰居距離計算圖連接的方法。",
+    "parameterHelp.pairwiseKey": "{slot} 中成對鄰接矩陣的鍵名。",
+    "parameterHelp.randomSeed": "用於重現隨機選擇的種子。",
+    "parameterHelp.representation": "使用輸入資料中的表示鍵名，保留原有拼寫。",
+    "parameterHelp.resolution": "解析度控制圖分割的細緻程度。",
+    "parameterHelp.restrictGroups": "僅對觀測欄位中選定的類別執行分群。",
+    "parameterHelp.resultKey": "此函式儲存結果所用的資料鍵名。",
+    "parameterHelp.returnCopy": "要求原生函式傳回副本。",
     "preparation.addPopulation": "請將各族群加入待選清單，再完成選取。",
     "preparation.additionalMatrix": "補充訓練矩陣",
     "preparation.allCategories": "所有類別",
@@ -12249,16 +12689,77 @@ function openConversationDialog(dialog, trigger = document.activeElement) {
   dialog.showModal();
 }
 
+const targetEditorLabels = {
+  target_cluster_count: "clustering.targetCount", target_count_source: "clustering.countSource",
+  target_reference_field: "clustering.referenceField", target_resolution_min: "clustering.lowerResolution",
+  target_resolution_max: "clustering.upperResolution", target_max_trials: "clustering.maxTrials",
+  target_candidate_trial: "clustering.candidate"
+};
+
+function clusteringStrategyLabel(value, parameter, wording) {
+  const labels = {target_count: "clustering.targetStrategy", asw: "clustering.aswStrategy",
+    native_defaults: "clustering.nativeDefaults", fixed: parameter === "resolution" ? "clustering.fixedResolution" : "clustering.fixedCount"};
+  return labels[value] ? wording(labels[value]) : String(value);
+}
+
+function editorValueTypes(spec) {
+  if (spec.choices?.length) return ["choice"];
+  const types = new Set(spec.types || []);
+  const modes = [];
+  if (types.has("int") || types.has("float")) modes.push(types.has("float") ? "number" : "integer");
+  if (types.has("str")) modes.push("string");
+  if (types.has("bool")) modes.push("boolean");
+  if (types.has("dict") || types.has("Mapping")) modes.push("object");
+  if (types.has("list") || types.has("tuple")) modes.push("array");
+  if (!modes.length) {
+    const inferred = Array.isArray(spec.value) ? "array" : spec.value && typeof spec.value === "object" ? "object" :
+      ({number: "number", string: "string", boolean: "boolean"})[typeof spec.value] || "auto";
+    modes.push(inferred);
+  }
+  return modes;
+}
+
+const targetSearchAdvanced = new Set(["target_resolution_min", "target_resolution_max", "target_max_trials"]);
+
+const parameterHelp = {
+  n_neighbors: "neighbors", n_pcs: "components", use_rep: "representation", knn: "hardNeighborCutoff",
+  random_state: "randomSeed", metric: "distanceMetric", metric_kwds: "metricOptions",
+  key_added: "resultKey", copy: "returnCopy", resolution: "resolution", num_clusters: "clusterCount",
+  restrict_to: "restrictGroups", directed: "directedGraph", use_weights: "edgeWeights",
+  n_iterations: "iterations", neighbors_key: "neighborsKey", obsp: "pairwiseKey", counting_strategy: "countingStrategy",
+};
+
+function parameterDescription(spec, step, language) {
+  const key = spec.argument === "method" && step.native_function === "pp.neighbors" ? "neighborsMethod" :
+    Object.hasOwn(parameterHelp, spec.argument) ? parameterHelp[spec.argument] : null;
+  return key ? uiMessage(language, `parameterHelp.${key}`, {slot: "obsp"}) : "";
+}
+
+function parameterChoiceLabel(spec, value, strategy, language) {
+  const wording = (id, slots) => uiMessage(language, id, slots);
+  const trial = spec.target_trials?.find(candidate => candidate.trial === value);
+  if (trial) return wording("clustering.candidateLabel", {count: trial.n_labels, resolution: trial.value});
+  if (spec.argument === "target_count_source") return wording(value === "reference" ? "clustering.referenceCount" : "clustering.explicitCount");
+  if (spec.argument === "parameter_selection") return clusteringStrategyLabel(value, strategy?.native_parameter, wording);
+  if (spec.argument === "counting_strategy") {
+    const labels = {fragment: "preparation.fragmentCounts", insertion: "preparation.insertionCounts",
+      "paired-insertion": "preparation.pairedInsertionCounts"};
+    if (Object.hasOwn(labels, value)) return wording(labels[value]);
+  }
+  if (typeof value === "boolean") return wording(value ? "conversation.yes" : "conversation.no");
+  return String(value);
+}
+
 function showParameters(editor, trigger) {
   editor.rows = [];
   state.parameterEditor = editor;
-  const wording = chromeMessage;
-  bindMessage(element("parameter-heading"), editor.revisionId ? "editor.title" : "editor.supplyRequestedParameter", state.session?.language);
+  const wording = (id, slots) => uiMessage(editor.language, id, slots);
+  bindMessage(element("parameter-heading"), editor.revisionId ? "editor.title" : "editor.supplyRequestedParameter", editor.language);
   const selected = editor.revisionId?.slice(0, 12);
   bindMessage(element("parameter-context"), editor.revisionId ? "editor.selectedAnalysis" : "editor.pendingValue",
-    state.session?.language, {selected});
-  element("cancel-parameters").textContent = wording("action.cancel");
-  bindMessage(element("run-parameters"), editor.revisionId ? "editor.run" : "editor.applyAndContinue", state.session?.language);
+    editor.language, {selected});
+  bindMessage(element("cancel-parameters"), "action.cancel", editor.language);
+  bindMessage(element("run-parameters"), editor.revisionId ? "editor.run" : "editor.applyAndContinue", editor.language);
   element("parameter-error").textContent = "";
   const renderStep = (step, heading = null) => {
     const section = document.createElement("section");
@@ -12267,9 +12768,11 @@ function showParameters(editor, trigger) {
     }
     let functionControl;
     if (!editor.revisionId && step.functions?.length && !step.native_function) {
-      const label = document.createElement("label"); label.textContent = chromeMessage("editor.functionRequested");
+      const label = document.createElement("label");
+      label.append(bindMessage(document.createElement("span"), "editor.functionRequested", editor.language));
       const select = document.createElement("select");
-      selectOptions(select, [["", chromeMessage("editor.chooseFunction")], ...step.functions.map((name) => [name,name])]);
+      selectOptions(select, [["", wording("editor.chooseFunction")], ...step.functions.map((name) => [name,name])]);
+      bindMessage(select.options[0], "editor.chooseFunction", editor.language);
       select.addEventListener("change", () => {
         editor.rows.filter((row) => row.tool === step.tool).forEach((row) => { row.nativeFunction = select.value; });
       });
@@ -12283,55 +12786,211 @@ function showParameters(editor, trigger) {
       const note = document.createElement("p"); note.className = "muted small";
       note.textContent = wording("editor.noParams"); section.append(note);
     }
-    for (const spec of step.parameters) {
+    const presented = step.parameters.filter(spec => !spec.presentation_alias);
+    const candidate = presented.find(spec => spec.argument === "target_candidate_trial");
+    const parameters = candidate ? [candidate, ...presented.filter(spec => spec !== candidate)] : presented;
+    const stepRows = [];
+    const strategy = step.clustering;
+    const advanced = strategy ? document.createElement("details") : null;
+    if (advanced) {
+      advanced.className = "advanced-parameters";
+      const label = document.createElement("summary");
+      label.textContent = wording("editor.advancedParameters");
+      advanced.append(label);
+    }
+    for (const original of parameters) {
+      const strategyField = strategy && original.argument === "parameter_selection";
+      let spec = strategyField ? {...original, choices: [...original.choices, "fixed"],
+        recorded: true, value: strategy.strategy, required: true} : original;
       if (spec.editable === false) {
         const note = document.createElement("p"); note.textContent = spec.argument + " · " + wording("editor.readOnly");
         section.append(note, evidenceValueNode(spec.value)); continue;
       }
       const value = spec.value;
-      const valueType = spec.choices ? "choice" : value === null && spec.recorded ? "null" :
-        typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" :
-        Array.isArray(value) ? (value.every((v) => typeof v === "number") ? "numbers" : "strings") :
-        typeof value === "string" ? "string" : spec.types?.includes("dict") ? "object" : "auto";
-      const raw = !spec.recorded ? "" : spec.choices ? String(spec.choices.indexOf(value)) :
-        Array.isArray(value) ? value.join(", ") : value === null ? "" :
-        valueType === "object" ? JSON.stringify(value) : String(value);
-      const row = {tool: step.tool, port: step.port, source: step.source, needsFunction: Boolean(step.functions?.length), nativeFunction: step.native_function, stepId: step.step_id, spec, valueType, raw};
-      row.functionControl = functionControl;
+      const nullable = spec.nullable || spec.types?.includes("NoneType") || spec.choices?.includes(null) ||
+        spec.kwarg && spec.recorded && value === null;
+      const modes = editorValueTypes(spec);
+      const choices = spec.choices || (modes.length === 1 && modes[0] === "boolean" ? [true, false] : null);
+      if (choices) spec = {...spec, choices: nullable && !choices.includes(null) ? [...choices, null] : choices};
+      const inferred = Array.isArray(value) ? "array" : value && typeof value === "object" ? "object" :
+        ({string: "string", boolean: "boolean"})[typeof value];
+      const valueType = spec.choices ? "choice" : modes.includes(inferred) ? inferred : modes[0];
+      const omittedNull = spec.choices && nullable && value === null && !spec.supplied;
+      const raw = !spec.recorded || omittedNull ? "" : spec.choices ? String(spec.choices.indexOf(value)) :
+        value === null ? "" : valueType === "object" || valueType === "array" ? JSON.stringify(value) : String(value);
+      const row = {tool: step.tool, port: step.port, source: step.source, needsFunction: Boolean(step.functions?.length),
+        nativeFunction: step.native_function, stepId: step.step_id, spec, valueType, functionControl};
       editor.rows.push(row);
+      stepRows.push(row);
       const field = document.createElement("div"); field.className = "parameter-row";
       const label = document.createElement("label");
       label.textContent = step.tool === "annotate_scATAC_cell_types" && spec.argument === "maximum_levels"
-        ? wording("editor.maximumAnnotationDepth") + " · " + spec.argument : spec.argument;
-      const input = document.createElement(spec.choices || valueType === "boolean" ? "select" : "input");
+        ? wording("editor.maximumAnnotationDepth") + " · " + spec.argument
+        : strategyField ? wording("clustering.strategy")
+        : targetEditorLabels[spec.argument] ? wording(targetEditorLabels[spec.argument]) : spec.argument;
+      const input = document.createElement(spec.choices ? "select" : "input");
       input.setAttribute("aria-label", `${step.step_id || step.tool} ${spec.argument}`);
-      if (spec.choices) selectOptions(input, [["", wording("selection.chooseValue")], ...spec.choices.map((v,i) => [String(i), String(v)])]);
-      else if (valueType === "boolean") selectOptions(input, [["", wording("selection.chooseValue")], ["true", "true"], ["false", "false"]]);
-      else { input.type = valueType === "number" ? "number" : "text"; input.step = "any"; }
-      input.value = raw; row.input = input;
-      const typeInput = document.createElement("select"); row.typeInput = typeInput;
-      typeInput.setAttribute("aria-label", chromeMessage("editor.valueType", {step: step.step_id || step.tool, argument: spec.argument}));
-      const types = [["auto", "editor.numberOrText"], ["string", "editor.text"], ["number", "editor.number"], ["boolean", "editor.boolean"],
-        ["null", "null"], ["strings", "editor.textList"], ["numbers", "editor.numberList"]];
-      if (spec.types?.includes("dict")) types.push(["object", "editor.jsonObject"]);
-      selectOptions(typeInput, spec.choices ? [["choice", wording("editor.choice")]] : types.map(([id, name]) => [id, id === "null" ? "null" : wording(name)]));
-      typeInput.value = valueType;
+      if (spec.choices) {
+        const captions = spec.choices.map((choice, index) => [String(index), parameterChoiceLabel(spec, choice, strategy, editor.language)]);
+        const placeholder = !captions.some(([id]) => id === raw);
+        const prompt = spec.required || editor.question || spec.argument === "target_candidate_trial" ? "selection.chooseValue" : "native.omitted";
+        selectOptions(input, placeholder ? [["", wording(prompt)], ...captions] : captions);
+        if (placeholder) {
+          input.options[0].disabled = true;
+          bindMessage(input.options[0], prompt, editor.language);
+        }
+        spec.choices.forEach((choice, index) => bindLocaleText(input.options[index + Number(placeholder)], editor.language,
+          language => parameterChoiceLabel(spec, choice, strategy, language)));
+        input.addEventListener("input", () => { row.edited = true; });
+      }
+      input.value = raw === "-1" && spec.choices ? "" : raw;
+      row.raw = input.value;
+      row.input = input;
+      row.field = field;
+      row.nullValue = nullable && !spec.choices && spec.recorded && value === null;
+      const typeInput = modes.length > 1 ? document.createElement("select") : {value: valueType};
+      row.typeInput = typeInput;
+      if (modes.length > 1) {
+        bindMessageLabel(typeInput, "editor.valueType", editor.language, {step: step.step_id || step.tool, argument: spec.argument});
+        const captions = {auto: "editor.numberOrText", string: "editor.text", number: "editor.number",
+          integer: "editor.number", boolean: "editor.boolean", array: "editor.jsonArray", object: "editor.jsonObject"};
+        selectOptions(typeInput, modes.map(mode => [mode, wording(captions[mode])]));
+        modes.forEach((mode, index) => bindMessage(typeInput.options[index], captions[mode], editor.language));
+        typeInput.value = valueType;
+      } else {
+        field.className += " single-type";
+      }
+      const setInputType = () => {
+        if (input.tagName !== "INPUT") return;
+        const mode = typeInput.value;
+        input.type = mode === "number" || mode === "integer" ? "number" : "text";
+        input.step = mode === "integer" ? "1" : "any";
+      };
+      setInputType();
+      label.append(input);
+      let valueControl = label;
+      if (nullable && !spec.choices) {
+        valueControl = document.createElement("div");
+        valueControl.className = "nullable-parameter";
+        const setNull = document.createElement("button");
+        setNull.type = "button";
+        setNull.className = "secondary set-parameter-null";
+        setNull.textContent = "×";
+        bindMessageLabel(setNull, "editor.setNull", editor.language, {name: spec.argument});
+        setNull.title = wording("editor.setNull", {name: spec.argument});
+        const placeholder = () => {
+          delete input.dataset.presentationPlaceholder;
+          if (row.nullValue || !spec.recorded && !row.edited) input.placeholder = "null";
+          else if (typeInput.value === "string" && !input.value) bindPlaceholder(input, "native.emptyString", editor.language);
+          else input.placeholder = "";
+        };
+        const setNullValue = () => {
+          row.nullValue = true;
+          row.edited = true;
+          input.value = "";
+          placeholder();
+          row.validation.clear();
+        };
+        setNull.addEventListener("click", setNullValue);
+        input.addEventListener("input", () => {
+          row.edited = true;
+          row.nullValue = !input.value && !input.validity?.badInput && typeInput.value !== "string";
+          placeholder();
+        });
+        placeholder();
+        valueControl.append(label, setNull);
+      }
       const help = document.createElement("p"); help.className = "muted small";
-      help.textContent = spec.description + (spec.recorded ? "" :
-        Object.hasOwn(spec, "default_when_omitted") ? chromeMessage("editor.recordedDefault", {value: JSON.stringify(spec.default_when_omitted)}) :
-        editor.question ? chromeMessage("editor.resolveQuestion") : chromeMessage("editor.preserveOmission"));
-      if (Object.hasOwn(spec, "previous_value")) help.textContent += chromeMessage("editor.previousValue", {value: JSON.stringify(spec.previous_value)});
+      const targetField = Object.hasOwn(targetEditorLabels, spec.argument) ||
+        spec.argument === "parameter_selection" && spec.choices?.includes("target_count");
+      bindLocaleText(help, editor.language, language => {
+        const messages = targetField ? [] : [parameterDescription(spec, step, language)];
+        if (!targetField && !spec.recorded) {
+          if (Object.hasOwn(spec, "default_when_omitted")) messages.push(uiMessage(language, "editor.recordedDefault", {value: JSON.stringify(spec.default_when_omitted)}));
+          else if (editor.question) messages.push(uiMessage(language, "editor.resolveQuestion"));
+          else if (!spec.required) messages.push(uiMessage(language, "editor.preserveOmission"));
+        }
+        if (Object.hasOwn(spec, "previous_value")) messages.push(uiMessage(language, "editor.previousValue", {value: JSON.stringify(spec.previous_value)}));
+        return messages.filter(Boolean).join(" ").replace(/^\s*·\s*/, "");
+      });
       help.id = "parameter-help-" + editor.rows.length;
+      help.hidden = !help.textContent;
       const error = document.createElement("p"); error.className = "field-error";
       error.id = "parameter-error-" + editor.rows.length; error.hidden = true;
       input.setAttribute("aria-describedby", help.id);
       row.validation = describeParameterError(input, error, help.id);
-      input.disabled = valueType === "null";
-      typeInput.addEventListener("change", () => {
-        input.disabled = typeInput.value === "null";
+      typeInput.addEventListener?.("change", () => {
+        setInputType();
         row.validation.clear();
       });
-      label.append(input); field.append(label, typeInput, help, error); section.append(field);
+      field.append(valueControl);
+      if (modes.length > 1) field.append(typeInput);
+      field.append(help, error);
+      if (strategy && targetSearchAdvanced.has(spec.argument)) advanced.append(field);
+      else section.append(field);
+    }
+    if (strategy) {
+      const find = (argument, kwarg = false) => stepRows.find(row => row.spec.argument === argument && Boolean(row.spec.kwarg) === kwarg);
+      const policy = find("parameter_selection");
+      const source = find("target_count_source");
+      if (source && !source.input.value && source.spec.choices.includes("explicit")) {
+        source.input.value = String(source.spec.choices.indexOf("explicit"));
+        source.raw = source.input.value;
+        if (source.input.options[0]?.value === "") source.input.options[0].remove();
+      }
+      const explicit = find("target_cluster_count");
+      const reference = find("target_reference_field");
+      const fixed = find(strategy.native_parameter, true);
+      const retained = find("target_candidate_trial");
+      const advancedRows = stepRows.filter(row => targetSearchAdvanced.has(row.spec.argument));
+      const recorded = document.createElement("p");
+      recorded.className = "muted small";
+      if (strategy.selected_value != null) {
+        const caption = wording(strategy.native_parameter === "resolution" ? "clustering.selectedResolution" : "clustering.actualCount");
+        recorded.textContent = caption + " · " + wording("clustering.recordedValue", {value: strategy.selected_value});
+        policy.field.after(recorded);
+      }
+      const observed = document.createElement("p");
+      observed.className = "muted small";
+      reference?.field.append(observed);
+      const choice = row => row?.input.value ? row.spec.choices[Number(row.input.value)] : null;
+      const visible = (row, value) => {
+        if (!row) return;
+        row.active = value;
+        row.field.hidden = !value;
+        if (!value) row.validation.clear();
+      };
+      const reflect = () => {
+        const mode = choice(policy), target = mode === "target_count";
+        const byReference = choice(source) === "reference";
+        const selectingExisting = target && choice(retained) != null;
+        const matchingField = strategy.reference?.field === reference?.input.value;
+        const useSearch = target && !selectingExisting;
+        visible(source, useSearch);
+        visible(explicit, useSearch && !byReference);
+        visible(reference, useSearch && byReference);
+        visible(retained, target);
+        visible(fixed, mode === "fixed");
+        advancedRows.forEach(row => visible(row, useSearch));
+        advanced.hidden = !useSearch || advancedRows.length === 0;
+        recorded.hidden = mode === "fixed" || strategy.selected_value == null;
+        observed.hidden = !matchingField;
+        observed.textContent = matchingField && strategy.reference ? wording("clustering.observedCategories", {
+          count: strategy.reference.observed_categories
+        }) : "";
+        if (fixed) fixed.force = mode === "fixed" && strategy.strategy !== "fixed";
+        if (explicit) explicit.force = useSearch && !byReference && !explicit.input.value;
+        if (reference) reference.force = useSearch && byReference && !reference.input.value;
+        // Fixed is presented as a strategy and binds only the native operand.
+        policy.active = mode !== "fixed";
+      };
+      section.append(advanced);
+      policy.input.addEventListener("change", reflect);
+      source?.input.addEventListener("change", reflect);
+      reference?.input.addEventListener("input", reflect);
+      explicit?.input.addEventListener("input", reflect);
+      retained?.input.addEventListener("change", reflect);
+      reflect();
     }
     if (step.context && Object.keys(step.context).length) {
       const names = {method: "editor.annotationMethod", marker_reference: "editor.markerReference", tissue_context: "editor.tissueContext",
@@ -12409,25 +13068,28 @@ function showParameters(editor, trigger) {
 
 function parameterValue(row, language) {
   const raw = row.input.value, type = row.typeInput.value;
-  if (type === "null") return null;
-  if (type === "string" && (row.spec.types?.includes("str") || typeof row.spec.value === "string")) return raw;
+  if (row.nullValue) return null;
+  if (type === "string" && (!row.force || raw.trim())) return raw;
   if (!raw.trim()) throw new Error(uiMessage(language, "editor.keepRecorded", {name: row.spec.argument}));
   if (type === "choice") return row.spec.choices[Number(raw)];
-  if (type === "string") return raw;
-  if (type === "object") {
-    const value = JSON.parse(raw);
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(uiMessage(language, "editor.enterAJsonObject"));
+  if (type === "array" || type === "object") {
+    const message = type === "array" ? "editor.enterAJsonArray" : "editor.enterAJsonObject";
+    let value;
+    try {
+      value = JSON.parse(raw, (_, item) => {
+        if (typeof item === "number" && !Number.isFinite(item)) throw new Error();
+        return item;
+      });
+    }
+    catch (_) { throw new Error(uiMessage(language, message)); }
+    if (type === "array" ? !Array.isArray(value) : !value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(uiMessage(language, message));
+    }
     return value;
   }
   if (type === "boolean") {
     if (!["true", "false"].includes(raw)) throw new Error(uiMessage(language, "editor.chooseTrueOrFalse"));
     return raw === "true";
-  }
-  if (type === "strings") return raw.split(",").map((s) => s.trim());
-  if (type === "numbers") {
-    const values = raw.split(",").map((s) => Number(s.trim()));
-    if (values.some((v) => !Number.isFinite(v))) throw new Error(uiMessage(language, "editor.enterCommaSeparatedNumbers"));
-    return values;
   }
   if (type === "auto") {
     if (["true", "false"].includes(raw)) return raw === "true";
@@ -12442,20 +13104,22 @@ function parameterValue(row, language) {
 function collectedParameters() {
   const rows = new Map();
   for (const row of state.parameterEditor.rows) {
-    if (row.input.value === row.raw && row.typeInput.value === row.valueType && !row.input.validity?.badInput) continue;
+    if (row.active === false || (!row.force && !row.edited && row.input.value === row.raw &&
+        row.typeInput.value === row.valueType && !row.input.validity?.badInput)) continue;
     if (row.needsFunction && !row.nativeFunction) {
-      const error = new Error(chromeMessage("editor.functionRequired"));
+      const error = new Error(uiMessage(state.parameterEditor.language, "editor.functionRequired"));
       row.functionControl?.show(error.message);
       throw error;
     }
     let value;
     try {
-      value = parameterValue(row, state.session?.language);
+      value = parameterValue(row, state.parameterEditor.language);
     } catch (error) {
       row.validation.show(error.message);
       throw error;
     }
-    if (row.spec.recorded && JSON.stringify(value) === JSON.stringify(row.spec.value)) continue;
+    if (!row.force && row.spec.recorded && (row.spec.supplied || !row.edited) &&
+        JSON.stringify(value) === JSON.stringify(row.spec.value)) continue;
     const argument = row.spec.kwarg ? "kwargs" : row.spec.argument;
     const key = JSON.stringify([row.stepId, row.tool, row.nativeFunction, row.port, row.source, argument]);
     let setting = rows.get(key);

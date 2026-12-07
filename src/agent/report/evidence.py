@@ -1007,8 +1007,13 @@ def _prepare_evidence(
             "Analysis evidence requires exactly one result for every planned step.",
         )
 
+    from agent.orchestration.clustering_dependencies import deferred_source
+    deferred = {}
     for step in plan.steps:
         stored = by_id[step.step_id][0]
+        if source := deferred_source(stored):
+            deferred[step.step_id] = source
+            continue  # The run verifier below validates the grouping dependency.
         if (
             stored.tool_name != step.tool_name
             or stored.status is not StepStatus.SUCCEEDED
@@ -1045,10 +1050,12 @@ def _prepare_evidence(
     from agent.orchestration.executor import PlanExecutor, _TraceRecorder
     executor = PlanExecutor(registry)
     published = {s.step_id for s in run_result.steps
-                 if 'continuous_operations' not in s.resolved_arguments and 'execution_unit' not in s.result}
+                 if 'continuous_operations' not in (s.resolved_arguments or {}) and 'execution_unit' not in (s.result or {})}
     for unit in executor.execution_units(plan, already_published=published):
         step = unit[-1]
         step_result = by_id[step.step_id][0]
+        if step.step_id in deferred:
+            continue
         if (
             step_result.tool_name != step.tool_name
             or step_result.status is not StepStatus.SUCCEEDED
@@ -1313,8 +1320,11 @@ def _prepare_evidence(
                     "tool_name": step.tool_name,
                     "depends_on": step.depends_on,
                 }
-                for step in ordered
-            )
+                for step in ordered if step.step_id not in deferred
+            ),
+            **({'deferred_steps': tuple(dict(step_id=step.step_id, tool_name=step.tool_name,
+                    search_step_id=deferred[step.step_id]) for step in ordered if step.step_id in deferred)}
+               if deferred else {}),
         },
         "steps": tuple(evidence_steps),
         "artifacts": tuple(evidence_artifacts),
@@ -1338,7 +1348,7 @@ def _prepare_evidence(
         content['provenance']['prior_outputs'] = tuple(ref.to_dict() for ref in prior)
     # Force the complete projection through the strict JSON boundary now.
     _canonical_json_bytes(content)
-    return content, tuple(step.tool_name for step in ordered)
+    return content, tuple(step.tool_name for step in ordered if step.step_id not in deferred)
 
 
 class _DuplicateJsonKey(ValueError):

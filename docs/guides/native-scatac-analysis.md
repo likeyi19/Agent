@@ -205,6 +205,36 @@ and the [selection acceptance report](../../../agent-data/acceptance/scientific-
 The [consolidation report](../../../agent-data/acceptance/scientific-execution-consolidation-2026-11-11/REPORT.md)
 records the audit, bounded native evidence and remaining limitations.
 
+## Target cluster count
+
+Ask for a specific cluster count, or ask to match the number of observed classes
+in a reference label field. For example, request Scanpy Leiden with exactly ten
+clusters on an accepted graph. For reference matching, specify the
+observation field if you know it. When more than one field is plausible,
+Preparation offers the field names and their observed counts. Missing labels and
+unused categorical levels contribute no categories. Reference labels supply only
+the target integer.
+
+Scanpy, SnapATAC2 and epiScanpy Leiden and the installed vtraag Louvain
+interfaces of Scanpy and epiScanpy use binary search over resolution. The default
+interval is 0–3 with at most 30 trials. The first exact result is kept with its
+native labels. The chosen graph, representation, cell order, seed and remaining
+native arguments are shared by the trials. epiScanpy K-means and hierarchical
+clustering take the count directly through native `num_clusters`. SnapATAC2
+retains native unassigned labels and counts them separately.
+
+Open **Adjust parameters** on the clustering Revision to change the target count,
+reference field, interval or trial limit. When the bounded search misses, the
+result records all tried resolutions and retains the closest observed assignment
+on each available side of the target. Choose a retained candidate in the same
+editor to accept its existing labels, or change the settings to search again.
+A miss leaves open the possibility that another resolution would match, because
+native cluster counts can be nonmonotonic. An exact count match measures the
+number of groups. Biological agreement is a separate evaluation.
+
+Native Functions continues to call the selected native API with the supplied
+arguments. It does not run parameter selection.
+
 ## Native Gene Activity and exact populations (ICTA-2)
 
 AI Research exposes two native constructors through the existing matrix adapters.

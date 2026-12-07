@@ -45,7 +45,7 @@ def _parameter_input(registry, tool_name, argument_name):
         if (len(ports) != 1 or len(ports[0].members) != 1
                 or ports[0].accepted_upstream_types or not ports[0].request_sources):
             raise IntentError('ambiguous_parameter')
-        if len(ports[0].request_sources) > 1 and {s.selector for s in ports[0].request_sources[1:]} != {input_name(tool_name, f, argument_name) for f in native_functions}:
+        if len(ports[0].request_sources) > 1 and not {s.selector for s in ports[0].request_sources[1:]} <= {input_name(tool_name, f, argument_name) for f in native_functions}:
             raise IntentError('ambiguous_parameter')
         source = ports[0].request_sources[0]
         if len(source.members) != 1 or source.members[0].name != ports[0].members[0].name:

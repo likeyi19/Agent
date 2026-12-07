@@ -257,6 +257,10 @@ def _evaluate_sources(
         raise ValueError("Analysis and reference h5ad paths must identify different files.")
     normalized_label_key = _validate_nonempty_key(label_key, "label_key")
     normalized_cluster_key = _validate_nonempty_key(cluster_key, "cluster_key")
+    from .cell_result import unresolved_input
+    from agent.tools.data.authority_context import current
+    if unresolved_input(current(), resolved_analysis, normalized_cluster_key):
+        raise ValueError('Select a retained clustering candidate or a matched clustering assignment before evaluation.')
 
     analysis = _read_analysis(resolved_analysis)
     try:

@@ -3,6 +3,7 @@
 This module is also a script: it imports no Agent application or provider code.
 Object adapters are shared across public functions, never scientific pipelines.
 """
+from collections.abc import Mapping, Sequence
 import hashlib
 import importlib
 import inspect
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from types import UnionType
 sys.dont_write_bytecode = True
 import traceback
 
@@ -118,10 +120,24 @@ def signature_metadata(fn):
             # Native forward annotations may be Literal strings. Resolve only
             # the installed package's own type annotations, never user code.
         else:
-            if typing.get_origin(annotation) is typing.Literal:
+            origin = typing.get_origin(annotation)
+            if origin is typing.Literal:
                 item['choices'] = list(typing.get_args(annotation))
             if annotation in (bool, int, float, str):
                 item['types'] = [annotation.__name__]
+            options = typing.get_args(annotation) if origin in (typing.Union, UnionType) else (annotation,)
+            if type(None) in options:
+                item['nullable'] = True
+            # Tuple and sequence operands cross the existing data-only boundary
+            # as JSON arrays. Arbitrary Python objects have no editor type.
+            json_types = {bool: 'bool', int: 'int', float: 'float', str: 'str',
+                          list: 'list', tuple: 'list', Sequence: 'list', dict: 'dict', Mapping: 'dict'}
+            editor_types = [json_types.get(typing.get_origin(option) or option) for option in options]
+            if any(editor_types):
+                item['editor_types'] = list(dict.fromkeys(kind for kind in editor_types if kind))
+            literal = [option for option in options if typing.get_origin(option) is typing.Literal]
+            if literal and all(option in literal or option is type(None) for option in options):
+                item['editor_choices'] = [value for option in literal for value in typing.get_args(option)]
         default = parameter.default
         if default is not inspect.Parameter.empty:
             try:
@@ -130,6 +146,8 @@ def signature_metadata(fn):
                 pass
             else:
                 item['default_when_omitted'] = serialized
+                if default is None:
+                    item['nullable'] = True
                 if 'types' not in item and type(default) in (bool, int, float, str):
                     item['types'] = [type(default).__name__]
         metadata[key] = item

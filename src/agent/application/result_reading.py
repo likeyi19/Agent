@@ -7,7 +7,7 @@ from agent.schemas import StepOutputRef, PriorOutputRef
 from agent.orchestration.prior_outputs import accepted_step_digest, validate_binding
 from agent.orchestration.verification_authority import _accepted_step
 
-from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step
+from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step, unresolved_grouping
 
 
 CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings')
@@ -121,6 +121,8 @@ def handoff(store, run_id, step_id):
             raise ValueError('Accepted native result metadata changed.')
     grouping = None
     for parent_run, parent, _ in analysis_lineage(store, run_id, step_id):
+        if unresolved_grouping(parent.tool_name, parent.result):
+            break
         item = describe(parent.tool_name, parent.result)
         if item and item['grouping']:
             if parent.tool_name.startswith('run_'):

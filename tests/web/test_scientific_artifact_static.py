@@ -74,10 +74,10 @@ def test_report_and_figure_controls_reuse_the_existing_renderer_and_viewer():
     assert 'target.replaceChildren(...nodes)' in renderer
     assert 'artifactInspectButton' not in renderer
     gallery = source[source.index('function resultFigureGallery'):source.index('function renderArtifacts')]
-    assert 'artifactInspectButton(sessionId, artifact, title.textContent, language)' in gallery
+    assert 'artifactInspectButton(sessionId, artifact, name, language)' in gallery
     action = source[source.index('function artifactInspectButton'):source.index('function resultFigureGallery')]
     assert 'viewArtifact(sessionId, artifact.revision_id, artifact, title)' in action
-    assert 'figureNames.get(artifact.handle)' in renderer
+    assert 'figureName(artifact, locale)' in renderer
     viewer = source[source.index('async function viewArtifact'):source.index('function readableLabel')]
     assert 'await loadRevision(revisionId)' in viewer
     assert viewer.index('const epoch = state.epoch') < viewer.index('await loadRevision(revisionId)')

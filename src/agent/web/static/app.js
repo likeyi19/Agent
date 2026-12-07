@@ -702,23 +702,26 @@ function figureTitles(artifacts, language) {
   const names = new Map(), counts = new Map();
   const wording = (id) => uiMessage(language, id);
   for (const artifact of artifacts) {
-    if (artifact.artifact_type !== "analysis_figure") continue;
+    const kind = artifact.figure?.kind || artifact.source_step?.figure_kind;
+    if (artifact.artifact_type !== "analysis_figure" && !kind) continue;
     const figure = artifact.figure;
-    const title = [figure ? readableLabel(figure.kind, language) : wording("figure.analysisFigure")];
-    if (figure?.kind === "annotation_umap" && figure.annotation_level != null) {
-      title.push(annotationLevelLabel(figure.annotation_level, language));
-    }
+    const details = [];
+    if (figure?.annotation_level != null) details.push(annotationLevelLabel(figure.annotation_level, language));
     const fields = figure?.sources?.filter(source => source.role === "categories")
       .map(source => source.field?.replace(/^(result|source):/, "")).filter(Boolean) || [];
-    if (fields.length) title.push(fields.join(" / "));
-    if (figure?.activity?.genes?.length === 1) title.push(figure.activity.genes[0]);
-    const name = title.join(" · ");
+    if (fields.length) details.push([...new Set(fields)].join(" / "));
+    if (figure?.activity?.genes?.length === 1) details.push(figure.activity.genes[0]);
+    const layouts = {umap: "UMAP", tsne: "t-SNE"};
+    const layout = kind?.split("_").find(part => Object.hasOwn(layouts, part));
+    const method = details.length && layout ? layouts[layout]
+      : kind ? readableLabel(kind, language) : wording("figure.analysisFigure");
+    const name = artifact.source_step?.sequence_view?.title || [method, ...details].join(" · ");
     names.set(artifact.handle, name);
     counts.set(name, (counts.get(name) || 0) + 1);
   }
   for (const artifact of artifacts) {
     const name = names.get(artifact.handle);
-    if (name && (!artifact.figure || counts.get(name) > 1)) {
+    if (name && (!(artifact.figure || artifact.source_step?.figure_kind) || counts.get(name) > 1)) {
       names.set(artifact.handle, name + " · " + shortIdentity(artifact.handle));
     }
   }
@@ -770,7 +773,8 @@ function inspectFigureButton(figureName, language, inspect) {
   const button = document.createElement("button");
   button.type = "button"; button.className = "secondary inspect-figure";
   bindMessage(button, "figure.inspectAction", language);
-  bindMessageLabel(button, "figure.inspectAction", language, {}, ": " + figureName);
+  bindMessageLabel(button, "figure.inspectAction", language, {},
+    locale => ": " + (typeof figureName === "function" ? figureName(locale) : figureName));
   button.setAttribute("aria-haspopup", "dialog");
   button.addEventListener("click", () => {
     button.focus({preventScroll: true});
@@ -785,9 +789,9 @@ function artifactInspectButton(sessionId, artifact, title, language) {
   return button;
 }
 
-function resultFigureGallery(artifacts, language = null, reports = []) {
+function resultFigureGallery(artifacts, language = null, reports = [],
+  figureName = (artifact, locale) => figureTitles(artifacts, locale).get(artifact.handle) || artifact.title) {
   if (!artifacts.length) return null;
-  const wording = (id) => uiMessage(language, id);
   const section = document.createElement("section"); section.className = "result-figures";
   const heading = document.createElement("h3"); bindMessage(heading, "figure.figures", language);
   section.append(heading);
@@ -800,10 +804,11 @@ function resultFigureGallery(artifacts, language = null, reports = []) {
   if (overlays.length > 1) {
     const label = document.createElement("label");
     label.append(bindMessage(document.createElement("span"), "figure.annotationLevel", language), " ");
-    const select = document.createElement("select"); select.setAttribute("aria-label", wording("figure.annotationLevel"));
+    const select = document.createElement("select");
+    bindMessageLabel(select, "figure.annotationLevel", language);
     for (const artifact of overlays) {
       const option = document.createElement("option"); option.value = choices.get(artifact.handle);
-      option.textContent = titles.get(artifact.handle);
+      bindLocaleText(option, language, locale => figureName(artifact, locale));
       select.append(option);
     }
     select.value = choices.get(selected.handle);
@@ -823,9 +828,10 @@ function resultFigureGallery(artifacts, language = null, reports = []) {
   for (const artifact of artifacts) {
     const card = document.createElement("figure");
     const title = document.createElement("h4");
-    bindLocaleText(title, language, locale => figureTitles(artifacts, locale).get(artifact.handle) || artifact.title);
+    const name = locale => figureName(artifact, locale);
     const image = document.createElement("img"); image.className = "analysis-figure";
-    image.loading = "lazy"; image.alt = title.textContent;
+    image.loading = "lazy";
+    bindLocaleText(title, language, locale => (image.alt = name(locale)));
     const url = figureSourceUrl(sessionId, artifact);
     if (artifact.source_step?.figure_kind) {
       image.loading = "eager";
@@ -844,7 +850,7 @@ function resultFigureGallery(artifacts, language = null, reports = []) {
       source.append(" · ", link);
     }
     const header = document.createElement("div"); header.className = "figure-tools";
-    header.append(title, artifactInspectButton(sessionId, artifact, title.textContent, language));
+    header.append(title, artifactInspectButton(sessionId, artifact, name, language));
     image.addEventListener("error", () => {
       image.hidden = true;
       caption.append(" ", bindMessage(document.createElement("span"), "figure.previewUnavailable", language));
@@ -857,7 +863,7 @@ function resultFigureGallery(artifacts, language = null, reports = []) {
   return section;
 }
 
-function sequenceResultGallery(revision, language) {
+function sequenceResultGallery(revision, language, figureName) {
   const toolNames = ["interpret_regulatory_sequences", "annotate_regulatory_motifs"];
   const groups = revision.result_groups || [];
   const attribution = groups.find(group => group.tool === toolNames[0]);
@@ -924,7 +930,8 @@ function sequenceResultGallery(revision, language) {
     const figure = make("figure", null, "sequence-profile");
     const image = make("img", null, "analysis-figure");
     const caption = make("figcaption");
-    const heading = make("strong", provided?.source_step?.sequence_view?.title || title);
+    const name = locale => provided ? figureName(provided, locale) || title : title;
+    const heading = bindLocaleText(make("strong"), language, name);
     const url = provided
       ? `/api/v1${scientificArtifactPath(sessionId, provided.revision_id, provided.handle, provided.turn_id)}`
       : imageUrl(owner, {view_id: viewId});
@@ -932,8 +939,8 @@ function sequenceResultGallery(revision, language) {
     link.href = provided ? url : imageUrl(owner, {view_id: viewId, download: "true"});
     link.download = provided?.filename || "attribution-view.png";
     const links = make("span", null, "sequence-figure-links");
-    links.append(inspectFigureButton(heading.textContent, language,
-      () => openFigureViewer(url, heading.textContent, Boolean(provided))), link);
+    links.append(inspectFigureButton(name, language,
+      () => openFigureViewer(url, name, Boolean(provided))), link);
     if (provided && viewId) {
       const rebuild = make("a", wording("sequence.rebuildView"));
       rebuild.href = imageUrl(owner, {view_id: viewId});
@@ -1234,27 +1241,34 @@ function renderResultArtifacts(language, refresh = false) {
   const presentations = presentationChoices();
   const presentation = {presentations: presentations.flatMap((p) => p.presentations), artifacts: presentations.flatMap((p) => p.artifacts)};
   const artifacts = distinctFigureArtifacts([...presentation.presentations, ...state.revision.artifacts]);
-  const figureNames = figureTitles(artifacts, language);
   const figures = resultFigureArtifacts(null, presentation);
   const sourceKey = (run, step, name) => JSON.stringify([run, step, name]);
-  const shown = new Set(figures.flatMap(({figure}) => (figure?.sources || [])
+  const shown = new Map(figures.flatMap(artifact => (artifact.figure?.sources || [])
     .filter(source => source.role === "native_scientific_figure")
-    .map(source => sourceKey(source.output.run_id, source.output.step_id, figure.figure_id))));
+    .map(source => [sourceKey(source.output.run_id, source.output.step_id, artifact.figure.figure_id), artifact.handle])));
   for (const file of state.revision.scientific_artifacts || []) {
     const key = sourceKey(file.source_step?.run_id, file.source_step?.step_id, file.filename);
     if (file.source_step?.figure_kind && file.source_step.run_id === state.revision.run_id && !shown.has(key)) {
       figures.push({...file, figure: {kind: file.source_step.figure_kind}});
-      shown.add(key);
+      shown.set(key, file.handle);
     }
   }
+  const namedFigures = [...new Map([...artifacts, ...figures].map(artifact => [artifact.handle, artifact])).values()];
+  const figureName = (artifact, locale) => {
+    const step = artifact.source_step;
+    if (step?.sequence_view?.title) return step.sequence_view.title;
+    const handle = step?.figure_kind
+      ? shown.get(sourceKey(step.run_id, step.step_id, artifact.filename)) || artifact.handle : artifact.handle;
+    return figureTitles(namedFigures, locale).get(handle) || figureTitles([artifact], locale).get(artifact.handle) || artifact.title;
+  };
   const container = element("result-figures");
   const previousSequence = refresh && container.querySelector(".sequence-results");
-  const sequenceGallery = previousSequence || sequenceResultGallery(state.revision, language);
+  const sequenceGallery = previousSequence || sequenceResultGallery(state.revision, language, figureName);
   const previousGallery = refresh && container.querySelector(".result-figures");
   const previousLevel = previousGallery && previousGallery.querySelector("select")?.value;
   const sequenceKinds = new Set(["regulatory_sequence_attribution", "regulatory_motif_annotation"]);
   const gallery = resultFigureGallery(figures.filter(file => !sequenceGallery || !sequenceKinds.has(file.figure?.kind)),
-    language, artifacts.filter(a => a.artifact_type === "analysis_report"));
+    language, artifacts.filter(a => a.artifact_type === "analysis_report"), figureName);
   if (previousSequence) {
     previousGallery?.remove();
     if (gallery) container.append(gallery);
@@ -1269,7 +1283,7 @@ function renderResultArtifacts(language, refresh = false) {
 
   renderArtifacts({...state.revision, artifacts,
     scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]},
-    element("artifact-inventory"), figureNames);
+    element("artifact-inventory"), figureName);
 }
 
 function scientificArtifactPath(sessionId, revisionId, handle, turnId = null) {
@@ -1302,14 +1316,15 @@ function guardDownload(link, language = null) {
   });
 }
 
-function scientificFileNode(sessionId, artifact, language = null) {
+function scientificFileNode(sessionId, artifact, language = null, figureName = null) {
   const wording = (id) => uiMessage(language, id);
   const row = document.createElement("div");
   row.className = "scientific-file";
   const title = document.createElement("span");
   const name = document.createElement("strong");
   name.lang = "";
-  name.textContent = artifact.title || artifact.label;
+  if (figureName && artifact.source_step?.figure_kind) bindLocaleText(name, language, locale => figureName(artifact, locale));
+  else name.textContent = artifact.title || artifact.label;
   const description = document.createElement("span");
   description.className = "file-description";
   const size = formatBytes(artifact.size_bytes);
@@ -1347,7 +1362,7 @@ function scientificFileNode(sessionId, artifact, language = null) {
   return row;
 }
 
-function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null) {
+function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null, figureName = null) {
   const files = [...new Map(artifacts.filter(supportedScientificFile).map((a) => [a.handle, a])).values()];
   const primaryFiles = primaryScientificFiles(files, selectedOutputs);
   const primary = document.createElement("li"); primary.className = "download-group primary-downloads";
@@ -1355,7 +1370,7 @@ function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], langua
   const title = document.createElement("summary");
   bindMessage(title, "results.additionalFiles", language);
   additional.append(title);
-  for (const file of files) (primaryFiles.has(file.handle) ? primary : additional).append(scientificFileNode(sessionId, file, language));
+  for (const file of files) (primaryFiles.has(file.handle) ? primary : additional).append(scientificFileNode(sessionId, file, language, figureName));
   const nodes = [primary];
   if (additional.childElementCount > 1) { const item = document.createElement("li"); item.append(additional); nodes.push(item); }
   return nodes;
@@ -1413,7 +1428,7 @@ function loadRequestedArtifacts(turn) {
   });
 }
 
-function renderArtifacts(revision, target, figureNames) {
+function renderArtifacts(revision, target, figureName) {
   const sessionId = state.session.session_id;
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
@@ -1425,13 +1440,9 @@ function renderArtifacts(revision, target, figureNames) {
     const title = document.createElement("span");
     const kind = artifact.artifact_type;
     const number = kind === "analysis_report" && reports.length > 1 ? ` ${reports.indexOf(artifact) + 1}` : "";
-    const figureName = figureNames.get(artifact.handle);
-    const name = kind === "analysis_report" ? `${wording("figure.technicalReport")}${number} (TXT)`
-      : kind === "analysis_figure" ? figureName + " (PNG)" : wording("results.acceptedArtifact");
-    const heading = document.createElement("strong");
-    if (kind === "analysis_report") bindLocaleText(heading, language, locale =>
-      `${uiMessage(locale, "figure.technicalReport")}${number} (TXT)`);
-    else heading.textContent = name;
+    const name = locale => kind === "analysis_report" ? `${uiMessage(locale, "figure.technicalReport")}${number} (TXT)`
+      : kind === "analysis_figure" ? figureName(artifact, locale) + " (PNG)" : uiMessage(locale, "results.acceptedArtifact");
+    const heading = bindLocaleText(document.createElement("strong"), language, name);
     title.append(heading);
     if (kind === "analysis_report") {
       const description = document.createElement("span"); description.className = "file-description";
@@ -1449,7 +1460,7 @@ function renderArtifacts(revision, target, figureNames) {
       actions.className = "artifact-actions";
       const download = document.createElement("a");
       bindMessage(download, "results.download", language);
-      download.setAttribute("aria-label", `${download.textContent} ${name}`);
+      bindMessageLabel(download, "results.download", language, {}, locale => " " + name(locale));
       if (kind === "analysis_report") download.id = "report-" + artifact.handle;
       download.dataset.actionKey = `artifact-download:${artifact.handle}`;
       download.href = `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true`;
@@ -1461,7 +1472,7 @@ function renderArtifacts(revision, target, figureNames) {
     }
     return item;
   };
-  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language);
+  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language, figureName);
   const primary = nodes[0];
   for (const artifact of artifacts) primary.append(artifactNode(artifact));
   if (!primary.childElementCount) nodes.shift();
@@ -1497,8 +1508,8 @@ async function openFigureViewer(url, figureName, attachment = false, language = 
   const viewer = element("artifact-viewer");
   const image = element("figure-content");
   element("artifact-title").lang = "";
-  element("artifact-title").textContent = figureName;
-  image.alt = figureName;
+  bindLocaleText(element("artifact-title"), language, locale =>
+    (image.alt = typeof figureName === "function" ? figureName(locale) : figureName));
   const sourceLink = element("figure-full-size");
   const label = attachment ? "downloads.png" : "figure.inspect";
   sourceLink.dataset.presentationText = label;
@@ -10134,7 +10145,7 @@ function bindMessageLabel(node, id, language, slots, suffix = "") {
   node.dataset.presentationLabel = id;
   node.presentationLabelSlots = slots;
   node.presentationLabelSuffix = suffix;
-  node.setAttribute("aria-label", uiMessage(language, id, slots) + suffix);
+  node.setAttribute("aria-label", uiMessage(language, id, slots) + (typeof suffix === "function" ? suffix(language) : suffix));
 }
 
 function bindPlaceholder(node, id, language) {
@@ -10218,7 +10229,9 @@ function localizeChrome(language, refreshBindings = false) {
   }
   for (const node of document.querySelectorAll("[data-presentation-label]")) {
     const scope = node.closest?.(".turn")?.lang || locale;
-    const label = uiMessage(scope, node.dataset.presentationLabel, node.presentationLabelSlots) + (node.presentationLabelSuffix || "");
+    const suffix = node.presentationLabelSuffix;
+    const label = uiMessage(scope, node.dataset.presentationLabel, node.presentationLabelSlots)
+      + (typeof suffix === "function" ? suffix(scope) : suffix || "");
     if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
   }
   for (const input of document.querySelectorAll("[data-presentation-placeholder]")) {

@@ -111,7 +111,12 @@ def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
         figure('final','annotation_umap',{annotation_level:'final'}),
         figure('six','annotation_umap',{annotation_level:6}),
         figure('condition','umap_categorical',{sources:[{role:'categories',field:'condition'}]}),
-        figure('batch','umap_categorical',{sources:[{role:'categories',field:'batch'}]}),
+        figure('batch','umap_categorical',{sources:[{role:'categories',field:'source:batch'}]}),
+        figure('panels','umap_categorical',{sources:[
+          {role:'categories',field:'result:leiden'}, {role:'categories',field:'source:Cell_type (HSC)'}]}),
+        figure('unknown','umap_categorical'),
+        figure('gene','marker_activity_umap',{activity:{genes:['CD3D']}}),
+        figure('tsne','tsne_categorical',{sources:[{role:'categories',field:'batch'}]}),
         figure('11111111'+'1'.repeat(56),'qc_metrics'),
         figure('22222222'+'2'.repeat(56),'qc_metrics'),
         figure('legacy-handle-old-one'), figure('legacy-handle-old-two'),
@@ -122,9 +127,14 @@ def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
     english, fallback, chinese = result
     assert english == fallback
     assert english['composition'] == 'Cell-type composition'
-    assert english['final'].endswith('Final annotation')
-    assert english['six'].endswith('Level 6') and chinese['six'].endswith('第 6 层')
-    assert english['condition'].endswith(' · condition') and english['batch'].endswith(' · batch')
+    assert english['final'] == 'UMAP · Final annotation'
+    assert english['six'] == 'UMAP · Level 6' and chinese['six'] == 'UMAP · 第 6 层'
+    assert english['condition'] == chinese['condition'] == 'UMAP · condition'
+    assert english['batch'] == 'UMAP · batch'
+    assert english['panels'] == 'UMAP · leiden / Cell_type (HSC)'
+    assert english['gene'] == 'UMAP · CD3D'
+    assert english['tsne'] == 't-SNE · batch'
+    assert english['unknown'] == 'UMAP · categorical field'
     assert len(set(english.values())) == len(english)
     assert english['legacy-handle-old-one'].startswith('Analysis figure · ')
     assert english['1' * 64].endswith('11111111…1111')
@@ -234,6 +244,24 @@ def test_gallery_preserves_all_distinct_figures_and_exact_group_association():
     assert 'accepted native clustering groups' in result['caption']
     assert result['notes'] == []
     assert result['views'] == []
+
+
+def test_annotation_levels_and_inspection_share_the_locale_bound_heading():
+    result = run_render("""
+      const files = ['final',6].map(level=>({artifact_type:'analysis_figure',handle:String(level),
+        revision_id:'r',figure:{kind:'annotation_umap',annotation_level:level}}));
+      const gallery = resultFigureGallery(files,'en');
+      const options = gallery.nodes.find(n=>n.tag==='label').nodes.find(n=>n.tag==='select').nodes;
+      const header = gallery.nodes.find(n=>n.tag==='figure').nodes[0];
+      const [title,inspect] = header.nodes;
+      manualLocale = 'zh-CN';
+      inspect.events.click();
+      return {options:options.map(n=>n.localeText('en')), viewer:views[0].reveal('en'),
+        title:title.localeText('en'), accessible:inspect.presentationLabelSuffix('en')};
+    """)
+    assert result['options'][1].endswith('第 6 层')
+    assert result['options'][0] == result['title'] == result['viewer']
+    assert result['accessible'] == ': ' + result['title']
 
 
 def test_pending_preview_is_scoped_to_its_gallery_and_error_advances_queue():

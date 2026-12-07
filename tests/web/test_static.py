@@ -803,7 +803,7 @@ def test_gallery_downloads_and_conversation_use_the_existing_result_owners():
     assert 'viewArtifact(' not in gallery
     assert 'figure-preview' not in gallery
     assert 'card.append(header, image, caption)' in gallery
-    assert 'artifactInspectButton(sessionId, artifact, title.textContent, language)' in gallery
+    assert 'artifactInspectButton(sessionId, artifact, name, language)' in gallery
     conversation=code[code.index('function loadRequestedArtifacts'):code.index('function renderArtifacts')]
     assert 'message-artifacts' not in conversation and 'scientificFileGroups(' not in conversation
     history=code[code.index('function renderHistory'):code.index('function updateControls')]

@@ -1282,7 +1282,6 @@ function guardDownload(link, language = null) {
 }
 
 function scientificFileNode(sessionId, artifact, language = null, figureName = null) {
-  const wording = (id) => uiMessage(language, id);
   const row = document.createElement("div");
   row.className = "scientific-file";
   const title = document.createElement("span");
@@ -1292,20 +1291,12 @@ function scientificFileNode(sessionId, artifact, language = null, figureName = n
   else name.textContent = artifact.title || artifact.label;
   const description = document.createElement("span");
   description.className = "file-description";
-  const size = formatBytes(artifact.size_bytes);
   const filename = document.createElement("code");
   filename.lang = "";
   filename.textContent = artifact.filename;
   description.append(filename);
-  if (size) description.append(bindLocaleText(document.createElement("span"), language, locale =>
-    ` · ${uiMessage(locale, "results.sourceSize")}: ${formatBytes(artifact.size_bytes, locale)} (${new Intl.NumberFormat(displayLocale(locale)).format(artifact.size_bytes)} B)`));
-  if (artifact.source_step?.content_type) description.append(" · " + artifact.source_step.content_type);
-  const sourceDescription = document.createElement("span");
-  if (artifact.description) sourceDescription.lang = "";
-  if (artifact.description) sourceDescription.textContent = artifact.description;
-  else bindMessage(sourceDescription, "results.acceptedOutput", language);
-  description.append(document.createElement("br"), sourceDescription);
-  if (artifact.source_step?.step_id) description.append(" · " + artifact.source_step.step_id);
+  if (formatBytes(artifact.size_bytes)) description.append(bindLocaleText(document.createElement("span"), language,
+    locale => " · " + formatBytes(artifact.size_bytes, displayLocale(locale))));
   title.append(name, description);
   const download = document.createElement("a");
   bindMessage(download, "results.download", language);
@@ -1318,12 +1309,6 @@ function scientificFileNode(sessionId, artifact, language = null, figureName = n
   guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
   row.append(title, download);
-  if (artifact.artifact_type === "scientific_model") {
-    const note = document.createElement("span");
-    note.className = "scientific-export-note";
-    bindMessage(note, "downloads.modelHelp", language);
-    row.append(note);
-  }
   return row;
 }
 
@@ -1396,7 +1381,6 @@ function loadRequestedArtifacts(turn) {
 function renderArtifacts(revision, target, figureName) {
   const sessionId = state.session.session_id;
   const language = state.session?.language;
-  const wording = (id) => uiMessage(language, id);
   const artifacts = revision.artifacts;
   const reports = artifacts.filter((entry) => entry.artifact_type === "analysis_report");
   const artifactNode = (artifact) => {
@@ -1409,14 +1393,9 @@ function renderArtifacts(revision, target, figureName) {
       : kind === "analysis_figure" ? figureName(artifact, locale) + " (PNG)" : uiMessage(locale, "results.acceptedArtifact");
     const heading = bindLocaleText(document.createElement("strong"), language, name);
     title.append(heading);
-    if (kind === "analysis_report") {
-      const description = document.createElement("span"); description.className = "file-description";
-      bindMessage(description, "results.methodsDescription", language);
-      title.append(description);
-    }
     if (!supported) {
       const reference = document.createElement("span"); reference.className = "file-description";
-      reference.textContent = [wording("results.inventoryOnly"), artifact.artifact_type, artifact.handle].join(" · ");
+      bindMessage(reference, "results.inventoryOnly", language);
       title.append(reference);
     }
     item.append(title);
@@ -2176,7 +2155,6 @@ const UI_CATALOG = {
     "downloadError.heading": "Download konnte nicht vorbereitet werden",
     "downloadError.retry": "Kehren Sie zum Analyse-Tab zurück und versuchen Sie den Download erneut. Akzeptierte wissenschaftliche Ergebnisse bleiben verfügbar.",
     "downloadError.title": "Wissenschaftlicher Download",
-    "downloads.modelHelp": "Akzeptiertes Modell. Angaben zum Initialisierungs- oder Trainingsstand und zur Wiederverwendung finden Sie in der Konfiguration. Die Downloads bilden kein eigenständiges Inferenzpaket.",
     "downloads.png": "Original-PNG herunterladen",
     "editor.advancedParameters": "Erweiterte Parameter",
     "editor.annotationMethod": "Annotationsmethode",
@@ -2721,7 +2699,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "Akzeptiert und wirksam",
     "results.acceptedArgument": "Akzeptiertes Argument",
     "results.acceptedArtifact": "Akzeptiertes Artefakt",
-    "results.acceptedOutput": "Akzeptierte Ausgabe",
     "results.additionalFiles": "Weitere Dateien",
     "results.annotationHierarchy": "Annotationshierarchie",
     "results.branchCoverage": "Gespeicherte Zweigübersicht. Aus ausgelassenen Zweigen lässt sich keine Abwesenheit ableiten. Die vollständigen Ergebnisse stehen zum Download bereit.",
@@ -2744,7 +2721,6 @@ const UI_CATALOG = {
     "results.loadingResults": "Ergebnisse werden geladen…",
     "results.markerActivityDotPlot": "Punktdiagramm der Markeraktivität",
     "results.markerActivityHeatmap": "Heatmap der Markeraktivität",
-    "results.methodsDescription": "Akzeptierte Methoden und Parameter sowie Ausführungs- und Herkunftsnachweis, mit dieser Analyse gespeichert.",
     "results.missingEvidence": "Für diese Ausgabenamen sind keine akzeptierten Belege verfügbar.",
     "results.missingSummary": "Akzeptierte Zusammenfassung nicht verfügbar. Frühere detaillierte Ausgaben bleiben zugänglich.",
     "results.nBranches": "Anzahl der Zweige",
@@ -2773,7 +2749,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "Durch ASW ausgewählt",
     "results.sharedCount": "Anzahl dokumentierter akzeptierter Ausgaben: {count}. Quellen: {sources}. Gleiche Anzahlen allein belegen keine gemeinsamen Zellen.",
     "results.sourceRuns": "Quellausführungen",
-    "results.sourceSize": "Quellgröße",
     "results.structuredAcceptedRecords": "Strukturierte akzeptierte Einträge",
     "results.summary": "Zusammenfassung",
     "results.summaryBounded": "In dieser Ansicht fehlt die Zusammenfassung. Der Nachweisbericht enthält die verfügbaren akzeptierten Felder.",
@@ -3200,7 +3175,6 @@ const UI_CATALOG = {
     "downloadError.heading": "Download could not be prepared",
     "downloadError.retry": "Return to the analysis tab and retry the download. Accepted scientific results remain available.",
     "downloadError.title": "Scientific download",
-    "downloads.modelHelp": "Accepted model. Read the configuration for initialization or training status and reuse requirements; these downloads are not a standalone inference bundle.",
     "downloads.png": "Download original PNG",
     "editor.advancedParameters": "Advanced parameters",
     "editor.annotationMethod": "Annotation method",
@@ -3745,7 +3719,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "Accepted and effective",
     "results.acceptedArgument": "Accepted argument",
     "results.acceptedArtifact": "Accepted artifact",
-    "results.acceptedOutput": "Accepted output",
     "results.additionalFiles": "Additional files",
     "results.annotationHierarchy": "Annotation hierarchy",
     "results.branchCoverage": "Recorded branch summary; omitted branches do not establish absence. Full results remain available in downloads.",
@@ -3768,7 +3741,6 @@ const UI_CATALOG = {
     "results.loadingResults": "Loading results…",
     "results.markerActivityDotPlot": "Marker activity dot plot",
     "results.markerActivityHeatmap": "Marker activity heatmap",
-    "results.methodsDescription": "Accepted methods, parameters and execution/provenance record; saved with this analysis.",
     "results.missingEvidence": "Accepted evidence is unavailable for these output names.",
     "results.missingSummary": "Accepted summary unavailable. Detailed historical outputs remain accessible.",
     "results.nBranches": "N branches",
@@ -3797,7 +3769,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "Selected by ASW",
     "results.sharedCount": "Recorded for {count} accepted outputs: {sources}. Equal counts alone do not establish shared cells.",
     "results.sourceRuns": "Source runs",
-    "results.sourceSize": "Source size",
     "results.structuredAcceptedRecords": "Structured accepted records",
     "results.summary": "Summary",
     "results.summaryBounded": "This view omits the summary. The evidence report lists available accepted fields.",
@@ -4224,7 +4195,6 @@ const UI_CATALOG = {
     "downloadError.heading": "No se pudo preparar la descarga",
     "downloadError.retry": "Vuelva a la pestaña del análisis y reintente la descarga. Los resultados científicos aceptados siguen disponibles.",
     "downloadError.title": "Descarga científica",
-    "downloads.modelHelp": "Modelo aceptado. Consulte la configuración para conocer el estado de inicialización o entrenamiento y los requisitos de reutilización. Para realizar inferencias se necesitan otros componentes además de estas descargas.",
     "downloads.png": "Descargar PNG original",
     "editor.advancedParameters": "Parámetros avanzados",
     "editor.annotationMethod": "Método de anotación",
@@ -4769,7 +4739,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "Aceptado y efectivo",
     "results.acceptedArgument": "Argumento aceptado",
     "results.acceptedArtifact": "Artefacto aceptado",
-    "results.acceptedOutput": "Salida aceptada",
     "results.additionalFiles": "Archivos adicionales",
     "results.annotationHierarchy": "Jerarquía de anotación",
     "results.branchCoverage": "Resumen de ramas registrado. La omisión de una rama no demuestra su ausencia. Los resultados completos siguen disponibles en las descargas.",
@@ -4792,7 +4761,6 @@ const UI_CATALOG = {
     "results.loadingResults": "Cargando resultados…",
     "results.markerActivityDotPlot": "Diagrama de puntos de la actividad de marcadores",
     "results.markerActivityHeatmap": "Mapa de calor de la actividad de marcadores",
-    "results.methodsDescription": "Métodos y parámetros aceptados, con el registro de ejecución y procedencia guardado con este análisis.",
     "results.missingEvidence": "No hay evidencia aceptada disponible para estos nombres de salida.",
     "results.missingSummary": "Resumen aceptado no disponible. Se puede seguir accediendo a las salidas históricas detalladas.",
     "results.nBranches": "N de ramas",
@@ -4821,7 +4789,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "Seleccionado mediante ASW",
     "results.sharedCount": "Fuentes registradas de las salidas aceptadas (total: {count}): {sources}. La igualdad de los recuentos por sí sola no demuestra que las células sean las mismas.",
     "results.sourceRuns": "Ejecuciones de origen",
-    "results.sourceSize": "Tamaño de origen",
     "results.structuredAcceptedRecords": "Registros estructurados aceptados",
     "results.summary": "Resumen",
     "results.summaryBounded": "Esta vista omite el resumen. El informe de evidencia enumera los campos aceptados disponibles.",
@@ -5248,7 +5215,6 @@ const UI_CATALOG = {
     "downloadError.heading": "Impossible de préparer le téléchargement",
     "downloadError.retry": "Revenez à l’onglet d’analyse et réessayez le téléchargement. Les résultats scientifiques acceptés restent disponibles.",
     "downloadError.title": "Téléchargement scientifique",
-    "downloads.modelHelp": "Modèle accepté. Consultez la configuration pour connaître l’état de l’initialisation ou de l’entraînement et les conditions de réutilisation. Ces fichiers ne constituent pas à eux seuls un ensemble utilisable pour l’inférence.",
     "downloads.png": "Télécharger le PNG original",
     "editor.advancedParameters": "Paramètres avancés",
     "editor.annotationMethod": "Méthode d’annotation",
@@ -5793,7 +5759,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "Accepté et appliqué",
     "results.acceptedArgument": "Argument accepté",
     "results.acceptedArtifact": "Artefact accepté",
-    "results.acceptedOutput": "Sortie acceptée",
     "results.additionalFiles": "Fichiers supplémentaires",
     "results.annotationHierarchy": "Hiérarchie d’annotation",
     "results.branchCoverage": "Résumé enregistré des branches. L’omission d’une branche ne prouve pas son absence. Les résultats complets restent disponibles au téléchargement.",
@@ -5816,7 +5781,6 @@ const UI_CATALOG = {
     "results.loadingResults": "Chargement des résultats…",
     "results.markerActivityDotPlot": "Diagramme à points de l’activité des marqueurs",
     "results.markerActivityHeatmap": "Carte thermique de l’activité des marqueurs",
-    "results.methodsDescription": "Méthodes et paramètres acceptés, avec le relevé d’exécution et de provenance enregistré pour cette analyse.",
     "results.missingEvidence": "Les éléments probants acceptés sont indisponibles pour ces noms de sortie.",
     "results.missingSummary": "Résumé accepté indisponible. Les anciennes sorties détaillées restent accessibles.",
     "results.nBranches": "Nombre de branches",
@@ -5845,7 +5809,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "Sélectionné par ASW",
     "results.sharedCount": "Nombre de sorties acceptées documentées : {count}. Sources : {sources}. Des effectifs égaux ne suffisent pas à établir qu’il s’agit des mêmes cellules.",
     "results.sourceRuns": "Exécutions sources",
-    "results.sourceSize": "Taille de la source",
     "results.structuredAcceptedRecords": "Enregistrements structurés acceptés",
     "results.summary": "Résumé",
     "results.summaryBounded": "Le résumé est omis dans cette vue. Le rapport de preuves liste les champs acceptés disponibles.",
@@ -6272,7 +6235,6 @@ const UI_CATALOG = {
     "downloadError.heading": "ダウンロードを準備できませんでした",
     "downloadError.retry": "解析タブに戻り、ダウンロードを再試行してください。受理された科学的結果は引き続き利用できます。",
     "downloadError.title": "解析ファイルのダウンロード",
-    "downloads.modelHelp": "受理されたモデルです。初期化や学習の状態と再利用の要件は設定を確認してください。ダウンロードしたファイルだけでは推論環境は構成できません。",
     "downloads.png": "元の PNG をダウンロード",
     "editor.advancedParameters": "詳細パラメーター",
     "editor.annotationMethod": "アノテーション手法",
@@ -6817,7 +6779,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "受理された値と実際に使用した値",
     "results.acceptedArgument": "受理された引数",
     "results.acceptedArtifact": "受理された成果物",
-    "results.acceptedOutput": "受理された出力",
     "results.additionalFiles": "その他のファイル",
     "results.annotationHierarchy": "アノテーションの階層構造",
     "results.branchCoverage": "記録された分岐の要約です。省略された分岐が存在しないとは限りません。完全な結果はダウンロードできます。",
@@ -6840,7 +6801,6 @@ const UI_CATALOG = {
     "results.loadingResults": "結果を読み込んでいます…",
     "results.markerActivityDotPlot": "マーカー活性のドットプロット",
     "results.markerActivityHeatmap": "マーカー活性のヒートマップ",
-    "results.methodsDescription": "この解析とともに保存された、受理済みの手法、パラメーター、実行と来歴の記録です。",
     "results.missingEvidence": "これらの出力名に対応する受理済みの根拠は利用できません。",
     "results.missingSummary": "受理された要約は利用できません。過去の詳細な出力は引き続き参照できます。",
     "results.nBranches": "分岐数",
@@ -6869,7 +6829,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "ASW による選択",
     "results.sharedCount": "受理された {count} 件の出力に記録：{sources}。件数が等しいだけでは、同じ細胞を共有するとはいえません。",
     "results.sourceRuns": "出典となる実行",
-    "results.sourceSize": "ソースのサイズ",
     "results.structuredAcceptedRecords": "構造化された受理済みレコード",
     "results.summary": "要約",
     "results.summaryBounded": "この表示では要約を省略しています。利用できる受理済みフィールドはエビデンスレポートで確認できます。",
@@ -7296,7 +7255,6 @@ const UI_CATALOG = {
     "downloadError.heading": "다운로드를 준비하지 못했습니다",
     "downloadError.retry": "분석 탭으로 돌아가 다운로드를 다시 시도하세요. 승인된 과학적 결과는 계속 이용할 수 있습니다.",
     "downloadError.title": "분석 파일 다운로드",
-    "downloads.modelHelp": "승인된 모델입니다. 초기화 또는 학습 상태와 재사용 요건은 설정을 확인하세요. 다운로드 파일만으로는 독립적인 추론 환경을 구성할 수 없습니다.",
     "downloads.png": "원본 PNG 다운로드",
     "editor.advancedParameters": "고급 매개변수",
     "editor.annotationMethod": "주석 방법",
@@ -7841,7 +7799,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "승인된 값 및 실제 적용값",
     "results.acceptedArgument": "승인된 인수",
     "results.acceptedArtifact": "승인된 산출물",
-    "results.acceptedOutput": "승인된 출력",
     "results.additionalFiles": "추가 파일",
     "results.annotationHierarchy": "주석 계층 구조",
     "results.branchCoverage": "기록된 분기 요약입니다. 생략된 분기가 존재하지 않는다는 의미는 아닙니다. 전체 결과는 다운로드에서 확인할 수 있습니다.",
@@ -7864,7 +7821,6 @@ const UI_CATALOG = {
     "results.loadingResults": "결과 불러오는 중…",
     "results.markerActivityDotPlot": "마커 활성 점도표",
     "results.markerActivityHeatmap": "마커 활성 히트맵",
-    "results.methodsDescription": "이 분석과 함께 저장된 승인된 방법, 매개변수 및 실행·출처 기록입니다.",
     "results.missingEvidence": "이 출력 이름에 해당하는 승인된 근거를 사용할 수 없습니다.",
     "results.missingSummary": "승인된 요약을 사용할 수 없습니다. 이전 상세 출력은 계속 볼 수 있습니다.",
     "results.nBranches": "분기 수",
@@ -7893,7 +7849,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "ASW로 선택함",
     "results.sharedCount": "승인된 출력 {count}개에 기록됨: {sources}. 개수가 같다는 사실만으로 동일한 세포를 공유한다고 볼 수 없습니다.",
     "results.sourceRuns": "원본 실행",
-    "results.sourceSize": "소스 크기",
     "results.structuredAcceptedRecords": "구조화된 승인 레코드",
     "results.summary": "요약",
     "results.summaryBounded": "이 보기에서는 요약이 생략됩니다. 사용 가능한 승인 필드는 근거 보고서에서 확인할 수 있습니다.",
@@ -8320,7 +8275,6 @@ const UI_CATALOG = {
     "downloadError.heading": "无法准备下载文件",
     "downloadError.retry": "请返回分析标签页重试下载。已验收的科学结果仍可查看。",
     "downloadError.title": "科学结果下载",
-    "downloads.modelHelp": "模型已验收。请阅读配置，了解初始化或训练状态及复用要求。这些下载文件不能单独构成推理包。",
     "downloads.png": "下载原始 PNG",
     "editor.advancedParameters": "高级参数",
     "editor.annotationMethod": "注释方法",
@@ -8865,7 +8819,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "已验收且实际生效",
     "results.acceptedArgument": "已验收参数",
     "results.acceptedArtifact": "已验收产物",
-    "results.acceptedOutput": "已验收的输出",
     "results.additionalFiles": "其他文件",
     "results.annotationHierarchy": "注释层级结构",
     "results.branchCoverage": "此处为已记录的分支摘要。完整分支结果可在下载区获取。",
@@ -8888,7 +8841,6 @@ const UI_CATALOG = {
     "results.loadingResults": "正在加载结果…",
     "results.markerActivityDotPlot": "标志基因活性点图",
     "results.markerActivityHeatmap": "标志基因活性热图",
-    "results.methodsDescription": "与本次分析一同保存的已验收方法、参数、执行记录与来源信息。",
     "results.missingEvidence": "这些输出暂无可查看的已验收证据。",
     "results.missingSummary": "暂无已验收的摘要，仍可查看历史结果详情。",
     "results.nBranches": "分支数",
@@ -8917,7 +8869,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "ASW 选定",
     "results.sharedCount": "已在 {count} 项已验收输出中记录：{sources}。仅凭计数相同无法确定细胞相同。",
     "results.sourceRuns": "来源运行",
-    "results.sourceSize": "源文件大小",
     "results.structuredAcceptedRecords": "已验收的结构化记录",
     "results.summary": "结果摘要",
     "results.summaryBounded": "此视图省略了摘要。证据报告列出了可用的已验收字段。",
@@ -9344,7 +9295,6 @@ const UI_CATALOG = {
     "downloadError.heading": "無法準備下載檔案",
     "downloadError.retry": "請返回分析分頁重新下載。已接納的科學結果仍可使用。",
     "downloadError.title": "科學資料下載",
-    "downloads.modelHelp": "已接納模型。請查看設定以確認初始化或訓練狀態，以及再次使用的條件。這些下載項目不足以單獨執行推論。",
     "downloads.png": "下載原始 PNG",
     "editor.advancedParameters": "進階參數",
     "editor.annotationMethod": "註釋方法",
@@ -9889,7 +9839,6 @@ const UI_CATALOG = {
     "results.acceptedAndEffective": "已接納且已生效",
     "results.acceptedArgument": "已接納的引數",
     "results.acceptedArtifact": "已接納的產物",
-    "results.acceptedOutput": "已接納的輸出",
     "results.additionalFiles": "其他檔案",
     "results.annotationHierarchy": "註釋階層",
     "results.branchCoverage": "已記錄的分支摘要。略過的分支不代表不存在。完整結果仍可在下載區取得。",
@@ -9912,7 +9861,6 @@ const UI_CATALOG = {
     "results.loadingResults": "正在載入結果…",
     "results.markerActivityDotPlot": "標記活性點圖",
     "results.markerActivityHeatmap": "標記活性熱圖",
-    "results.methodsDescription": "已接納的方法、參數及執行與來源紀錄，皆隨此分析儲存。",
     "results.missingEvidence": "這些輸出名稱沒有可用的已接納證據。",
     "results.missingSummary": "無法取得已接納的摘要。仍可存取歷史輸出的詳細資料。",
     "results.nBranches": "分支數",
@@ -9941,7 +9889,6 @@ const UI_CATALOG = {
     "results.selectedByAsw": "由 ASW 選取",
     "results.sharedCount": "已為 {count} 項接納的輸出記錄來源：{sources}。僅憑數量相同無法證明使用相同細胞。",
     "results.sourceRuns": "來源執行",
-    "results.sourceSize": "來源大小",
     "results.structuredAcceptedRecords": "已接納的結構化紀錄",
     "results.summary": "摘要",
     "results.summaryBounded": "此檢視省略了摘要。證據報告列出可用的已接納欄位。",

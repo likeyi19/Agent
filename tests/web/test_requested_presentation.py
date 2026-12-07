@@ -450,3 +450,43 @@ def test_download_partition_keeps_each_exact_handle_once():
     assert text.count('"handle": "main"') == 1
     assert text.count('"handle": "other"') == 1
     assert 'Additional files' in text
+
+
+def test_shared_download_rows_show_names_sizes_and_actions_without_technical_metadata():
+    renderer = (functions('function formatBytes', 'function resultLabel')
+                + functions('function scientificArtifactPath', 'async function viewArtifact'))
+    result = _javascript_value('(() => {' + renderer + '''
+      const newNode = tag => ({tag,nodes:[],dataset:{},textContent:'',
+        get childElementCount(){return this.nodes.length;},
+        append(...nodes){this.nodes.push(...nodes);},replaceChildren(...nodes){this.nodes=nodes;},
+        setAttribute(k,v){this[k]=v;},addEventListener(){}});
+      const document = {createElement:newNode};
+      const state = {session:{session_id:'s',language:'de'}};
+      const revisionPath=(s,r)=>`/sessions/${s}/revisions/${r}`;
+      const artifactPath=(s,r,h)=>`${revisionPath(s,r)}/artifacts/${h}`;
+      const data={artifact_type:'scientific_matrix',title:'Accessibility matrix (H5AD)',
+        filename:'result.h5ad',size_bytes:1572864,handle:'matrix',revision_id:'r',
+        description:'Private test provenance',source_step:{content_type:'application/octet-stream',step_id:'internal-step'}};
+      const model={...data,artifact_type:'scientific_model',title:'Model configuration',
+        filename:'config.json',size_bytes:null,handle:'model',source_step:{data_output:false}};
+      const report={artifact_type:'analysis_report',handle:'report',revision_id:'r'};
+      const figure={artifact_type:'analysis_figure',handle:'figure',revision_id:'r'};
+      const list=newNode('ul');
+      renderArtifacts({artifacts:[report,figure],scientific_artifacts:[data,model]},list,()=> 'UMAP');
+      const childText = node => node.textContent + node.nodes.map(childText).join('');
+      const row = element => [childText(element.nodes[0]), childText(element.nodes[1])];
+      const primary=list.nodes[0].nodes.map(row);
+      const additional=list.nodes[1].nodes[0].nodes.slice(1).map(row);
+      const download=list.nodes[0].nodes[0].nodes[1];
+      return {primary,additional,href:download.href,filename:download.download};
+    })()''')
+    assert result == {
+        'primary': [
+            ['Accessibility matrix (H5AD)result.h5ad · 1,5 MiB', 'Herunterladen'],
+            ['Technischer Bericht (TXT)', 'Herunterladen'],
+            ['UMAP (PNG)', 'Herunterladen'],
+        ],
+        'additional': [['Model configurationconfig.json', 'Herunterladen']],
+        'href': '/api/v1/sessions/s/revisions/r/scientific-artifacts/matrix',
+        'filename': 'result.h5ad',
+    }

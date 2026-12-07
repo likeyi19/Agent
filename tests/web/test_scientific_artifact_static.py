@@ -21,7 +21,6 @@ def test_download_uses_server_descriptor_identity_and_normal_browser_attachment(
     assert 'scientificArtifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)' in files
     assert 'download.download = artifact.filename' in files
     assert 'artifact.title || artifact.label' in files
-    assert 'artifact.description ||' in files
     assert 'filename.textContent = artifact.filename' in files
     assert 'formatBytes(artifact.size_bytes)' in files
     assert 'artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id' in files
@@ -53,7 +52,7 @@ def test_details_report_and_figure_controls_remain_available():
     assert 'innerHTML' not in source
 
 
-def test_chat_and_details_use_server_file_descriptions_without_a_duplicate_label_policy():
+def test_shared_inventory_uses_server_file_names_without_a_duplicate_label_policy():
     source = (STATIC / 'app.js').read_text()
     policy = source[source.index('function supportedScientificFile'):source.index('function scientificFileNode')]
     for artifact_type in ('scientific_peaks', 'scientific_matrix', 'scientific_qc_table', 'scientific_selection_table',

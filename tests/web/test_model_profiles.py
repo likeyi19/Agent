@@ -1,4 +1,5 @@
 """Ordinary Web factories use selected transports without external requests."""
+import base64
 import json
 import socket
 import sys
@@ -37,8 +38,16 @@ QWEN_PROFILE = dict(profile_id='alibaba-qwen3-8-max', provider_id='alibaba',
                     model_id='qwen3.8-max', display_label='Qwen3.8-Max · Alibaba Cloud',
                     request_timeout_seconds=120)
 
+OPENAI_MODELS = (
+    ('gpt-6.2-astra', 'GPT-6.2 Astra', 'high'),
+    ('gpt-6.2-sol', 'GPT-6.2 Sol', 'medium'),
+    ('gpt-6.1-terra', 'GPT-6.1 Terra', 'medium'),
+    ('gpt-6-luna', 'GPT-6 Luna', 'medium'),
+    ('gpt-5.6-sol', 'GPT-5.6 Sol', None),
+)
 
-def configured_application(tmp_path, monkeypatch, *, fail_chat=False, include_alibaba=False):
+
+def configured_application(tmp_path, monkeypatch, *, fail_chat=False, include_alibaba=False, include_openai=False):
     initialized, requests, owner_calls = [], [], []
     decision = json.dumps(dict(turn_schema_version=1,
                               decision=dict(kind='clarify', reason='ambiguous_subject')))
@@ -46,9 +55,9 @@ def configured_application(tmp_path, monkeypatch, *, fail_chat=False, include_al
     class Client:
         def __init__(self, **kwargs):
             initialized.append(kwargs)
-            self.endpoint = kwargs['base_url']
             self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.chat_completion))
-            self.responses = SimpleNamespace(create=self.response)
+            self.responses = SimpleNamespace(create=self.response, with_raw_response=SimpleNamespace(
+                create=lambda **kwargs: SimpleNamespace(parse=lambda: self.response(**kwargs))))
 
         def chat_completion(self, **kwargs):
             requests.append(('chat', kwargs))
@@ -66,6 +75,7 @@ def configured_application(tmp_path, monkeypatch, *, fail_chat=False, include_al
     sdk.OpenAI = Client
     monkeypatch.setitem(sys.modules, 'openai', sdk)
     monkeypatch.setenv('OPENROUTER_API_KEY', 'injected-openrouter-test-key')
+    monkeypatch.setenv('OPENAI_API_KEY', 'injected-openai-test-key')
     monkeypatch.setenv('GROQ_API_KEY', 'injected-groq-test-key')
     monkeypatch.setenv('DASHSCOPE_API_KEY', 'injected-alibaba-test-key')
     monkeypatch.setenv('DASHSCOPE_BASE_URL', 'https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1')
@@ -82,9 +92,16 @@ def configured_application(tmp_path, monkeypatch, *, fail_chat=False, include_al
     registry = ToolRegistry(tuple(replace(default.get(name), function=forbidden)
                                   for name in default.names()))
     path = tmp_path / 'operator.json'
+    profiles = PROFILES + ([QWEN_PROFILE] if include_alibaba else [])
+    if include_openai:
+        profiles += [
+            dict(profile_id=model_id.replace('.', '-'), provider_id='openai', model_id=model_id, display_label=label,
+                 **({'reasoning_effort': effort} if effort is not None else {}))
+            for model_id, label, effort in OPENAI_MODELS
+        ]
     path.write_text(json.dumps(dict(workspace_root=str(tmp_path / 'workspace'),
-                                   default_profile_id='groq-primary',
-                                   model_profiles=PROFILES + ([QWEN_PROFILE] if include_alibaba else []))))
+                                   default_profile_id='gpt-6-2-sol' if include_openai else 'groq-primary',
+                                   model_profiles=profiles)))
     configuration = load_web_configuration(path)
     application = build_interactive_application(configuration, registry=registry)
     return application, initialized, requests, owner_calls
@@ -202,19 +219,88 @@ def test_unavailable_profiles_fail_before_provider_construction(tmp_path, monkey
         assert client.get('/api/v1/sessions/selection').json()['turns'] == []
 
 
+def test_reasoning_configuration_is_validated_captured_and_used_by_each_provider(tmp_path, monkeypatch):
+    application, initialized, requests, owners = configured_application(
+        tmp_path, monkeypatch, include_openai=True, include_alibaba=True)
+    with TestClient(create_app(application)) as client:
+        catalog = {c['profile_id']: c for c in client.get('/api/v1/models').json()['choices']}
+        for model_id, _, default in OPENAI_MODELS:
+            choices = ['low', 'medium', 'high', 'xhigh', 'max']
+            if not model_id.startswith('gpt-6.2'):
+                choices.insert(0, 'none')
+            assert catalog[model_id.replace('.', '-')]['reasoning_efforts'] == choices
+            assert catalog[model_id.replace('.', '-')]['default_reasoning_effort'] == (default or 'medium')
+            assert catalog[model_id.replace('.', '-')]['is_default'] == (model_id == 'gpt-6.2-sol')
+        assert catalog['groq-primary']['reasoning_efforts'] == ['low', 'medium', 'high']
+        assert catalog[QWEN_PROFILE['profile_id']]['reasoning_efforts'] == ['none', 'low', 'medium', 'xhigh']
+        assert 'reasoning_efforts' not in catalog['openrouter-primary']
+        client.post('/api/v1/sessions', json={'session_id': 'selection'}).raise_for_status()
+        url = '/api/v1/sessions/selection/turns'
+        body = dict(expected_generation=0, utterance='Please clarify the intended analysis.')
+        for profile, invalid_effort in [
+            ('gpt-6-2-astra', 'none'), ('groq-primary', 'max'),
+            (QWEN_PROFILE['profile_id'], 'high'), ('openrouter-primary', 'medium'),
+        ]:
+            response = client.post(url, json=dict(body, turn_id='invalid', profile_id=profile,
+                                                  reasoning_effort=invalid_effort))
+            assert response.status_code == 400
+        assert not initialized and not requests
+
+        cases = [
+            ('gpt-6-2-sol', None, 'medium', {'reasoning': {'effort': 'medium'}}),
+            ('gpt-6-2-sol', 'low', 'low', {'reasoning': {'effort': 'low'}}),
+            ('gpt-5-6-sol', None, None, {}),
+            ('openrouter-primary', None, None, {}),
+        ]
+        cases.extend(('groq-primary', e, e, {'reasoning': {'effort': e}}) for e in ('low', 'medium', 'high'))
+        cases.append((QWEN_PROFILE['profile_id'], None, None, {'extra_body': {'enable_thinking': False}}))
+        cases.extend((QWEN_PROFILE['profile_id'], e, e, {'extra_body': {'reasoning_effort': e}})
+                     for e in ('none', 'low', 'medium', 'xhigh'))
+        for index, (profile, override, captured, expected) in enumerate(cases):
+            turn_id = f'reasoning-{index}'
+            payload = dict(body, turn_id=turn_id, profile_id=profile)
+            if override is not None:
+                payload['reasoning_effort'] = override
+            before = len(requests)
+            assert client.post(url, json=payload).status_code == 202
+            turn = wait_turn(client, turn_id, session='selection')
+            assert turn['status'] == 'clarification' and turn['profile_id'] == profile
+            assert turn.get('reasoning_effort') == captured
+            assert len(requests) == before + 2
+            for _, request in requests[before:]:
+                assert request['model'] == catalog[profile]['model_id']
+                for field, value in expected.items():
+                    assert request[field] == value
+                for field in ('reasoning', 'reasoning_effort', 'thinking_budget'):
+                    if field not in expected:
+                        assert field not in request
+                    assert request.get('extra_body', {}).get(field) == expected.get('extra_body', {}).get(field)
+            assert client.post(url, json=payload).status_code == 202
+            assert len(requests) == before + 2
+        assert client.post(url, json=dict(body, turn_id='reasoning-1', profile_id='gpt-6-2-sol',
+                                          reasoning_effort='high')).status_code == 409
+        saved = client.get('/api/v1/sessions/selection').json()['turns']
+        assert [turn.get('reasoning_effort') for turn in saved] == [row[2] for row in cases]
+        assert owners == []
+
+
 def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_path, firefox):
     # Interleave provider rows and reuse a bare model ID across providers.
+    openai = [('openai-' + model.replace('.', '-'), 'openai', model, label)
+              for model, label, _ in OPENAI_MODELS]
+    groq = ('groq-gpt-oss-120b', 'groq', 'openai/gpt-oss-120b', 'GPT-OSS 120B')
+    floor = ('openrouter-gpt-5-6-sol', 'openrouter', 'openai/gpt-5.6-sol:floor', 'GPT-5.6 Sol (Floor)')
+    alibaba = ('alibaba-qwen3-8-max', 'alibaba', 'qwen3.8-max', 'Qwen3.8-Max')
+    standard = ('openrouter-gpt-5-6-sol-standard', 'openrouter', 'gpt-5.6-sol', 'GPT-5.6 Sol (Standard)')
     available = [
-        ('openai-gpt-5-6-sol', 'openai', 'gpt-5.6-sol', 'GPT-5.6 Sol'),
-        ('groq-gpt-oss-120b', 'groq', 'openai/gpt-oss-120b', 'GPT-OSS 120B'),
-        ('openrouter-gpt-5-6-sol', 'openrouter', 'openai/gpt-5.6-sol:floor', 'GPT-5.6 Sol (Floor)'),
-        ('alibaba-qwen3-8-max', 'alibaba', 'qwen3.8-max', 'Qwen3.8-Max'),
-        ('openrouter-gpt-5-6-sol-standard', 'openrouter', 'gpt-5.6-sol', 'GPT-5.6 Sol (Standard)'),
+        openai[0], groq, floor, alibaba, standard, *openai[1:],
         ('future', 'future-cloud_lab', 'future-model', 'Future model'),
     ]
-    default_id = available[0][0]
-    standard_id = available[4][0]
-    profiles = tuple(PlanningModelProfile(*row[:3]) for row in available) + (
+    default_id = openai[1][0]
+    standard_id = standard[0]
+    defaults = {model: effort for model, _, effort in OPENAI_MODELS}
+    profiles = tuple(PlanningModelProfile(*row[:3], reasoning_effort=defaults.get(row[2])
+        if row[1] == 'openai' else None) for row in available) + (
         PlanningModelProfile('disabled', 'hidden-provider', 'other', enabled=False),
         PlanningModelProfile('incapable', 'openrouter', 'other', supports_structured_output=False),
     )
@@ -227,6 +313,11 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
 
     @app.middleware('http')
     async def capture_turn(request, call_next):
+        if request.url.path == '/' and request.query_params.get('viewport') == 'mobile-test':
+            response = await call_next(request)
+            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace(
+                "frame-ancestors 'none'", "frame-ancestors 'self'")
+            return response
         if request.method == 'POST' and request.url.path.endswith('/turns'):
             body = await request.json()
             response = await call_next(request)
@@ -239,6 +330,7 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
 
     choice = '#model-choice'
     selected = '#model-menu [aria-checked="true"]'
+    effort = '#reasoning-effort'
     focus = 'return document.activeElement.value || document.activeElement.id'
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -250,19 +342,22 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             firefox.request('POST', firefox.path + '/url',
                             dict(url=f'http://127.0.0.1:{listener.getsockname()[1]}/'))
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
-            assert firefox.request('GET', firefox.element(choice) + '/computedlabel') == 'Conversation model GPT-5.6 Sol'
+            assert firefox.request('GET', firefox.element(choice) + '/computedlabel') == 'Conversation model GPT-6.2 Sol'
+            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == 'Reasoning effort'
+            assert js("return document.querySelector('#reasoning-effort').value") == 'medium'
             short_width = js("return document.querySelector('#model-choice').offsetWidth")
             firefox.click(choice)
             assert js("""return [...document.querySelectorAll('#model-menu [role="group"]')].map(group =>
                 [document.getElementById(group.getAttribute('aria-labelledby')).textContent,
                  [...group.querySelectorAll('[role="menuitemradio"]')].map(option => option.value)])""") == [
-                ['OpenAI', [default_id]], ['Groq', [available[1][0]]],
-                ['OpenRouter', [available[2][0], standard_id]], ['Alibaba Cloud', [available[3][0]]],
+                ['OpenAI', [row[0] for row in openai]], ['Groq', [groq[0]]],
+                ['OpenRouter', [floor[0], standard_id]], ['Alibaba Cloud', [alibaba[0]]],
                 ['Future Cloud Lab', ['future']],
             ]
-            assert firefox.request('GET', firefox.element(selected) + '/text') == 'GPT-5.6 Sol — Default'
+            assert firefox.request('GET', firefox.element(selected) + '/text') == 'GPT-6.2 Sol — Default'
             assert js(focus) == default_id
             assert js("return document.querySelector('#model-menu').offsetWidth") > short_width
+            firefox.screenshot(tmp_path / 'desktop-light-openai.png')
 
             firefox.type(selected, '\ue010')  # End and wrap across the provider headings.
             assert js(focus) == 'future'
@@ -271,7 +366,7 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             firefox.type('#model-menu [value="future"]', '\ue00c')
             assert js("return document.querySelector('#model-menu').hidden && document.activeElement.id") == 'model-choice'
             firefox.type(choice, '\ue015')
-            firefox.type(selected, '\ue015\ue015\ue015\ue00d')
+            firefox.type(selected, '\ue010\ue013\ue013\ue00d')
             assert js(focus) == standard_id
             assert js("return document.querySelector('#model-choice').offsetWidth") > short_width
             firefox.type(choice, '\ue007')
@@ -286,30 +381,84 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             assert js("return document.documentElement.dataset.theme") == 'dark'
             assert js("return document.documentElement.lang") == 'zh-CN'
             assert js("return document.querySelector('#model-menu .model-default').textContent") == '默认值'
+            firefox.screenshot(tmp_path / 'desktop-dark-openai.png')
 
-            for index, (profile_id, _, _, label) in enumerate(available[:5], start=1):
+            for index, (profile_id, provider_id, model_id, label) in enumerate([*openai, groq, floor, alibaba, standard], start=1):
                 if js("return document.querySelector('#model-menu').hidden"):
                     firefox.click(choice)
                 firefox.click(f'#model-menu [value="{profile_id}"]')
                 assert js("return document.querySelector('#model-value').textContent") == label
                 assert js(focus) == profile_id
+                if profile_id in (openai[0][0], groq[0], alibaba[0]):
+                    expected_options = {
+                        openai[0][0]: ['low', 'medium', 'high', 'xhigh', 'max'],
+                        groq[0]: ['low', 'medium', 'high'],
+                        alibaba[0]: ['none', 'low', 'medium', 'xhigh'],
+                    }
+                    assert js("return [...document.querySelector('#reasoning-effort').options].map(o => o.value)") == expected_options[profile_id]
+                    firefox.type(effort, '\ue011\ue015')
+                if profile_id in (floor[0], standard_id):
+                    assert js("return document.querySelector('#reasoning-effort').hidden")
                 firefox.type('#utterance', f'Clarify model selection {index}.')
                 firefox.click('#submit-turn')
                 eventually(lambda: len(submissions) == index)
                 session_id, body, status = submissions[-1]
                 assert status == 202 and body['profile_id'] == profile_id
+                overrides = {openai[0][0]: 'medium', groq[0]: 'medium', alibaba[0]: 'low'}
+                assert body.get('reasoning_effort') == overrides.get(profile_id)
                 eventually(lambda: service.turn(session_id, body['turn_id']).response)
                 turn = service.turn(session_id, body['turn_id'])
                 assert turn.status == 'clarification' and turn.profile_id == profile_id
+                configured_effort = defaults.get(model_id) if provider_id == 'openai' else None
+                assert turn.reasoning_effort == overrides.get(profile_id, configured_effort)
                 eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
 
+            # Reload an unsupported choice, then return to previously used models.
             firefox.request('POST', firefox.path + '/refresh', {})
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
             assert js("return document.querySelector('#model-choice').value") == standard_id
+            for profile_id, saved in overrides.items():
+                firefox.click(choice)
+                firefox.click(f'#model-menu [value="{profile_id}"]')
+                assert js("return document.querySelector('#reasoning-effort').value") == saved
+            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == '推理强度'
+            assert js("return document.querySelector('#reasoning-effort').selectedOptions[0].textContent") == '低'
+
+            # Firefox desktop windows have a minimum width. A same-origin
+            # frame gives the application an exact 390 × 844 CSS viewport.
+            js("""const frame = document.createElement('iframe');
+                frame.id = 'mobile-viewport';
+                frame.style = 'position:fixed;left:0;top:0;z-index:9999;width:390px;height:844px;border:0';
+                frame.src = '/?viewport=mobile-test';
+                document.body.append(frame);""")
+            frame = firefox.request('POST', firefox.path + '/element',
+                                    dict(using='css selector', value='#mobile-viewport'))
+            firefox.request('POST', firefox.path + '/frame', dict(id=frame))
+            eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
+            assert js("return [innerWidth, innerHeight]") == [390, 844]
+            assert js("return document.documentElement.dataset.theme") == 'dark'
+            assert js("""const model = document.querySelector('#model-choice').getBoundingClientRect();
+                const effort = document.querySelector('#reasoning-effort').getBoundingClientRect();
+                return model.right <= effort.left && effort.right <= innerWidth && Math.abs(model.top - effort.top) < 2;""")
+            def capture_mobile(filename):
+                firefox.request('POST', firefox.path + '/frame', dict(id=None))
+                png = firefox.request('GET', firefox.element('#mobile-viewport') + '/screenshot')
+                (tmp_path / filename).write_bytes(base64.b64decode(png))
+                firefox.request('POST', firefox.path + '/frame', dict(id=frame))
+
+            capture_mobile('mobile-dark-alibaba.png')
+            firefox.click('#appearance')
+            firefox.click('#language-toggle')
+            firefox.click('#language-menu [value="en"]')
+            assert js("return document.documentElement.dataset.theme") == 'light'
+            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == 'Reasoning effort'
+            assert js("return document.querySelector('#model-choice').getBoundingClientRect().width") >= 75
+            capture_mobile('mobile-light-alibaba.png')
             firefox.click('#new-session')
             eventually(lambda: js("return document.querySelector('#model-choice').value") == default_id)
+            assert js("return document.querySelector('#reasoning-effort').value") == 'medium'
             assert service.reopen_session(session_id).turns[-1].profile_id == standard_id
-            assert len(submissions) == 5
+            assert len(submissions) == 9
         finally:
             server.should_exit = True
             thread.join(timeout=15)

@@ -24,6 +24,7 @@ const element = (id) => document.getElementById(id);
 const inlineActivity = element("inline-activity");
 const state = {
   session: null, models: [], activeTurn: null, submission: null, initializing: true,
+  reasoningEfforts: new Map(),
   durableTurnIds: new Set(),
   posting: false, opening: false, timer: null, epoch: 0, pollEpoch: 0,
   viewedRevisionId: null, revision: null, revisionEpoch: 0,
@@ -112,6 +113,7 @@ function saveConveniences() {
     viewedRevisionId: state.session && state.viewedRevisionId !== state.session.active_revision_id ? state.viewedRevisionId : null,
     workspacePanel: element("research-layout").dataset.panel,
   };
+  if (state.reasoningEfforts.size) value.reasoningEfforts = Object.fromEntries(state.reasoningEfforts);
   try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value)); } catch (_) {}
 }
 
@@ -1920,7 +1922,7 @@ async function uploadDraftFiles() {
 function recheckPreparation(turn, referenceBinding = null) {
   if (state.posting || state.opening || !state.session || (state.activeTurn && !terminal(state.activeTurn))) return;
   const body = {turn_id: newTurnId(), expected_generation: state.session.generation,
-    utterance: "", profile_id: element("model-choice").value, resume_task_id: turn.preparation_task_id};
+    utterance: "", ...selectedModelConfiguration(), resume_task_id: turn.preparation_task_id};
   const uploaded = state.attachments.filter((a) => a.status === "uploaded").map((a) => a.resource.resource_id);
   if (uploaded.length) body.attachment_ids = uploaded;
   if (referenceBinding) body.parameter_overrides = [referenceBinding];
@@ -2690,6 +2692,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "Iterationen abgeschlossen · Training wird abgeschlossen",
     "progress.trainingIterations": "Trainingsiterationen",
     "progress.verifyingPublication": "Veröffentlichung wird geprüft",
+    "reasoning.high": "Hoch",
+    "reasoning.low": "Niedrig",
+    "reasoning.max": "Maximal",
+    "reasoning.medium": "Mittel",
+    "reasoning.none": "Keiner",
+    "reasoning.xhigh": "Sehr hoch",
     "recent.byId": "Über ID öffnen",
     "recent.clear": "Liste der letzten Gespräche leeren",
     "recent.clearHelp": "Leert die Liste dieses Browsers. Das geöffnete Gespräch und gespeicherte Analysen bleiben über ihre ID verfügbar.",
@@ -2894,6 +2902,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent-Modus",
     "toolbar.model": "Gesprächsmodell",
     "toolbar.new": "Neues Gespräch",
+    "toolbar.reasoning": "Denkaufwand",
     "toolbar.recent": "Zuletzt",
     "workspace.aUsefulLabelForThisLibrary": "Aussagekräftige Bezeichnung für diese Bibliothek",
     "workspace.acceptedFieldDetails": "Akzeptiertes Feld (Details)",
@@ -3710,6 +3719,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "Iterations complete · finalizing training",
     "progress.trainingIterations": "Training iterations",
     "progress.verifyingPublication": "Verifying publication",
+    "reasoning.high": "High",
+    "reasoning.low": "Low",
+    "reasoning.max": "Max",
+    "reasoning.medium": "Medium",
+    "reasoning.none": "None",
+    "reasoning.xhigh": "Extra High",
     "recent.byId": "Open by ID",
     "recent.clear": "Clear recent conversations",
     "recent.clearHelp": "Clears this browser’s list. The open conversation and saved analyses remain available by ID.",
@@ -3914,6 +3929,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent mode",
     "toolbar.model": "Conversation model",
     "toolbar.new": "New conversation",
+    "toolbar.reasoning": "Reasoning effort",
     "toolbar.recent": "Recent",
     "workspace.aUsefulLabelForThisLibrary": "A useful label for this library",
     "workspace.acceptedFieldDetails": "Accepted field (details)",
@@ -4730,6 +4746,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "Iteraciones completas · finalizando el entrenamiento",
     "progress.trainingIterations": "Iteraciones de entrenamiento",
     "progress.verifyingPublication": "Verificando la publicación",
+    "reasoning.high": "Alto",
+    "reasoning.low": "Bajo",
+    "reasoning.max": "Máximo",
+    "reasoning.medium": "Medio",
+    "reasoning.none": "Ninguno",
+    "reasoning.xhigh": "Muy alto",
     "recent.byId": "Abrir por ID",
     "recent.clear": "Borrar conversaciones recientes",
     "recent.clearHelp": "Borra la lista de este navegador. La conversación abierta y los análisis guardados seguirán disponibles por ID.",
@@ -4934,6 +4956,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Modo de Agent",
     "toolbar.model": "Modelo de conversación",
     "toolbar.new": "Nueva conversación",
+    "toolbar.reasoning": "Esfuerzo de razonamiento",
     "toolbar.recent": "Recientes",
     "workspace.aUsefulLabelForThisLibrary": "Una etiqueta descriptiva para esta biblioteca",
     "workspace.acceptedFieldDetails": "Campo aceptado (detalles)",
@@ -5750,6 +5773,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "Itérations terminées · finalisation de l’entraînement",
     "progress.trainingIterations": "Itérations d’entraînement",
     "progress.verifyingPublication": "Vérification de la publication",
+    "reasoning.high": "Élevé",
+    "reasoning.low": "Faible",
+    "reasoning.max": "Maximum",
+    "reasoning.medium": "Moyen",
+    "reasoning.none": "Aucun",
+    "reasoning.xhigh": "Très élevé",
     "recent.byId": "Ouvrir par ID",
     "recent.clear": "Effacer les conversations récentes",
     "recent.clearHelp": "Efface la liste dans ce navigateur. La conversation ouverte et les analyses enregistrées restent accessibles par ID.",
@@ -5954,6 +5983,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Mode d’Agent",
     "toolbar.model": "Modèle de conversation",
     "toolbar.new": "Nouvelle conversation",
+    "toolbar.reasoning": "Effort de raisonnement",
     "toolbar.recent": "Récentes",
     "workspace.aUsefulLabelForThisLibrary": "Un libellé descriptif pour cette bibliothèque",
     "workspace.acceptedFieldDetails": "Champ accepté (détails)",
@@ -6770,6 +6800,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "反復完了 · 学習の完了処理中",
     "progress.trainingIterations": "学習の反復回数",
     "progress.verifyingPublication": "公開結果を検証中",
+    "reasoning.high": "高",
+    "reasoning.low": "低",
+    "reasoning.max": "最大",
+    "reasoning.medium": "中",
+    "reasoning.none": "なし",
+    "reasoning.xhigh": "非常に高い",
     "recent.byId": "ID で開く",
     "recent.clear": "最近の会話をクリア",
     "recent.clearHelp": "このブラウザーの一覧を消去します。開いている会話と保存済みの解析は引き続き ID で利用できます。",
@@ -6974,6 +7010,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent のモード",
     "toolbar.model": "会話モデル",
     "toolbar.new": "新しい会話",
+    "toolbar.reasoning": "推論の強度",
     "toolbar.recent": "最近の会話",
     "workspace.aUsefulLabelForThisLibrary": "このライブラリを識別しやすいラベル",
     "workspace.acceptedFieldDetails": "受理されたフィールド（詳細）",
@@ -7790,6 +7827,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "반복 완료 · 학습 마무리 중",
     "progress.trainingIterations": "학습 반복 횟수",
     "progress.verifyingPublication": "게시 결과 검증 중",
+    "reasoning.high": "높음",
+    "reasoning.low": "낮음",
+    "reasoning.max": "최대",
+    "reasoning.medium": "중간",
+    "reasoning.none": "없음",
+    "reasoning.xhigh": "매우 높음",
     "recent.byId": "ID로 열기",
     "recent.clear": "최근 대화 목록 지우기",
     "recent.clearHelp": "이 브라우저의 목록을 지웁니다. 열려 있는 대화와 저장된 분석은 ID로 계속 이용할 수 있습니다.",
@@ -7994,6 +8037,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent 모드",
     "toolbar.model": "대화 모델",
     "toolbar.new": "새 대화",
+    "toolbar.reasoning": "추론 강도",
     "toolbar.recent": "최근 대화",
     "workspace.aUsefulLabelForThisLibrary": "이 라이브러리를 알아보기 쉬운 레이블",
     "workspace.acceptedFieldDetails": "승인된 필드(세부 정보)",
@@ -8810,6 +8854,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "迭代已完成 · 正在完成训练",
     "progress.trainingIterations": "训练迭代",
     "progress.verifyingPublication": "验证发布",
+    "reasoning.high": "高",
+    "reasoning.low": "低",
+    "reasoning.max": "最高",
+    "reasoning.medium": "中",
+    "reasoning.none": "无",
+    "reasoning.xhigh": "极高",
     "recent.byId": "通过 ID 打开",
     "recent.clear": "清空最近对话列表",
     "recent.clearHelp": "仅清空此浏览器的列表。仍可通过 ID 打开当前对话和已保存的分析。",
@@ -9014,6 +9064,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent 工作模式",
     "toolbar.model": "对话模型",
     "toolbar.new": "新建对话",
+    "toolbar.reasoning": "推理强度",
     "toolbar.recent": "最近对话",
     "workspace.aUsefulLabelForThisLibrary": "便于识别此文库的标签",
     "workspace.acceptedFieldDetails": "已验收字段（详情）",
@@ -9830,6 +9881,12 @@ const UI_CATALOG = {
     "progress.trainingFinalizing": "迭代已完成 · 正在完成訓練",
     "progress.trainingIterations": "訓練迭代次數",
     "progress.verifyingPublication": "正在驗證發布結果",
+    "reasoning.high": "高",
+    "reasoning.low": "低",
+    "reasoning.max": "最高",
+    "reasoning.medium": "中",
+    "reasoning.none": "無",
+    "reasoning.xhigh": "極高",
     "recent.byId": "依 ID 開啟",
     "recent.clear": "清除最近的對話",
     "recent.clearHelp": "清除此瀏覽器的清單。您仍可透過 ID 開啟目前的對話和已儲存的分析。",
@@ -10034,6 +10091,7 @@ const UI_CATALOG = {
     "toolbar.mode": "Agent 模式",
     "toolbar.model": "對話模型",
     "toolbar.new": "新增對話",
+    "toolbar.reasoning": "推理強度",
     "toolbar.recent": "最近使用",
     "workspace.aUsefulLabelForThisLibrary": "方便辨識此文庫的標籤",
     "workspace.acceptedFieldDetails": "已接納的欄位（詳細資料）",
@@ -11172,7 +11230,10 @@ async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = n
   try {
     const view = await api(sessionPath(sessionId));
     if (epoch !== state.epoch) return;
-    if (state.session?.session_id !== sessionId) setComposerDraft("");
+    if (state.session?.session_id !== sessionId) {
+      setComposerDraft("");
+      restoreModelConfiguration(view, readConveniences());
+    }
     state.attachmentSession = null;
     state.revision = null;
     state.scientificFiles.clear();
@@ -11726,7 +11787,37 @@ const languageMenu = element("language-menu");
 const modelChoice = element("model-choice");
 const modelMenu = element("model-menu");
 const modelControl = modelChoice.closest(".toolbar-model");
+const reasoningChoice = element("reasoning-effort");
 const modelProviderNames = {openai: "OpenAI", groq: "Groq", openrouter: "OpenRouter", alibaba: "Alibaba Cloud"};
+const reasoningLabels = {
+  none: "reasoning.none", low: "reasoning.low", medium: "reasoning.medium",
+  high: "reasoning.high", xhigh: "reasoning.xhigh", max: "reasoning.max",
+};
+
+function selectedModelConfiguration() {
+  const profile_id = modelChoice.value;
+  const effort = state.reasoningEfforts.get(profile_id);
+  return effort && !reasoningChoice.hidden ? {profile_id, reasoning_effort: effort} : {profile_id};
+}
+
+function restoreModelConfiguration(view, conveniences) {
+  const preferences = new Map(view.turns.filter(turn => turn.profile_id)
+    .map(turn => [turn.profile_id, turn.reasoning_effort]));
+  if (conveniences?.sessionId === view.session_id) {
+    for (const [profile, effort] of Object.entries(conveniences.reasoningEfforts || {})) {
+      preferences.set(profile, effort);
+    }
+  }
+  state.reasoningEfforts.clear();
+  for (const choice of state.models) {
+    const effort = preferences.get(choice.profile_id);
+    if (choice.reasoning_efforts?.includes(effort)) state.reasoningEfforts.set(choice.profile_id, effort);
+  }
+  const last = [...view.turns].reverse().find(turn => turn.profile_id);
+  const profile = conveniences?.sessionId === view.session_id && conveniences.profileId || last?.profile_id;
+  selectModel(state.models.find(choice => choice.profile_id === profile)
+    || state.models.find(choice => choice.is_default) || state.models[0]);
+}
 
 function modelProviderName(id) {
   if (Object.hasOwn(modelProviderNames, id)) return modelProviderNames[id];
@@ -11747,7 +11838,20 @@ function selectModel(choice) {
   for (const option of modelMenu.querySelectorAll("button")) {
     option.setAttribute("aria-checked", String(option.value === modelChoice.value));
   }
+  const efforts = choice?.reasoning_efforts || [];
+  reasoningChoice.hidden = !efforts.length;
+  reasoningChoice.replaceChildren(...efforts.map(effort => {
+    const option = document.createElement("option");
+    option.value = effort;
+    return bindMessage(option, reasoningLabels[effort], state.session?.language);
+  }));
+  reasoningChoice.value = state.reasoningEfforts.get(modelChoice.value) || choice?.default_reasoning_effort || "";
 }
+
+reasoningChoice.addEventListener("change", () => {
+  state.reasoningEfforts.set(modelChoice.value, reasoningChoice.value);
+  saveConveniences();
+});
 
 function renderModelChoices(savedProfileId) {
   const groups = new Map();
@@ -12126,6 +12230,7 @@ async function createSession() {
     element("resource-choice").value = "";
     element("input-choice").value = "";
     saveResourceSelection(); renderSelectedResources();
+    state.reasoningEfforts.clear();
     selectModel(state.models.find(choice => choice.is_default) || state.models[0]);
     displaySession(view);
     saveConveniences();
@@ -12469,7 +12574,7 @@ function clusterRefinementControl(turn) {
     if (!live || state.posting || !isCurrent()) return;
     if (action === "accept" && !update()) return;
     const body = {turn_id: newTurnId(), expected_generation: review.generation, utterance: "",
-      profile_id: element("model-choice").value,
+      ...selectedModelConfiguration(),
       clarification_choice: {question_turn_id: turn.turn_id, handle: review.handle + "." + action}};
     const values = mapping();
     if (action === "accept" && isEdited(values)) body.parameter_overrides = [{
@@ -12691,7 +12796,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
   const submit = value => {
     if (state.posting || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
     startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
-      profile_id: element("model-choice").value, clarification_choice: question,
+      ...selectedModelConfiguration(), clarification_choice: question,
       parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
   };
   if (option.selection_builder) {
@@ -12820,7 +12925,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
         if (step.native_function) override.native_function = step.native_function;
         if (step.port) { override.port = step.port; override.source = step.source; }
         startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
-          profile_id: element("model-choice").value, clarification_choice: question, parameter_overrides: [override]});
+          ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]});
       } catch (failure) {
         validation.show(failure.message);
       }
@@ -13420,7 +13525,7 @@ element("parameter-form").addEventListener("submit", async (event) => {
     if (editor.revisionId && !await continueFromResult(editor.revisionId, true)) return;
     if (state.parameterEditor !== editor) return;
     const body = {turn_id: newTurnId(), expected_generation: state.session.generation, utterance: "",
-      profile_id: element("model-choice").value, parameter_overrides: overrides};
+      ...selectedModelConfiguration(), parameter_overrides: overrides};
     if (editor.revisionId) body.rerun_revision_id = editor.revisionId;
     if (editor.question) body.clarification_choice = editor.question;
     closeParameters();
@@ -13443,7 +13548,7 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   if (!utterance.trim() && !clarificationChoice) return;
   const body = {
     turn_id: newTurnId(), expected_generation: state.session.generation,
-    utterance, profile_id: element("model-choice").value,
+    utterance, ...selectedModelConfiguration(),
   };
   if (candidateSelection !== null) body.candidate_selection = Object.freeze(candidateSelection);
   if (state.selectedResults?.length) body.selected_results = [...state.selectedResults];

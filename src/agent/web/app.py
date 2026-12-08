@@ -84,6 +84,7 @@ class SubmitTurn(_Body):
     expected_generation: StrictInt = Field(ge=0)
     utterance: StrictStr = Field(default="", max_length=4096)
     profile_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    reasoning_effort: StrictStr | None = Field(default=None, min_length=1, max_length=16)
     input_set_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     resource_id: StrictStr | None = Field(default=None, pattern=r'^local-[0-9a-f]{64}$')
     attachment_ids: list[StrictStr] = Field(default_factory=list, max_length=16)
@@ -183,6 +184,7 @@ class _LocalWorkers:
         try:
             return self.application.submit_turn(session_id, payload.turn_id, payload.utterance,
                 expected_generation=payload.expected_generation, profile_id=payload.profile_id,
+                reasoning_effort=payload.reasoning_effort,
                 input_sets=self.input_sets,
                 predecessor_turn_id=payload.predecessor_turn_id, attachment_ids=payload.attachment_ids,
                 clarification_choice=None if payload.clarification_choice is None else payload.clarification_choice.model_dump(),
@@ -261,6 +263,7 @@ class _LocalWorkers:
         # Domain validation and normalization belong to M18.2, not HTTP models.
         fingerprint = self.application.validate_submission(session_id, payload.turn_id, payload.utterance,
             expected_generation=payload.expected_generation, profile_id=payload.profile_id,
+            reasoning_effort=payload.reasoning_effort,
             input_sets=self.input_sets,
             predecessor_turn_id=payload.predecessor_turn_id, attachment_ids=payload.attachment_ids,
             clarification_choice=None if payload.clarification_choice is None else payload.clarification_choice.model_dump(),
@@ -286,7 +289,7 @@ class _LocalWorkers:
             self._reserve_capacity()
             receipt = _Receipt(fingerprint, TurnView(session_id, payload.turn_id,
                 payload.utterance, payload.expected_generation, profile_id=payload.profile_id,
-                status='submitted'))
+                status='submitted', reasoning_effort=payload.reasoning_effort))
             self.receipts[key] = receipt
             try:
                 receipt.future = self.pool.submit(self._invoke, session_id, payload, inputs)

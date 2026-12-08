@@ -161,10 +161,12 @@ class GroqPlanningModel:
         *,
         model: str,
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
+        reasoning_effort: str | None = None,
         _client: object | None = None,
     ) -> None:
         self._model = _validate_model(model)
         self._timeout = _validate_timeout(timeout)
+        self._reasoning_effort = reasoning_effort
         self._client = _validate_client(
             _default_client() if _client is None else _client
         )
@@ -195,6 +197,9 @@ class GroqPlanningModel:
         if not isinstance(schema, dict):  # pragma: no cover - mapping invariant
             raise TypeError("`response_schema` must serialize to a JSON object.")
 
+        reasoning = {}
+        if self._reasoning_effort is not None:
+            reasoning["reasoning"] = {"effort": self._reasoning_effort}
         try:
             response = self._client.responses.create(
                 model=self._model,
@@ -208,6 +213,7 @@ class GroqPlanningModel:
                     }
                 },
                 timeout=self._timeout,
+                **reasoning,
             )
         except Exception as exc:
             code, message = classify_provider_exception(exc)

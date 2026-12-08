@@ -847,6 +847,7 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
     const state={epoch:0,scientificFiles:new Map()};
     const nodes={};const element=id=>nodes[id]||(nodes[id]={value:''});
     const setComposerDraft=value=>{element('utterance').value=value;};
+    const readConveniences=()=>({}),restoreModelConfiguration=()=>{};
     const stopPolling=()=>{},renderExecution=()=>{},showError=()=>{},saveConveniences=()=>{},updateControls=()=>{};
     let view,watched=[];
     const api=async()=>view,sessionPath=id=>id;

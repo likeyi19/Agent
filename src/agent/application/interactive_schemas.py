@@ -172,6 +172,8 @@ class ModelChoice(_JsonModel):
     is_default: bool
     provider_id: str | None = None
     model_id: str | None = None
+    reasoning_efforts: tuple[str, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
+    default_reasoning_effort: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.profile_id, 'profile_id')
@@ -411,6 +413,7 @@ class TurnView(_JsonModel):
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     language_source: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     execution_errors: tuple[ClientError, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
+    reasoning_effort: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _optional_identifier(self.preparation_task_id, 'preparation_task_id')
@@ -444,7 +447,7 @@ class TurnView(_JsonModel):
         _identifier(self.turn_id, 'turn_id')
         _text(self.utterance, 'utterance', MAX_UTTERANCE_LENGTH, empty=True)
         _natural(self.base_generation, 'base_generation')
-        for name in ('profile_id', 'run_id', 'revision_id', 'base_revision_id'):
+        for name in ('profile_id', 'run_id', 'revision_id', 'base_revision_id', 'reasoning_effort'):
             _optional_identifier(getattr(self, name), name)
         _text(self.status, 'turn status', 64)
         if self.response is not None and not isinstance(self.response, PresentedResponse):

@@ -180,9 +180,10 @@ def test_builtin_factory_constructs_only_the_selected_adapter(
     model = build_default_planning_model_factory_registry().create(profile)
 
     assert isinstance(model, PlanningModel)
-    assert calls == [
-        {"model": profile.model_id, "timeout": profile.request_timeout_seconds}
-    ]
+    expected = {"model": profile.model_id, "timeout": profile.request_timeout_seconds}
+    if provider_id in ("openai", "groq", "alibaba"):
+        expected["reasoning_effort"] = None
+    assert calls == [expected]
 
 
 def test_custom_factory_injection_and_registry_are_immutable() -> None:
@@ -321,4 +322,5 @@ def test_profile_and_registry_never_receive_environment_credentials(
         "supports_structured_output",
         "request_timeout_seconds",
         "provider_max_price",
+        "reasoning_effort",
     }

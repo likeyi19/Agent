@@ -108,7 +108,8 @@ def build_planning_model_profile(
 
 def _alibaba_factory(profile: PlanningModelProfile) -> PlanningModel:
     from .alibaba_planning import AlibabaPlanningModel
-    return AlibabaPlanningModel(model=profile.model_id, timeout=profile.request_timeout_seconds)
+    return AlibabaPlanningModel(model=profile.model_id, timeout=profile.request_timeout_seconds,
+                                reasoning_effort=profile.reasoning_effort)
 
 
 def _openai_factory(profile: PlanningModelProfile) -> PlanningModel:
@@ -117,6 +118,7 @@ def _openai_factory(profile: PlanningModelProfile) -> PlanningModel:
     return OpenAIPlanningModel(
         model=profile.model_id,
         timeout=profile.request_timeout_seconds,
+        reasoning_effort=profile.reasoning_effort,
     )
 
 
@@ -135,6 +137,7 @@ def _groq_factory(profile: PlanningModelProfile) -> PlanningModel:
     return GroqPlanningModel(
         model=profile.model_id,
         timeout=profile.request_timeout_seconds,
+        reasoning_effort=profile.reasoning_effort,
     )
 
 

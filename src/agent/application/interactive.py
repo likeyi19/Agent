@@ -422,7 +422,9 @@ class InteractiveAgentApplication:
 
     def model_choices(self):
         return tuple(ModelChoice(p.profile_id, self._labels.get(p.profile_id, p.model_id),
-                     p.profile_id == self._default, p.provider_id, p.model_id)
+                     p.profile_id == self._default, p.provider_id, p.model_id,
+                     reasoning_efforts=p.reasoning_efforts or None,
+                     default_reasoning_effort=p.default_reasoning_effort)
                      for p in self._profiles.values() if p.enabled and p.supports_structured_output
                      and p.provider_id in self._factory.provider_ids)
 
@@ -717,6 +719,8 @@ class InteractiveAgentApplication:
             expected_generation=generation, execution_inputs=inputs, predecessor_turn_id=predecessor)
         if registered_input is not None:
             submission['registered_input'] = registered_input.attribution()
+        if profile.reasoning_effort is not None:
+            submission['reasoning_effort'] = profile.reasoning_effort
         return submission
 
     @staticmethod
@@ -731,7 +735,7 @@ class InteractiveAgentApplication:
         return False
 
     def _checked_submission(self, session_id, turn_id, utterance, *, expected_generation,
-                            execution_inputs=None, predecessor_turn_id=None, profile_id=None,
+                            execution_inputs=None, predecessor_turn_id=None, profile_id=None, reasoning_effort=None,
                             registered_input=None, attachment_ids=(), clarification_choice=None, parameter_overrides=(), candidate_selection=None, selected_results=(), rerun_revision_id=None, resume_task_id=None):
         _identifier(turn_id)
         if (type(expected_generation) is not int or expected_generation < 0
@@ -739,7 +743,14 @@ class InteractiveAgentApplication:
             raise _fail('INTERACTIVE_INPUT_INVALID')
         if predecessor_turn_id is not None:
             _identifier(predecessor_turn_id)
-        profile = self._profile(self._default if profile_id is None else profile_id)
+        state = self._load(session_id)
+        existing = next((i for i in state.interactions if i.turn_id == turn_id), None)
+        captured = None if existing is None else (existing.submission or {}).get('profile_id')
+        profile = self._profile(profile_id if profile_id is not None else captured or self._default)
+        if reasoning_effort is not None:
+            if reasoning_effort not in profile.reasoning_efforts:
+                raise _fail('INTERACTIVE_INPUT_INVALID')
+            profile = replace(profile, reasoning_effort=reasoning_effort)
         if registered_input is not None:
             if execution_inputs is not None or type(registered_input) not in (RegisteredInput, RegisteredInputCollection, RegisteredInputGroup):
                 raise ResourceAdmissionError('LOCAL_RESOURCE_BINDING_INVALID')
@@ -799,8 +810,6 @@ class InteractiveAgentApplication:
                 raise ValueError('Submission bound exceeded.')
         except (ValueError, TypeError, UnicodeError) as exc:
             raise _fail('INTERACTIVE_INPUT_INVALID') from exc
-        state = self._load(session_id)
-        existing = next((i for i in state.interactions if i.turn_id == turn_id), None)
         if existing is None and not utterance.strip() and not resume_task_id and not rerun_revision_id and not clarification_choice:
             from .dialogue_execution import capture_prerequisite
             pending = capture_prerequisite(state.interactions, state.active_revision_id,
@@ -872,7 +881,7 @@ class InteractiveAgentApplication:
         return profile, inputs, submission, state, duplicate
 
     def validate_submission(self, session_id, turn_id, utterance, *, expected_generation,
-                            execution_inputs=None, predecessor_turn_id=None, profile_id=None,
+                            execution_inputs=None, predecessor_turn_id=None, profile_id=None, reasoning_effort=None,
                             registered_input=None, input_sets=(), attachment_ids=(), clarification_choice=None, parameter_overrides=(), candidate_selection=None, selected_results=(), rerun_revision_id=None, resume_task_id=None):
         """Check a submission without providers, persistence, or execution.
 
@@ -881,7 +890,7 @@ class InteractiveAgentApplication:
         ``submit_turn`` repeats admission under the existing processing lease.
         """
         _, _, submission, _, duplicate = self._checked_submission(session_id, turn_id, utterance,
-            expected_generation=expected_generation, execution_inputs=execution_inputs,
+            expected_generation=expected_generation, execution_inputs=execution_inputs, reasoning_effort=reasoning_effort,
             predecessor_turn_id=predecessor_turn_id, profile_id=profile_id, registered_input=registered_input, attachment_ids=attachment_ids, clarification_choice=clarification_choice, parameter_overrides=parameter_overrides, candidate_selection=candidate_selection, selected_results=selected_results, rerun_revision_id=rerun_revision_id, resume_task_id=resume_task_id)
         if not duplicate and registered_input is not None:
             self.resources.validate_binding(registered_input)
@@ -889,10 +898,10 @@ class InteractiveAgentApplication:
                            utterance=utterance, submission=submission))
 
     def submit_turn(self, session_id, turn_id, utterance, *, expected_generation,
-                    execution_inputs=None, predecessor_turn_id=None, profile_id=None,
+                    execution_inputs=None, predecessor_turn_id=None, profile_id=None, reasoning_effort=None,
                     registered_input=None, input_sets=(), attachment_ids=(), clarification_choice=None, parameter_overrides=(), candidate_selection=None, selected_results=(), rerun_revision_id=None, resume_task_id=None):
         profile, inputs, submission, state, duplicate = self._checked_submission(
-            session_id, turn_id, utterance, expected_generation=expected_generation,
+            session_id, turn_id, utterance, expected_generation=expected_generation, reasoning_effort=reasoning_effort,
             execution_inputs=execution_inputs, predecessor_turn_id=predecessor_turn_id,
             profile_id=profile_id, registered_input=registered_input, attachment_ids=attachment_ids, clarification_choice=clarification_choice, parameter_overrides=parameter_overrides, candidate_selection=candidate_selection, selected_results=selected_results, rerun_revision_id=rerun_revision_id, resume_task_id=resume_task_id)
         if duplicate:
@@ -1176,6 +1185,7 @@ class InteractiveAgentApplication:
             base_generation=turn.base_generation if interaction is None else interaction.base_generation,
             base_revision_id=turn.base_revision_id if interaction is None else interaction.base_revision_id,
             profile_id=None if interaction is None or interaction.submission is None else interaction.submission.get('profile_id'),
+            reasoning_effort=None if interaction is None else (interaction.submission or {}).get('reasoning_effort'),
             run_id=run_id, revision_id=None if turn is None else turn.revision_id,
             status=status, response=response, error=error, steps=steps, state_revision=state_revision,
             attachments=tuple(attachments), submitted_attachment_ids=submitted_attachment_ids,

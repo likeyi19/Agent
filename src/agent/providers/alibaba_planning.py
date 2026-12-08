@@ -97,12 +97,14 @@ def _completed_content(response: object, model: str) -> str:
 class AlibabaPlanningModel:
     """One explicitly selected model behind the ordinary PlanningModel API."""
 
-    def __init__(self, *, model: str, timeout: float = 60.0, _client: object | None = None) -> None:
+    def __init__(self, *, model: str, timeout: float = 60.0,
+                 reasoning_effort: str | None = None, _client: object | None = None) -> None:
         profile = PlanningModelProfile(
             "alibaba-adapter", "alibaba", model, request_timeout_seconds=timeout
         )
         self._model = profile.model_id
         self._timeout = profile.request_timeout_seconds
+        self._reasoning_effort = reasoning_effort
         client = _default_client() if _client is None else _client
         if not callable(getattr(getattr(getattr(client, "chat", None), "completions", None), "create", None)):
             raise TypeError("Alibaba planning client must provide chat.completions.create().")
@@ -126,6 +128,8 @@ class AlibabaPlanningModel:
         if not isinstance(response_schema, Mapping):
             raise TypeError("`response_schema` must be a mapping.")
         schema = _plain_json(response_schema)
+        extra_body = ({"enable_thinking": False} if self._reasoning_effort is None
+                      else {"reasoning_effort": self._reasoning_effort})
         try:
             response = self._client.chat.completions.create(
                 model=self._model,
@@ -136,7 +140,7 @@ class AlibabaPlanningModel:
                 stream=False,
                 timeout=self._timeout,
                 max_completion_tokens=_MAX_COMPLETION_TOKENS,
-                extra_body={"enable_thinking": False},
+                extra_body=extra_body,
             )
         except Exception as exc:
             code, message = classify_provider_exception(exc)

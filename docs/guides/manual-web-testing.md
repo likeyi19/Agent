@@ -1,14 +1,14 @@
 # Manual researcher Web service
 
 The manual service uses `config/operator-manual.json` under
-`/home/likeyi/program/agent-data`. Its five model profiles include the default
-OpenAI GPT-5.6 Sol profile. The selector reads the configured profiles.
-Conda activation supplies credentials and native runtime bindings.
+`/home/likeyi/program/agent-data`. New AI Research conversations default to
+OpenAI GPT-6.2 Sol with Medium reasoning effort. Conda activation supplies
+credentials and native runtime bindings.
 
 ## Start on the host
 
 ```bash
-bash /home/likeyi/program/agent-data/config/start-agent-manual.sh
+systemctl --user start agent-manual-web.service
 curl --fail --silent http://127.0.0.1:8000/api/v1/health
 ```
 
@@ -50,7 +50,10 @@ authenticates access to this loopback service. The application rejects foreign
 Origin headers for mutations; use the UI and API through the same forwarded URL.
 No firewall change is needed.
 
-The page should offer **GPT-5.6 Sol · OpenAI API** in **Conversation model**.
+**Conversation model** lists the configured profiles by provider. The adjacent
+**Reasoning effort** control appears for profiles with adjustable effort.
+Changes apply to the next submitted turn. GPT-5.6 Sol remains selectable for
+comparison with the historical scientific validation baseline.
 Use **Open by ID** beside recent conversations to reopen a known Session.
 Start with **New conversation**. **Recent conversations · this browser** is browser-local history;
 an old acceptance entry can remain in that list after its workspace is retired. A new Session starts without accepted results or uploaded
@@ -59,12 +62,12 @@ configured model and instance availability without a model call; the operator fi
 
 ## Stop on the host
 
-Finish or cancel active work in the UI, then run the managed stop script.
+Finish or cancel active work in the UI, then stop the service.
 
 ```bash
-bash /home/likeyi/program/agent-data/config/stop-agent-manual.sh
+systemctl --user stop agent-manual-web.service
 ss -ltnp 'sport = :8000'
 ```
 
-The script checks the process identity before sending SIGTERM. Close the
-local SSH tunnel when finished.
+The service's stop script checks the process identity before sending SIGTERM.
+Close the local SSH tunnel when finished.

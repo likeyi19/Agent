@@ -214,6 +214,15 @@ def message(language, identity, **slots):
     return _template(resolve_locale(language), identity).format_map(slots)
 
 
+def task_message_id(tool):
+    identity = 'task.' + re.sub(r'_([a-z])', lambda m: m[1].upper(), tool.lower())
+    return identity if identity in _catalog('en') else None
+
+
+def task_message(language, tool):
+    return message(language, task_message_id(tool) or 'task.analysis')
+
+
 def localized_public_error(language, code, description):
     """Return catalog prose only for a complete, recognized wire description."""
     for identity in PUBLIC_ERROR_IDS.get(code, ()):

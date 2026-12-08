@@ -92,14 +92,15 @@ def test_source_field_role_assertion_preserves_native_cell_axis_qualification(tm
         assert LABEL not in public['source_fields'][0]['fields']
 
 
-def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox):
+@pytest.mark.parametrize('single', [False, True], ids=['selection', 'confirmation'])
+def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox, single):
     field = 'obs.细胞类型 Δ (reference)!'
     predicted_field = 'External clustering (α)'
     path = tmp_path / 'clustered.h5ad'
     data = ad.AnnData(obs=pd.DataFrame({
         predicted_field: ['a', 'a', 'b', 'b', 'c', 'c'],
         field: ['x', 'x', 'x', 'y', 'y', 'z'],
-        'donor': ['p', 'q', 'p', 'q', 'p', 'q'],
+        **({} if single else {'donor': ['p', 'q', 'p', 'q', 'p', 'q']}),
     }, index=[f'cell-{i}' for i in range(6)]))
     data.write_h5ad(path)
 
@@ -127,7 +128,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
         expected_generation=0, execution_inputs=dict(analysis_path=str(path), reference_h5ad_path=str(path),
                                                      cluster_key=predicted_field))
     assert question.status == 'clarification', question.to_dict()
-    assert {choice['value'] for choice in question.clarification_choices} == {field, 'donor'}
+    assert {choice['value'] for choice in question.clarification_choices} == ({field} if single else {field, 'donor'})
     selected = next(choice for choice in question.clarification_choices if choice.get('value') == field)
     assert selected['label'] == 'obs.' + field
     assert selected['field_presentation']['count'] == 3
@@ -143,12 +144,27 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
         script("document.getElementById('session-input').value = 'session'; document.getElementById('reopen-form').requestSubmit();")
         eventually(lambda: '参考注释字段' in browser_text(prompt_text))
         script("document.querySelector('.conversation-navigation').open = false;")
-        assert browser_text(button) == field + '（3 个观测类别）'
+        if single:
+            assert question.preparation_question['mode'] == 'confirm'
+            assert field in script("return document.querySelector(arguments[0]).getAttribute('aria-label')", button)
+        else:
+            assert browser_text(button + ' > span:first-child') == field
+            assert browser_text(button + ' .clarification-value') == '实际出现 3 个类别'
+        assert script("""const list = document.querySelector('.clarification-list');
+            const rows = [...list.querySelectorAll('button')];
+            return rows.length === arguments[0]
+              && (rows.length === 1 || rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top)
+              && rows.every(row => !row.querySelector('svg,img') && getComputedStyle(row).borderTopWidth === '0px');""",
+            1 if single else 2)
         firefox.screenshot(tmp_path / 'automatic-zh.png')
         firefox.click('#language-toggle')
         firefox.click('#language-menu [value="en"]')
         assert 'reference annotation field' in browser_text(prompt_text)
-        assert browser_text(button) == field + ' (3 observed categories)'
+        if single:
+            assert browser_text(button + ' > span:first-child') == 'Confirm and continue'
+        else:
+            assert browser_text(button + ' > span:first-child') == field
+            assert browser_text(button + ' .clarification-value') == '3 observed categories'
         firefox.screenshot(tmp_path / 'manual-en.png')
         firefox.click(button)
         sessions = app._application.sessions

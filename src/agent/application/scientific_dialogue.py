@@ -1540,7 +1540,7 @@ def _completion_task_context(state, admitted, labels):
                 'between declarations, bindings, and accepted scientific findings.')
 
 
-def completion(sessions, session_id, turn_id, outcome, *, model=None):
+def completion(sessions, session_id, turn_id, outcome, *, model=None, presentation=None):
     """Deliver accepted science through the same facts and R5 answer path.
 
     This runs after scientific acceptance, outside the scientific failure handler.
@@ -1553,6 +1553,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
     turn = state.turn(turn_id)
     revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
+    presenter = presentation if presentation is not None else interaction
     origin = None if interaction is None else _received_origin(interaction, state.interactions)
     intent = {} if origin is None else origin.admitted or {}
     requested = intent.get('delivery', ())
@@ -1567,10 +1568,10 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
         relationships = _figure_relationships(state, figures, native_delivery)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         limitations.append('Accepted figure identity is unavailable.')
-    artifacts, composed, plot_delivery = _compose_presentation(sessions, session_id, interaction, model)
+    artifacts, composed, plot_delivery = _compose_presentation(sessions, session_id, presenter, model)
     if plot_delivery.get('options'):
         from .visualization_selection import question_outcome
-        return question_outcome(sessions, interaction, plot_delivery)
+        return question_outcome(sessions, presenter, plot_delivery)
     if composed:
         relationships.extend(_figure_relationships(state, composed, composed))
     delivery = dict(requested=list(requested), accepted_figures=len(figures),
@@ -1601,7 +1602,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
             accepted_step_sha256=g['canonical']['accepted_step_sha256'], subject=None) for g in groups)
         admitted = dict(target=None, comparison=None, completion_delivery=delivery, completion_run_id=turn.run_id,
                         completion_revision_id=revision.revision_id, presentation_artifacts=artifacts,
-                        presentation_turn_id=turn_id)
+                        presentation_turn_id=presenter.turn_id)
         if intent.get('comparison') is not None:
             from .result_reading import comparison_inputs
             try:
@@ -1621,10 +1622,12 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None):
         delivery['limitations'] = limitations
         # The captured original request continues through prerequisite turns.
         # Only existing explicit delivery intentions request extra language work.
-        reading = replace(interaction, admitted=admitted)
+        reading = replace(presenter, admitted=admitted)
         result = answer(sessions, session_id, reading, model, evidence_targets=targets,
                         question=origin.utterance)
         if result.error is not None:
+            if presentation is not None:
+                return result
             return status_outcome(replace(outcome, error=result.error, artifacts=artifacts), result.error.code)
         return replace(outcome, text=result.text, scientific=result.scientific, artifacts=artifacts, language=result.language)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):

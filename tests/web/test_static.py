@@ -568,7 +568,7 @@ def test_selected_input_label_and_result_details_use_existing_safe_read_paths():
     assert 'inputContext();' in code
     button = code[code.index('result.className = "secondary view-result"'):code.index('buttons.append(result)')]
     assert 'result.textContent = wording("conversation.viewResultDetails")' in button
-    assert 'loadRevision(resultRevision)' in button
+    assert 'loadRevision(targets.details)' in button
     assert 'showWorkspacePanel("results")' in button and 'details.focus' in button
     assert 'submitRequest(' not in button and 'postSubmission(' not in button
     assert 'execution_inputs' not in code and 'innerHTML' not in code
@@ -819,7 +819,7 @@ def test_gallery_downloads_and_conversation_use_the_existing_result_owners():
     history=code[code.index('function renderHistory'):code.index('function updateControls')]
     assert 'metadata.append(note)' in code[code.index('function renderTurnRecords'):code.index('async function createSession')]
     assert '(response || article).append(note)' not in history
-    assert 'loadRevision(resultRevision)' in history
+    assert 'loadRevision(targets.details)' in history
 
 
 def test_report_uses_a_primary_file_row_without_nested_list_or_preview_action():

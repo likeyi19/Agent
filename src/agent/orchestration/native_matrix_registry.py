@@ -21,7 +21,7 @@ def classify(exception):
 
 def tool_spec(owner):
     from .registry import (NativeFunctionCatalog, ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
-        ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
+        ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, PlanningProvenanceRole, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer, _planning_argument as arg,
         _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
         _semantic_request_member as rm, _semantic_argument_port as scalar)
@@ -70,7 +70,8 @@ def tool_spec(owner):
             target_count_source=arg((str,), 'Use reference for requested matching of observed categories, or explicit for an integer.',
                 choices=('explicit', 'reference'), scientific_parameter=True, conversational_choice=True),
             target_reference_field=arg((str,), 'Exact explicitly named reference obs field. Omit when the annotation field has not been identified.',
-                scientific_parameter=True, conversational_exact_string=True),
+                scientific_parameter=True, conversational_exact_string=True, observation_source='dataset',
+                provenance=PlanningProvenanceRole.REFERENCE),
             target_resolution_min=arg((int, float), 'Explicitly requested nonnegative lower resolution bound; omission uses 0.',
                 scientific_parameter=True, minimum=0),
             target_resolution_max=arg((int, float), 'Explicitly requested upper resolution bound; omission uses 3.',

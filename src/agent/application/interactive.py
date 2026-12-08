@@ -176,7 +176,8 @@ def _present(outcome, state=None, *, turn_id=None):
                              version=3 if artifacts else 2, artifacts=artifacts or None, language=language,
                              cluster_refinement=outcome.cluster_refinement,
                              visualization_options=outcome.visualization_options,
-                             summary_refs=(outcome.scientific.summary_refs or None) if scientific is not None else None)
+                             summary_refs=(outcome.scientific.summary_refs or None)
+                             if scientific is not None and outcome.kind == 'execute' else None)
 
 
 def _step_function(step, run):
@@ -333,8 +334,114 @@ def _executing_unit_steps(run):
     return executing
 
 
+def _request_origin(interaction, by_id):
+    from .dialogue_execution import _received_origin
+    confirmation = (interaction.admitted or {}).get('cluster_confirmation')
+    if confirmation is not None:
+        interaction = by_id[confirmation['origin_turn_id']]
+    return _received_origin(interaction, by_id).turn_id
+
+
+def _request_contributors(state, interaction, turn, response, status):
+    """Read the completed request through existing continuation links."""
+    if status not in {'succeeded', 'activated', 'stale', 'answered'} or (
+            response is not None and (response.kind == 'clarify' or response.cluster_refinement)):
+        return None, ()
+    admitted = {} if interaction is None else interaction.admitted or {}
+    continuation = admitted.get('visualization_continuation')
+    revisions = {r.turn_id: r for r in state.revisions}
+    revision = revisions.get(turn.turn_id) if turn is not None else None
+    if continuation is not None:
+        revision = revisions.get(continuation['source_turn_id'])
+    if interaction is None:
+        return turn.turn_id, (revision,) if revision else ()
+    by_id = {i.turn_id: i for i in state.interactions}
+
+    origin = _request_origin(interaction, by_id)
+    before = state.interactions[:state.interactions.index(interaction)]
+    after = state.interactions[len(before) + 1:]
+    if any(i.status in {'submitted', 'answered', 'clarification', 'admitted'}
+           and _request_origin(i, by_id) == origin for i in after):
+        return None, ()
+    contributions = tuple(revisions[i.turn_id] for i in before
+        if i.turn_id in revisions and _request_origin(i, by_id) == origin)
+    if revision is not None and revision not in contributions:
+        contributions += (revision,)
+    return origin, contributions
+
+
+def _result_actions(sessions, state, contributors, response):
+    if not contributors:
+        discussed = {t['revision_id'] for t in ((response.scientific or {}).get('targets', ())
+                     if response else ())}
+        return {'details': next(iter(discussed))} if len(discussed) == 1 else None
+    actions = {'details': contributors[-1].revision_id}
+    from agent.orchestration.prior_outputs import optional_binding_for_locator, qualified_dependencies_for_locator
+    from .structured_parameters import result_parameters
+    app = sessions._application
+    for candidate in reversed(contributors):
+        if 'continue' not in actions:
+            try:
+                if any(optional_binding_for_locator(o, app.run_store, app.registry)
+                       or qualified_dependencies_for_locator(o, app.run_store, app.registry)
+                       for o in candidate.outputs):
+                    actions['continue'] = candidate.revision_id
+            except (ValueError, RuntimeError, OSError):
+                pass
+        if 'adjust' not in actions:
+            try:
+                editor = result_parameters(sessions, state.session_id, candidate.revision_id)
+                if any(p['editable'] and not p.get('presentation_alias')
+                       for step in editor['steps'] for p in step['parameters']):
+                    actions['adjust'] = candidate.revision_id
+            except (ValueError, RuntimeError, OSError):
+                pass
+    return actions
+
+
+def _step_views(store, run, *, running=False, processing=None):
+    from agent.orchestration.annotation_runs import progress_view
+    from agent.tools.training_progress import step_fields
+    executing = _executing_unit_steps(run) if running and processing is not False else {}
+    now = datetime.now(timezone.utc)
+    return tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
+        function_name=_step_function(s, run),
+        error_message=public_error_message(s.error) if s.error else None,
+        error_code=s.error.code if s.error else None,
+        annotation_progress=progress_view(store, run, s.step_id) if s.tool_name == 'annotate_scATAC_cell_types' else None,
+        executing=executing.get(s.step_id),
+        elapsed_seconds=max(0, int((now - datetime.fromisoformat(s.started_at)).total_seconds()))
+            if running and processing is not False and s.status.value == 'RUNNING' and s.started_at else None,
+        **(step_fields(run, s) if processing is not False else {})) for s in run.steps)
+
+
+def _request_steps(store, state, contributors, interaction, response, own_run, own_steps):
+    """Order exact run checkpoints and committed presentation receipts."""
+    by_turn = {r.turn_id: r for r in contributors}
+    final_turn = interaction.turn_id if interaction else None
+    rows = []
+    for turn_id in dict.fromkeys((*by_turn, final_turn)):
+        revision = by_turn.get(turn_id)
+        if revision is not None:
+            try:
+                steps = own_steps if revision.run_id == own_run else _step_views(store, store.load(revision.run_id))
+            except RunNotFoundError:
+                steps = ()
+            rows.extend(replace(step, run_id=revision.run_id) for step in steps)
+        saved = response if turn_id == final_turn else next(
+            (i.presentation for i in state.interactions if i.turn_id == turn_id), None)
+        pins = (saved.artifacts if isinstance(saved, PresentedResponse) else (saved or {}).get('artifacts')) or ()
+        if pins:
+            rows.append(StepView(pins[0]['figure_id'], 'deliver_scientific_figures', 'SUCCEEDED', 1,
+                                 presentation_turn_id=turn_id))
+    return tuple(rows) or None
+
+
 def _conversation_title(state, turns):
     """Summarize recorded task and source labels for the browser index."""
+    from agent.locales import message, task_message
+    from .responses import conversation_language
+    language = conversation_language(state.interactions)
     first = next((i for i in state.interactions if i.utterance.strip()), None)
     task = next((t for t in turns if t.steps and t.revision_id), None)
     operations = []
@@ -342,18 +449,16 @@ def _conversation_title(state, turns):
         tools = {step.tool_name for step in task.steps}
         methods = {(step.function_name or '').rsplit('.', 1)[-1] for step in task.steps}
         if 'annotate_scATAC_cell_types' in tools:
-            operations.append('Cell type annotation')
+            operations.append(message(language, 'editor.cellTypeAnnotation'))
         if any('differential_accessibility' in tool for tool in tools):
-            operations.append('Differential accessibility')
+            operations.append(message(language, 'task.differentialAccessibility'))
         clustered = bool(methods & {'leiden', 'louvain', 'kmeans', 'hierarchical', 'dbscan'})
         if 'umap' in methods:
-            operations.append('Clustering and UMAP' if clustered else 'UMAP')
+            operations.append(message(language, 'task.clusteringUmap') if clustered else 'UMAP')
         elif clustered:
-            operations.append('Clustering')
+            operations.append(message(language, 'task.clustering'))
         if not operations:
-            from agent.report.analysis_report import _TOOL_TITLES
-            operations.extend(dict.fromkeys(_TOOL_TITLES[step.tool_name] for step in task.steps
-                                            if step.tool_name in _TOOL_TITLES))
+            operations.extend(dict.fromkeys(task_message(language, step.tool_name) for step in task.steps))
     submission = {} if first is None else first.submission or {}
     used = () if task is None else tuple(a for a in task.attachments if a['use'] == 'consumed')
     sources = used or submission.get('attachments') or (submission.get('registered_input') or {}).get('members', ())
@@ -492,9 +597,10 @@ class InteractiveAgentApplication:
                     r.revision_id == state.active_revision_id for r in selected):
                 active = next(r for r in state.revisions if r.revision_id == state.active_revision_id)
                 selected = (active,) + selected[-(limit - 1):] if limit > 1 else (active,)
+            positions = {r.revision_id: index for index, r in enumerate(state.revisions, 1)}
             revisions = tuple(RevisionView(r.revision_id, r.parent_revision_id, r.turn_id,
-                r.revision_id == state.active_revision_id, tuple(o.name for o in r.outputs))
-                for r in selected)
+                r.revision_id == state.active_revision_id, tuple(o.name for o in r.outputs),
+                number=positions[r.revision_id]) for r in selected)
             interaction_ids = [i.turn_id for i in state.interactions]
             # Legacy metadata has no conversation chronology. Keep it separate
             # at the front so bounded display history retains recent captures.
@@ -577,8 +683,17 @@ class InteractiveAgentApplication:
                         from agent.locales import resolve_locale
                         report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
                         groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
-            from .result_summary import revision_summary
-            summary = revision_summary(groups, {o.name for o in turn.retained_outputs},
+            from .result_summary import contributing_outcomes, revision_summary
+            retained = {o.name for o in turn.retained_outputs}
+            by_id = {i.turn_id: i for i in state.interactions}
+            contributing_runs = {revision.run_id}
+            if turn.turn_id in by_id:
+                origin = _request_origin(by_id[turn.turn_id], by_id)
+                contributing_runs.update(r.run_id for r in state.revisions[:state.revisions.index(revision)]
+                    if r.turn_id in by_id and _request_origin(by_id[r.turn_id], by_id) == origin)
+            dependencies = contributing_outcomes(self._application.sessions, state, revision,
+                [g['canonical_output'] for g in groups if g['canonical_output'] not in retained], contributing_runs)
+            summary = revision_summary(groups + dependencies, retained,
                 () if view.response is None else view.response.summary_refs or ())
             run = self._application.run_store.load(revision.run_id)
             # The accepted scientific Revision remains successful independently
@@ -1033,21 +1148,8 @@ class InteractiveAgentApplication:
                 raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
             if run is not None:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
-                from agent.orchestration.annotation_runs import progress_view
-                from agent.tools.training_progress import step_fields
-                executing = _executing_unit_steps(run) if status == 'running' and processing is not False else {}
-                now = datetime.now(timezone.utc)
-                steps = tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
-                    function_name=_step_function(s, run),
-                    error_message=public_error_message(s.error) if s.error else None,
-                    error_code=s.error.code if s.error else None,
-                    annotation_progress=progress_view(self._application.run_store,run,s.step_id)
-                        if s.tool_name=='annotate_scATAC_cell_types' else None,
-                    executing=executing.get(s.step_id),
-                    elapsed_seconds=max(0, int((now - datetime.fromisoformat(s.started_at)).total_seconds()))
-                        if status == 'running' and processing is not False and s.status.value == 'RUNNING'
-                        and s.started_at else None,
-                    **(step_fields(run, s) if processing is not False else {})) for s in run.steps)
+                steps = _step_views(self._application.run_store, run, running=status == 'running',
+                                    processing=processing)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
                 elif status == 'succeeded' and turn.status == 'failed':
@@ -1063,6 +1165,8 @@ class InteractiveAgentApplication:
             status, error = 'navigated', None
         if response is not None and response.error is not None:
             error = response.error
+        if response is not None and response.kind == 'clarify':
+            status = 'clarification'
         if (interaction is not None and interaction.prerequisite is not None
                 and interaction.status == 'clarification'):
             status, error = 'clarification', None
@@ -1186,6 +1290,12 @@ class InteractiveAgentApplication:
                 action = 'resume' if record['resume'].get('continue_answer') else 'recheck'
             elif record.get('authorization') is not None:
                 action = 'execute'
+        elif admitted.get('visualization_continuation') and len(preceding) > 1:
+            from .visualization_selection import submitted_option
+            selected = submitted_option(interaction, preceding[-2])
+            if selected is not None:
+                answer_display = (dict(text=selected['label']),)
+        completed_request, contributors = _request_contributors(state, interaction, turn, response, status)
         return TurnView(session_id=state.session_id, turn_id=turn_id,
             utterance='' if interaction is None else interaction.utterance,
             base_generation=turn.base_generation if interaction is None else interaction.base_generation,
@@ -1202,6 +1312,10 @@ class InteractiveAgentApplication:
             preparation_question=question, preparation_answers=answer_display, preparation_action=action,
             clarification_choices=choices or None, language=language,
             language_source=interaction.language_source if interaction is not None else None,
+            result_actions=_result_actions(self._application.sessions, state, contributors, response)
+                if completed_request else None,
+            request_steps=_request_steps(self._application.run_store, state, contributors, interaction,
+                response, run_id, steps) if completed_request else None,
             execution_errors=tuple(e for e in execution_errors if e != error) or None)
 
     def turn(self, session_id, turn_id):

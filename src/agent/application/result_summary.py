@@ -18,6 +18,10 @@ _OUTCOMES = {
     'model_state': 7,
     'n_cells': 8,
     'n_features': 9,
+    'parameter_selection.target_count': 0,
+    'parameter_selection.target_source.observed_categories': 0,
+    'parameter_selection.matched': 2,
+    'parameter_selection.selected_value': 2,
 }
 _STRUCTURED = ('metrics', 'evaluation', 'evaluation_metrics', 'study_metrics',
                'grouping_summary', 'parameters')
@@ -41,7 +45,7 @@ def candidates(evidence):
         if priority is None and key.startswith(('metrics.', 'evaluation.', 'evaluation_metrics.', 'study_metrics.')):
             priority = 6
         if isinstance(value, Mapping):
-            if depth < 3 and (path.split('.')[0] in _STRUCTURED or 'metric' in path):
+            if depth < 4 and (path.split('.')[0] in _STRUCTURED or 'metric' in path):
                 for part, item in value.items():
                     yield from collect(path + '.' + part, item, depth=depth + 1)
             return
@@ -53,7 +57,18 @@ def candidates(evidence):
             priority = 12 if path.startswith('n_') else 20
         name = {'actual_count': 'n_groups', 'resolution': 'resolution',
                 'input_barcodes': 'input_barcodes', 'output_barcodes': 'retained_barcodes'}.get(last, last)
+        if key == 'parameter_selection.target_source.observed_categories':
+            name = 'reference_category_count'
+        if key == 'parameter_selection.selected_value':
+            selection = parameters['parameter_selection']
+            if selection.get('target_count') is None:
+                return
+            name = selection['parameter']
+        if key == 'parameter_selection.matched':
+            name = 'target_matched'
         if key == 'parameter_selection.status':
+            if type(parameters.get('parameter_selection', {}).get('matched')) is bool:
+                return
             name = 'match_status'
         label = labels.get(path) or _FIELD_LABELS.get(name, name.replace('_', ' ').capitalize())
         row = dict(field=path, key=name, label=label, value=value)
@@ -83,10 +98,39 @@ def candidates(evidence):
     return sorted(rows, key=lambda pair: pair[1])
 
 
+def contributing_outcomes(sessions, state, revision, outputs, contributing_runs):
+    """Supplement the compact summary with outcomes owned by exact dependencies."""
+    from .dialogue_evidence import completion_views
+    if not outputs:
+        return []
+    selected = {o.name: o for o in revision.outputs}
+    targets = [dict(revision_id=revision.revision_id, output_name=name,
+        accepted_step_sha256=selected[name].accepted_step_sha256, subject=None) for name in outputs]
+    try:
+        _, views, _, _ = completion_views(sessions, state, targets, revision.run_id, None)
+    except (ValueError, RuntimeError, OSError):
+        return []
+    dependencies = []
+    for evidence in views[len(targets):]:
+        source = evidence.source
+        locator = source.output_locator
+        if locator['run_id'] not in contributing_runs:
+            continue
+        available = {f.field: f.value for f in evidence.facts if f.status == 'available'}
+        parameters = available.get('parameters') or {}
+        if not isinstance(parameters, Mapping) or (parameters.get('parameter_selection') or {}).get('target_count') is None:
+            continue
+        identity = locator['run_id'], locator['step_id'], locator.get('operation_index')
+        dependencies.append(dict(handle=identity, dependency=True, canonical_output=identity,
+            outputs=(), derived_from=(), label=available.get('function_name', source.tool_name),
+            evidence=evidence.to_dict()))
+    return dependencies
+
+
 def revision_summary(groups, retained, selected):
     """Use ordered response references with a bounded, role-based fallback."""
     visible = [g for g in groups if g['evidence'] and not g.get('factual_report')
-               and any(o['name'] not in retained for o in g['outputs'])]
+               and (g.get('dependency') or any(o['name'] not in retained for o in g['outputs']))]
     offered = {g['canonical_output']: candidates(g['evidence']) for g in visible}
     rank = {g['canonical_output']: i for i, g in enumerate(visible)}
     requested = []
@@ -95,11 +139,20 @@ def revision_summary(groups, retained, selected):
             if row['field'] == ref['field']:
                 requested.append((ref['output'], row))
                 break
-    rows = requested or [(name, row) for _, _, name, row in sorted(
+    fallback = [(name, row) for _, _, name, row in sorted(
         ((score, -rank[name], name, row) for name, options in offered.items() for row, score in options),
         key=lambda item: item[:2])]
+    # An execution's final dataset may carry coordinates while its accepted
+    # dependency owns the fitted scientific outcome.
+    dependencies = {g['canonical_output'] for g in visible if g.get('dependency')}
+    inherited = [(name, row) for name, row in fallback if name in dependencies
+                 and (row['field'].startswith('parameters.parameter_selection.')
+                      or row['field'] == 'parameters.effective_native_parameters.resolution')]
+    fallback = [(name, row) for name, row in fallback if name not in dependencies]
+    rows = inherited + (requested or fallback)
     by_key = {}
     labels = {g['canonical_output']: g['label'] for g in visible}
+    tools = {g['canonical_output']: g.get('tool') for g in visible}
     by_handle = {g['handle']: g for g in visible}
 
     def ancestry(group):
@@ -124,6 +177,7 @@ def revision_summary(groups, retained, selected):
         if key in by_key:
             if labels[name] not in by_key[key]['sources']:
                 by_key[key]['sources'].append(labels[name])
+                by_key[key]['source_tools'].append(tools[name])
         elif len(by_key) < 6:
-            by_key[key] = dict(row, sources=[labels[name]])
+            by_key[key] = dict(row, sources=[labels[name]], source_tools=[tools[name]])
     return list(by_key.values())

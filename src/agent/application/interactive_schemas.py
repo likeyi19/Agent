@@ -358,6 +358,8 @@ class StepView(_JsonModel):
     status: str
     attempts: int
     function_name: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    run_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    presentation_turn_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
@@ -414,8 +416,16 @@ class TurnView(_JsonModel):
     language_source: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     execution_errors: tuple[ClientError, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
     reasoning_effort: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    result_actions: object = dataclass_field(default=None, metadata={'omit_none': True})
+    request_steps: tuple[StepView, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
+        if self.result_actions is not None:
+            if set(self.result_actions) - {'details', 'continue', 'adjust'}:
+                raise ValueError('Invalid result actions.')
+            for revision_id in self.result_actions.values():
+                _identifier(revision_id, 'result action target')
+            object.__setattr__(self, 'result_actions', freeze_json_mapping(self.result_actions, 'result actions'))
         _optional_identifier(self.preparation_task_id, 'preparation_task_id')
         if self.preparation_recheck is not None:_boolean(self.preparation_recheck,'preparation_recheck')
         if self.preparation_question is not None:
@@ -482,6 +492,7 @@ class RevisionView(_JsonModel):
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     summary: tuple = ()
     methods: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
+    number: int | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         object.__setattr__(self, 'summary', freeze_json_mapping({'rows': self.summary}, 'result summary')['rows'])

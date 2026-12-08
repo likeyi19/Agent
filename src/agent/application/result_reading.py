@@ -71,6 +71,27 @@ def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
     return tuple(lineage)
 
 
+def observation_choices(store, registry, run_id, step_id):
+    """Recorded observation operands along the exact accepted cell lineage."""
+    from .structured_parameters import operation_arguments
+    choices, seen = [], set()
+    for source_run, step, _ in analysis_lineage(store, run_id, step_id, cell_axis=True):
+        tool = registry.get(step.tool_name)
+        arguments = operation_arguments(step)
+        for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
+            semantics = spec.planning
+            value = arguments.get(name)
+            if (semantics and semantics.observation_source and isinstance(value, str)
+                    and semantics.observation_axis == 'obs' and len(value) <= 256):
+                identity = tool.name, name, value, semantics.provenance_role
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                choices.append(dict(tool=tool.name, argument=name, field=value,
+                    role=semantics.provenance_role, run_id=source_run, step_id=step.step_id))
+    return choices
+
+
 def original_source(store, run_id, step_id, *, cell_axis=False):
     """Follow only exact accepted source identities."""
     run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]
@@ -534,6 +555,12 @@ def coordinate_plot_inputs(sessions, session_id, request):
         outcomes.append(dict(index=0, status='ready', fields=[]))
     for index, coloring in enumerate(drawing['colorings']):
         proposed = [choices[str(index)]] if str(index) in choices else list(coloring['fields'])
+        if '@reference' in proposed:
+            app = sessions._application
+            fields = observation_choices(app.run_store, app.registry, coordinate['run_id'], coordinate['step_id'])
+            inferred = ['result:' + item['field'] for item in fields if item['role'] in ('reference', 'ground_truth')]
+            proposed = list(dict.fromkeys(f for field in proposed
+                for f in (inferred if field == '@reference' else [field])))
         candidates = []
         try:
             labels = coordinate if coloring['labels'] == 'coordinates' else output(coloring['labels'], 'labels')

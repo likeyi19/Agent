@@ -346,9 +346,27 @@ def _research_intent(interaction, decision):
     if any(text not in interaction.utterance for text in unfulfilled):
         raise IntentError('ungrounded_operand')
     retained = []
+    observation_consumers = set()
     explicit = {(d.tool, d.argument, getattr(d, 'native_function', None)) for d in get('arguments', ())} if not isinstance(decision, Mapping) else set()
     for reference in get('retain_parameters', ()):
         row = by_handle.get(reference.result)
+        if reference.consumer_tool is not None:
+            observed = [] if row is None else [p for p in row.get('observation_choices', ())
+                                               if p['argument'] == reference.argument]
+            if len(observed) != 1 or not (
+                    reference.result in input_results or 'current' in row['relations']):
+                raise IntentError('unavailable_context')
+            if any((tool, argument) == (reference.consumer_tool, reference.consumer_argument)
+                   for tool, argument, _ in explicit):
+                continue
+            consumer = reference.consumer_tool, reference.consumer_argument
+            if consumer in observation_consumers:
+                raise IntentError('ambiguous_parameter')
+            observation_consumers.add(consumer)
+            retained.append(dict(result=reference.result, argument=reference.argument,
+                tool=reference.consumer_tool, observation_argument=reference.consumer_argument,
+                observation=_serialize(observed[0])))
+            continue
         candidates = [] if row is None else [p for p in row['parameters'] if p['argument'] == reference.argument]
         if len(candidates) != 1:
             raise IntentError('unavailable_context')
@@ -364,6 +382,14 @@ def _with_retained(registry, values, retained):
     values = dict(values)
     names = set()
     for row in retained:
+        if 'observation' in row:
+            _, spec = _parameter_input(registry, row['tool'], row['observation_argument'])
+            roles = {spec.planning.provenance_role, row['observation']['role']}
+            if (spec.planning.observation_source is None or spec.planning.observation_axis != 'obs'
+                    or (len(roles) > 1 and not roles <= {'reference', 'ground_truth'})):
+                raise IntentError('invalid_reference')
+            spec.validate(row['observation_argument'], row['observation']['field'])
+            continue  # Preparation binds it to the selected observation source.
         name, spec = _parameter_input(registry, row['tool'], row['argument'])
         if row.get('native_function') is not None:
             from agent.orchestration.native_parameters import declaration_input
@@ -401,6 +427,8 @@ def _retained_field_roles(sessions, interaction, retained, roles):
     explicit = {(r.tool, r.port) for r in roles}
     received = (interaction.submission or {}).get('execution_inputs', {})
     for row in retained:
+        if 'observation' in row:
+            continue
         _, argument = _parameter_input(registry, row['tool'], row['argument'])
         port_name = argument.planning.observation_source
         key = row['tool'], port_name
@@ -458,7 +486,8 @@ def _validate_research_intent(interaction):
         arguments=_scientific_arguments(_serialize(admitted.get('arguments', ()))),
         references=tuple(admitted.get('references', ())), delivery=tuple(admitted.get('delivery', ())),
         input_results=tuple(admitted.get('input_results', ())),
-        retain_parameters=tuple(RetainedParameter(row['result'], row['argument']) for row in retained),
+        retain_parameters=tuple(RetainedParameter(row['result'], row['argument'],
+            row['tool'] if 'observation' in row else None, row.get('observation_argument')) for row in retained),
         unfulfilled=tuple(admitted.get('unfulfilled', ())), visualization=admitted.get('visualization'),
         comparison=admitted.get('comparison'))
     expected = _research_intent(interaction, decision)
@@ -637,7 +666,7 @@ def _validate_argument_record(interaction):
                 from agent.orchestration.native_parameters import declaration_input
                 names = {declaration_input(registry, d, _parameter_input(registry, d.tool, d.argument)[0]) for d in declarations}
                 names.update(_parameter_input(registry, row['tool'], row['argument'])[0]
-                             for row in admitted.get('retained_parameters', ()))
+                             for row in admitted.get('retained_parameters', ()) if 'observation' not in row)
                 without = {k: v for k, v in values.items() if k not in names}
                 if 'arguments_added_inputs' in admitted:
                     added = admitted['arguments_added_inputs']
@@ -1648,15 +1677,19 @@ def is_execution_command(utterance):
 
 def _received_origin(interaction, interactions):
     """Follow exact persisted links to the original received request."""
-    if interaction.preparation is not None:
-        return next(i for i in interactions if i.turn_id == interaction.preparation['task_origin'])
-    by_id = {i.turn_id: i for i in interactions}
+    by_id = interactions if isinstance(interactions, Mapping) else {i.turn_id: i for i in interactions}
     visited = set()
     while True:
+        if interaction.preparation is not None:
+            return by_id[interaction.preparation['task_origin']]
         if interaction.turn_id in visited:
             raise IntentError('invalid_prerequisite')
         visited.add(interaction.turn_id)
         admitted = interaction.admitted or {}
+        drawing = admitted.get('visualization_continuation')
+        if drawing is not None:
+            interaction = by_id[drawing['source_turn_id']]
+            continue
         continuation = admitted.get('parameter_continuation', admitted.get('continuation'))
         if 'scope_selection' in admitted:
             interaction = by_id[admitted['scope_selection']]
@@ -1818,7 +1851,7 @@ def admit(sessions, interaction, decision, inputs):
             names = {declaration_input(sessions._application.registry, d, _parameter_input(sessions._application.registry, d.tool, d.argument)[0])
                      for d in decision.arguments}
             names.update(_parameter_input(sessions._application.registry, row['tool'], row['argument'])[0]
-                         for row in admitted.get('retained_parameters', ()))
+                         for row in admitted.get('retained_parameters', ()) if 'observation' not in row)
             if decision.arguments or admitted.get('retained_parameters'):
                 admitted['arguments_added_inputs'] = sorted(names - set(inputs or {}))
             admitted['arguments_received_inputs_sha256'] = digest({} if inputs is None else _serialize(inputs))

@@ -79,6 +79,7 @@ def result_descriptions(sessions, state, captured):
     """
     from .dialogue_execution import scientific_parameters
     from .dialogue_evidence import _unsafe_fact_value
+    from .result_reading import observation_choices
     from .structured_parameters import operation_arguments, recorded_native_kwargs
     from agent.schemas import StepOutputRef
     from agent.schemas.prior_output import PriorOutputRef
@@ -136,6 +137,9 @@ def result_descriptions(sessions, state, captured):
         names = {m['output_name'] for m in group['members']}
         from .result_reading import handoff
         capability = handoff(sessions._application.run_store, locator.run_id, locator.step_id)
+        observed = [row for row in observation_choices(sessions._application.run_store,
+            sessions._application.registry, locator.run_id, locator.step_id)
+            if not _unsafe_fact_value(row['field'])][:16]
         result.append(dict(handle=group['handle'], outputs=[m['handle'] for m in group['members']],
             canonical_output=item['handle'], tool=step.tool_name, version=item['version'],
             relations=list(item['relations']), uses=['reference'],
@@ -145,7 +149,8 @@ def result_descriptions(sessions, state, captured):
                 **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
                 grouping=None if capability['groups'] is None else capability['groups']['field']),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
-            parameters=values, derived_from=[g['handle'] for g in groups
+            parameters=values, **({'observation_choices': observed} if observed else {}),
+            derived_from=[g['handle'] for g in groups
                 if (locators[g['handle']].run_id, locators[g['handle']].step_id) in dependencies]))
     return result
 

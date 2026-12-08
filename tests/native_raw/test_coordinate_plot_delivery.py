@@ -29,8 +29,22 @@ class PlotModel(Model):
             groups = value['dialogue']['result_groups']
             if question.startswith('Build'):
                 if self.same_run:
-                    return self.execution(drawing=self.drawing('new', ('@grouping',), ('source:celltype',)))
+                    fields = (('source:celltype', 'source:celltype_fine') if 'ambiguous' in question
+                              else ('@reference',) if 'match the cell type count' in question else ('source:celltype',))
+                    return self.execution(drawing=self.drawing('new', ('@grouping',), fields))
                 return self.execution()
+            if question.startswith('Evaluate'):
+                group = next(g for g in groups if g.get('is_active'))
+                decision = dict(kind='execute_plan', target='evaluate_cell_clustering',
+                    input_results=[group['handle']], delivery=['explanation'])
+                if 'established' in question:
+                    reference, = [row for row in group['observation_choices'] if row['role'] == 'reference']
+                    decision['retain_parameters'] = [dict(result=group['handle'], argument=reference['argument'],
+                        consumer_tool='evaluate_cell_clustering', consumer_argument='label_key')]
+                if 'celltype_alt instead' in question:
+                    decision['arguments'] = [dict(tool='evaluate_cell_clustering', argument='label_key',
+                        literal='celltype_alt', evidence='use celltype_alt instead', native_function=None)]
+                return json.dumps(dict(turn_schema_version=1, decision=decision))
             if question.startswith('Compute'):
                 function = 'scanpy.tl.umap' if 't-SNE' in question else 'scanpy.tl.leiden'
                 group = next(g for g in groups if g.get('recorded_function') == function)
@@ -56,6 +70,8 @@ class PlotModel(Model):
                 kind='limitation', text='See the accepted result.', citations=[], comparisons=[])]))
         if 'output_selection_schema_version' in value:
             step = value['steps'][-1]['step_id']
+            if step == 'evaluation':
+                return json.dumps(dict(outputs=[dict(name='evaluation', step_id=step, output_key='report_path')], retain=[]))
             outputs = [dict(name='layout' if step == 'umap' else 'clusters', step_id=step, output_key='matrix_path')]
             if 'requested_output_uses' in value:
                 outputs[0]['use'] = value['requested_output_uses']
@@ -64,6 +80,15 @@ class PlotModel(Model):
                 result['retain'] = []
             return json.dumps(result)
         context = value.get('active_outputs')
+        if question.startswith('Evaluate'):
+            source = next(row['handle'] for row in context if row.get('function_name') == 'scanpy.tl.umap'
+                          or row.get('semantic_type') == 'native_matrix_h5ad.v1')
+            sources = [dict(target=port, source=dict(kind='context', handle=source))
+                       for port in ('analysis', 'ground_truth_dataset')]
+            if 'celltype_alt instead' in question:
+                sources.append(dict(target='label_key', source=dict(kind='input', input='label_key')))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                dict(step_id='evaluation', tool='evaluate_cell_clustering', control_dependencies=[], sources=sources)])))
         if self.same_run or not context:
             original = self.umap
             self.umap = self.same_run
@@ -116,6 +141,7 @@ def application(tmp_path, monkeypatch, *, same_run=False, matched_clusters=False
     data.obs['celltype'] = pd.Categorical(['Progenitor', 'Mature', None] * 30,
                                          categories=['Progenitor', 'Mature', 'Unused'])
     data.obs['celltype_fine'] = pd.Categorical(['Alpha', 'Beta', 'Gamma'] * 30)
+    data.obs['celltype_alt'] = pd.Categorical(['Early', 'Late'] * 45)
     path = tmp_path/'measured.h5ad'
     data.write_h5ad(path)
     return app, model, path
@@ -142,7 +168,7 @@ def test_multicoloring_and_reference_count_survive_exact_clarification(tmp_path,
             dict(tool='run_scanpy', native_function='tl.leiden', argument='target_count_source', value='reference')])
     assert first.status == 'clarification', first.to_dict()
     selected = next(c for c in first.clarification_choices if c.get('value') == 'celltype_fine')
-    assert selected['label'].endswith('3')
+    assert selected['field_presentation']['count'] == 3
     normal_completion = model.complete
     calls = []
 
@@ -164,10 +190,61 @@ def test_multicoloring_and_reference_count_survive_exact_clarification(tmp_path,
     evidence = run.steps[1].result['parameters']['parameter_selection']
     assert evidence['target_count'] == evidence['actual_count'] == 3
     assert evidence['matched'] and len(app.presentation_artifact_handles('plots', 'answer')) == 2
+    assert {source['field'] for figure in app.presentation_artifact_handles('plots', 'answer')
+            for source in figure.figure['sources'] if source['role'] == 'categories'} == {
+                'result:leiden', 'result:celltype_fine'}
     state = app._application.sessions.load('plots')
     assert len(state.turns) == 1
     assert state.interactions[0].preparation['candidate_id'] == state.interactions[1].preparation['candidate_id']
     assert len(calls) == 2 and model.evidence[-1]['delivery']['visualization'] == 'delivered'
+
+
+def test_completed_request_owns_drawing_actions_and_upstream_facts(tmp_path, monkeypatch):
+    app, model, source = application(tmp_path, monkeypatch, same_run=True, matched_clusters=True)
+    first = app.submit_turn('plots', 'request', 'Build and plot UMAP with ambiguous coloring.',
+        expected_generation=0, execution_inputs={'input_path': str(source)}, parameter_overrides=[
+            dict(tool='run_scanpy', native_function='tl.leiden', argument='target_count_source', value='reference')])
+    assert first.status == 'clarification' and not first.result_actions
+    reference = next(c for c in first.clarification_choices if c.get('value') == 'celltype_fine')
+    plotted = app.submit_turn('plots', 'coloring', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='request', handle=reference['handle']))
+    assert plotted.status == 'clarification', plotted.to_dict()
+    assert plotted.revision_id and not plotted.result_actions and not plotted.request_steps
+    colored = next(c for c in plotted.clarification_choices if c['label'] == 'celltype')
+    completed = app.submit_turn('plots', 'drawn', '', expected_generation=1,
+        clarification_choice=dict(question_turn_id='coloring', handle=colored['handle']))
+    assert completed.status == 'answered', completed.to_dict()
+    assert completed.run_id is None and completed.revision_id is None
+    assert completed.preparation_answers == ({'text': 'celltype'},)
+    assert completed.result_actions == {
+        'details': plotted.revision_id, 'continue': plotted.revision_id, 'adjust': plotted.revision_id}
+    assert not app.turn('plots', 'coloring').result_actions
+    assert not app.turn('plots', 'coloring').request_steps
+    assert [step.function_name for step in completed.request_steps[:-1]] == [
+        'scanpy.pp.neighbors', 'scanpy.tl.leiden', 'scanpy.tl.umap']
+    assert all(step.run_id == plotted.run_id for step in completed.request_steps[:-1])
+    assert completed.request_steps[-1].presentation_turn_id == 'drawn'
+    assert [r.revision_id for r in app.reopen_session('plots').revisions] == [plotted.revision_id]
+    fields = {c['field']: c['value'] for c in model.evidence[-1]['claims']}
+    assert fields['parameters.parameter_selection.target_count'] == fields['parameters.parameter_selection.actual_count'] == 3
+    assert fields['parameters.parameter_selection.target_source.observed_categories'] == 3
+    assert fields['parameters.parameter_selection.matched'] is True
+    summary = {row['key']: row['value'] for row in app.revision('plots', plotted.revision_id).summary}
+    assert summary['target_count'] == summary['n_groups'] == summary['reference_category_count'] == 3
+    assert summary['target_matched'] is True
+    assert app.presentation_artifact_handles('plots', 'drawn')
+
+    unresolved = app.submit_turn('plots', 'ambiguous', 'Evaluate with one of the available label fields.', expected_generation=1)
+    assert unresolved.status == 'clarification' and not unresolved.result_actions
+    reused = app.submit_turn('plots', 'reuse', 'Evaluate using the established labels.', expected_generation=1)
+    assert reused.status == 'succeeded', reused.to_dict()
+    step, = app._application.run_store.load(reused.run_id).steps
+    assert step.resolved_arguments['label_key'] == 'celltype_fine'
+    app.activate_revision('plots', 'restore', plotted.revision_id, expected_generation=2)
+    changed = app.submit_turn('plots', 'change', 'Evaluate again, use celltype_alt instead.', expected_generation=3)
+    assert changed.status == 'succeeded', changed.to_dict()
+    step, = app._application.run_store.load(changed.run_id).steps
+    assert step.resolved_arguments['label_key'] == 'celltype_alt'
 
 
 def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeypatch):
@@ -188,6 +265,7 @@ def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeyp
     for name, expected in [('Plain', 1), ('Single', 1), ('Panels', 1), ('Partial', 1)]:
         turn = app.submit_turn('plots', name, name, expected_generation=2)
         assert turn.status == 'answered', turn.to_dict()
+        assert turn.result_actions == {'details': second.revision_id}
         assert len(app.presentation_artifact_handles('plots', name)) == expected
         delivery = model.evidence[-1]['delivery']
         assert delivery['visualization'] == ('partial' if name == 'Partial' else 'delivered')

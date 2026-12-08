@@ -198,7 +198,7 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
     return offers
 
 
-def _field_presentation(tool, argument, offers, store):
+def _field_presentation(tool, argument, offers, store, registry):
     from .source_observations import observed_category_counts
 
     spec = tool.required_arguments.get(argument, tool.optional_arguments.get(argument))
@@ -213,16 +213,12 @@ def _field_presentation(tool, argument, offers, store):
     pin = offers[0]['component']
     result['counts'] = observed_category_counts(pin['path'], pin['sha256'], [option['value'] for option in offers])
     if result['reference'] and (binding := source.get('accepted_binding')):
-        from .result_reading import analysis_lineage
-        # Source-bound choices previously made by the researcher can inform order.
-        # A prior use does not select the operand for a new objective.
-        for _, step, _ in analysis_lineage(store, binding['run_id'], binding['step_id'], cell_axis=True):
-            selection = step.result.get('parameters', {}).get('parameter_selection', {})
-            target = selection.get('target_source', {})
-            field = target.get('field')
-            if target.get('kind') == 'reference' and field in result['counts']:
-                result['previous_reference'] = field
-                break
+        from .result_reading import observation_choices
+        observed = {row['field'] for row in observation_choices(store, registry,
+            binding['run_id'], binding['step_id'])
+            if row['role'] in ('reference', 'ground_truth') and row['field'] in result['counts']}
+        if len(observed) == 1:
+            result['previous_reference'] = observed.pop()
     return result
 
 
@@ -402,6 +398,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 i for i in state.interactions if i.turn_id == answer['question_turn_id'])
                 for answer, _ in records.active_answers(state.interactions, record)
                 if answer['kind'] == 'resource' and 'source_field' in answer['value']}
+            observation_reuse = {}
+            for row in admitted.get('retained_parameters', ()):
+                if 'observation' in row:
+                    matches = [op.step_id for op in analysis.operations if op.tool_name == row['tool']]
+                    if len(matches) == 1:
+                        observation_reuse.setdefault(matches[0], []).append(row)
             def resolve(tool, arguments, selected, *, step_id):
                 original = dict(arguments)
                 arguments.update(admitted.get('uploaded_reference_bindings', {}).get(step_id, {}))
@@ -446,6 +448,22 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 try:
                     from pathlib import Path
                     from agent.tools.analysis.categorical import has_field
+                    from .result_reading import observation_choices
+                    for row in observation_reuse.get(step_id, ()):
+                        name, choice = row['observation_argument'], row['observation']
+                        if name in arguments:
+                            continue
+                        spec = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+                        port = next(p for p in tool.semantic_planning.consumer_ports
+                                    if p.name == spec.planning.observation_source)
+                        observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
+                                                               app.run_store, retained_obs=True)
+                        binding = None if observed is None else observed.accepted_binding
+                        if (binding is not None and choice['field'] not in overwritten
+                                and choice in observation_choices(app.run_store, app.registry,
+                                                                   binding.run_id, binding.step_id)
+                                and has_field(observed.path, choice['field'], axis='obs')):
+                            arguments[name] = choice['field']
                     for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
                         if name not in arguments or spec.planning is None or spec.planning.observation_source is None:
                             continue
@@ -562,7 +580,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 req['argument'], operation.arguments, selected, store=app.run_store)
             if excluded := req.get('applicability', {}).get('excluded_source_fields'):
                 offers = [offer for offer in offers if offer['value'] not in excluded]
-            presentation = _field_presentation(tool, req['argument'], offers, app.run_store)
+            presentation = _field_presentation(tool, req['argument'], offers, app.run_store, app.registry)
             if presentation is not None:
                 req = requirements[index] = dict(req, applicability=dict(
                     req.get('applicability', {}), observation_field=presentation))

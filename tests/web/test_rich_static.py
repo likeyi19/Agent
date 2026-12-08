@@ -112,7 +112,8 @@ def test_captured_base_and_scientific_targets_are_not_inferred_from_prose():
     assert 'scientific.targets.map' in details
     assert 'target.revision_id' in details and 'target.output_name' in details
     assert 'target.subject' in details
-    assert 'results.createdRevision' in history
+    assert 'const targets = turn.result_actions' in history
+    assert 'loadRevision(targets.details)' in history
     assert 'conversation.missingTargets' in details
 
 

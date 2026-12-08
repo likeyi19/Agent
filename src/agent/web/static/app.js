@@ -348,10 +348,11 @@ function formatBytes(bytes, language) {
 }
 
 function resultLabel(revisionId) {
-  const index = state.session ? state.session.revisions.findIndex((r) => r.revision_id === revisionId) : -1;
+  const revisions = state.session?.revisions || [];
+  const index = revisions.findIndex((r) => r.revision_id === revisionId);
   const language = state.session?.language;
   return index < 0 ? uiMessage(language, "results.resultOutsideAvailableHistory")
-    : `${uiMessage(language, state.session.history_truncated ? "results.recentResult" : "results.item")} ${index + 1}`;
+    : `${uiMessage(language, "results.item")} ${revisions[index].number ?? index + 1}`;
 }
 
 function showWorkspacePanel(panel, focus = false) {
@@ -497,12 +498,12 @@ function renderRevisionHistory() {
   element("result-choice").replaceChildren(...revisions.map((revision, index) => {
     const option = document.createElement("option");
     option.value = revision.revision_id;
-    const primary = state.session.history_truncated ? resultLabel(revision.revision_id)
-      : `${uiMessage(language, "conversation.revision")} ${index + 1}`;
+    const primary = `${uiMessage(language, "results.item")} ${revision.number ?? index + 1}`;
     const secondary = revision.is_active ? current : "";
     option.dataset.selectionPrimary = primary;
     option.dataset.selectionSecondary = secondary;
-    option.textContent = secondary ? `${primary} · ${secondary}` : primary;
+    option.dataset.selectionDescription = revision.outputs[0] || "";
+    option.textContent = [primary, secondary, option.dataset.selectionDescription].filter(Boolean).join(" · ");
     return option;
   }));
   element("result-choice").value = state.viewedRevisionId || state.session?.active_revision_id || "";
@@ -533,7 +534,8 @@ function clearRevisionView() {
   clearArtifactView();
   element("revision-view").hidden = true;
   element("scientific-empty").hidden = false;
-  element("scientific-empty").textContent = wording("results.empty");
+  delete element("scientific-empty").dataset.localeText;
+  bindMessage(element("scientific-empty"), "results.empty", state.session?.language);
   updateControls();
 }
 
@@ -553,7 +555,8 @@ async function loadRevision(revisionId) {
   clearArtifactView();
   element("revision-view").hidden = true;
   element("scientific-empty").hidden = false;
-  element("scientific-empty").textContent = uiMessage(state.session.language, "results.loadingResults");
+  delete element("scientific-empty").dataset.localeText;
+  bindMessage(element("scientific-empty"), "results.loadingResults", state.session.language);
   updateControls();
   try {
     const revision = await api(revisionPath(sessionId, revisionId));
@@ -567,7 +570,9 @@ async function loadRevision(revisionId) {
     clearArtifactView();
     element("revision-view").hidden = true;
     element("scientific-empty").hidden = false;
-    element("scientific-empty").textContent = `${error.code || "RESULT_UNAVAILABLE"}: ${publicErrorMessage(error)}`;
+    delete element("scientific-empty").dataset.presentationText;
+    bindLocaleText(element("scientific-empty"), state.session.language,
+      locale => `${error.code || "RESULT_UNAVAILABLE"}: ${publicErrorMessage(error, locale)}`);
   }
   updateControls();
 }
@@ -575,7 +580,11 @@ async function loadRevision(revisionId) {
 function renderRevisionContext(revision) {
   const outputs = revision.outputs.filter(name => !revision.retained_outputs.includes(name));
   element("result-title").lang = "";
-  element("result-title").textContent = outputs.join(" · ") || state.session.conversation_title || resultLabel(revision.revision_id);
+  const names = outputs.map(name => {
+    const group = revision.result_groups?.find(g => g.outputs.some(output => output.name === name));
+    return group?.label === name ? toolTitle(group.tool, state.session?.language, name) : name;
+  });
+  element("result-title").textContent = names.join(" · ") || state.session.conversation_title || resultLabel(revision.revision_id);
 
 }
 
@@ -1140,9 +1149,12 @@ function summaryLocaleKey(value) {
 function summaryFactLabel(fact, language) {
   const labels = {n_cells: "results.cells", n_features: "results.features",
     input_barcodes: "results.qcInputBarcodes", retained_barcodes: "results.qcRetainedBarcodes",
-    resolution: "clustering.selectedResolution", match_status: "clustering.matchStatus"};
+    resolution: "clustering.selectedResolution", match_status: "clustering.matchStatus",
+    target_count: "clustering.targetCount", nmi: "summary.field.normalizedMutualInformation",
+    ari: "summary.field.adjustedRandIndex"};
   const field = fact.key === "embedding_dimensions" ? "embedding_dim" : fact.key;
   const id = fact.format === "duration" ? "results.executionDuration"
+    : fact.field === "parameters.parameter_selection.actual_count" ? "clustering.actualCount"
     : labels[field] || "summary.field." + summaryLocaleKey(field);
   return Object.hasOwn(UI_CATALOG.en, id) ? uiMessage(language, id) : fact.label;
 }
@@ -1186,9 +1198,14 @@ function renderResultSelection() {
       const name = document.createElement("dt");
       bindLocaleText(name, language, locale => summaryFactLabel(fact, locale));
       const value = document.createElement("dd");
-      bindLocaleText(value, language, locale => summaryFactValue(fact, locale));
-      if (fact.sources.length === 1) value.title = fact.sources[0];
-      if (fact.sources.length > 1) value.title = chromeMessage("results.sharedCount", {count: fact.sources.length, sources: fact.sources.join("; ")});
+      bindLocaleText(value, language, locale => {
+        const sources = fact.sources.map((label, index) => fact.source_tools?.[index]
+          ? toolTitle(fact.source_tools[index], locale, label) : label);
+        value.title = sources.length > 1
+          ? uiMessage(locale, "results.sharedCount", {count: sources.length, sources: sources.join("; ")})
+          : sources[0] || "";
+        return summaryFactValue(fact, locale);
+      });
       const metric = document.createElement("div"); metric.append(name, value); values.append(metric);
     }
     nodes.push(values);
@@ -1203,7 +1220,7 @@ function renderResultSelection() {
     const showHeading = !group.factual_report && (fn?.value || !outputAlias);
     if (showHeading) {
       const heading = document.createElement("h3");
-      heading.textContent = fn?.value || group.label;
+      bindLocaleText(heading, language, locale => fn?.value || (group.tool ? toolTitle(group.tool, locale, group.label) : group.label));
       section.append(heading);
     }
     if (group.factual_report) {
@@ -1506,11 +1523,21 @@ async function openFigureViewer(url, figureName, attachment = false, language = 
   }
 }
 
+function toolTitle(tool, language, fallback) {
+  const identity = "task." + summaryLocaleKey(tool);
+  if (Object.hasOwn(UI_CATALOG.en, identity)) return uiMessage(language, identity);
+  if (tool === "annotate_scATAC_cell_types") return uiMessage(language, "editor.cellTypeAnnotation");
+  const packageName = {run_scanpy: "Scanpy", run_snapatac2: "SnapATAC2", run_episcanpy: "epiScanpy",
+    run_chromvar: "chromVAR", run_motifmatchr: "motifmatchr", run_archr: "ArchR", run_monalisa: "monalisa"}[tool];
+  if (packageName) return uiMessage(language, "task.nativeFunction", {package: packageName});
+  return fallback || [uiMessage(language, "task.analysis"), tool].join(" · ");
+}
+
 function readableLabel(value, language) {
   if (["tsne_coordinates", "tsne_categorical"].includes(value)) return "t-SNE";
   const scientificLabels = {umap_leiden: "results.umapClusters", umap_coordinates: "results.umapCoordinates",
     umap_categorical: "results.umapCategoricalField", annotation_umap: "results.umapCellTypeAnnotation",
-    qc_metrics: "results.qcMeasurements", annotation_composition: "results.cellTypeComposition",
+    qc_metrics: "results.qcMeasurements", clustering_metrics: "figure.clusteringMetrics", annotation_composition: "results.cellTypeComposition",
     marker_activity_umap: "results.umapMarkerActivity", marker_activity_dot: "results.markerActivityDotPlot",
     marker_activity_heatmap: "results.markerActivityHeatmap", annotation_hierarchy: "results.annotationHierarchy",
     annotate_scATAC_cell_types: "editor.cellTypeAnnotation", extract_cell_embeddings: "progress.embeddingInference"};
@@ -1638,16 +1665,21 @@ function evidenceValueNode(value, tableLabel = "") {
   return content;
 }
 
-function evidenceFactNodes(facts, fieldLabels = {}) {
+function evidenceFactNodes(facts, fieldLabels = {}, language = state.session?.language) {
   return (facts || []).map((fact) => {
     const technical = fact.field.endsWith("_sha256") || fact.field.includes("contract");
     const item = document.createElement(technical ? "details" : "section");
     item.className = "scientific-fact";
     if (fact.field === "branch_summary") item.classList.add("annotation-groups");
     const title = document.createElement(technical ? "summary" : "h4");
-    title.textContent = `${fieldLabels[fact.field] || readableLabel(fact.field)}${fact.status === "available" ? "" : ` · ${fact.status}`}`;
+    const status = {omitted: "evidence.omitted", unavailable: "evidence.unavailable", unsupported: "evidence.unsupported"}[fact.status];
+    title.textContent = summaryFactLabel({key: fact.field, label: fieldLabels[fact.field] || fact.field}, language)
+      + (status ? " · " + uiMessage(language, status) : "");
     const content = fact.status === "available" ? evidenceValueNode(fact.value, title.textContent) : document.createElement("p");
-    if (fact.status !== "available") content.textContent = fact.reason || chromeMessage("evidence.noValue");
+    if (fact.status !== "available") {
+      bindMessage(content, "evidence.noValue", language);
+      if (fact.reason) content.title = fact.reason;
+    }
     item.append(title, content);
     if (fact.derivation) {
       const provenance = document.createElement("details");
@@ -2103,6 +2135,7 @@ const UI_CATALOG = {
     "clarification.pending": "Rückfrage",
     "clarification.plotField": "Welches Beobachtungsfeld soll diese Abbildung einfärben?",
     "clarification.plotFieldCount": "{field} ({count} beobachtete Kategorien)",
+    "clarification.previousReference": "Zuvor als Referenz verwendet",
     "clarification.provideDetails": "Weitere Angaben erforderlich",
     "clarification.roleFile": "Datei für {role}",
     "clustering.actualCount": "Tatsächliche Clusterzahl",
@@ -2348,6 +2381,7 @@ const UI_CATALOG = {
     "evidence.noSections": "Für diese Ausgabe gibt es keinen geprüften Abschnitt mit detaillierten Belegen.",
     "evidence.noValue": "Es ist kein akzeptierter Wert verfügbar.",
     "evidence.notRecorded": "Nicht erfasst",
+    "evidence.omitted": "Ausgelassen",
     "evidence.operation": "Akzeptierte Operation: {operation}.",
     "evidence.output": "Quellausgabe",
     "evidence.partialCoverage": "Teilweise Abdeckung. Aus ausgelassenen Einträgen lässt sich keine Abwesenheit ableiten.",
@@ -2366,6 +2400,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "Treffer im Ziel (O)",
     "evidence.targetSize": "Ziel (n)",
     "evidence.tool": "Werkzeug",
+    "evidence.unavailable": "Nicht verfügbar",
+    "evidence.unsupported": "Nicht unterstützt",
     "evidence.verification": "Überprüfung und Herkunft",
     "figure.ambiguousMarkers": " Ausgelassene mehrfach ausgewählte Namen: {count}. Die nativen Ränge bestimmen die Merkmalsspalte nicht eindeutig. Siehe vollständige Markerbelege.",
     "figure.analysisFigure": "Analyseabbildung",
@@ -2375,6 +2411,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "Akzeptierte UMAP-Koordinaten, eingefärbt nach dem erfassten kategorialen Feld. Bereitgestellte oder vorhergesagte Labels sind keine unabhängige Validierung.",
     "figure.clusterUmapCaption": "UMAP, eingefärbt nach akzeptierten nativen Clustern. Die Trennung ist deskriptiv und validiert die Zellidentität nicht unabhängig.",
     "figure.clusteringCaption": "Übereinstimmung der Cluster mit den erfassten Referenzlabels. Die Interpretation hängt von Herkunft und Unabhängigkeit der Referenz ab.",
+    "figure.clusteringMetrics": "Übereinstimmung der Cluster",
     "figure.compositionCaption": "Die endgültigen Labels in cell_type_final können von einem Vorfahren geerbt sein. annotation_status hält mehrdeutige oder ungeklärte Belege der aktuellen Runde fest. Geerbte Labels liefern keine unabhängigen, gesicherten Subtypzuweisungen. Zweigkennungen bezeichnen rechnerisch bestimmte Populationen und belegen keine biologische Identität.",
     "figure.coordinateCaption": "Akzeptierte UMAP-Koordinaten. Diese Darstellung impliziert keine Cluster- oder Zelltypzuordnung.",
     "figure.figures": "Abbildungen",
@@ -2444,8 +2481,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV-/TSV-Spalte → Liste",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → Matrix",
+    "native.datasetDimensions": "CellDataset-Standardwerte · human_num_ccres={human}, mouse_num_ccres={mouse}. Änderbare Werte verwenden die Dimensionen des vortrainierten Modells.",
     "native.default": "Standard",
     "native.disabledByNativeOptions": "Durch native Optionen deaktiviert",
+    "native.documentation": "Native Dokumentation",
     "native.downloadUnavailable": "Download nicht verfügbar.",
     "native.downloads": "Downloads",
     "native.empty": "Noch keine gespeicherten Aufrufe",
@@ -2457,6 +2496,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "Native Ausführung: {execution}. {diagnostic}",
     "native.explicitNull": "Angegeben · explizites null",
     "native.featuresCellsTranspose": "Merkmale × Zellen (transponiert)",
+    "native.figurePreviewOnly": "Das gespeicherte Bild erhält die Abbildung. Python-Objekte Figure und Axes lassen sich nicht wiederherstellen.",
     "native.finalizing": "Wird abgeschlossen",
     "native.finishSavedResult": "Gespeichertes Ergebnis abschließen",
     "native.function": "Funktion",
@@ -2494,6 +2534,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "Keine Funktionsmetadaten verfügbar.",
     "native.noFunctionsAvailable": "Keine Funktionen verfügbar.",
     "native.noInstalledPackagesAvailable": "Keine installierten Pakete verfügbar.",
+    "native.noSignature": "Die Signatur der installierten Funktion ist nicht einsehbar.",
     "native.nullOption": "Explizites null",
     "native.number": "Geben Sie eine endliche Zahl ein.",
     "native.numericArray": "Numerisches Array",
@@ -2511,6 +2552,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "Vorschau nicht verfügbar.",
     "native.producedFiles": "Erzeugte Dateien",
     "native.rType": "R-Typ",
+    "native.rdsRestoration": "Die installierte R-Laufzeit hat das Speichern und Lesen mit saveRDS/readRDS geprüft. Die Portabilität wurde nicht getestet.",
     "native.readingFunctionMetadata": "Funktionsmetadaten werden gelesen…",
     "native.readingInstalledFunctions": "Installierte Funktionen werden gelesen…",
     "native.readingInstalledPackages": "Installierte Pakete werden gelesen…",
@@ -2697,6 +2739,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "Extraktion von Zelleinbettungen",
     "progress.evaluatingReference": "Referenz wird ausgewertet",
     "progress.failed": "Fehlgeschlagen",
+    "progress.figuresDelivered": "Abbildungen bereitgestellt",
     "progress.inferenceCells": "{completed}/{total} Zellen",
     "progress.interruptedNoAutomaticRetry": "Unterbrochen. Keine automatische Wiederholung.",
     "progress.iterations": "Iterationen: {completed}/{total}",
@@ -2719,7 +2762,7 @@ const UI_CATALOG = {
     "progress.savingResult": "Ergebnis wird gespeichert",
     "progress.skipped": "Übersprungen",
     "progress.skippedUpdates": "Übersprungen: {skipped}",
-    "progress.stepDetails": "Schrittdetails",
+    "progress.stepDetails": "Ausführungsschritte",
     "progress.stepProgress": "Schrittfortschritt",
     "progress.stepsCompleted": "Abgeschlossene Schritte",
     "progress.submittingRequest": "Anfrage wird übermittelt…",
@@ -2778,6 +2821,7 @@ const UI_CATALOG = {
     "results.operations": "Operationen",
     "results.parentMethods": "Frühere Operationen sind in ihren jeweiligen Ergebnissen aufgeführt",
     "results.peaks": "Peaks",
+    "results.previewUnavailable": "Vorschau nicht verfügbar",
     "results.qcInputBarcodes": "Barcodes vor der Qualitätskontrolle",
     "results.qcMeasurements": "QC-Messwerte",
     "results.qcRetainedBarcodes": "Nach der Qualitätskontrolle beibehaltene Barcodes",
@@ -2910,9 +2954,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision ausgewählt",
     "status.savedProgressRequiresRecovery": "Gespeicherter Fortschritt muss wiederhergestellt werden",
     "status.unavailable": "Nicht verfügbar",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "Zuordnungsrate",
     "summary.field.averageMethod": "Mittelungsverfahren",
     "summary.field.cellOrderPreserved": "Zellreihenfolge beibehalten",
+    "summary.field.completeness": "Vollständigkeit",
     "summary.field.density": "Dichte",
     "summary.field.embeddingDim": "Einbettungsdimensionen",
     "summary.field.homogeneity": "Homogenität",
@@ -2920,13 +2966,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "Wissenschaftliche Messung",
     "summary.field.metricBackend": "Metrik-Backend",
     "summary.field.modelState": "Trainingszustand des Modells",
+    "summary.field.nConditions": "Bedingungen",
+    "summary.field.nEvaluatedCells": "Ausgewertete Zellen",
+    "summary.field.nFeatures": "Merkmale",
     "summary.field.nGroups": "Gruppen",
+    "summary.field.nLists": "Eingereichte Listen",
     "summary.field.nNeighbors": "Nachbarn",
+    "summary.field.nPeaks": "Peaks",
     "summary.field.nPredictedClusters": "Vorhergesagte Cluster",
+    "summary.field.nReferenceCategories": "Referenzkategorien",
     "summary.field.nReferenceClasses": "Referenzklassen",
+    "summary.field.nReported": "Berichtete Einträge",
+    "summary.field.nSequences": "Sequenzen",
+    "summary.field.nTests": "Angeforderte Tests",
+    "summary.field.nValidTests": "Gültige Tests",
     "summary.field.nnz": "Einträge ungleich null",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "Aufbereitung der Modelleingabe",
+    "summary.field.referenceCategoryCount": "Beobachtete Referenzkategorien",
     "summary.field.species": "Spezies",
+    "summary.field.targetMatched": "Ziel erreicht",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "Arithmetisches Mittel",
     "summary.value.modelState.fineTuned": "Feinabgestimmt",
     "summary.value.modelState.initialized": "Initialisiert",
@@ -2935,6 +2995,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Fragmentüberlappungszahlen",
     "summary.value.preparation.orderedCcreMatrix": "Geordnete cCRE-Matrix",
     "summary.value.preparation.reorderedCcreMatrix": "Neu geordnete cCRE-Matrix",
+    "task.analysis": "Wissenschaftliche Analyse",
+    "task.analyzeGoEnrichment": "Gene Ontology: Anreicherung",
+    "task.analyzeGwasEnrichment": "Anreicherung von GWAS-Assoziationsloci",
+    "task.analyzeMotifEnrichment": "Motivsuche und Anreicherung",
+    "task.analyzeTfTargetEnrichment": "Anreicherung von Transkriptionsfaktor-Zielgenen",
+    "task.buildReplicatePseudobulk": "Pseudobulk mit Replikaten",
+    "task.buildScatacCellByFeatures": "Matrix regulatorischer Merkmale",
+    "task.callScatacPeaks": "Zugängliche Peaks",
+    "task.clustering": "Clustering",
+    "task.clusteringUmap": "Clustering und UMAP",
+    "task.computeScatacQc": "scATAC-Qualitätskontrolle",
+    "task.differentialAccessibility": "Differenzielle Zugänglichkeit",
+    "task.evaluateCellClustering": "Clustering-Auswertung",
+    "task.evaluateCellPredictions": "Auswertung der Zellvorhersage",
+    "task.extractCellEmbeddings": "Zelleinbettungen",
+    "task.fineTuneFoundationModel": "Modelltraining",
+    "task.imputeAccessibility": "Imputation der Zugänglichkeit",
+    "task.inspectScatac": "Datensatzprüfung",
+    "task.inspectScatacFragments": "Fragmentprüfung",
+    "task.nativeFunction": "{package}-Funktion",
+    "task.predictCellTypes": "Zelltypvorhersagen",
+    "task.prepareScatacFragments": "Fragmentaufbereitung",
+    "task.transferCellLabels": "Übertragung von Zelllabels",
     "toolbar.automatic": "Automatisch",
     "toolbar.dark": "Zur dunklen Darstellung wechseln",
     "toolbar.language": "Sprache",
@@ -3147,6 +3230,7 @@ const UI_CATALOG = {
     "clarification.pending": "Clarification needed",
     "clarification.plotField": "Which observation field should color this figure?",
     "clarification.plotFieldCount": "{field} ({count} observed categories)",
+    "clarification.previousReference": "Previously used as reference",
     "clarification.provideDetails": "More information needed",
     "clarification.roleFile": "{role} file",
     "clustering.actualCount": "Actual cluster count",
@@ -3392,6 +3476,7 @@ const UI_CATALOG = {
     "evidence.noSections": "No reviewed detailed-evidence section is offered for this output.",
     "evidence.noValue": "No accepted value is available.",
     "evidence.notRecorded": "Not recorded",
+    "evidence.omitted": "Omitted",
     "evidence.operation": "Accepted operation: {operation}.",
     "evidence.output": "Source output",
     "evidence.partialCoverage": "Partial coverage — omitted records do not establish absence.",
@@ -3410,6 +3495,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "Target hits (O)",
     "evidence.targetSize": "Target (n)",
     "evidence.tool": "Tool",
+    "evidence.unavailable": "Unavailable",
+    "evidence.unsupported": "Unsupported",
     "evidence.verification": "Verification & provenance",
     "figure.ambiguousMarkers": " {count} repeated selected names omitted because native ranks do not identify a unique feature column; see the complete marker evidence.",
     "figure.analysisFigure": "Analysis figure",
@@ -3419,6 +3506,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "Accepted UMAP coordinates colored by the recorded categorical field. Supplied or predicted labels are not independent validation.",
     "figure.clusterUmapCaption": "UMAP colored by accepted native clustering groups. Separation is descriptive, not independent validation of cell identity.",
     "figure.clusteringCaption": "Clustering agreement with the recorded reference labels. Interpretation depends on the reference's provenance and independence.",
+    "figure.clusteringMetrics": "Clustering agreement",
     "figure.compositionCaption": "Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth.",
     "figure.coordinateCaption": "Accepted UMAP coordinates. No cluster or cell-type assignment is implied by this coordinate plot.",
     "figure.figures": "Figures",
@@ -3488,8 +3576,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV / TSV column → list",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → matrix",
+    "native.datasetDimensions": "CellDataset defaults · human_num_ccres={human}, mouse_num_ccres={mouse}. Editable values use the pretrained model dimensions.",
     "native.default": "Default",
     "native.disabledByNativeOptions": "Disabled by native options",
+    "native.documentation": "Native documentation",
     "native.downloadUnavailable": "Download unavailable.",
     "native.downloads": "Downloads",
     "native.empty": "No saved calls yet",
@@ -3501,6 +3591,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "Native execution: {execution}. {diagnostic}",
     "native.explicitNull": "Supplied · explicit null",
     "native.featuresCellsTranspose": "Features × cells (transpose)",
+    "native.figurePreviewOnly": "The saved image preserves the figure. Python Figure and Axes objects cannot be restored.",
     "native.finalizing": "Finalizing",
     "native.finishSavedResult": "Finish saved result",
     "native.function": "Function",
@@ -3538,6 +3629,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "No function metadata available.",
     "native.noFunctionsAvailable": "No functions available.",
     "native.noInstalledPackagesAvailable": "No installed packages available.",
+    "native.noSignature": "The installed callable has no inspectable signature.",
     "native.nullOption": "Explicit null",
     "native.number": "Enter a finite number.",
     "native.numericArray": "Numeric array",
@@ -3555,6 +3647,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "Preview unavailable.",
     "native.producedFiles": "Produced files",
     "native.rType": "R type",
+    "native.rdsRestoration": "The installed R runtime verified a saveRDS/readRDS round trip. Portability was not tested.",
     "native.readingFunctionMetadata": "Reading function metadata…",
     "native.readingInstalledFunctions": "Reading installed functions…",
     "native.readingInstalledPackages": "Reading installed packages…",
@@ -3741,6 +3834,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "Cell embedding extraction",
     "progress.evaluatingReference": "Evaluating reference",
     "progress.failed": "Failed",
+    "progress.figuresDelivered": "Figures delivered",
     "progress.inferenceCells": "{completed}/{total} cells",
     "progress.interruptedNoAutomaticRetry": "Interrupted. No automatic retry.",
     "progress.iterations": "{completed}/{total} iterations",
@@ -3763,7 +3857,7 @@ const UI_CATALOG = {
     "progress.savingResult": "Saving result",
     "progress.skipped": "Skipped",
     "progress.skippedUpdates": "{skipped} skipped",
-    "progress.stepDetails": "Step details",
+    "progress.stepDetails": "Execution steps",
     "progress.stepProgress": "Step progress",
     "progress.stepsCompleted": "Steps completed",
     "progress.submittingRequest": "Submitting request…",
@@ -3822,6 +3916,7 @@ const UI_CATALOG = {
     "results.operations": "Operations",
     "results.parentMethods": "Earlier operations remain in their own results",
     "results.peaks": "Peaks",
+    "results.previewUnavailable": "Preview unavailable",
     "results.qcInputBarcodes": "QC input barcodes",
     "results.qcMeasurements": "QC measurements",
     "results.qcRetainedBarcodes": "QC retained barcodes",
@@ -3954,9 +4049,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revision selected",
     "status.savedProgressRequiresRecovery": "Saved progress requires recovery",
     "status.unavailable": "Unavailable",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "Assignment rate",
     "summary.field.averageMethod": "Metric averaging",
     "summary.field.cellOrderPreserved": "Cell order preserved",
+    "summary.field.completeness": "Completeness",
     "summary.field.density": "Density",
     "summary.field.embeddingDim": "Embedding dimensions",
     "summary.field.homogeneity": "Homogeneity",
@@ -3964,13 +4061,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "Scientific measurement",
     "summary.field.metricBackend": "Metric backend",
     "summary.field.modelState": "Model training state",
+    "summary.field.nConditions": "Conditions",
+    "summary.field.nEvaluatedCells": "Evaluated cells",
+    "summary.field.nFeatures": "Features",
     "summary.field.nGroups": "Groups",
+    "summary.field.nLists": "Submitted lists",
     "summary.field.nNeighbors": "Neighbors",
+    "summary.field.nPeaks": "Peaks",
     "summary.field.nPredictedClusters": "Predicted clusters",
+    "summary.field.nReferenceCategories": "Reference categories",
     "summary.field.nReferenceClasses": "Reference classes",
+    "summary.field.nReported": "Reported records",
+    "summary.field.nSequences": "Sequences",
+    "summary.field.nTests": "Requested tests",
+    "summary.field.nValidTests": "Valid tests",
     "summary.field.nnz": "Nonzero entries",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "Model input preparation",
+    "summary.field.referenceCategoryCount": "Observed reference categories",
     "summary.field.species": "Species",
+    "summary.field.targetMatched": "Target reached",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "Arithmetic mean",
     "summary.value.modelState.fineTuned": "Fine-tuned",
     "summary.value.modelState.initialized": "Initialized",
@@ -3979,6 +4090,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Fragment overlap counts",
     "summary.value.preparation.orderedCcreMatrix": "Ordered cCRE matrix",
     "summary.value.preparation.reorderedCcreMatrix": "Reordered cCRE matrix",
+    "task.analysis": "Scientific analysis",
+    "task.analyzeGoEnrichment": "Gene Ontology enrichment",
+    "task.analyzeGwasEnrichment": "GWAS association-locus enrichment",
+    "task.analyzeMotifEnrichment": "Motif discovery and enrichment",
+    "task.analyzeTfTargetEnrichment": "Transcription factor target enrichment",
+    "task.buildReplicatePseudobulk": "Replicate-aware pseudobulk",
+    "task.buildScatacCellByFeatures": "Regulatory feature matrix",
+    "task.callScatacPeaks": "Accessible peaks",
+    "task.clustering": "Clustering",
+    "task.clusteringUmap": "Clustering and UMAP",
+    "task.computeScatacQc": "scATAC quality control",
+    "task.differentialAccessibility": "Differential accessibility",
+    "task.evaluateCellClustering": "Clustering evaluation",
+    "task.evaluateCellPredictions": "Cell prediction evaluation",
+    "task.extractCellEmbeddings": "Cell embeddings",
+    "task.fineTuneFoundationModel": "Model training",
+    "task.imputeAccessibility": "Accessibility imputation",
+    "task.inspectScatac": "Dataset inspection",
+    "task.inspectScatacFragments": "Fragment inspection",
+    "task.nativeFunction": "{package} function",
+    "task.predictCellTypes": "Cell type predictions",
+    "task.prepareScatacFragments": "Fragment preparation",
+    "task.transferCellLabels": "Cell-label transfer",
     "toolbar.automatic": "Automatic",
     "toolbar.dark": "Switch to dark appearance",
     "toolbar.language": "Language",
@@ -4191,6 +4325,7 @@ const UI_CATALOG = {
     "clarification.pending": "Se necesita una aclaración",
     "clarification.plotField": "¿Qué campo de observación debe usarse para colorear esta figura?",
     "clarification.plotFieldCount": "{field} ({count} categorías observadas)",
+    "clarification.previousReference": "Usado antes como referencia",
     "clarification.provideDetails": "Se necesita más información",
     "clarification.roleFile": "Archivo de {role}",
     "clustering.actualCount": "Número real de grupos",
@@ -4436,6 +4571,7 @@ const UI_CATALOG = {
     "evidence.noSections": "Para esta salida no se ofrece una sección de evidencia detallada revisada.",
     "evidence.noValue": "No hay ningún valor aceptado disponible.",
     "evidence.notRecorded": "Sin registrar",
+    "evidence.omitted": "Omitido",
     "evidence.operation": "Operación aceptada: {operation}.",
     "evidence.output": "Salida de origen",
     "evidence.partialCoverage": "Cobertura parcial. Los registros omitidos no demuestran ausencia.",
@@ -4454,6 +4590,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "Aciertos en el grupo objetivo (O)",
     "evidence.targetSize": "Grupo objetivo (n)",
     "evidence.tool": "Herramienta",
+    "evidence.unavailable": "No disponible",
+    "evidence.unsupported": "No compatible",
     "evidence.verification": "Verificación y procedencia",
     "figure.ambiguousMarkers": " Nombres seleccionados repetidos que se omitieron: {count}. Las posiciones en la clasificación nativa no identifican de forma unívoca la columna de la característica. Consulte la evidencia completa de los marcadores.",
     "figure.analysisFigure": "Figura del análisis",
@@ -4463,6 +4601,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "Coordenadas UMAP aceptadas, coloreadas según el campo categórico registrado. Las etiquetas proporcionadas o predichas no constituyen una validación independiente.",
     "figure.clusterUmapCaption": "UMAP coloreado según los grupos aceptados del agrupamiento nativo. La separación es descriptiva y no valida de forma independiente la identidad celular.",
     "figure.clusteringCaption": "Concordancia del agrupamiento con las etiquetas de referencia registradas. La interpretación depende de la procedencia e independencia de la referencia.",
+    "figure.clusteringMetrics": "Concordancia del agrupamiento",
     "figure.compositionCaption": "Las etiquetas finales de cell_type_final pueden heredarse de un ancestro. El campo annotation_status de la ronda actual conserva la evidencia ambigua o sin resolver. Las etiquetas heredadas no son asignaciones independientes de subtipo de alta confianza. Los identificadores de rama distinguen poblaciones computacionales y no demuestran su identidad biológica.",
     "figure.coordinateCaption": "Coordenadas UMAP aceptadas. Este gráfico de coordenadas no implica una asignación de clúster ni de tipo celular.",
     "figure.figures": "Figuras",
@@ -4532,8 +4671,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "Columna CSV / TSV → lista",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → matriz",
+    "native.datasetDimensions": "Valores predeterminados de CellDataset · human_num_ccres={human}, mouse_num_ccres={mouse}. Los valores editables usan las dimensiones del modelo preentrenado.",
     "native.default": "Predeterminado",
     "native.disabledByNativeOptions": "Desactivado por las opciones nativas",
+    "native.documentation": "Documentación nativa",
     "native.downloadUnavailable": "Descarga no disponible.",
     "native.downloads": "Descargas",
     "native.empty": "Aún no hay llamadas guardadas",
@@ -4545,6 +4686,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "Ejecución nativa: {execution}. {diagnostic}",
     "native.explicitNull": "Proporcionado · null explícito",
     "native.featuresCellsTranspose": "Características × células (transponer)",
+    "native.figurePreviewOnly": "La imagen guardada conserva la figura. Los objetos Figure y Axes de Python no se pueden restaurar.",
     "native.finalizing": "Finalizando",
     "native.finishSavedResult": "Finalizar el resultado guardado",
     "native.function": "Función",
@@ -4582,6 +4724,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "No hay metadatos de la función disponibles.",
     "native.noFunctionsAvailable": "No hay funciones disponibles.",
     "native.noInstalledPackagesAvailable": "No hay paquetes instalados disponibles.",
+    "native.noSignature": "No se puede inspeccionar la firma de la función instalada.",
     "native.nullOption": "null explícito",
     "native.number": "Introduzca un número finito.",
     "native.numericArray": "Matriz numérica",
@@ -4599,6 +4742,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "Vista previa no disponible.",
     "native.producedFiles": "Archivos generados",
     "native.rType": "Tipo de R",
+    "native.rdsRestoration": "El entorno instalado de R verificó el guardado y la lectura con saveRDS/readRDS. No se probó la portabilidad.",
     "native.readingFunctionMetadata": "Leyendo metadatos de la función…",
     "native.readingInstalledFunctions": "Leyendo las funciones instaladas…",
     "native.readingInstalledPackages": "Leyendo los paquetes instalados…",
@@ -4785,6 +4929,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "Extracción de representaciones celulares",
     "progress.evaluatingReference": "Evaluando la referencia",
     "progress.failed": "Fallido",
+    "progress.figuresDelivered": "Figuras entregadas",
     "progress.inferenceCells": "{completed}/{total} células",
     "progress.interruptedNoAutomaticRetry": "Interrumpido. No se reintentará automáticamente.",
     "progress.iterations": "Iteraciones: {completed}/{total}",
@@ -4807,7 +4952,7 @@ const UI_CATALOG = {
     "progress.savingResult": "Guardando el resultado",
     "progress.skipped": "Omitido en la ejecución",
     "progress.skippedUpdates": "Omisiones: {skipped}",
-    "progress.stepDetails": "Detalles del paso",
+    "progress.stepDetails": "Pasos de ejecución",
     "progress.stepProgress": "Progreso del paso",
     "progress.stepsCompleted": "Pasos completados",
     "progress.submittingRequest": "Enviando la solicitud…",
@@ -4866,6 +5011,7 @@ const UI_CATALOG = {
     "results.operations": "Operaciones",
     "results.parentMethods": "Las operaciones anteriores se conservan en sus respectivos resultados",
     "results.peaks": "Picos",
+    "results.previewUnavailable": "Vista previa no disponible",
     "results.qcInputBarcodes": "Códigos de barras de entrada al control de calidad",
     "results.qcMeasurements": "Mediciones de control de calidad",
     "results.qcRetainedBarcodes": "Códigos de barras conservados tras el control de calidad",
@@ -4998,9 +5144,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "Revisión seleccionada",
     "status.savedProgressRequiresRecovery": "Es necesario recuperar el progreso guardado",
     "status.unavailable": "No disponible",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "Tasa de asignación",
     "summary.field.averageMethod": "Promedio de las métricas",
     "summary.field.cellOrderPreserved": "Orden de las células conservado",
+    "summary.field.completeness": "Completitud",
     "summary.field.density": "Densidad",
     "summary.field.embeddingDim": "Dimensiones de la representación",
     "summary.field.homogeneity": "Homogeneidad",
@@ -5008,13 +5156,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "Medición científica",
     "summary.field.metricBackend": "Motor de cálculo de métricas",
     "summary.field.modelState": "Estado de entrenamiento del modelo",
+    "summary.field.nConditions": "Condiciones",
+    "summary.field.nEvaluatedCells": "Células evaluadas",
+    "summary.field.nFeatures": "Características",
     "summary.field.nGroups": "Grupos",
+    "summary.field.nLists": "Listas enviadas",
     "summary.field.nNeighbors": "Vecinos",
+    "summary.field.nPeaks": "Picos",
     "summary.field.nPredictedClusters": "Grupos predichos",
+    "summary.field.nReferenceCategories": "Categorías de referencia",
     "summary.field.nReferenceClasses": "Clases de referencia",
+    "summary.field.nReported": "Registros informados",
+    "summary.field.nSequences": "Secuencias",
+    "summary.field.nTests": "Pruebas solicitadas",
+    "summary.field.nValidTests": "Pruebas válidas",
     "summary.field.nnz": "Entradas no nulas",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "Preparación de la entrada del modelo",
+    "summary.field.referenceCategoryCount": "Categorías de referencia observadas",
     "summary.field.species": "Especie",
+    "summary.field.targetMatched": "Objetivo alcanzado",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "Media aritmética",
     "summary.value.modelState.fineTuned": "Ajustado",
     "summary.value.modelState.initialized": "Inicializado",
@@ -5023,6 +5185,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Recuentos de solapamiento de fragmentos",
     "summary.value.preparation.orderedCcreMatrix": "Matriz de cCRE ordenada",
     "summary.value.preparation.reorderedCcreMatrix": "Matriz de cCRE reordenada",
+    "task.analysis": "Análisis científico",
+    "task.analyzeGoEnrichment": "Enriquecimiento de Gene Ontology",
+    "task.analyzeGwasEnrichment": "Enriquecimiento de loci asociados de GWAS",
+    "task.analyzeMotifEnrichment": "Descubrimiento y enriquecimiento de motivos",
+    "task.analyzeTfTargetEnrichment": "Enriquecimiento de dianas de factores de transcripción",
+    "task.buildReplicatePseudobulk": "Pseudobulk con réplicas",
+    "task.buildScatacCellByFeatures": "Matriz de características reguladoras",
+    "task.callScatacPeaks": "Picos accesibles",
+    "task.clustering": "Agrupamiento",
+    "task.clusteringUmap": "Agrupamiento y UMAP",
+    "task.computeScatacQc": "Control de calidad de scATAC",
+    "task.differentialAccessibility": "Accesibilidad diferencial",
+    "task.evaluateCellClustering": "Evaluación del agrupamiento",
+    "task.evaluateCellPredictions": "Evaluación de predicciones celulares",
+    "task.extractCellEmbeddings": "Representaciones celulares",
+    "task.fineTuneFoundationModel": "Entrenamiento del modelo",
+    "task.imputeAccessibility": "Imputación de accesibilidad",
+    "task.inspectScatac": "Inspección del conjunto de datos",
+    "task.inspectScatacFragments": "Inspección de fragmentos",
+    "task.nativeFunction": "Función de {package}",
+    "task.predictCellTypes": "Predicciones de tipos celulares",
+    "task.prepareScatacFragments": "Preparación de fragmentos",
+    "task.transferCellLabels": "Transferencia de etiquetas celulares",
     "toolbar.automatic": "Automático",
     "toolbar.dark": "Cambiar a apariencia oscura",
     "toolbar.language": "Idioma",
@@ -5235,6 +5420,7 @@ const UI_CATALOG = {
     "clarification.pending": "Précision nécessaire",
     "clarification.plotField": "Quel champ d’observation doit servir à colorer cette figure ?",
     "clarification.plotFieldCount": "{field} ({count} catégories observées)",
+    "clarification.previousReference": "Déjà utilisé comme référence",
     "clarification.provideDetails": "Informations nécessaires",
     "clarification.roleFile": "Fichier pour {role}",
     "clustering.actualCount": "Nombre réel de groupes",
@@ -5480,6 +5666,7 @@ const UI_CATALOG = {
     "evidence.noSections": "Aucune rubrique d’éléments probants détaillés et vérifiés n’est proposée pour cette sortie.",
     "evidence.noValue": "Aucune valeur acceptée n’est disponible.",
     "evidence.notRecorded": "Non enregistré",
+    "evidence.omitted": "Omis",
     "evidence.operation": "Opération acceptée : {operation}.",
     "evidence.output": "Sortie source",
     "evidence.partialCoverage": "Couverture partielle : les enregistrements omis ne permettent pas de conclure à une absence.",
@@ -5498,6 +5685,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "Correspondances dans la cible (O)",
     "evidence.targetSize": "Cible (n)",
     "evidence.tool": "Outil",
+    "evidence.unavailable": "Indisponible",
+    "evidence.unsupported": "Non pris en charge",
     "evidence.verification": "Vérification et provenance",
     "figure.ambiguousMarkers": " Noms sélectionnés en double omis : {count}. Les rangs natifs ne permettent pas d’identifier sans ambiguïté la colonne de caractéristique correspondante. Consultez les données complètes sur les marqueurs.",
     "figure.analysisFigure": "Figure d’analyse",
@@ -5507,6 +5696,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "Coordonnées UMAP acceptées, colorées selon le champ catégoriel enregistré. Les étiquettes fournies ou prédites ne constituent pas une validation indépendante.",
     "figure.clusterUmapCaption": "UMAP coloré selon les groupes de partitionnement natif acceptés. La séparation observée est descriptive et ne valide pas indépendamment l’identité cellulaire.",
     "figure.clusteringCaption": "Concordance du partitionnement avec les étiquettes de référence enregistrées. Son interprétation dépend de la provenance et de l’indépendance de la référence.",
+    "figure.clusteringMetrics": "Concordance du clustering",
     "figure.compositionCaption": "Les étiquettes cell_type_final peuvent provenir d’un ancêtre. Le champ annotation_status conserve les éléments ambigus ou non résolus de l’itération courante. Une étiquette héritée n’est pas une attribution indépendante et certaine du sous-type. Les identifiants de branche désignent des populations définies par le calcul, sans établir leur validité biologique.",
     "figure.coordinateCaption": "Coordonnées UMAP acceptées. Ce tracé de coordonnées n’implique aucune attribution de cluster ou de type cellulaire.",
     "figure.figures": "Figures",
@@ -5576,8 +5766,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "Colonne CSV / TSV → liste",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → matrice",
+    "native.datasetDimensions": "Valeurs par défaut de CellDataset · human_num_ccres={human}, mouse_num_ccres={mouse}. Les valeurs modifiables utilisent les dimensions du modèle préentraîné.",
     "native.default": "Par défaut",
     "native.disabledByNativeOptions": "Désactivé par les options natives",
+    "native.documentation": "Documentation native",
     "native.downloadUnavailable": "Téléchargement indisponible.",
     "native.downloads": "Téléchargements",
     "native.empty": "Aucun appel enregistré pour le moment",
@@ -5589,6 +5781,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "Exécution native : {execution}. {diagnostic}",
     "native.explicitNull": "Fourni · null explicite",
     "native.featuresCellsTranspose": "Éléments × cellules (transposition)",
+    "native.figurePreviewOnly": "L’image enregistrée conserve la figure. Les objets Python Figure et Axes ne peuvent pas être restaurés.",
     "native.finalizing": "Finalisation",
     "native.finishSavedResult": "Finaliser le résultat enregistré",
     "native.function": "Fonction",
@@ -5626,6 +5819,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "Métadonnées de fonction indisponibles.",
     "native.noFunctionsAvailable": "Aucune fonction disponible.",
     "native.noInstalledPackagesAvailable": "Aucun paquet installé disponible.",
+    "native.noSignature": "La signature de la fonction installée ne peut pas être inspectée.",
     "native.nullOption": "Valeur null explicite",
     "native.number": "Saisissez un nombre fini.",
     "native.numericArray": "Tableau numérique",
@@ -5643,6 +5837,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "Aperçu indisponible.",
     "native.producedFiles": "Fichiers produits",
     "native.rType": "Type R",
+    "native.rdsRestoration": "L’environnement R installé a vérifié l’écriture et la lecture avec saveRDS/readRDS. La portabilité n’a pas été testée.",
     "native.readingFunctionMetadata": "Lecture des métadonnées de la fonction…",
     "native.readingInstalledFunctions": "Lecture des fonctions installées…",
     "native.readingInstalledPackages": "Lecture des paquets installés…",
@@ -5829,6 +6024,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "Extraction des représentations cellulaires",
     "progress.evaluatingReference": "Évaluation de la référence",
     "progress.failed": "Échec",
+    "progress.figuresDelivered": "Figures livrées",
     "progress.inferenceCells": "{completed}/{total} cellules",
     "progress.interruptedNoAutomaticRetry": "Interruption. Aucun nouvel essai automatique.",
     "progress.iterations": "Itérations : {completed}/{total}",
@@ -5851,7 +6047,7 @@ const UI_CATALOG = {
     "progress.savingResult": "Enregistrement du résultat",
     "progress.skipped": "Ignoré",
     "progress.skippedUpdates": "Éléments ignorés : {skipped}",
-    "progress.stepDetails": "Détails de l’étape",
+    "progress.stepDetails": "Étapes d’exécution",
     "progress.stepProgress": "Progression de l’étape",
     "progress.stepsCompleted": "Étapes terminées",
     "progress.submittingRequest": "Envoi de la demande…",
@@ -5910,6 +6106,7 @@ const UI_CATALOG = {
     "results.operations": "Opérations",
     "results.parentMethods": "Les opérations antérieures figurent dans leurs résultats respectifs",
     "results.peaks": "Pics",
+    "results.previewUnavailable": "Aperçu indisponible",
     "results.qcInputBarcodes": "Codes-barres en entrée du contrôle qualité",
     "results.qcMeasurements": "Mesures de contrôle qualité",
     "results.qcRetainedBarcodes": "Codes-barres retenus après contrôle qualité",
@@ -6042,9 +6239,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "Révision sélectionnée",
     "status.savedProgressRequiresRecovery": "L’avancement enregistré doit être récupéré",
     "status.unavailable": "Indisponible",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "Taux d’affectation",
     "summary.field.averageMethod": "Calcul de la moyenne",
     "summary.field.cellOrderPreserved": "Ordre des cellules préservé",
+    "summary.field.completeness": "Exhaustivité",
     "summary.field.density": "Densité",
     "summary.field.embeddingDim": "Dimensions de la représentation",
     "summary.field.homogeneity": "Homogénéité",
@@ -6052,13 +6251,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "Mesure scientifique",
     "summary.field.metricBackend": "Moteur de calcul des métriques",
     "summary.field.modelState": "État d’entraînement du modèle",
+    "summary.field.nConditions": "Conditions",
+    "summary.field.nEvaluatedCells": "Cellules évaluées",
+    "summary.field.nFeatures": "Caractéristiques",
     "summary.field.nGroups": "Groupes",
+    "summary.field.nLists": "Listes soumises",
     "summary.field.nNeighbors": "Voisins",
+    "summary.field.nPeaks": "Pics",
     "summary.field.nPredictedClusters": "Groupes prédits",
+    "summary.field.nReferenceCategories": "Catégories de référence",
     "summary.field.nReferenceClasses": "Classes de référence",
+    "summary.field.nReported": "Enregistrements rapportés",
+    "summary.field.nSequences": "Séquences",
+    "summary.field.nTests": "Tests demandés",
+    "summary.field.nValidTests": "Tests valides",
     "summary.field.nnz": "Entrées non nulles",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "Préparation de l’entrée du modèle",
+    "summary.field.referenceCategoryCount": "Catégories de référence observées",
     "summary.field.species": "Espèce",
+    "summary.field.targetMatched": "Objectif atteint",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "Moyenne arithmétique",
     "summary.value.modelState.fineTuned": "Affiné",
     "summary.value.modelState.initialized": "Initialisé",
@@ -6067,6 +6280,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Comptages de chevauchements de fragments",
     "summary.value.preparation.orderedCcreMatrix": "Matrice de cCRE ordonnée",
     "summary.value.preparation.reorderedCcreMatrix": "Matrice de cCRE réordonnée",
+    "task.analysis": "Analyse scientifique",
+    "task.analyzeGoEnrichment": "Enrichissement de Gene Ontology",
+    "task.analyzeGwasEnrichment": "Enrichissement des loci associés de GWAS",
+    "task.analyzeMotifEnrichment": "Découverte et enrichissement de motifs",
+    "task.analyzeTfTargetEnrichment": "Enrichissement des cibles de facteurs de transcription",
+    "task.buildReplicatePseudobulk": "Pseudobulk par réplicat",
+    "task.buildScatacCellByFeatures": "Matrice de caractéristiques régulatrices",
+    "task.callScatacPeaks": "Pics accessibles",
+    "task.clustering": "Clustering",
+    "task.clusteringUmap": "Clustering et UMAP",
+    "task.computeScatacQc": "Contrôle qualité scATAC",
+    "task.differentialAccessibility": "Accessibilité différentielle",
+    "task.evaluateCellClustering": "Évaluation du clustering",
+    "task.evaluateCellPredictions": "Évaluation des prédictions cellulaires",
+    "task.extractCellEmbeddings": "Plongements cellulaires",
+    "task.fineTuneFoundationModel": "Entraînement du modèle",
+    "task.imputeAccessibility": "Imputation de l’accessibilité",
+    "task.inspectScatac": "Inspection du jeu de données",
+    "task.inspectScatacFragments": "Inspection des fragments",
+    "task.nativeFunction": "Fonction {package}",
+    "task.predictCellTypes": "Prédictions des types cellulaires",
+    "task.prepareScatacFragments": "Préparation des fragments",
+    "task.transferCellLabels": "Transfert des étiquettes cellulaires",
     "toolbar.automatic": "Automatique",
     "toolbar.dark": "Passer à l’apparence sombre",
     "toolbar.language": "Langue",
@@ -6279,6 +6515,7 @@ const UI_CATALOG = {
     "clarification.pending": "追加の確認が必要です",
     "clarification.plotField": "この図の色分けに使用する観測フィールドを選択してください。",
     "clarification.plotFieldCount": "{field}（観測カテゴリ数 {count}）",
+    "clarification.previousReference": "以前に参照として使用",
     "clarification.provideDetails": "追加情報が必要です",
     "clarification.roleFile": "{role} ファイル",
     "clustering.actualCount": "実際のクラスター数",
@@ -6524,6 +6761,7 @@ const UI_CATALOG = {
     "evidence.noSections": "この出力にはレビュー済みの詳細な根拠セクションがありません。",
     "evidence.noValue": "利用可能な受理済みの値はありません。",
     "evidence.notRecorded": "記録なし",
+    "evidence.omitted": "省略",
     "evidence.operation": "受理された操作：{operation}。",
     "evidence.output": "出典となる出力",
     "evidence.partialCoverage": "一部のみを表示しています。省略された記録が存在しないとは限りません。",
@@ -6542,6 +6780,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "対象集合のヒット数（O）",
     "evidence.targetSize": "対象集合（n）",
     "evidence.tool": "ツール",
+    "evidence.unavailable": "利用不可",
+    "evidence.unsupported": "非対応",
     "evidence.verification": "検証と来歴",
     "figure.ambiguousMarkers": " ネイティブの順位から特徴量の列を一意に特定できないため、選択した重複名 {count} 件の表示を省略しました。全マーカーの根拠を参照してください。",
     "figure.analysisFigure": "解析図",
@@ -6551,6 +6791,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "受理された UMAP 座標を、記録されたカテゴリーフィールドで色分けしています。指定または予測されたラベルは独立した検証にはなりません。",
     "figure.clusterUmapCaption": "受理されたネイティブクラスタリングのグループで UMAP を色分けしています。分離は記述的なもので、細胞の同一性を独立に検証するものではありません。",
     "figure.clusteringCaption": "記録された参照ラベルとクラスタリングの一致度です。解釈は参照ラベルの由来と独立性に依存します。",
+    "figure.clusteringMetrics": "クラスタリングの一致度",
     "figure.compositionCaption": "最終的な cell_type_final ラベルは上位の分岐から継承される場合があります。今回の annotation_status は曖昧または未解決の根拠を保持します。継承ラベルは独立した高確度のサブタイプ判定ではありません。分岐識別子は計算上の集団を示し、生物学的な真値を示すものではありません。",
     "figure.coordinateCaption": "受理された UMAP 座標です。この座標図からクラスターや細胞型の割り当てを推定することはできません。",
     "figure.figures": "図",
@@ -6620,8 +6861,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV / TSV の列 → リスト",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → 行列",
+    "native.datasetDimensions": "CellDataset の既定値 · human_num_ccres={human}、mouse_num_ccres={mouse}。編集可能な値には事前学習済みモデルの次元を使用します。",
     "native.default": "既定値",
     "native.disabledByNativeOptions": "ネイティブオプションにより無効",
+    "native.documentation": "ネイティブドキュメント",
     "native.downloadUnavailable": "ダウンロードを利用できません。",
     "native.downloads": "ダウンロード",
     "native.empty": "保存された呼び出しはまだありません",
@@ -6633,6 +6876,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "ネイティブ実行：{execution}。{diagnostic}",
     "native.explicitNull": "指定済み · 明示的な null",
     "native.featuresCellsTranspose": "特徴量 × 細胞（転置）",
+    "native.figurePreviewOnly": "保存画像には図が保持されます。Python の Figure と Axes オブジェクトは復元できません。",
     "native.finalizing": "完了処理中",
     "native.finishSavedResult": "保存された結果の処理を完了",
     "native.function": "関数",
@@ -6670,6 +6914,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "利用可能な関数メタデータがありません。",
     "native.noFunctionsAvailable": "利用可能な関数がありません。",
     "native.noInstalledPackagesAvailable": "利用可能なインストール済みパッケージがありません。",
+    "native.noSignature": "インストール済み関数のシグネチャを取得できません。",
     "native.nullOption": "明示的な null",
     "native.number": "有限の数値を入力してください。",
     "native.numericArray": "数値配列",
@@ -6687,6 +6932,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "プレビューを利用できません。",
     "native.producedFiles": "生成されたファイル",
     "native.rType": "R の型",
+    "native.rdsRestoration": "インストール済みの R で saveRDS/readRDS の往復を確認しました。移植性はテストしていません。",
     "native.readingFunctionMetadata": "関数メタデータを読み込んでいます…",
     "native.readingInstalledFunctions": "インストール済みの関数を読み込んでいます…",
     "native.readingInstalledPackages": "インストール済みのパッケージを読み込んでいます…",
@@ -6873,6 +7119,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "細胞埋め込みの抽出",
     "progress.evaluatingReference": "参照データを評価中",
     "progress.failed": "失敗",
+    "progress.figuresDelivered": "図を提供済み",
     "progress.inferenceCells": "{completed}/{total} 細胞",
     "progress.interruptedNoAutomaticRetry": "中断されました。自動再試行は行いません。",
     "progress.iterations": "反復：{completed}/{total} 回",
@@ -6895,7 +7142,7 @@ const UI_CATALOG = {
     "progress.savingResult": "結果を保存中",
     "progress.skipped": "スキップ済み",
     "progress.skippedUpdates": "スキップ：{skipped} 回",
-    "progress.stepDetails": "ステップの詳細",
+    "progress.stepDetails": "実行ステップ",
     "progress.stepProgress": "ステップの進捗",
     "progress.stepsCompleted": "完了したステップ",
     "progress.submittingRequest": "要求を送信しています…",
@@ -6954,6 +7201,7 @@ const UI_CATALOG = {
     "results.operations": "操作",
     "results.parentMethods": "以前の操作はそれぞれの結果で確認できます",
     "results.peaks": "ピーク",
+    "results.previewUnavailable": "プレビューを利用できません",
     "results.qcInputBarcodes": "QC 入力バーコード",
     "results.qcMeasurements": "QC 測定値",
     "results.qcRetainedBarcodes": "QC で保持されたバーコード",
@@ -7086,9 +7334,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "リビジョンを選択しました",
     "status.savedProgressRequiresRecovery": "保存された進捗の復旧が必要です",
     "status.unavailable": "利用不可",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "割り当て率",
     "summary.field.averageMethod": "指標の平均方法",
     "summary.field.cellOrderPreserved": "細胞順序を保持",
+    "summary.field.completeness": "完全性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "埋め込み次元数",
     "summary.field.homogeneity": "均質性",
@@ -7096,13 +7346,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "科学的測定",
     "summary.field.metricBackend": "指標計算のバックエンド",
     "summary.field.modelState": "モデルの学習状態",
+    "summary.field.nConditions": "条件数",
+    "summary.field.nEvaluatedCells": "評価対象細胞数",
+    "summary.field.nFeatures": "特徴数",
     "summary.field.nGroups": "グループ数",
+    "summary.field.nLists": "提出されたリスト数",
     "summary.field.nNeighbors": "近傍数",
+    "summary.field.nPeaks": "ピーク数",
     "summary.field.nPredictedClusters": "予測クラスター数",
+    "summary.field.nReferenceCategories": "参照カテゴリ数",
     "summary.field.nReferenceClasses": "参照クラス数",
+    "summary.field.nReported": "報告されたレコード数",
+    "summary.field.nSequences": "配列数",
+    "summary.field.nTests": "指定された検定数",
+    "summary.field.nValidTests": "有効な検定数",
     "summary.field.nnz": "非ゼロ要素数",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "モデル入力の準備",
+    "summary.field.referenceCategoryCount": "観測された参照カテゴリ数",
     "summary.field.species": "種",
+    "summary.field.targetMatched": "目標を達成",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "算術平均",
     "summary.value.modelState.fineTuned": "ファインチューニング済み",
     "summary.value.modelState.initialized": "初期化済み",
@@ -7111,6 +7375,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "フラグメントの重複数",
     "summary.value.preparation.orderedCcreMatrix": "順序付き cCRE 行列",
     "summary.value.preparation.reorderedCcreMatrix": "並べ替え済み cCRE 行列",
+    "task.analysis": "科学解析",
+    "task.analyzeGoEnrichment": "Gene Ontology の濃縮",
+    "task.analyzeGwasEnrichment": "GWAS 関連座位の濃縮",
+    "task.analyzeMotifEnrichment": "モチーフ探索と濃縮",
+    "task.analyzeTfTargetEnrichment": "転写因子標的の濃縮",
+    "task.buildReplicatePseudobulk": "反復を考慮した擬似バルク",
+    "task.buildScatacCellByFeatures": "調節特徴量マトリクス",
+    "task.callScatacPeaks": "アクセシブルなピーク",
+    "task.clustering": "クラスタリング",
+    "task.clusteringUmap": "クラスタリングと UMAP",
+    "task.computeScatacQc": "scATAC 品質管理",
+    "task.differentialAccessibility": "差次的アクセシビリティ",
+    "task.evaluateCellClustering": "クラスタリング評価",
+    "task.evaluateCellPredictions": "細胞予測の評価",
+    "task.extractCellEmbeddings": "細胞埋め込み",
+    "task.fineTuneFoundationModel": "モデル学習",
+    "task.imputeAccessibility": "アクセシビリティ補完",
+    "task.inspectScatac": "データセットの確認",
+    "task.inspectScatacFragments": "フラグメントの確認",
+    "task.nativeFunction": "{package} 関数",
+    "task.predictCellTypes": "細胞型の予測",
+    "task.prepareScatacFragments": "フラグメントの準備",
+    "task.transferCellLabels": "細胞ラベル転移",
     "toolbar.automatic": "自動",
     "toolbar.dark": "ダーク表示に切り替え",
     "toolbar.language": "言語",
@@ -7323,6 +7610,7 @@ const UI_CATALOG = {
     "clarification.pending": "추가 확인 필요",
     "clarification.plotField": "이 그림의 색상에 사용할 관측 필드를 선택하세요.",
     "clarification.plotFieldCount": "{field} (관측 범주 {count}개)",
+    "clarification.previousReference": "이전에 참조로 사용",
     "clarification.provideDetails": "추가 정보 필요",
     "clarification.roleFile": "{role} 파일",
     "clustering.actualCount": "실제 클러스터 수",
@@ -7568,6 +7856,7 @@ const UI_CATALOG = {
     "evidence.noSections": "이 출력에는 검토된 상세 근거 섹션이 없습니다.",
     "evidence.noValue": "이용 가능한 승인된 값이 없습니다.",
     "evidence.notRecorded": "기록 없음",
+    "evidence.omitted": "생략됨",
     "evidence.operation": "승인된 작업: {operation}.",
     "evidence.output": "원본 출력",
     "evidence.partialCoverage": "일부 범위만 포함합니다. 생략된 기록이 없다는 뜻은 아닙니다.",
@@ -7586,6 +7875,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "대상 집합의 적중 수(O)",
     "evidence.targetSize": "대상 집합(n)",
     "evidence.tool": "도구",
+    "evidence.unavailable": "사용 불가",
+    "evidence.unsupported": "지원되지 않음",
     "evidence.verification": "검증 및 출처",
     "figure.ambiguousMarkers": " 네이티브 순위로 특성 열을 고유하게 식별할 수 없어 선택한 중복 이름 {count}개를 생략했습니다. 전체 마커 근거를 확인하세요.",
     "figure.analysisFigure": "분석 그림",
@@ -7595,6 +7886,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "승인된 UMAP 좌표를 기록된 범주형 필드에 따라 색으로 구분했습니다. 제공되거나 예측된 레이블은 독립적인 검증 자료가 아닙니다.",
     "figure.clusterUmapCaption": "승인된 네이티브 군집화 그룹에 따라 UMAP을 색으로 구분했습니다. 분리는 관찰된 양상이며 세포 정체성에 대한 독립적 검증이 아닙니다.",
     "figure.clusteringCaption": "기록된 참조 레이블과 군집화의 일치도입니다. 해석은 참조 레이블의 출처와 독립성에 따라 달라집니다.",
+    "figure.clusteringMetrics": "클러스터링 일치도",
     "figure.compositionCaption": "최종 cell_type_final 레이블은 상위 분기에서 상속될 수 있습니다. 이번 회차의 annotation_status에는 모호하거나 미해결인 근거가 남습니다. 상속된 레이블은 독립적이고 확신도 높은 아형 판정이 아닙니다. 분기 식별자는 계산상 집단을 가리키며 생물학적 참값을 나타내지 않습니다.",
     "figure.coordinateCaption": "승인된 UMAP 좌표입니다. 이 좌표 그림 자체가 클러스터나 세포 유형 할당을 의미하지는 않습니다.",
     "figure.figures": "그림",
@@ -7664,8 +7956,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV / TSV 열 → 목록",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → 행렬",
+    "native.datasetDimensions": "CellDataset 기본값 · human_num_ccres={human}, mouse_num_ccres={mouse}. 편집 가능한 값은 사전 학습 모델의 차원을 사용합니다.",
     "native.default": "기본값",
     "native.disabledByNativeOptions": "네이티브 옵션에 의해 비활성화됨",
+    "native.documentation": "네이티브 문서",
     "native.downloadUnavailable": "다운로드할 수 없습니다.",
     "native.downloads": "다운로드",
     "native.empty": "저장된 호출이 아직 없습니다",
@@ -7677,6 +7971,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "네이티브 실행: {execution}. {diagnostic}",
     "native.explicitNull": "지정됨 · 명시적 null",
     "native.featuresCellsTranspose": "특성 × 세포(전치)",
+    "native.figurePreviewOnly": "저장 이미지에 그림이 보존됩니다. Python Figure 및 Axes 객체는 복원할 수 없습니다.",
     "native.finalizing": "마무리 중",
     "native.finishSavedResult": "저장된 결과 처리 마무리",
     "native.function": "함수",
@@ -7714,6 +8009,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "이용 가능한 함수 메타데이터가 없습니다.",
     "native.noFunctionsAvailable": "이용 가능한 함수가 없습니다.",
     "native.noInstalledPackagesAvailable": "사용할 수 있는 설치된 패키지가 없습니다.",
+    "native.noSignature": "설치된 함수의 시그니처를 확인할 수 없습니다.",
     "native.nullOption": "명시적 null",
     "native.number": "유한한 숫자를 입력하세요.",
     "native.numericArray": "수치 배열",
@@ -7731,6 +8027,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "미리 보기를 사용할 수 없습니다.",
     "native.producedFiles": "생성된 파일",
     "native.rType": "R 유형",
+    "native.rdsRestoration": "설치된 R에서 saveRDS/readRDS 왕복을 확인했습니다. 이식성은 테스트하지 않았습니다.",
     "native.readingFunctionMetadata": "함수 메타데이터 읽는 중…",
     "native.readingInstalledFunctions": "설치된 함수 읽는 중…",
     "native.readingInstalledPackages": "설치된 패키지 읽는 중…",
@@ -7917,6 +8214,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "세포 임베딩 추출",
     "progress.evaluatingReference": "참조 데이터 평가 중",
     "progress.failed": "실패",
+    "progress.figuresDelivered": "그림 제공 완료",
     "progress.inferenceCells": "{completed}/{total}개 세포",
     "progress.interruptedNoAutomaticRetry": "중단되었습니다. 자동으로 다시 시도하지 않습니다.",
     "progress.iterations": "반복: {completed}/{total}회",
@@ -7939,7 +8237,7 @@ const UI_CATALOG = {
     "progress.savingResult": "결과 저장 중",
     "progress.skipped": "건너뜀",
     "progress.skippedUpdates": "건너뜀: {skipped}회",
-    "progress.stepDetails": "단계 세부 정보",
+    "progress.stepDetails": "실행 단계",
     "progress.stepProgress": "단계 진행 상태",
     "progress.stepsCompleted": "완료된 단계",
     "progress.submittingRequest": "요청 제출 중…",
@@ -7998,6 +8296,7 @@ const UI_CATALOG = {
     "results.operations": "작업",
     "results.parentMethods": "이전 작업은 각각의 결과에서 확인할 수 있습니다",
     "results.peaks": "피크",
+    "results.previewUnavailable": "미리보기 사용 불가",
     "results.qcInputBarcodes": "QC 입력 바코드",
     "results.qcMeasurements": "QC 측정값",
     "results.qcRetainedBarcodes": "QC에서 유지된 바코드",
@@ -8130,9 +8429,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "리비전이 선택됨",
     "status.savedProgressRequiresRecovery": "저장된 진행 상태를 복구해야 합니다",
     "status.unavailable": "이용 불가",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "할당률",
     "summary.field.averageMethod": "지표 평균 방식",
     "summary.field.cellOrderPreserved": "세포 순서 유지",
+    "summary.field.completeness": "완전성",
     "summary.field.density": "밀도",
     "summary.field.embeddingDim": "임베딩 차원 수",
     "summary.field.homogeneity": "동질성",
@@ -8140,13 +8441,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "과학적 측정",
     "summary.field.metricBackend": "지표 계산 백엔드",
     "summary.field.modelState": "모델 학습 상태",
+    "summary.field.nConditions": "조건 수",
+    "summary.field.nEvaluatedCells": "평가된 세포 수",
+    "summary.field.nFeatures": "특징 수",
     "summary.field.nGroups": "그룹 수",
+    "summary.field.nLists": "제출한 목록 수",
     "summary.field.nNeighbors": "이웃 수",
+    "summary.field.nPeaks": "피크 수",
     "summary.field.nPredictedClusters": "예측 군집 수",
+    "summary.field.nReferenceCategories": "참조 범주 수",
     "summary.field.nReferenceClasses": "참조 클래스 수",
+    "summary.field.nReported": "보고된 레코드 수",
+    "summary.field.nSequences": "서열 수",
+    "summary.field.nTests": "요청한 검정 수",
+    "summary.field.nValidTests": "유효한 검정 수",
     "summary.field.nnz": "0이 아닌 항목 수",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "모델 입력 준비",
+    "summary.field.referenceCategoryCount": "관측된 참조 범주 수",
     "summary.field.species": "종",
+    "summary.field.targetMatched": "목표 달성",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "산술 평균",
     "summary.value.modelState.fineTuned": "미세 조정 완료",
     "summary.value.modelState.initialized": "초기화 완료",
@@ -8155,6 +8470,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "절편 겹침 수",
     "summary.value.preparation.orderedCcreMatrix": "정렬된 cCRE 행렬",
     "summary.value.preparation.reorderedCcreMatrix": "재정렬된 cCRE 행렬",
+    "task.analysis": "과학 분석",
+    "task.analyzeGoEnrichment": "Gene Ontology 농축",
+    "task.analyzeGwasEnrichment": "GWAS 연관 좌위 농축",
+    "task.analyzeMotifEnrichment": "모티프 탐색 및 농축",
+    "task.analyzeTfTargetEnrichment": "전사 인자 표적 농축",
+    "task.buildReplicatePseudobulk": "반복을 고려한 의사 벌크",
+    "task.buildScatacCellByFeatures": "조절 특징 행렬",
+    "task.callScatacPeaks": "접근 가능한 피크",
+    "task.clustering": "클러스터링",
+    "task.clusteringUmap": "클러스터링 및 UMAP",
+    "task.computeScatacQc": "scATAC 품질 관리",
+    "task.differentialAccessibility": "차등 접근성",
+    "task.evaluateCellClustering": "클러스터링 평가",
+    "task.evaluateCellPredictions": "세포 예측 평가",
+    "task.extractCellEmbeddings": "세포 임베딩",
+    "task.fineTuneFoundationModel": "모델 학습",
+    "task.imputeAccessibility": "접근성 대치",
+    "task.inspectScatac": "데이터 세트 검사",
+    "task.inspectScatacFragments": "프래그먼트 검사",
+    "task.nativeFunction": "{package} 함수",
+    "task.predictCellTypes": "세포 유형 예측",
+    "task.prepareScatacFragments": "프래그먼트 준비",
+    "task.transferCellLabels": "세포 레이블 전이",
     "toolbar.automatic": "자동",
     "toolbar.dark": "어두운 테마로 전환",
     "toolbar.language": "언어",
@@ -8367,6 +8705,7 @@ const UI_CATALOG = {
     "clarification.pending": "需要补充信息",
     "clarification.plotField": "请选择为这张图着色的观测字段。",
     "clarification.plotFieldCount": "{field}（{count} 个观测类别）",
+    "clarification.previousReference": "曾用作参考",
     "clarification.provideDetails": "请补充信息",
     "clarification.roleFile": "{role}文件",
     "clustering.actualCount": "实际聚类数",
@@ -8612,6 +8951,7 @@ const UI_CATALOG = {
     "evidence.noSections": "此输出没有经过审核的详细证据部分。",
     "evidence.noValue": "暂无已验收的值。",
     "evidence.notRecorded": "未记录",
+    "evidence.omitted": "未提供",
     "evidence.operation": "已验收操作：{operation}。",
     "evidence.output": "来源输出",
     "evidence.partialCoverage": "仅显示部分记录，未列出不代表不存在。",
@@ -8630,6 +8970,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "目标命中数 (O)",
     "evidence.targetSize": "目标总数 (n)",
     "evidence.tool": "工具",
+    "evidence.unavailable": "不可用",
+    "evidence.unsupported": "不支持",
     "evidence.verification": "验证和来源",
     "figure.ambiguousMarkers": " 已省略 {count} 个重名标志，因为原生排名无法唯一确定特征列。详情见完整标志证据。",
     "figure.analysisFigure": "分析图",
@@ -8639,6 +8981,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "按记录的分类字段对已验收的 UMAP 坐标着色。给定或预测的标签仍需独立验证。",
     "figure.clusterUmapCaption": "按已验收的原生聚类着色的 UMAP。群体分离为描述性结果，细胞身份需要独立验证。",
     "figure.clusteringCaption": "聚类与已记录参考标签的一致性。解读取决于参考标签的来源及独立性。",
+    "figure.clusteringMetrics": "聚类一致性",
     "figure.compositionCaption": "cell_type_final 可继承祖先标签。annotation_status 保留本轮的歧义或未决状态。继承标签缺少独立的亚型判定证据，分支 ID 标识计算所得群体。",
     "figure.coordinateCaption": "已验收的 UMAP 坐标图，仅展示坐标。",
     "figure.figures": "图表",
@@ -8708,8 +9051,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV / TSV 列 → list",
     "native.csvTsvDataframe": "CSV / TSV → DataFrame",
     "native.csvTsvMatrix": "CSV / TSV → 矩阵",
+    "native.datasetDimensions": "CellDataset 默认值 · human_num_ccres={human}，mouse_num_ccres={mouse}。可编辑值采用预训练模型的维度。",
     "native.default": "默认值",
     "native.disabledByNativeOptions": "原生选项已禁用",
+    "native.documentation": "原生文档",
     "native.downloadUnavailable": "无法下载。",
     "native.downloads": "下载",
     "native.empty": "暂无已保存的调用",
@@ -8721,6 +9066,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "原生执行：{execution}。{diagnostic}",
     "native.explicitNull": "已提供 · 显式 null",
     "native.featuresCellsTranspose": "特征 × 细胞（转置）",
+    "native.figurePreviewOnly": "保存的图像保留绘图内容。无法还原 Python Figure 和 Axes 对象。",
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已保存的结果",
     "native.function": "函数",
@@ -8758,6 +9104,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "无法获取函数元数据。",
     "native.noFunctionsAvailable": "没有可用的函数。",
     "native.noInstalledPackagesAvailable": "没有可用的软件包。",
+    "native.noSignature": "无法读取已安装函数的签名。",
     "native.nullOption": "显式 null",
     "native.number": "请输入有限数值。",
     "native.numericArray": "数值数组",
@@ -8775,6 +9122,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "无法预览。",
     "native.producedFiles": "生成的文件",
     "native.rType": "R 类型",
+    "native.rdsRestoration": "已在安装的 R 运行时验证 saveRDS/readRDS 往返读取。未验证可移植性。",
     "native.readingFunctionMetadata": "正在读取函数元数据…",
     "native.readingInstalledFunctions": "正在读取已安装的函数…",
     "native.readingInstalledPackages": "正在读取已安装的软件包…",
@@ -8961,6 +9309,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "细胞嵌入提取",
     "progress.evaluatingReference": "评估参考数据",
     "progress.failed": "失败",
+    "progress.figuresDelivered": "已交付图件",
     "progress.inferenceCells": "{completed}/{total} 个细胞",
     "progress.interruptedNoAutomaticRetry": "已中断。不会自动重试。",
     "progress.iterations": "迭代 {completed}/{total}",
@@ -9042,6 +9391,7 @@ const UI_CATALOG = {
     "results.operations": "操作",
     "results.parentMethods": "先前操作见其对应结果",
     "results.peaks": "峰数",
+    "results.previewUnavailable": "预览不可用",
     "results.qcInputBarcodes": "QC 输入条形码",
     "results.qcMeasurements": "QC 指标",
     "results.qcRetainedBarcodes": "QC 保留条形码",
@@ -9174,9 +9524,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "已选定结果版本",
     "status.savedProgressRequiresRecovery": "需要恢复已保存的进度",
     "status.unavailable": "不可用",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "分配率",
     "summary.field.averageMethod": "指标平均方式",
     "summary.field.cellOrderPreserved": "细胞顺序一致",
+    "summary.field.completeness": "完整性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入维度",
     "summary.field.homogeneity": "同质性",
@@ -9184,13 +9536,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "科研测量",
     "summary.field.metricBackend": "指标计算后端",
     "summary.field.modelState": "模型训练状态",
+    "summary.field.nConditions": "条件数",
+    "summary.field.nEvaluatedCells": "参与评估的细胞数",
+    "summary.field.nFeatures": "特征数",
     "summary.field.nGroups": "分组数",
+    "summary.field.nLists": "提交的列表数",
     "summary.field.nNeighbors": "近邻数",
+    "summary.field.nPeaks": "峰数",
     "summary.field.nPredictedClusters": "预测簇数",
+    "summary.field.nReferenceCategories": "参考类别数",
     "summary.field.nReferenceClasses": "参考类别数",
+    "summary.field.nReported": "报告的记录数",
+    "summary.field.nSequences": "序列数",
+    "summary.field.nTests": "请求的检验数",
+    "summary.field.nValidTests": "有效检验数",
     "summary.field.nnz": "非零项数",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "模型输入准备",
+    "summary.field.referenceCategoryCount": "观察到的参考类别数",
     "summary.field.species": "物种",
+    "summary.field.targetMatched": "达到目标",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "算术平均",
     "summary.value.modelState.fineTuned": "已微调",
     "summary.value.modelState.initialized": "已初始化",
@@ -9199,6 +9565,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "片段重叠计数",
     "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩阵",
     "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩阵",
+    "task.analysis": "科学分析",
+    "task.analyzeGoEnrichment": "Gene Ontology 富集",
+    "task.analyzeGwasEnrichment": "GWAS 关联位点富集",
+    "task.analyzeMotifEnrichment": "基序发现与富集",
+    "task.analyzeTfTargetEnrichment": "转录因子靶标富集",
+    "task.buildReplicatePseudobulk": "考虑重复样本的伪批量分析",
+    "task.buildScatacCellByFeatures": "调控特征矩阵",
+    "task.callScatacPeaks": "可及性峰",
+    "task.clustering": "聚类",
+    "task.clusteringUmap": "聚类与 UMAP",
+    "task.computeScatacQc": "scATAC 质量控制",
+    "task.differentialAccessibility": "差异可及性",
+    "task.evaluateCellClustering": "聚类评估",
+    "task.evaluateCellPredictions": "细胞预测评估",
+    "task.extractCellEmbeddings": "细胞嵌入",
+    "task.fineTuneFoundationModel": "模型训练",
+    "task.imputeAccessibility": "可及性插补",
+    "task.inspectScatac": "数据集检查",
+    "task.inspectScatacFragments": "片段检查",
+    "task.nativeFunction": "{package} 函数",
+    "task.predictCellTypes": "细胞类型预测",
+    "task.prepareScatacFragments": "片段制备",
+    "task.transferCellLabels": "细胞标签转移",
     "toolbar.automatic": "自动",
     "toolbar.dark": "切换至深色外观",
     "toolbar.language": "语言",
@@ -9411,6 +9800,7 @@ const UI_CATALOG = {
     "clarification.pending": "需要補充說明",
     "clarification.plotField": "請選擇為這張圖著色的觀測欄位。",
     "clarification.plotFieldCount": "{field}（{count} 個觀測類別）",
+    "clarification.previousReference": "曾用作參考",
     "clarification.provideDetails": "請補充資訊",
     "clarification.roleFile": "{role} 檔案",
     "clustering.actualCount": "實際分群數",
@@ -9656,6 +10046,7 @@ const UI_CATALOG = {
     "evidence.noSections": "此輸出沒有經審查的詳細證據區段。",
     "evidence.noValue": "沒有可用的已接納值。",
     "evidence.notRecorded": "未記錄",
+    "evidence.omitted": "已省略",
     "evidence.operation": "已接納的操作：{operation}。",
     "evidence.output": "來源輸出",
     "evidence.partialCoverage": "僅涵蓋部分資料。省略紀錄無法證明其不存在。",
@@ -9674,6 +10065,8 @@ const UI_CATALOG = {
     "evidence.targetHits": "目標命中數（O）",
     "evidence.targetSize": "目標（n）",
     "evidence.tool": "工具",
+    "evidence.unavailable": "無法使用",
+    "evidence.unsupported": "不支援",
     "evidence.verification": "驗證與來源",
     "figure.ambiguousMarkers": " 已略過 {count} 個重複的所選名稱，因為原生排名無法唯一識別特徵欄。請參閱完整的標記證據。",
     "figure.analysisFigure": "分析圖表",
@@ -9683,6 +10076,7 @@ const UI_CATALOG = {
     "figure.categoricalCaption": "已接納的 UMAP 座標依記錄的類別欄位著色。提供或預測的標籤無法作為獨立驗證。",
     "figure.clusterUmapCaption": "UMAP 依已接納的原生分群著色。群間區隔僅供描述，無法獨立驗證細胞身分。",
     "figure.clusteringCaption": "分群與已記錄參考標籤的一致程度。解讀時須考量參考資料的來源與獨立性。",
+    "figure.clusteringMetrics": "分群一致性",
     "figure.compositionCaption": "最終的 cell_type_final 標籤可繼承自上層。本輪的 annotation_status 保留模稜兩可或尚待釐清的證據；繼承的標籤不足以獨立、高信度地判定亞型。分支識別碼用來辨識運算所得的族群，無法證實生物學身分。",
     "figure.coordinateCaption": "已接納的 UMAP 座標。此座標圖未指定群集或細胞類型。",
     "figure.figures": "圖表",
@@ -9752,8 +10146,10 @@ const UI_CATALOG = {
     "native.csvTsvColumnList": "CSV／TSV 欄位 → 清單",
     "native.csvTsvDataframe": "CSV／TSV → DataFrame",
     "native.csvTsvMatrix": "CSV／TSV → 矩陣",
+    "native.datasetDimensions": "CellDataset 預設值 · human_num_ccres={human}，mouse_num_ccres={mouse}。可編輯值採用預訓練模型的維度。",
     "native.default": "預設值",
     "native.disabledByNativeOptions": "已由原生選項停用",
+    "native.documentation": "原生文件",
     "native.downloadUnavailable": "無法下載。",
     "native.downloads": "下載",
     "native.empty": "尚無已儲存的呼叫",
@@ -9765,6 +10161,7 @@ const UI_CATALOG = {
     "native.executionDiagnostic": "原生執行：{execution}。{diagnostic}",
     "native.explicitNull": "已提供 · 明確指定 null",
     "native.featuresCellsTranspose": "特徵 × 細胞（轉置）",
+    "native.figurePreviewOnly": "儲存的影像保留繪圖內容。無法還原 Python Figure 和 Axes 物件。",
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已儲存的結果",
     "native.function": "函式",
@@ -9802,6 +10199,7 @@ const UI_CATALOG = {
     "native.noFunctionMetadataAvailable": "無可用的函式中繼資料。",
     "native.noFunctionsAvailable": "無可用的函式。",
     "native.noInstalledPackagesAvailable": "無可用的已安裝套件。",
+    "native.noSignature": "無法讀取已安裝函式的簽章。",
     "native.nullOption": "明確指定 null",
     "native.number": "請輸入有限數值。",
     "native.numericArray": "數值陣列",
@@ -9819,6 +10217,7 @@ const UI_CATALOG = {
     "native.previewUnavailable": "無法預覽。",
     "native.producedFiles": "產生的檔案",
     "native.rType": "R 型別",
+    "native.rdsRestoration": "已在安裝的 R 執行環境驗證 saveRDS/readRDS 往返讀取。未驗證可攜性。",
     "native.readingFunctionMetadata": "正在讀取函式中繼資料…",
     "native.readingInstalledFunctions": "正在讀取已安裝的函式…",
     "native.readingInstalledPackages": "正在讀取已安裝的套件…",
@@ -10005,6 +10404,7 @@ const UI_CATALOG = {
     "progress.embeddingInference": "細胞嵌入擷取",
     "progress.evaluatingReference": "正在評估參考資料",
     "progress.failed": "失敗",
+    "progress.figuresDelivered": "已交付圖件",
     "progress.inferenceCells": "{completed}/{total} 個細胞",
     "progress.interruptedNoAutomaticRetry": "已中斷，不會自動重試。",
     "progress.iterations": "迭代次數：{completed}/{total}",
@@ -10027,7 +10427,7 @@ const UI_CATALOG = {
     "progress.savingResult": "正在儲存結果",
     "progress.skipped": "已略過",
     "progress.skippedUpdates": "略過次數：{skipped}",
-    "progress.stepDetails": "步驟詳細資料",
+    "progress.stepDetails": "執行步驟",
     "progress.stepProgress": "步驟進度",
     "progress.stepsCompleted": "已完成的步驟",
     "progress.submittingRequest": "正在送出要求…",
@@ -10086,6 +10486,7 @@ const UI_CATALOG = {
     "results.operations": "操作",
     "results.parentMethods": "先前的操作保留在各自的結果中",
     "results.peaks": "峰區",
+    "results.previewUnavailable": "預覽無法使用",
     "results.qcInputBarcodes": "品管輸入條碼",
     "results.qcMeasurements": "品管量測值",
     "results.qcRetainedBarcodes": "品管後保留的條碼",
@@ -10218,9 +10619,11 @@ const UI_CATALOG = {
     "status.revisionSelected": "已選取版本",
     "status.savedProgressRequiresRecovery": "需要還原已儲存的進度",
     "status.unavailable": "無法使用",
+    "summary.field.adjustedRandIndex": "ARI",
     "summary.field.assignmentRate": "分配率",
     "summary.field.averageMethod": "指標平均方式",
     "summary.field.cellOrderPreserved": "細胞順序一致",
+    "summary.field.completeness": "完整性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入維度",
     "summary.field.homogeneity": "同質性",
@@ -10228,13 +10631,27 @@ const UI_CATALOG = {
     "summary.field.measurement": "科學測量",
     "summary.field.metricBackend": "指標運算後端",
     "summary.field.modelState": "模型訓練狀態",
+    "summary.field.nConditions": "條件數",
+    "summary.field.nEvaluatedCells": "參與評估的細胞數",
+    "summary.field.nFeatures": "特徵數",
     "summary.field.nGroups": "分組數",
+    "summary.field.nLists": "提交的清單數",
     "summary.field.nNeighbors": "近鄰數",
+    "summary.field.nPeaks": "峰數",
     "summary.field.nPredictedClusters": "預測群集數",
+    "summary.field.nReferenceCategories": "參考類別數",
     "summary.field.nReferenceClasses": "參考類別數",
+    "summary.field.nReported": "報告的記錄數",
+    "summary.field.nSequences": "序列數",
+    "summary.field.nTests": "請求的檢定數",
+    "summary.field.nValidTests": "有效檢定數",
     "summary.field.nnz": "非零項數",
+    "summary.field.normalizedMutualInformation": "NMI",
     "summary.field.preparation": "模型輸入準備",
+    "summary.field.referenceCategoryCount": "觀察到的參考類別數",
     "summary.field.species": "物種",
+    "summary.field.targetMatched": "達到目標",
+    "summary.field.vMeasure": "V-measure",
     "summary.value.averageMethod.arithmetic": "算術平均",
     "summary.value.modelState.fineTuned": "已微調",
     "summary.value.modelState.initialized": "已初始化",
@@ -10243,6 +10660,29 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "片段重疊計數",
     "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩陣",
     "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩陣",
+    "task.analysis": "科學分析",
+    "task.analyzeGoEnrichment": "Gene Ontology 富集",
+    "task.analyzeGwasEnrichment": "GWAS 關聯位點富集",
+    "task.analyzeMotifEnrichment": "基序探索與富集",
+    "task.analyzeTfTargetEnrichment": "轉錄因子標靶富集",
+    "task.buildReplicatePseudobulk": "考量重複樣本的偽批量分析",
+    "task.buildScatacCellByFeatures": "調控特徵矩陣",
+    "task.callScatacPeaks": "可及性峰",
+    "task.clustering": "分群",
+    "task.clusteringUmap": "分群與 UMAP",
+    "task.computeScatacQc": "scATAC 品質控制",
+    "task.differentialAccessibility": "差異可及性",
+    "task.evaluateCellClustering": "分群評估",
+    "task.evaluateCellPredictions": "細胞預測評估",
+    "task.extractCellEmbeddings": "細胞嵌入",
+    "task.fineTuneFoundationModel": "模型訓練",
+    "task.imputeAccessibility": "可及性插補",
+    "task.inspectScatac": "資料集檢查",
+    "task.inspectScatacFragments": "片段檢查",
+    "task.nativeFunction": "{package} 函式",
+    "task.predictCellTypes": "細胞類型預測",
+    "task.prepareScatacFragments": "片段製備",
+    "task.transferCellLabels": "細胞標籤轉移",
     "toolbar.automatic": "自動",
     "toolbar.dark": "切換為深色外觀",
     "toolbar.language": "語言",
@@ -10518,7 +10958,8 @@ function localizeChrome(language, refreshBindings = false) {
     if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
   }
   for (const node of document.querySelectorAll("[data-presentation-title]")) {
-    const title = uiMessage(node.closest?.(".turn")?.lang || locale, node.dataset.presentationTitle);
+    const title = uiMessage(node.closest?.(".turn")?.lang || locale, node.dataset.presentationTitle,
+      node.presentationTitleSlots);
     if (node.title !== title) node.title = title;
   }
   for (const input of document.querySelectorAll("[data-presentation-placeholder]")) {
@@ -10590,10 +11031,10 @@ function renderHistory({presentationOnly = false} = {}) {
     const question = turn.preparation_question;
     const currentQuestion = question && turn.turn_id === state.session.active_preparation_turn_id;
     const accepted = acceptedInputs.get(turn.preparation_task_id);
-    const continuation = state.continuationRevision && turn.revision_id === state.continuationRevision;
+    const continuation = state.continuationRevision && turn.result_actions?.continue === state.continuationRevision;
     const filesAffectQuestion = currentQuestion && (question.kind === "input_role"
       || turn.clarification_choices?.some(option => option.action === "upload_source"));
-    const key = JSON.stringify([turn, resolveLocale(language), Boolean(currentQuestion), liveHere,
+    const key = JSON.stringify([turn, displayLocale(language), Boolean(currentQuestion), liveHere,
       accepted ? Array.from(accepted) : null,
       continuation ? [state.requestOptions?.results, state.selectedResults] : null,
       filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null]);
@@ -10659,15 +11100,18 @@ function renderHistory({presentationOnly = false} = {}) {
     if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
       response = messageNode("Agent", text, "assistant", text === savedText ? savedLanguage : question ? "" : displayLocale(language));
       if (!text) response.querySelector(".message-text").remove();
-      const questionMessage = (currentQuestion && !confirming && question.question_message)
+      const questionMessage = (currentQuestion && question.question_message)
         || (options.some(option => option.action === "visualization_field") && "clarification.plotField");
       if (text && (errorFallback || questionMessage)) {
         const node = response.querySelector(".message-text");
         if (errorFallback) node.classList.add("turn-error");
         node.removeAttribute("lang");
         bindLocaleText(node.querySelector("p") || node, language, errorFallback ? failureText
-          : locale => uiMessage(locale, questionMessage, question?.operand_message
-          ? {label: uiMessage(locale, question.operand_message)} : {}));
+          : locale => question?.operand_message && confirming
+            ? uiMessage(locale, "preparation.confirmOperand",
+              {label: uiMessage(locale, question.operand_message), value: options[0].field_presentation?.label ?? options[0].label})
+            : uiMessage(locale, questionMessage, question?.operand_message
+              ? {label: uiMessage(locale, question.operand_message)} : {}));
       }
       article.append(response);
       if (question || turn.response?.kind === "clarify") {
@@ -10695,9 +11139,7 @@ function renderHistory({presentationOnly = false} = {}) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
           const simple = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
-          if (simple && (confirming || options.every(option => !option.description && (option.display_label || option.label || "").length <= 42))) {
-            choices.classList.add("clarification-inline");
-          }
+          if (simple) choices.classList.add("clarification-list");
           if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
@@ -10752,23 +11194,29 @@ function renderHistory({presentationOnly = false} = {}) {
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
             if (confirming) {
               const label = button.textContent;
-              bindMessage(button, "clarification.continue", language);
+              button.replaceChildren(bindMessage(document.createElement("span"), "clarification.continue", language));
               bindMessageLabel(button, "clarification.continue", language, {}, " · " + label);
-              button.title = label;
               if (label && !text.includes(label)) {
                 const value = document.createElement("span");
                 value.className = "clarification-value";
                 value.textContent = label;
-                choices.append(value);
+                button.append(value);
               }
             } else if (option.field_presentation) {
               const field = option.field_presentation;
-              bindLocaleText(button, language, locale => {
-                const caption = field.count == null ? field.label
-                  : uiMessage(locale, "clarification.plotFieldCount", {field: field.label, count: field.count});
-                return field.previous_reference
-                  ? uiMessage(locale, "preparation.previousReferenceField", {field: caption}) : caption;
-              });
+              const name = document.createElement("span");
+              name.textContent = field.label;
+              button.replaceChildren(name);
+              const metadata = document.createElement("span");
+              metadata.className = "clarification-value";
+              if (field.count != null) {
+                bindMessage(metadata.appendChild(document.createElement("span")),
+                  "clustering.observedCategories", language, {count: field.count});
+              }
+              if (field.previous_reference) {
+                bindMessage(metadata.appendChild(document.createElement("span")), "clarification.previousReference", language);
+              }
+              if (metadata.hasChildNodes()) button.append(metadata);
             } else if (option.display_label) button.lang = resolveLocale(language);
             else if (!option.action || option.description) button.lang = "";
             button.dataset.actionKey = `clarification-choice:${option.handle}`;
@@ -10825,12 +11273,10 @@ function renderHistory({presentationOnly = false} = {}) {
     if (retry || refresh) {
       (response || article).append(preparationButton(turn, retry ? "conversation.resumeAnalysis" : "conversation.refreshAnalysisInputs"));
     }
-    const scientific = turn.response?.scientific;
-    const discussed = [...new Set((scientific?.targets || []).map((target) => target.revision_id))];
-    const resultRevision = turn.revision_id || (discussed.length === 1 ? discussed[0] : null);
+    const targets = turn.result_actions;
     const actions = document.createElement("div");
     actions.className = "response-actions";
-    if (resultRevision) {
+    if (targets?.details) {
       const buttons = document.createElement("div");
       buttons.className = "result-buttons";
       actions.append(buttons);
@@ -10839,64 +11285,65 @@ function renderHistory({presentationOnly = false} = {}) {
       result.type = "button";
       result.dataset.actionKey = "view-result";
       result.textContent = wording("conversation.viewResultDetails");
-      result.title = turn.response && turn.response.kind === "execute"
-        ? chromeMessage("results.createdRevision", {revision: resultRevision}) : chromeMessage("results.viewRevision", {revision: resultRevision});
+      result.title = resultLabel(targets.details);
       result.addEventListener("click", () => {
         showWorkspacePanel("results");
         element("artifact-panel").open = true;
-        loadRevision(resultRevision);
+        loadRevision(targets.details);
         const details = element("scientific-details");
         details.focus({ preventScroll: true });
       });
       buttons.append(result);
-      if (turn.revision_id && ["activated", "stale", "succeeded"].includes(turn.status)) {
-        for (const [label, action, key] of [
-          ["conversation.continueFromThisResult", () => continueFromResult(resultRevision), "continue-result"],
-          ["editor.title", button => openResultParameters(resultRevision, button), "adjust-parameters"],
-        ]) {
-          const button = document.createElement("button"); button.type = "button"; button.className = "secondary result-action";
-          button.textContent = wording(label); button.dataset.actionKey = key;
-          if (key === "continue-result") button.setAttribute("aria-expanded", String(state.continuationRevision === resultRevision));
-          button.addEventListener("click", () => action(button).catch(showError));
-          buttons.append(button);
+      for (const [label, revisionId, action, key] of [
+        ["conversation.continueFromThisResult", targets.continue, continueFromResult, "continue-result"],
+        ["editor.title", targets.adjust, openResultParameters, "adjust-parameters"],
+      ]) {
+        if (!revisionId) continue;
+        const button = document.createElement("button"); button.type = "button"; button.className = "secondary result-action";
+        button.textContent = wording(label); button.dataset.actionKey = key;
+        if (key === "continue-result") button.setAttribute("aria-expanded", String(Boolean(continuation)));
+        button.addEventListener("click", () => (key === "continue-result" ? action(revisionId) : action(revisionId, button)).catch(showError));
+        buttons.append(button);
+      }
+      if (continuation) {
+        const resultRevision = targets.continue;
+        const outputs = (state.requestOptions?.results || []).filter(result => result.identity.revision_id === resultRevision);
+        const choices = document.createElement("fieldset");
+        choices.className = "continuation-outputs";
+        bindMessage(choices.appendChild(document.createElement("legend")), "workspace.selectAcceptedInputs", language);
+        if (!outputs.length) bindMessage(choices.appendChild(document.createElement("p")), "evidence.missingAuthority", language);
+        for (const {identity, label} of outputs) {
+          const row = document.createElement("label"), input = document.createElement("input");
+          input.type = "checkbox";
+          input.checked = state.selectedResults.some(result => result.revision_id === resultRevision && result.output_name === identity.output_name);
+          input.disabled = Boolean(state.posting || state.activeTurn && !terminal(state.activeTurn));
+          input.addEventListener("change", () => {
+            state.selectedResults = state.selectedResults.filter(result => result.revision_id !== resultRevision || result.output_name !== identity.output_name);
+            if (input.checked) state.selectedResults.push(identity);
+            inputContext();
+          });
+          row.append(input, document.createTextNode(label));
+          choices.append(row);
         }
-        if (state.continuationRevision === resultRevision) {
-          const outputs = (state.requestOptions?.results || []).filter(result => result.identity.revision_id === resultRevision);
-          const choices = document.createElement("fieldset");
-          choices.className = "continuation-outputs";
-          bindMessage(choices.appendChild(document.createElement("legend")), "workspace.selectAcceptedInputs", language);
-          if (!outputs.length) bindMessage(choices.appendChild(document.createElement("p")), "evidence.missingAuthority", language);
-          for (const {identity, label} of outputs) {
-            const row = document.createElement("label"), input = document.createElement("input");
-            input.type = "checkbox";
-            input.checked = state.selectedResults.some(result => result.revision_id === resultRevision && result.output_name === identity.output_name);
-            input.disabled = Boolean(state.posting || state.activeTurn && !terminal(state.activeTurn));
-            input.addEventListener("change", () => {
-              state.selectedResults = state.selectedResults.filter(result => result.revision_id !== resultRevision || result.output_name !== identity.output_name);
-              if (input.checked) state.selectedResults.push(identity);
-              inputContext();
-            });
-            row.append(input, document.createTextNode(label));
-            choices.append(row);
-          }
-          const close = document.createElement("button"); close.type = "button"; close.className = "secondary continuation-close";
-          bindMessage(close, "workspace.close", language);
-          close.addEventListener("click", () => closeContinuation(turn.turn_id));
-          choices.append(close);
-          actions.append(choices);
-        }
+        const close = document.createElement("button"); close.type = "button"; close.className = "secondary continuation-close";
+        bindMessage(close, "workspace.close", language);
+        close.addEventListener("click", () => closeContinuation(turn.turn_id));
+        choices.append(close);
+        actions.append(choices);
       }
     }
     if (notes.length && !(notes.length === 1 && turn.status === "clarification" && response?.querySelector(".question-heading"))) {
       article.append(status);
     }
-    if (turn.steps?.length) {
+    const progressSteps = liveHere || ["failed", "cancelled", "interrupted", "unavailable"].includes(turn.status)
+      ? turn.steps : turn.request_steps;
+    if (progressSteps?.length) {
       const key = JSON.stringify([turn.session_id, turn.turn_id]);
       if (liveHere && previousProgress?.dataset.interaction === key) {
-        previousProgress.updateSteps(turn.steps, turn.status, language);
+        previousProgress.updateSteps(progressSteps, turn.status, language);
         stages.append(previousProgress);
       } else {
-        const progress = stepProgress(turn.steps, turn.status, false, language);
+        const progress = stepProgress(progressSteps, turn.status, false, language);
         progress.dataset.interaction = key;
         (liveHere ? stages : actions).append(progress);
       }
@@ -11023,7 +11470,9 @@ function updateControls() {
 }
 
 function stepLabel(step, language) {
-  return step.function_name || readableLabel(step.tool_name, language);
+  if (step.presentation_turn_id) return uiMessage(language, "progress.figuresDelivered");
+  if (step.function_name) return step.function_name;
+  return step.tool_name === "extract_cell_embeddings" ? uiMessage(language, "progress.embeddingInference") : toolTitle(step.tool_name, language);
 }
 
 function formatExecutionDuration(seconds) {
@@ -12217,7 +12666,7 @@ function installSelectionMenus() {
   const menuKey = select => JSON.stringify([select.value, Array.from(select.options, option =>
     [option.value, option.label, option.lang, optionDisabled(option)])]);
 
-  function renderOptionLabel(label, option) {
+  function renderOptionLabel(label, option, expanded = false) {
     const primary = document.createElement("span");
     primary.className = "selection-primary";
     primary.textContent = option?.dataset.selectionPrimary || option?.label || "";
@@ -12228,6 +12677,12 @@ function installSelectionMenus() {
       secondary.className = "selection-secondary";
       secondary.textContent = detail;
       label.append(secondary);
+    }
+    if (expanded && option?.dataset.selectionDescription) {
+      const title = document.createElement("span");
+      title.className = "selection-description";
+      title.textContent = option.dataset.selectionDescription;
+      label.append(title);
     }
     if (option?.hasAttribute("lang")) label.lang = option.lang;
     else label.removeAttribute("lang");
@@ -12253,7 +12708,7 @@ function installSelectionMenus() {
       item.setAttribute("aria-checked", String(option.selected));
       const label = document.createElement("span");
       label.className = "selection-label";
-      renderOptionLabel(label, option);
+      renderOptionLabel(label, option, true);
       item.append(label);
       item.setAttribute("aria-label", option.label);
       item.disabled = optionDisabled(option);
@@ -12288,7 +12743,9 @@ function installSelectionMenus() {
       const previous = document.activeElement;
       const labels = Array.from(select.labels, label => label.textContent.trim());
       const value = select.selectedOptions[0];
-      const caption = value?.label || "";
+      const caption = value?.dataset.selectionPrimary
+        ? [value.dataset.selectionPrimary, value.dataset.selectionSecondary].filter(Boolean).join(" · ")
+        : value?.label || "";
       renderOptionLabel(text, value);
       trigger.setAttribute("aria-label", [...labels, caption].filter(Boolean).join(" · "));
       trigger.title = caption;
@@ -14365,8 +14822,16 @@ element('native-function').addEventListener('change', async () => {
     if (epoch !== nativeView.metadataEpoch) return;
     const metadata = data.functions.find(item => item.name === fn);
     if (!metadata) throw new Error(nativeLabel('native.noFunctionMetadataAvailable'));
-    element('native-description').textContent = metadata.description || '';
-    if (metadata.limitation) { nativeError(metadata.limitation); return; }
+    if (metadata.description) {
+      const docs = document.createElement('details');
+      docs.append(nativeMessage('summary', 'native.documentation'), nativeText('p', metadata.description));
+      element('native-description').replaceChildren(docs);
+    } else element('native-description').replaceChildren();
+    if (metadata.limitation) {
+      nativeError(metadata.limitation === 'Installed callable has no inspectable signature.'
+        ? nativeLabel('native.noSignature') : metadata.limitation);
+      return;
+    }
     for (const spec of metadata.parameters) {
       if (['VAR_KEYWORD', 'VAR_POSITIONAL'].includes(spec.parameter_kind)) continue;
       nativeView.fields.push(nativeField(spec));
@@ -14536,7 +15001,9 @@ function nativeField(spec) {
       } else if (joint && training && !sca) {
         loader.options.dataset_kwargs = {...spec.model_dimensions};
         const defaults = spec.dataset_defaults;
-        value.title = `CellDataset native defaults: human_num_ccres=${defaults.human_num_ccres}, mouse_num_ccres=${defaults.mouse_num_ccres}. The editable values use the pretrained model dimensions.`;
+        value.dataset.presentationTitle = "native.datasetDimensions";
+        value.presentationTitleSlots = {human: defaults.human_num_ccres, mouse: defaults.mouse_num_ccres};
+        value.title = uiMessage(nativeLanguage(), value.dataset.presentationTitle, value.presentationTitleSlots);
       }
       value.value = JSON.stringify(spec.name === 'self' ?
         {adapter:'trainer',model:{adapter:'model',model_resource_id:modelChoice.value,
@@ -14811,8 +15278,8 @@ function nativeRenderResults() {
     section.append(recover);
   }
   if (call.native_error) section.append(nativeText('p', uiMessage(nativeLanguage(), "native.executionDiagnostic", {execution: call.native_error.native_execution, diagnostic: call.native_error.message}), 'turn-error'));
-  if (call.error) section.append(nativeText('p', call.error, 'turn-error'));
-  if (!call.native_error) for (const message of new Set((call.errors || []).map(e => e.message || e.code)))
+  if (call.error) section.append(nativeText('p', publicErrorMessage(call.error, nativeLanguage()), 'turn-error'));
+  if (!call.native_error) for (const message of new Set((call.errors || []).map(e => publicErrorMessage(e, nativeLanguage()))))
     section.append(nativeText('p', message, call.status === 'cancelled' ? 'muted small' : 'turn-error'));
   const downloads = new Map((call.downloads || []).map(d => [d.filename, d]));
   const shownImages = new Set(), shownFiles = new Set();
@@ -14831,7 +15298,7 @@ function nativeRenderResults() {
       const inspect = nativeMessage('button', 'figure.inspectAction', 'secondary inspect-figure'); inspect.type = 'button';
       inspect.setAttribute('aria-label', nativeLabel('figure.inspectAction') + ' · ' + img.alt);
       inspect.addEventListener('click', async () => {
-        try { await img.requestFullscreen(); } catch (error) { caption.append(nativeText('span', error.message, 'turn-error')); }
+        try { await img.requestFullscreen(); } catch { caption.append(nativeMessage('span', 'results.previewUnavailable', 'turn-error')); }
       });
       caption.append(inspect);
     }
@@ -14950,12 +15417,12 @@ function nativeRenderValue(container, value, image) {
   container.append(nativeText('code', identity));
   if (value.encoding === 'matplotlib') {
     image(container, value.file);
-    if (value.limitation) container.append(nativeText('p', value.limitation, 'muted small'));
+    if (value.limitation) container.append(nativeMessage('p', 'native.figurePreviewOnly', 'muted small'));
   }
   if (value.encoding === 'r') {
     nativeFacts(container, [['native.rType', value.r_type], ['native.classes', value.classes?.join(', ')],
       ['native.slots', value.slots?.join(', ')], ['native.names', value.names?.join(', ')]]);
-    if (value.restoration) container.append(nativeText('p', value.restoration, 'muted small'));
+    if (value.restoration) container.append(nativeMessage('p', 'native.rdsRestoration', 'muted small'));
   }
   if (['dataframe','series','polars'].includes(value.encoding) && value.preview) {
     const polars = value.encoding === 'polars';

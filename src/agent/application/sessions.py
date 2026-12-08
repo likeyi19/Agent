@@ -759,8 +759,13 @@ class AnalysisSessions:
             for description in descriptions:
                 description.pop('description', None)
                 description.pop('ports', None)
-            if reuse and integrity and result_descriptions(self, state, captured) != descriptions:
-                raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
+            if reuse and integrity:
+                live = result_descriptions(self, state, captured)
+                for earlier, current in zip(descriptions, live):
+                    if 'observation_choices' not in earlier:
+                        current.pop('observation_choices', None)
+                if live != descriptions:
+                    raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
         if not bindings and not descriptions:
             return None, MappingProxyType({})
         items = tuple(ActiveContextItem(f'ctx.{index}', binding)

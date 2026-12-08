@@ -81,7 +81,7 @@
   </header>
   <main class="workspace">
     <div class="mode-workspace">
-    <section id="native-workspace" data-pane="config" hidden aria-label="Native Functions">
+    <section id="native-workspace" data-pane="config" hidden aria-labelledby="mode-native">
       <nav class="native-navigation" aria-label="Native workspace view" data-presentation-label="native.nativeWorkspaceView">
         <button id="native-show-config" type="button" aria-controls="native-form" aria-pressed="true" data-presentation-text="native.configuration">Configuration</button>
         <button id="native-show-outputs" type="button" aria-controls="native-outputs" aria-pressed="false" data-presentation-text="native.heading">Saved outputs</button>
@@ -97,7 +97,7 @@
               <div><label for="native-function" data-presentation-text="native.function">Function</label>
                 <select id="native-function" data-selection-menu="field" disabled><option value="" data-presentation-text="native.chooseAFunction">Choose a function…</option></select></div>
             </div>
-            <p id="native-description" class="muted small" role="status"></p>
+            <div id="native-description" class="muted small" aria-live="polite"></div>
             <section aria-labelledby="native-input-heading"><h4 id="native-input-heading" data-presentation-text="native.inputs" hidden>Inputs</h4><div id="native-inputs"></div></section>
             <details id="native-parameters" hidden><summary data-presentation-text="native.parameters">Parameters</summary><div id="native-fields"></div></details>
             <p id="native-error" role="alert" class="turn-error"></p>

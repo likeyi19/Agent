@@ -1253,7 +1253,11 @@ def _analyze_candidate(
                  for selected in candidate.steps}, step_id=step.step_id)
             changed = {key for key in set(state.arguments) | set(prepared)
                        if (key in state.arguments) != (key in prepared) or state.arguments.get(key) != prepared.get(key)}
-            if not changed <= tool.application_inputs:
+            observation_inputs = {name for name in changed if name not in state.arguments
+                                  and (spec := (tool.required_arguments.get(name)
+                                                or tool.optional_arguments.get(name))) is not None
+                                  and spec.planning is not None and spec.planning.observation_source is not None}
+            if not changed <= tool.application_inputs | observation_inputs:
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Preparation changed a non-owned scientific operand.')
             for name in changed:
                 value = prepared.get(name)

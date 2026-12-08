@@ -308,11 +308,17 @@ def _validate_arguments(arguments):
 class RetainedParameter:
     result: str
     argument: str
+    consumer_tool: str | None = None
+    consumer_argument: str | None = None
 
     def __post_init__(self):
         if (type(self.result) is not str or re.fullmatch(r'g[0-9]+', self.result) is None
                 or type(self.argument) is not str or not self.argument.isidentifier() or len(self.argument) > 128):
             raise ValueError('Invalid accepted parameter reference.')
+        if (self.consumer_tool is not None or self.consumer_argument is not None) and any(
+                type(value) is not str or not value.isidentifier() or len(value) > 128
+                for value in (self.consumer_tool, self.consumer_argument)):
+            raise ValueError('Invalid accepted observation consumer.')
 
 
 @dataclass(frozen=True)
@@ -391,7 +397,7 @@ def _validate_visualization(value, *, planned=True):
                 raise ValueError('Invalid coordinate coloring fields.')
             labels = coordinate if coloring['labels'] == 'coordinates' else coloring['labels']
             for field in fields:
-                if field == '@grouping' and coloring['labels'] == 'coordinates':
+                if field in ('@grouping', '@reference') and coloring['labels'] == 'coordinates':
                     continue
                 _validate_visualization(dict(coordinates=coordinate, labels=labels, field=field), planned=planned)
         return
@@ -1350,7 +1356,9 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
                      representations=array(ref('export_field'), 32))),
         _object(dict(measurement=text(), observations=array(ref('export_field'), 0),
                      representations=array(ref('export_field'), 32, 1)))]}
-    definitions['retained'] = _object(dict(result=text(), argument=text()))
+    retained = dict(result=text(), argument=text())
+    definitions['retained'] = {'anyOf': [_object(retained),
+        _object(dict(retained, consumer_tool=text(), consumer_argument=text()))]}
     definitions['delivery_intentions'] = {'anyOf': [
         array(enum(('explanation', 'comparison', 'visualization', 'cluster_refinement')), 4),
         array(enum(('files_only',)), 1, 1)]}
@@ -1583,7 +1591,13 @@ def _offered_schema(schema, public, *, utterance=None):
         without_companion = _object({key: value for key, value in bam['properties'].items()
                                      if key != 'feature_source'})
         defs['bam'] = {'anyOf': [without_companion, bam]}
-    defs['retained']['properties']['result'] = result
+    retention, observation = defs['retained']['anyOf']
+    retention['properties']['result'] = result
+    observed = [g['handle'] for g in d.get('result_groups', ()) if g.get('observation_choices')]
+    if observed:
+        observation['properties']['result'] = exact('observed_result', observed)
+    else:
+        defs['retained'] = retention
     for form in defs['export']['anyOf']:
         form['properties']['measurement'] = measurement
     defs['export_field']['properties']['output'] = result
@@ -1798,11 +1812,12 @@ def _intent_instructions():
         'Execute an offered execution_candidate only with its exact candidate ID and a complete explicit command clause as evidence. Interest or agreement alone is not authorization. Do not reconstruct its workflow. Questions about why, prerequisites, limitations, or expected outcomes of a previously offered option continue that exact option: use answer_guidance with targets=[] and the offered guidance_predecessor reference, or @candidate if uniquely identified from the discussion. Use @candidate for the unique option named by its capability or referred to implicitly. Use an offered literal reference only if the researcher quoted it. Use candidate=null for a new question independent of that option.',
         'Accepted outputs/groups and result_referents have distinct exact identities. Select a referent only when unique. @focus and @previous require the scientific predecessor, never ordinary clarification. subject=null asserts no new subject and preserves an existing resolved subject; @other requires unambiguous offered context. Categorical labels are detail fields, not annotation subjects. No recency/order/filename guessing.',
         'context=current only for explicit use or modification of captured accepted analysis; context=none for independent input/work. input_results selects offered accepted groups, never source.N. references select exact accepted results. retain_parameters selects requested exact result/argument settings of the same tool/input; never turn old defaults or generated prose into current explicit declarations. Current explicit changes override their own fields only.',
+        'result_groups.observation_choices lists fields used on the verified cell lineage. If the request clearly continues that analysis with an established field, retain_parameters can use its result and argument with consumer_tool and consumer_argument to reuse it for that observation operand. This includes references made by meaning when the same intended field is clear. Select only a compatible field. Leave the operand to Preparation when the intended data, role, or field is unclear. Named current fields always take precedence.',
         'For DNA motif discovery or enrichment, use supplied FASTA or genomic intervals as primary, an explicitly separate population as second, and supplied background as control. For a requested motif analysis of a selected accepted landscape, return Execute with that exact offered result. Leave unresolved group, species and category choices to Canonical Preparation instead of returning an unscoped Clarify. Capture those choices only when stated. An independent FASTA can use an explicitly selected known motif collection without assembly.',
         'For GO enrichment, bind uploaded gene files to study and background_file, or capture exact inline gene IDs as the genes literal. Quote the declared species exactly, without normalizing it to a choice. Use the offered namespace choices BP, MF, CC or a comma-separated combination, with verbatim language evidence. Study and background table columns are exact literals; they are ordinary parameters without a separate source-qualified declaration. Omit macro-cCRE species or clusters when the researcher asks to choose from the result. An independent gene list requires no macro-cCRE result.',
         'For an already accepted cCRE landscape, interpret a request for cluster merge review or regulatory interpretation with cluster refinement as execute target merge_clusters, even before membership is known. Bind the exact selected landscape, or context=current for the active landscape. For a requested new cCRE regulatory landscape with biological interpretation or refinement of its groups, target analyze_ccre_evolution and include cluster_refinement in delivery. Native Louvain or requests only for plots, composition or promoter counts do not request cluster refinement.',
         'Preserve requested explanation/comparison/visualization delivery. Include explanation for ordinary scientific requests, including requests for a result file. Use delivery=["files_only"] only when the researcher explicitly requests files only or literal outputs without explanation; empty delivery is not files-only authorization. unfulfilled may quote only independently separable unsupported clauses whose omission the researcher permits; never drop essential science or resolvable prerequisites. No hidden fallback or retry plan.',
-        'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage, an offered result or registered source, or new for a distinct planned result. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
+        'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage, an offered result or registered source, or new for a distinct planned result. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',
         'Scientific comparison requires explicit targets and a meaningful requested dimension; do not infer cross-result cell/cluster correspondence or rank importance without a criterion. focus=continue preserves only the scientific predecessor question. Navigation uses offered relations; previous is ambiguous if parent and previous-active differ; parent requires an explicit parent reference.',
     ]

@@ -71,6 +71,14 @@ def offered_choices(response, language):
         for c in (response.visualization_options or ()))
 
 
+def submitted_option(interaction, question):
+    choice = (interaction.submission or {}).get('clarification_choice') or {}
+    if question.turn_id != choice.get('question_turn_id'):
+        return None
+    return next((c for c in (question.presentation or {}).get('visualization_options', ())
+                 if c['handle'] == choice.get('handle')), None)
+
+
 def typed_answer(sessions, interaction, preceding, model):
     choice = (interaction.submission or {}).get('clarification_choice') or {}
     if not choice.get('handle', '').startswith('viz.'):
@@ -78,15 +86,14 @@ def typed_answer(sessions, interaction, preceding, model):
 
     from dataclasses import replace
     from .result_reading import coordinate_plot_request
-    from .scientific_dialogue import answer
-    from .turns import _update
+    from .scientific_dialogue import answer, completion
+    from .turns import _update, TurnOutcome
 
     if not preceding.interactions:
         raise SessionConflictError('The current coloring question is unavailable.')
     question = preceding.interactions[-1]
-    selected = next((c for c in (question.presentation or {}).get('visualization_options', ())
-                     if c['handle'] == choice['handle']), None)
-    if selected is None or question.turn_id != choice.get('question_turn_id'):
+    selected = submitted_option(interaction, question)
+    if selected is None:
         raise SessionConflictError('Coloring field choice was not offered by the current question.')
     turn = next((t for t in preceding.turns if t.turn_id == question.turn_id), None)
     scope = (question.base_revision_id, question.base_generation) if turn is None else (
@@ -111,8 +118,12 @@ def typed_answer(sessions, interaction, preceding, model):
     admitted.update(target=dict(revision_id=coordinate['revision_id'], output_name=coordinate['name'],
         accepted_step_sha256=coordinate['accepted_step_sha256'], subject=None), focus=origin.utterance)
     _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
-    result = answer(sessions, preceding.session_id, replace(interaction, admitted=admitted), model,
-                    question=origin.utterance)
+    presenter = replace(interaction, admitted=admitted)
+    if any(r.turn_id == source_turn.turn_id for r in state.revisions):
+        result = completion(sessions, preceding.session_id, source_turn.turn_id, TurnOutcome('answer', 'answered'),
+                            model=model, presentation=presenter)
+    else:
+        result = answer(sessions, preceding.session_id, presenter, model, question=origin.utterance)
     _update(sessions, interaction.turn_id,
             status='clarification' if result.visualization_options else 'answered')
     return result

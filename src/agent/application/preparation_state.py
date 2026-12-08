@@ -62,6 +62,29 @@ def observation(interaction):
     return (interaction.prerequisite or {}).get('preparation_question') or (interaction.admitted or {}).get('preparation_result')
 
 
+def interrupted_answer(interaction):
+    """An admitted answer with a reusable candidate and no preparation outcome."""
+    record = interaction.preparation or {}
+    resumed_answer = (record.get('resume') or {}).get('continue_answer') is True
+    return bool(record.get('candidate_id') and observation(interaction) is None
+                and (record.get('answers') or record.get('authorization') or resumed_answer)
+                and (interaction.admitted is not None or record.get('authorization') or resumed_answer
+                     or bool(record['answers']) and all(a['kind'] in {'scalar', 'scope', 'resource'}
+                         for a in record['answers'])))
+
+
+def resumable(state, interaction):
+    """A preparation task still outside the scientific reservation boundary."""
+    if interaction is None or interaction.preparation is None:
+        return False
+    task_id = interaction.preparation['task_id']
+    if head(state.interactions, task_id) != interaction:
+        return False
+    task_turns = {i.turn_id for i in state.interactions if i.preparation is not None
+                  and i.preparation['task_id'] == task_id}
+    return not any(t.turn_id in task_turns for t in state.turns)
+
+
 def choices(interaction):
     record, result = interaction.preparation, observation(interaction)
     if record is None or result is None:
@@ -133,6 +156,7 @@ _MEASUREMENT_LABELS = {
     'native_tfidf': 'preparation.nativeTfidf',
 }
 _OPERAND_LABELS = {
+    'species': 'preparation.inputOrganism',
     'sequence_model_resource': 'preparation.trainedSequenceModel',
     'sequence_ids': 'preparation.dnaRecords',
     'track_windows': 'preparation.orientedGenomicWindows',
@@ -221,6 +245,8 @@ def choice_message_id(requirement, option):
     argument = requirement['argument']
     handle = option.get('choice_identity')
     value = option.get('value')
+    if argument == 'species':
+        return {'human': 'preparation.human', 'mouse': 'preparation.mouse'}.get(value) if isinstance(value, str) else None
     if option.get('action') == 'upload_source':
         return 'conversation.attachAFile'
     if is_annotation_tissue(requirement) and value == 'ALL':
@@ -315,6 +341,20 @@ def current_requirement(result):
     return None
 
 
+def question_mode(requirement):
+    """Describe the existing question without changing answer authority."""
+    applicability = requirement.get('applicability', {})
+    options = requirement.get('choices') or requirement.get('offers', ())
+    if any(applicability.get(key) for key in ('reference_upload', 'source_input_types')):
+        return 'select' if options else 'provide'
+    if len(options) == 1 and requirement['kind'] in {'scalar', 'resource', 'input_resource', 'declaration'} and not is_annotation_tissue(requirement):
+        return 'confirm'
+    if options or is_annotation_tissue(requirement) or any(applicability.get(key) for key in (
+            'multiple_selection', 'selection_mapping', 'selection_builder', 'indexed_selection')):
+        return 'select'
+    return 'provide'
+
+
 def question_text(requirement, language=None):
     from .dialogue_evidence import _unsafe_fact_value
     name = requirement['argument']
@@ -380,6 +420,17 @@ def question_text(requirement, language=None):
         return '\n\n'.join(lines)
     if name == 'target_reference_field':
         return message(language, 'clustering.referenceQuestion')
+    if question_mode(requirement) == 'confirm':
+        if requirement.get('choices'):
+            value, = requirement['choices']
+            option = dict(label=str(value), value=value, choice_identity=str(value))
+        else:
+            offer, = requirement['offers']
+            option = dict(offer, choice_identity=offer['handle'])
+        identity = choice_message_id(requirement, option)
+        value = message(language, identity) if identity else option['label']
+        if not _unsafe_fact_value(value):
+            return message(language, 'preparation.confirmOperand', label=label, value=value)
     if name == 'target_count_conflict':
         return message(language, 'clustering.conflictQuestion')
     if name == 'qc_population':
@@ -727,9 +778,18 @@ def validate_record(session_id, interaction, preceding):
                     or selection!=dict(question_turn_id=previous.turn_id,handle='spp.'+result['question_version']+'.execute')):
                 raise SessionError('Prepared execution requires the exact current READY authorization.')
         if 'resume' in record:
-            if (record['version'] < 2 or record['answers'] or record['resume'] != dict(
-                    base_generation=previous.base_generation, base_revision_id=previous.base_revision_id)
-                    or (interaction.submission or {}).get('resume_task_id') != record['task_id']):
+            submission = interaction.submission or {}
+            expected = dict(base_generation=previous.base_generation, base_revision_id=previous.base_revision_id)
+            if record['resume'].get('continue_answer') is True:
+                requirement = current_requirement(observation(previous)) or {}
+                if not interrupted_answer(previous) and not (
+                        submission.get('parameter_overrides') and record['candidate_id'] is not None
+                        and (previous.admitted or {}).get('kind') == 'execute'
+                        and requirement.get('applicability', {}).get('reference_upload')):
+                    raise SessionError('Preparation resume has no exact answer authority.')
+                expected['continue_answer'] = True
+            if (record['version'] < 2 or record['answers'] or record['resume'] != expected
+                    or submission.get('resume_task_id') != record['task_id']):
                 raise SessionError('Preparation resume has no exact task authority.')
         elif (previous.base_generation != interaction.base_generation
                 or previous.base_revision_id != interaction.base_revision_id):

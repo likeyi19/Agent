@@ -822,13 +822,26 @@ def resume_resource_conflict(previous, captured):
                    for key, value in captured.get('evidence', {}).items()))
 
 
+def saved_admission(interaction, preceding):
+    """Read a saved admission or reconstruct it from an interrupted answer ledger."""
+    if interaction.admitted is not None or not records.interrupted_answer(interaction):
+        return interaction.admitted
+    record = interaction.preparation
+    if record.get('resume'):
+        return resume_admission(interaction, preceding, record)
+    return records.continued_admission(preceding, record, None)
+
+
 def resume_admission(interaction, preceding, record):
     """Retain exact admission, recapturing only explicit unbound role offers."""
     previous = next(i for i in preceding if i.turn_id == record['previous'])
-    admitted = {k: _serialize(v) for k, v in previous.admitted.items()
+    original_admission = saved_admission(previous, preceding[:preceding.index(previous)])
+    admitted = {k: _serialize(v) for k, v in original_admission.items()
                 if k not in {'preparation_result','native_resource_bindings','choices','resource_options'}}
     admitted.update(revision_id=interaction.base_revision_id,
         request_id='turn-' + digest(dict(session=record['task_id'], turn=interaction.turn_id, action='resume')))
+    if records.interrupted_answer(previous):
+        return admitted
     settings = (interaction.submission or {}).get('parameter_overrides', ())
     if settings:
         from .session_state import SessionConflictError
@@ -838,9 +851,9 @@ def resume_admission(interaction, preceding, record):
                 or interaction.base_revision_id != previous.base_revision_id):
             raise SessionConflictError('A reference selection requires its current upload question.')
         setting, = settings
-        if ((setting.get('step_id'), setting.get('tool'), setting.get('argument')) !=
-                (operand['step_id'], operand['tool_name'], operand['argument']) or
-                any(setting.get(k) is not None for k in ('native_function','port','source','resource_id'))):
+        if ((setting.get('step_id'), setting.get('tool'), setting.get('argument'), setting.get('native_function')) !=
+                (operand['step_id'], operand['tool_name'], operand['argument'], operand['native_function']) or
+                any(setting.get(k) is not None for k in ('port','source','resource_id'))):
             raise SessionConflictError('Uploaded reference must bind to its requested scientific role.')
         admitted.setdefault('uploaded_reference_bindings', {}).setdefault(operand['step_id'], {})[operand['argument']] = setting['value']
     captured = interaction.snapshot.get('preparation_resources')
@@ -881,34 +894,46 @@ def resume_admission(interaction, preceding, record):
     return admitted
 
 
-def resume(sessions, interaction, task_id):
-    """Explicit fresh-context reanalysis. This operation never reserves science."""
-    from .session_state import SessionConflictError
-    from .turns import _update, TurnOutcome
+def resume(sessions, interaction, task_id, model):
+    """Revalidate a task and continue an authorized answer or reference binding."""
+    from .turns import _update, TurnOutcome, _prepare_research
     from .interactive_schemas import ClientError
     state = sessions.load(sessions._interaction_session_id)
     preceding = tuple(i for i in state.interactions if i.turn_id != interaction.turn_id)
     previous = records.head(preceding, task_id)
-    if previous is None or records.observation(previous) is None:
-        raise SessionConflictError('Unknown scientific preparation task.')
-    task_turns = {i.turn_id for i in preceding if i.preparation is not None
-                  and i.preparation['task_id'] == task_id}
-    if any(t.turn_id in task_turns for t in state.turns):
-        raise SessionConflictError('A submitted scientific task cannot be retried by preparation resume.')
-    if previous.status not in {'clarification','failed','answered'}:
-        raise SessionConflictError('Scientific preparation is still processing.')
+    interrupted = previous is not None and records.interrupted_answer(previous)
+    def unavailable():
+        error = ClientError('PREPARATION_RESUME_UNAVAILABLE', 'This analysis has no preparation that can be resumed.')
+        _update(sessions, interaction.turn_id, status='failed')
+        return TurnOutcome('execute', 'failed', text=error.message, error=error)
+    if not records.resumable(state, previous) or (records.observation(previous) is None and not interrupted):
+        return unavailable()
+    if previous.status not in {'clarification','failed','answered'} and not (
+            interrupted and previous.status in {'interpreting', 'admitted'}
+            and not sessions._store.is_processing(sessions._interaction_session_id, previous.turn_id)):
+        return unavailable()
+    if interrupted and any((interaction.submission or {}).get(key) for key in (
+            'parameter_overrides', 'attachments', 'registered_input', 'execution_inputs')):
+        return unavailable()
     old = previous.preparation
     record = dict(version=records.VERSION, task_id=task_id, task_origin=old['task_origin'],
         candidate_id=old['candidate_id'], candidate_origin=old['candidate_origin'],
         previous=previous.turn_id, answers=[],
         resume=dict(base_generation=previous.base_generation, base_revision_id=previous.base_revision_id))
     admitted = resume_admission(interaction, preceding, record)
+    submitted_reference = (interaction.submission or {}).get('parameter_overrides')
+    continue_answer = interrupted or (submitted_reference and record['candidate_id'] is not None and admitted['kind'] == 'execute')
+    if continue_answer:
+        record['resume']['continue_answer'] = True
     original = next(i for i in preceding if i.turn_id == record['task_origin'])
     def invalid(code, message):
         result = records.question(record, interaction, (), status='INVALID', diagnostics=({'code':code},))
         _update(sessions, interaction.turn_id, preparation=record,
             admitted=dict(admitted, preparation_result=result), status='failed')
         return TurnOutcome('execute','failed',text=message,error=ClientError(code,message))
+    if interrupted and (interaction.base_generation != previous.base_generation
+                        or interaction.base_revision_id != previous.base_revision_id):
+        return invalid('PREPARATION_CONTEXT_CHANGED', 'The analysis context changed after the answer was recorded.')
     if resume_resource_conflict(previous, interaction.snapshot.get('preparation_resources')):
         return invalid('PREPARATION_RESOURCE_CHANGED',
                        'A captured scientific resource definition changed; its original identity is preserved.')
@@ -962,6 +987,13 @@ def resume(sessions, interaction, task_id):
                     return invalid('PREPARATION_RESOURCE_CHANGED', 'A selected scientific reference changed.')
     except (ValueError, OSError, KeyError):
         return invalid('PREPARATION_SOURCE_CHANGED', 'A captured scientific source or resource is unavailable or changed.')
+    if continue_answer:
+        admitted, plan, outcome = _prepare_research(sessions, interaction, admitted, record=record)
+        if outcome is not None:
+            return outcome
+        _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
+        from .dialogue_execution import execute
+        return execute(sessions, interaction, admitted, model, prepared_plan=plan)
     # Candidate-less declaration tasks recapture their unresolved observations;
     # answering the refreshed question owns first semantic acquisition.
     intake_needs = None
@@ -976,7 +1008,7 @@ def resume(sessions, interaction, task_id):
             return invalid('PREPARATION_INTAKE_UNAVAILABLE', 'This task has no captured intake requirements.')
     try:
         admitted, _, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs)
-    except (ValueError, OSError, KeyError) as exc:
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
         # A record may already be published by preparation; retain that exact
         # identity while reporting failed revalidation, never fallback planning.
         return invalid('PREPARATION_REVALIDATION_FAILED', 'Scientific preparation could not revalidate the original context.')

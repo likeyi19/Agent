@@ -49,7 +49,7 @@ def fixture_script():
 
 def run_render(body):
     code = (functions('function summaryRows', 'function formatBytes')
-            + functions('const UI_CATALOG', 'function recheckButton')
+            + functions('const UI_CATALOG', 'function preparationButton')
             + functions('function distinctFigureArtifacts', 'function scientificArtifactPath'))
     return _javascript_value('(() => {' + fixture_script() + code + body + '})()')
 
@@ -100,7 +100,7 @@ def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
     code = (
         functions('function shortIdentity', 'function messageNode')
         + functions('function readableLabel', 'function statusLabel')
-        + functions('const UI_CATALOG', 'function recheckButton')
+        + functions('const UI_CATALOG', 'function preparationButton')
         + functions('function annotationLevelLabel', 'function resultFigureGallery')
     )
     result = _javascript_value('(() => {' + code + '''
@@ -441,7 +441,9 @@ def test_download_partition_keeps_each_exact_handle_once():
     groups = functions('function scientificFileGroups', 'function loadRequestedArtifacts')
     result = _javascript_value('(() => {' + source + groups + '''
       const document={createElement:tag=>({tag,nodes:[],dataset:{},get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);}})};
-      const scientificFileNode=(session,file)=>({handle:file.handle});
+      const resultFileNode=file=>({handle:file.handle});
+      const revisionPath=(s,r)=>`/sessions/${s}/revisions/${r}`;
+      const scientificArtifactPath=(s,r,h)=>`${revisionPath(s,r)}/scientific-artifacts/${h}`;
       const files=[{handle:'main',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:true}},
         {handle:'other',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:false}}];
       return scientificFileGroups('s',[...files,files[0]]);
@@ -459,8 +461,10 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
       const newNode = tag => ({tag,nodes:[],dataset:{},textContent:'',
         get childElementCount(){return this.nodes.length;},
         append(...nodes){this.nodes.push(...nodes);},replaceChildren(...nodes){this.nodes=nodes;},
+        appendChild(node){this.nodes.push(node);return node;},
         setAttribute(k,v){this[k]=v;},addEventListener(){}});
       const document = {createElement:newNode};
+      const element = id => ({content:{cloneNode:()=>newNode(id)}});
       const state = {session:{session_id:'s',language:'de'}};
       const revisionPath=(s,r)=>`/sessions/${s}/revisions/${r}`;
       const artifactPath=(s,r,h)=>`${revisionPath(s,r)}/artifacts/${h}`;
@@ -469,24 +473,24 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
         description:'Private test provenance',source_step:{content_type:'application/octet-stream',step_id:'internal-step'}};
       const model={...data,artifact_type:'scientific_model',title:'Model configuration',
         filename:'config.json',size_bytes:null,handle:'model',source_step:{data_output:false}};
-      const report={artifact_type:'analysis_report',handle:'report',revision_id:'r'};
-      const figure={artifact_type:'analysis_figure',handle:'figure',revision_id:'r'};
+      const report={artifact_type:'analysis_report',handle:'report',revision_id:'r',download_filename:'agent-report-report.txt'};
+      const figure={artifact_type:'analysis_figure',handle:'figure',revision_id:'r',download_filename:'agent-figure-figure.png'};
       const list=newNode('ul');
       renderArtifacts({artifacts:[report,figure],scientific_artifacts:[data,model]},list,()=> 'UMAP');
       const childText = node => node.textContent + node.nodes.map(childText).join('');
-      const row = element => [childText(element.nodes[0]), childText(element.nodes[1])];
+      const row = element => [childText(element.nodes[1]), element.nodes[2]['aria-label']];
       const primary=list.nodes[0].nodes.map(row);
       const additional=list.nodes[1].nodes[0].nodes.slice(1).map(row);
-      const download=list.nodes[0].nodes[0].nodes[1];
+      const download=list.nodes[0].nodes[0].nodes[2];
       return {primary,additional,href:download.href,filename:download.download};
     })()''')
     assert result == {
         'primary': [
-            ['Accessibility matrix (H5AD)result.h5ad · 1,5 MiB', 'Herunterladen'],
-            ['Technischer Bericht (TXT)', 'Herunterladen'],
-            ['UMAP (PNG)', 'Herunterladen'],
+            ['result.h5adWissenschaftliche Daten und Tabellen · 1,5 MiB', 'Herunterladen · result.h5ad'],
+            ['agent-report-report.txtTechnischer Bericht', 'Herunterladen · agent-report-report.txt'],
+            ['agent-figure-figure.pngUMAP', 'Herunterladen · agent-figure-figure.png'],
         ],
-        'additional': [['Model configurationconfig.json', 'Herunterladen']],
+        'additional': [['config.jsonWissenschaftliche Daten und Tabellen', 'Herunterladen · config.json']],
         'href': '/api/v1/sessions/s/revisions/r/scientific-artifacts/matrix',
         'filename': 'result.h5ad',
     }

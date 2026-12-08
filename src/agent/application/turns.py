@@ -201,7 +201,33 @@ class _AdmittedPlanner:
 
 def _prepare_research(sessions, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
     from .scientific_preparation import prepare
-    admitted, pending, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs, intake_owner=intake_owner)
+    from .local_resources import ResourceAdmissionError
+    from .interactive_schemas import ClientError
+    recoverable = record is not None and record['candidate_id'] is not None and (
+        record['answers'] or record.get('authorization') or record.get('resume'))
+    if recoverable:
+        # The answer ledger precedes compilation. Admission stays immutable
+        # once published with its preparation outcome.
+        _update(sessions, interaction.turn_id, preparation=record)
+    try:
+        admitted, pending, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs, intake_owner=intake_owner)
+    except SessionConflictError:
+        raise
+    except Exception as exc:
+        if not recoverable:
+            raise
+        log_operation_event(logger, 'turn.boundary_failed',
+            context=(sessions_id(sessions), interaction.turn_id), stage='continued_preparation', error=exc)
+        if isinstance(exc, (IntentError, ResourceAdmissionError)):
+            from .preparation_state import question
+            error = (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(
+                'PREPARATION_CONTEXT_CHANGED', 'The captured scientific context is unavailable or changed.'))
+            admitted = dict(admitted, preparation_result=question(record, interaction, (), status='INVALID',
+                                                                 diagnostics=({'code': error.code},)))
+        else:
+            error = ClientError('PREPARATION_INTERRUPTED', 'Preparation stopped before analysis started. Your answer was saved.')
+        _update(sessions, interaction.turn_id, admitted=admitted, status='failed')
+        return admitted, None, TurnOutcome('execute', 'failed', text=error.message, error=error)
     result = admitted.get('preparation_result', {})
     if plan is not None:
         from .cluster_refinement import defer_bound_pairing
@@ -320,7 +346,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         return cluster_refinement.confirm(sessions, interaction, state)
     if (submission or {}).get('resume_task_id'):
         from .scientific_preparation import resume
-        return resume(sessions, interaction, submission['resume_task_id'])
+        return resume(sessions, interaction, submission['resume_task_id'], interpreter)
     try:
         from .visualization_selection import typed_answer as select_coloring
         selected_plot = select_coloring(sessions, interaction, state, answerer)

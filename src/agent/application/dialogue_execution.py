@@ -16,6 +16,7 @@ from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputSelection, SessionTurn, SessionConflictError, digest, selection_uses
 from .turn_decisions import (IntentError, ExplicitArgument, ScalarChoiceArgument, SourceFieldArgument, SourceScopedArgument, SourceScopedChoiceArgument, InputRole,
     _input_roles, _scientific_arguments, is_exact_string_argument, is_json_object_argument, _object, _shape,
+    visualization_operands,
 )
 
 
@@ -296,28 +297,21 @@ def _research_intent(interaction, decision):
         _validate_visualization(drawing, planned=get('intent') != 'scientific')
         if 'visualization' not in delivery:
             delivery.append('visualization')
-        if drawing.get('kind') == 'qc':
-            if drawing['source'] not in by_handle:
+        for operand, key, role in visualization_operands(drawing):
+            handle = operand[key]
+            if role == 'qc' and handle not in by_handle:
                 raise IntentError('invalid_reference')
-            if drawing['source'] not in references:
-                references.append(drawing['source'])
-        else:
-            coordinate = drawing['coordinates']
-            labels = ([c['labels'] for c in drawing['colorings']] if drawing.get('kind') == 'coordinate_plot'
-                      else [drawing['activity'] if drawing.get('kind') == 'marker_activity_umap' else drawing['labels']])
-            if coordinate != 'new' and (coordinate not in by_handle
-                    or not by_handle[coordinate].get('cell_capabilities', {
-                        'coordinates': None
-                    }).get('coordinates')):
+            if role == 'coordinates' and handle != 'new' and not by_handle.get(handle, {}).get(
+                    'cell_capabilities', {}).get('coordinates'):
                 raise IntentError('invalid_reference')
-            for label in labels:
-                if label.startswith('source.'):
-                    from .result_reading import _captured_source_binding
-                    binding = _captured_source_binding(interaction)
-                    member_count = len(binding.members) if hasattr(binding, 'members') else 1
-                    if int(label.split('.')[1]) >= member_count:
-                        raise IntentError('invalid_reference')
-            references.extend(dict.fromkeys(h for h in (coordinate, *labels) if h.startswith('g') and h not in references))
+            if handle.startswith('source.'):
+                from .result_reading import _captured_source_binding
+                binding = _captured_source_binding(interaction)
+                member_count = len(binding.members) if hasattr(binding, 'members') else 1
+                if int(handle.split('.')[1]) >= member_count:
+                    raise IntentError('invalid_reference')
+            if handle.startswith('g') and handle not in references:
+                references.append(handle)
     if comparison is not None:
         _validate_comparison(comparison)
         if 'comparison' not in delivery:
@@ -1068,6 +1062,9 @@ def parameter_record_owners(admitted, interactions, *, interaction=None):
     visited, selected_scopes = set(), {}
     while queue:
         record,linked = queue.pop()
+        if record is None:
+            from .scientific_preparation import saved_admission
+            record = saved_admission(linked, interactions[:interactions.index(linked)]) or {}
         if linked is not None and linked.preparation is not None:
             for answer in linked.preparation['answers']:
                 if answer['kind'] != 'scope' or answer['step_id'].startswith('@request:'):
@@ -1740,6 +1737,8 @@ def planning_task(interaction, state, registry=None):
     def identity(group):
         return tuple(group['canonical'][key] for key in ('revision_id', 'output_name', 'accepted_step_sha256'))
     def rebind(handle):
+        if handle not in old:
+            raise IntentError('unavailable_context')
         matches = [g['handle'] for g in current if identity(g) == identity(old[handle])]
         if len(matches) != 1:
             raise IntentError('unavailable_context')
@@ -1749,17 +1748,9 @@ def planning_task(interaction, state, registry=None):
     if 'input_results' in task:
         task['input_results'] = [rebind(h) for h in task['input_results']]
     if 'visualization' in task:
-        drawing = task['visualization']
-        if drawing.get('kind') == 'qc':
-            drawing['source'] = rebind(drawing['source'])
-        elif drawing.get('kind') == 'marker_activity_umap':
-            for role in ('coordinates', 'activity'):
-                drawing[role] = rebind(drawing[role])
-        else:
-            if drawing['coordinates'] != 'new':
-                drawing['coordinates'] = rebind(drawing['coordinates'])
-            if drawing['labels'].startswith('g'):
-                drawing['labels'] = rebind(drawing['labels'])
+        for operand, key, _ in visualization_operands(task['visualization']):
+            if operand[key].startswith('g'):
+                operand[key] = rebind(operand[key])
     if 'comparison' in task:
         for side in ('left', 'right'):
             if task['comparison'][side] != 'new':
@@ -1921,10 +1912,8 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         comparison = (origin.admitted or {}).get('comparison')
         purposes = []
         if drawing is not None:
-            if drawing.get('coordinates') == 'new':
-                purposes.append('visualization_coordinates')
-            if drawing.get('labels') == 'new' or any(c['labels'] == 'new' for c in drawing.get('colorings', ())):
-                purposes.append('visualization_labels')
+            purposes.extend(dict.fromkeys('visualization_' + role
+                for operand, key, role in visualization_operands(drawing) if operand[key] == 'new'))
         if comparison is not None and 'new' in (comparison['left'], comparison['right']):
             purposes.append('comparison_result')
         annotation_umap = (admitted.get('annotation') or {}).get('generate_umap') is True

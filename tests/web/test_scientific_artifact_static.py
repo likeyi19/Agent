@@ -12,16 +12,15 @@ def test_dialogue_keeps_result_navigation_without_a_duplicate_download_inventory
     assert 'appendScientificFiles' not in history
     assert 'message-artifacts' not in history
     assert 'buttons.append(result)' in history and 'buttons.append(button)' in history
-    assert history.index('actions.append(buttons)') < history.index('actions.append(steps)')
+    assert history.index('actions.append(buttons)') < history.index('(liveHere ? stages : actions).append(progress)')
 
 
 def test_download_uses_server_descriptor_identity_and_normal_browser_attachment():
     source = (STATIC / 'app.js').read_text()
     files = source[source.index('function scientificArtifactPath'):source.index('function renderArtifacts')]
-    assert 'scientificArtifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)' in files
+    assert 'scientificArtifactPath(sessionId, file.revision_id, file.handle, file.turn_id)' in files
     assert 'download.download = artifact.filename' in files
-    assert 'artifact.title || artifact.label' in files
-    assert 'filename.textContent = artifact.filename' in files
+    assert 'name.textContent = name.title = artifact.filename' in files
     assert 'formatBytes(artifact.size_bytes)' in files
     assert 'artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id' in files
     assert 'active_revision_id' not in files
@@ -47,14 +46,14 @@ def test_details_report_and_figure_controls_remain_available():
     source = (STATIC / 'app.js').read_text()
     artifacts = source[source.index('function renderArtifacts'):source.index('async function viewArtifact')]
     assert 'revision.scientific_artifacts || []' in artifacts
-    assert '["analysis_report", "analysis_figure"].includes(artifact.artifact_type)' in artifacts
-    assert 'artifactInspectButton' not in artifacts and 'actions.append(download)' in artifacts
+    assert 'artifact.download_filename' in artifacts
+    assert 'artifactInspectButton' not in artifacts and 'primary.append(resultFileNode(' in artifacts
     assert 'innerHTML' not in source
 
 
 def test_shared_inventory_uses_server_file_names_without_a_duplicate_label_policy():
     source = (STATIC / 'app.js').read_text()
-    policy = source[source.index('function supportedScientificFile'):source.index('function scientificFileNode')]
+    policy = source[source.index('function supportedScientificFile'):source.index('function resultFileNode')]
     for artifact_type in ('scientific_peaks', 'scientific_matrix', 'scientific_qc_table', 'scientific_selection_table',
                           'scientific_integrated', 'scientific_analysis'):
         assert artifact_type in policy
@@ -91,6 +90,6 @@ def test_downloads_use_scientific_figure_identity_and_honest_request_feedback():
     key = next(line for line in identity.splitlines() if 'const key =' in line)
     assert 'artifact.revision_id' in key and 'artifact.figure.manifest_sha256' in key and 'artifact.figure.figure_id' in key
     assert 'artifact.sha256' not in key
-    guard = source[source.index('function guardDownload'):source.index('function scientificFileNode')]
+    guard = source[source.index('function guardDownload'):source.index('function resultFileNode')]
     assert 'event.preventDefault()' in guard and 'results.requestedRetryIfNeeded' in guard
     assert '.blob(' not in guard and 'complete' not in guard.lower().split('//')[0]

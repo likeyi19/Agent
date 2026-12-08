@@ -77,7 +77,7 @@ def test_evidence_and_supported_detail_use_the_same_bounded_owner_endpoint():
 def test_artifacts_use_handles_and_reports_download_without_duplicate_preview():
     source = code()
     assert '/artifacts/${encodeURIComponent(handle)}' in source
-    assert '["analysis_report", "analysis_figure"].includes(artifact.artifact_type)' in source
+    assert 'artifact.download_filename' in source
     assert '?download=true' in source
     assert 'contentType.startsWith("image/png")' in source
     assert 'report-content' not in Page().ids

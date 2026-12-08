@@ -357,6 +357,22 @@ def _validate_role_requirements(requirements):
         raise ValueError('Invalid bounded scientific role requirements.')
 
 
+def visualization_operands(drawing):
+    """Yield the containing record, key and scientific role of each reference."""
+    kind = drawing.get('kind')
+    if kind == 'qc':
+        yield drawing, 'source', 'qc'
+        return
+    yield drawing, 'coordinates', 'coordinates'
+    if kind == 'coordinate_plot':
+        for coloring in drawing['colorings']:
+            yield coloring, 'labels', 'labels'
+    elif kind == 'marker_activity_umap':
+        yield drawing, 'activity', 'activity'
+    else:
+        yield drawing, 'labels', 'labels'
+
+
 def _validate_visualization(value, *, planned=True):
     if isinstance(value, Mapping) and value.get('kind') == 'coordinate_plot':
         _shape(_serialize(value), ('kind', 'coordinates', 'layout', 'colorings'))

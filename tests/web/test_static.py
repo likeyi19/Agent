@@ -14,7 +14,7 @@ STATIC = Path(__file__).resolve().parents[2] / 'src' / 'agent' / 'web' / 'static
 
 def test_coordinate_only_download_has_an_explicit_reviewed_label():
     code = (STATIC / 'app.js').read_text()
-    predicate = code[code.index('function supportedScientificFile'):code.index('function scientificFileNode')]
+    predicate = code[code.index('function supportedScientificFile'):code.index('function resultFileNode')]
     assert '"scientific_analysis"' in predicate
     from agent.application.interactive_schemas import ScientificArtifactHandle
     descriptor = ScientificArtifactHandle('a'*64, 'scientific_analysis', 'b'*64, 'revision', 'turn', 32,
@@ -249,7 +249,7 @@ def test_status_labels_distinguish_saved_work_without_claiming_an_absent_result(
 
 def test_result_chrome_tracks_language_and_keeps_other_language_fallback():
     code = (STATIC / 'app.js').read_text()
-    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
+    locale = code[code.index('const UI_CATALOG'):code.index('function preparationButton')]
     assert _javascript_value('(() => {' + locale + '''
       const heading = {dataset:{presentationText:"results.summary"}, textContent:"Summary"};
       const access = {dataset:{presentationLabel:"progress.stepProgress"}, label:"Step progress",
@@ -283,7 +283,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     constants = code[code.index('const POLL_INTERVAL_MS'):code.index('const element =')]
     predicates = code[code.index('function terminal'):code.index('function shortIdentity')]
     labels = code[code.index('function readableLabel'):code.index('function evidenceValueNode')]
-    locale = code[code.index('const UI_CATALOG'):code.index('function recheckButton')]
+    locale = code[code.index('const UI_CATALOG'):code.index('function preparationButton')]
     controls = code[code.index('function updateControls'):code.index('function mergeTurn')]
     polling = code[code.index('function stopPolling'):code.index('// Display choice only:')]
     polling += code[code.index('async function refreshCurrentSession'):code.index('async function openSession')]
@@ -418,7 +418,7 @@ def test_authoritative_interruption_offers_recovery_with_the_original_native_err
     code = (STATIC / 'app.js').read_text()
     history = code[code.index('function renderHistory'):code.index('function updateControls')]
     condition = next(line.strip()[4:-3] for line in history.splitlines()
-                     if line.strip().startswith('if ((!turn.response &&'))
+                     if line.strip().startswith('if (!retry && ((!turn.response &&'))
     turns = [
         dict(status='interrupted', response=None, error=dict(code='NATIVE_RUN_FAILED')),
         dict(status='cancelled', response=None, error=dict(code='RUN_CANCELLED')),
@@ -426,9 +426,10 @@ def test_authoritative_interruption_offers_recovery_with_the_original_native_err
         dict(status='finalizing', response=None, error=dict(code='NATIVE_RUN_FAILED')),
         dict(status='unavailable', response=None, error=dict(code='INTERACTIVE_PRESENTATION_UNAVAILABLE')),
         dict(status='finalizing', response=dict(kind='execute'), error=dict(code='APP_REPORT_FAILED')),
+        dict(status='interrupted', response=None, error=dict(code='INTERACTIVE_PROCESSING_INTERRUPTED'), preparation_recheck=True),
     ]
-    script = '(() => { return ' + json.dumps(turns) + '.map(turn => {const error=turn.error; return Boolean(' + condition + ');});})()'
-    assert _javascript_value(script) == [True, True, False, False, False, True]
+    script = '(() => { return ' + json.dumps(turns) + '.map(turn => {const error=turn.error; const retry=turn.preparation_recheck; return Boolean(' + condition + ');});})()'
+    assert _javascript_value(script) == [True, True, False, False, False, True, False]
 
 
 class HierarchyPage(Page):
@@ -580,7 +581,12 @@ def test_header_keeps_navigation_without_global_settings():
     for control in ('session-input', 'recent-sessions', 'clear-recent-sessions'):
         assert 'recent-menu' in page.ancestors[control]
     assert 'reopen-form' in page.ancestors['session-input']
+    assert 'recent-by-id' in page.ancestors['reopen-form']
     attrs = {node['id']: node for _, node in page.tags if 'id' in node}
+    assert attrs['recent-sessions']['role'] == 'menu'
+    assert 'open' not in attrs['recent-by-id'] and 'recent-context' not in attrs
+    assert attrs['result-choice']['data-selection-menu'] == attrs['native-history']['data-selection-menu'] == 'navigation'
+    assert attrs['native-package']['data-selection-menu'] == attrs['native-function']['data-selection-menu'] == 'field'
     for control in ('model-choice', 'model-menu', 'new-session', 'appearance', 'language-toggle',
                     'language-menu', 'mode-native', 'mode-research'):
         assert 'global-toolbar' in page.ancestors[control]
@@ -820,10 +826,12 @@ def test_report_uses_a_primary_file_row_without_nested_list_or_preview_action():
     code=(STATIC/'app.js').read_text()
     renderer=code[code.index('function renderArtifacts'):code.index('async function viewArtifact')]
     assert 'Read technical report' not in renderer
-    assert 'for (const artifact of artifacts) primary.append(artifactNode(artifact))' in renderer
-    assert 'item.className = "scientific-file"' in renderer
-    assert 'kind === "analysis_figure"' in renderer
-    assert 'File provenance' not in renderer and 'guardDownload(download, language)' in renderer
+    assert 'primary.append(resultFileNode(' in renderer
+    assert 'artifact.download_filename' in renderer
+    assert 'artifact.artifact_type === "analysis_figure"' in renderer
+    row = code[code.index('function resultFileNode'):code.index('function scientificFileGroups')]
+    assert 'row.className = "scientific-file"' in row
+    assert 'guardDownload(download, language)' in row
 
 
 def test_finite_choice_buttons_submit_question_and_option_identity_directly():

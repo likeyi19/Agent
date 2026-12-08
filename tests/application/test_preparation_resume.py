@@ -66,7 +66,7 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
             clarification_choice=dict(question_turn_id='task',handle=first.clarification_choices[0]['handle']),
             parameter_overrides=[dict(tool='run_scanpy',native_function='pp.scale',argument='kwargs',
                 step_id='scale',value={'max_value':5})])
-        assert rejected.status=='failed' and rejected.error.code=='INTERACTIVE_TURN_CONFLICT'
+        assert rejected.status=='failed' and rejected.error.code=='PREPARATION_QUESTION_STALE'
         assert app._application.sessions.load('session').turns==saved.turns and not executor.plans
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==app._application.sessions.load('session')
     assert app.submit_turn('session','resume','',expected_generation=state.generation,resume_task_id=task)==result
@@ -77,6 +77,78 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
 def test_direct_source_task_pin_revalidates_exact_bytes(tmp_path, change_source):
     test_explicit_resume_reissues_question_without_replanning_or_reservation(
         tmp_path, advance=True, change_source=change_source, direct=True)
+
+
+@pytest.mark.parametrize('change_context', [False, True])
+def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_path, monkeypatch, change_context):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from agent.application import scientific_preparation
+    from agent.application.interactive import InteractiveBoundaryError
+    from test_structured_interaction import answer
+
+    app, executor, model, inputs = setup(tmp_path, missing=(dict(
+        tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
+    first = app.submit_turn('session', 'task', 'Scale the dataset.', expected_generation=0, execution_inputs=inputs)
+    calls = list(model.calls)
+    entered, release = Event(), Event()
+    compile_analysis = scientific_preparation.compile_analysis
+
+    def interrupt(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        raise RuntimeError('Interrupted at compilation')
+
+    monkeypatch.setattr(scientific_preparation, 'compile_analysis', interrupt)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(answer, app, first, 'answer', 'kwargs', {'max_value': 5})
+        try:
+            assert entered.wait(10)
+            losing = answer(app, first, 'concurrent', 'kwargs', {'max_value': 6})
+            assert losing.error.code == 'PREPARATION_QUESTION_STALE'
+        finally:
+            release.set()
+        failed = pending.result(timeout=10)
+    assert failed.error.code == 'PREPARATION_INTERRUPTED' and failed.preparation_recheck
+    assert model.calls == calls and not executor.plans
+    assert answer(app, first, 'answer', 'kwargs', {'max_value': 5}) == failed
+    with pytest.raises(InteractiveBoundaryError) as conflict:
+        answer(app, first, 'answer', 'kwargs', {'max_value': 7})
+    assert conflict.value.error.code == 'INTERACTIVE_TURN_CONFLICT'
+
+    before = app._application.sessions.load('session')
+    assert not before.turns and before.interactions[1].preparation['answers'][0]['value'] == 5
+    monkeypatch.setattr(scientific_preparation, 'compile_analysis', compile_analysis)
+    if change_context:
+        class Inspection:
+            def plan(self, request, registry):
+                return AgentPlan('inspection-plan', request.request_id, 'fixture', (
+                    PlanStep('inspect', 'inspect_scATAC', dict(path=inputs['input_path'])),))
+
+        sessions = ResearchAgentApplication(app._application.workspace_root, planner=Inspection()).sessions
+        state = sessions.run('session', 'inspection', AgentRequest('inspect', 'Inspect the input.', {}),
+            (OutputSelection('source', 'inspect', 'input_path'),), expected_generation=0)
+        assert not app.turn('session', 'answer').preparation_recheck
+        stale = app.submit_turn('session', 'resume', '', expected_generation=state.generation,
+                                resume_task_id=first.preparation_task_id)
+        assert stale.error.code == 'PREPARATION_CONTEXT_CHANGED' and not stale.preparation_recheck
+        assert model.calls == calls and not executor.plans
+        assert sessions.load('session').turns == state.turns
+        return
+
+    def resume(turn_id):
+        return app.submit_turn('session', turn_id, '', expected_generation=0, resume_task_id=first.preparation_task_id)
+    done = resume('resume')
+    assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
+    assert resume('resume') == done
+    assert resume('another-resume').error.code == 'PREPARATION_RESUME_UNAVAILABLE'
+    assert len(executor.plans) == 1
+    assert executor.plans[0].steps[0].arguments['kwargs']['max_value'] == 5
+    assert len(model.calls) == len(calls) + 1 and 'output_selection_schema_version' in model.calls[-1]
+    after = app._application.sessions.load('session')
+    assert after.interactions[:len(before.interactions)] == before.interactions
+    assert after.interactions[-2].preparation['candidate_id'] == before.interactions[0].preparation['candidate_id']
+    assert len(after.turns) == 1
 
 
 @pytest.mark.parametrize('changed', ['selected', 'unused'])

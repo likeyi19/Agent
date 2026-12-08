@@ -135,3 +135,41 @@ def test_historical_coarse_decision_does_not_invent_precise_operands():
     assert decision.delivery == ('comparison', 'visualization')
     assert parse(dict(kind='answer_scientific', target=dict(output='g2', subject=None),
         comparison=None, focus='question')).scientific.visualization is None
+
+
+@pytest.mark.parametrize(('drawing', 'expected'), [
+    (dict(coordinates='g1', labels='g2', field='result:leiden'),
+     dict(coordinates='g3', labels='g4', field='result:leiden')),
+    (dict(kind='coordinate_plot', coordinates='g1', layout='separate', colorings=[]),
+     dict(kind='coordinate_plot', coordinates='g3', layout='separate', colorings=[])),
+    (dict(kind='coordinate_plot', coordinates='new', layout='separate',
+          colorings=[dict(labels='coordinates', fields=['@grouping'])]),
+     dict(kind='coordinate_plot', coordinates='new', layout='separate',
+          colorings=[dict(labels='coordinates', fields=['@grouping'])])),
+    (dict(kind='coordinate_plot', coordinates='g1', layout='separate', colorings=[
+        dict(labels='g2', fields=['result:leiden', 'source:group']),
+        dict(labels='source.0', fields=['source:celltype']), dict(labels='new', fields=['result:clusters'])]),
+     dict(kind='coordinate_plot', coordinates='g3', layout='separate', colorings=[
+        dict(labels='g4', fields=['result:leiden', 'source:group']),
+        dict(labels='source.0', fields=['source:celltype']), dict(labels='new', fields=['result:clusters'])])),
+])
+def test_drawing_rebinding_preserves_operand_order_and_exact_identities(drawing, expected, monkeypatch):
+    from types import SimpleNamespace
+    from agent.application import dialogue_execution, turn_context, turn_decisions
+
+    turn_decisions._validate_visualization(drawing)
+    def result(handle, name):
+        return dict(handle=handle, canonical=dict(revision_id='accepted', output_name=name,
+                                                  accepted_step_sha256=name + '-digest'))
+
+    origin = SimpleNamespace(turn_id='origin', admitted=dict(visualization=drawing),
+                             snapshot=[result('g1', 'coordinates'), result('g2', 'labels')])
+    current = SimpleNamespace(turn_id='answer', utterance='', admitted={}, preparation=None,
+                              snapshot=[result('g4', 'labels'), result('g3', 'coordinates')])
+    monkeypatch.setattr(turn_context, 'ordinary_clarification', lambda *_: None)
+    monkeypatch.setattr(turn_context, 'result_groups', lambda snapshot, _: snapshot)
+    monkeypatch.setattr(dialogue_execution, '_received_origin', lambda *_: origin)
+    state = SimpleNamespace(interactions=(origin, current))
+    task = dialogue_execution.planning_task(current, state, registry=object())
+    assert task['visualization'] == expected
+    assert origin.admitted['visualization'] == drawing

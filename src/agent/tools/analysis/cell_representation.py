@@ -109,6 +109,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     if tool in ko.TOOLS:
         arguments = {'method':'epiagent','species':'human','assembly':'hg38',**arguments}
+    if arguments.get('input_path') is not None and arguments.get('method') and 'species' not in arguments:
+        arguments = context.coordinate_arguments(arguments, arguments['input_path'])
     method, species = arguments.get('method'), arguments.get('species')
     if tool in HUMAN_ONLY:
         if method not in (None, 'epiagent') or arguments.get('assembly') not in (None, 'hg38') or (

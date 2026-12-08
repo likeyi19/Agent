@@ -100,7 +100,7 @@ class PlotModel(Model):
         return json.dumps(dict(turn_schema_version=1, decision=decision))
 
 
-def application(tmp_path, monkeypatch, *, same_run=False):
+def application(tmp_path, monkeypatch, *, same_run=False, matched_clusters=False):
     _scanpy_runtime(monkeypatch)
     from agent.tools import _native_process
     monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
@@ -111,6 +111,8 @@ def application(tmp_path, monkeypatch, *, same_run=False):
     app.create_session('plots')
     data = fixture_data()
     data.obsm['X_pca'] = np.random.default_rng(29).normal(size=(90, 6))
+    if matched_clusters:
+        data.obsm['X_pca'] = np.repeat(np.eye(3), 30, axis=0).astype('float64')
     data.obs['celltype'] = pd.Categorical(['Progenitor', 'Mature', None] * 30,
                                          categories=['Progenitor', 'Mature', 'Unused'])
     data.obs['celltype_fine'] = pd.Categorical(['Alpha', 'Beta', 'Gamma'] * 30)
@@ -131,6 +133,41 @@ def test_same_run_delivers_independent_figures(tmp_path, monkeypatch):
     figures = app.presentation_artifact_handles('plots', 'first')
     assert len(figures) == 2, turn.to_dict()
     assert model.evidence[-1]['delivery']['visualization'] == 'delivered'
+
+
+def test_multicoloring_and_reference_count_survive_exact_clarification(tmp_path, monkeypatch):
+    app, model, source = application(tmp_path, monkeypatch, same_run=True, matched_clusters=True)
+    first = app.submit_turn('plots', 'first', 'Build neighbors, match the cell type count with Leiden, and plot UMAP.',
+        expected_generation=0, execution_inputs={'input_path': str(source)}, parameter_overrides=[
+            dict(tool='run_scanpy', native_function='tl.leiden', argument='target_count_source', value='reference')])
+    assert first.status == 'clarification', first.to_dict()
+    selected = next(c for c in first.clarification_choices if c.get('value') == 'celltype_fine')
+    assert selected['label'].endswith('3')
+    normal_completion = model.complete
+    calls = []
+
+    def completion(*, prompt, response_schema):
+        value = json.loads(prompt)
+        assert 'output_selection_schema_version' in value or 'dialogue_schema_version' in value
+        calls.append(value)
+        return normal_completion(prompt=prompt, response_schema=response_schema)
+
+    monkeypatch.setattr(model, 'complete', completion)
+    answer = dict(question_turn_id=first.turn_id, handle=selected['handle'])
+    turn = app.submit_turn('plots', 'answer', '', expected_generation=0, clarification_choice=answer)
+    assert turn.status == 'succeeded', turn.to_dict()
+    assert app.submit_turn('plots', 'answer', '', expected_generation=0, clarification_choice=answer) == turn
+    run = app._application.run_store.load(turn.run_id)
+    neighbors, clusters, umap = run.plan.steps
+    assert 'target_reference_field' not in neighbors.arguments and 'target_reference_field' not in umap.arguments
+    assert clusters.arguments['target_reference_field'] == 'celltype_fine'
+    evidence = run.steps[1].result['parameters']['parameter_selection']
+    assert evidence['target_count'] == evidence['actual_count'] == 3
+    assert evidence['matched'] and len(app.presentation_artifact_handles('plots', 'answer')) == 2
+    state = app._application.sessions.load('plots')
+    assert len(state.turns) == 1
+    assert state.interactions[0].preparation['candidate_id'] == state.interactions[1].preparation['candidate_id']
+    assert len(calls) == 2 and model.evidence[-1]['delivery']['visualization'] == 'delivered'
 
 
 def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeypatch):

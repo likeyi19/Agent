@@ -84,21 +84,35 @@ function rememberSession(view, add) {
 
 function renderRecentSessions() {
   const rows = recentSessions();
-  const select = element("recent-sessions");
-  const prompt = document.createElement("option");
-  prompt.value = "";
-  prompt.dataset.presentationText = rows.length ? "recent.openARecentConversation" : "recent.noRecentConversations";
-  prompt.textContent = uiMessage(state.session?.language, prompt.dataset.presentationText);
-  select.replaceChildren(prompt, ...rows.map((r) => {
-    const option = document.createElement("option");
-    const duplicate = rows.some((other) => other !== r && other.label === r.label);
-    option.value = r.id;
-    option.textContent = duplicate ? `${r.label.slice(0, 72)} · ${r.id.slice(0, 8)}` : r.label.slice(0, 80);
-    option.lang = "";
-    option.title = r.id;
-    return option;
-  }));
-  select.value = rows.some((row) => row.id === state.session?.session_id) ? state.session.session_id : "";
+  const list = element("recent-sessions");
+  const current = state.session?.session_id;
+  const key = JSON.stringify([rows, current]);
+  if (list.renderKey !== key) {
+    const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
+    const entry = rows.find(row => row.id === current) || rows[0];
+    list.replaceChildren(...rows.map(row => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.value = row.id;
+      button.tabIndex = row === entry ? 0 : -1;
+      button.setAttribute("role", "menuitemradio");
+      button.setAttribute("aria-checked", String(row.id === current));
+      button.disabled = state.opening || state.posting;
+      button.title = row.label;
+      const details = document.createElement("span"); details.className = "recent-details";
+      const title = document.createElement("span"); title.className = "recent-title";
+      title.textContent = row.label; title.lang = "";
+      const identity = document.createElement("code"); identity.textContent = row.id.slice(0, 8);
+      identity.title = row.id;
+      details.append(title, identity);
+      button.append(details);
+      return button;
+    }));
+    if (focused) Array.from(list.children).find(button => button.value === focused)?.focus({preventScroll: true});
+    list.renderKey = key;
+  }
+  list.hidden = !rows.length;
+  element("recent-empty").hidden = !!rows.length;
   element("clear-recent-sessions").disabled = !rows.length;
 }
 
@@ -477,12 +491,18 @@ function showResult(revisionId) {
 
 function renderRevisionHistory() {
   const revisions = state.session ? state.session.revisions : [];
-  const current = uiMessage(state.session?.language, "results.current");
+  const language = state.session?.language;
+  const current = uiMessage(language, "results.current");
   element("result-choice").disabled = !revisions.length;
-  element("result-choice").replaceChildren(...revisions.map((revision) => {
+  element("result-choice").replaceChildren(...revisions.map((revision, index) => {
     const option = document.createElement("option");
     option.value = revision.revision_id;
-    option.textContent = `${resultLabel(revision.revision_id)}${revision.is_active ? ` · ${current}` : ""}`;
+    const primary = state.session.history_truncated ? resultLabel(revision.revision_id)
+      : `${uiMessage(language, "conversation.revision")} ${index + 1}`;
+    const secondary = revision.is_active ? current : "";
+    option.dataset.selectionPrimary = primary;
+    option.dataset.selectionSecondary = secondary;
+    option.textContent = secondary ? `${primary} · ${secondary}` : primary;
     return option;
   }));
   element("result-choice").value = state.viewedRevisionId || state.session?.active_revision_id || "";
@@ -527,6 +547,7 @@ async function loadRevision(revisionId) {
   state.viewedRevisionId = revisionId;
   state.artifactPreview = false;
   element("result-choice").value = revisionId;
+  element("result-choice").refreshSelection?.();
   renderResultNavigation();
   saveConveniences();
   clearArtifactView();
@@ -641,7 +662,7 @@ function renderRevision(revision) {
   renderResultMethods(revision, wording);
   const link = element("evidence-download");
   link.href = "/api/v1" + revisionPath(state.session.session_id, revision.revision_id) + "/evidence-report";
-  bindMessage(link, "evidence.downloadReport", state.session?.language);
+  bindMessage(link.querySelector("[data-download-caption]"), "evidence.downloadReport", state.session?.language);
 }
 
 function artifactPath(sessionId, revisionId, handle, turnId = null) {
@@ -1277,44 +1298,57 @@ function guardDownload(link, language = null) {
       return;
     }
     recentDownloads.set(link.href, now);
-    bindMessage(link, "results.requestedRetryIfNeeded", link.closest?.(".turn")?.lang || document.documentElement.lang);
+    const locale = language || link.closest?.(".turn")?.lang || document.documentElement.lang;
+    if (link.classList.contains("download-action")) {
+      link.dataset.presentationTitle = "results.requestedRetryIfNeeded";
+      link.title = uiMessage(locale, "results.requestedRetryIfNeeded");
+    } else {
+      bindMessage(link, "results.requestedRetryIfNeeded", locale);
+    }
     // Streaming attachments have no reliable browser completion event. This
     // indicates a request only; never claim that preparation or transfer passed.
   });
 }
 
-function scientificFileNode(sessionId, artifact, language = null, figureName = null) {
+function resultFileNode(artifact, purpose, language, url = null) {
   const row = document.createElement("div");
   row.className = "scientific-file";
   const title = document.createElement("span");
-  const name = document.createElement("strong");
+  const name = document.createElement(artifact.filename ? "code" : "strong");
   name.lang = "";
-  if (figureName && artifact.source_step?.figure_kind) bindLocaleText(name, language, locale => figureName(artifact, locale));
-  else name.textContent = artifact.title || artifact.label;
+  if (artifact.filename) name.textContent = name.title = artifact.filename;
+  else bindMessage(name, "results.acceptedArtifact", language);
+  const format = artifact.filename || "";
+  const mark = /\.png$/.test(format) ? "image-file-mark"
+    : /\.(?:h5ad|h5|tsv|csv|mtx|bed)(?:\.gz)?$/.test(format) ? "table-file-mark" : "file-mark";
+  row.append(element(mark).content.cloneNode(true));
   const description = document.createElement("span");
   description.className = "file-description";
-  const filename = document.createElement("code");
-  filename.lang = "";
-  filename.textContent = artifact.filename;
-  description.append(filename);
+  bindLocaleText(description.appendChild(document.createElement("span")), language, purpose);
   if (formatBytes(artifact.size_bytes)) description.append(bindLocaleText(document.createElement("span"), language,
     locale => " · " + formatBytes(artifact.size_bytes, displayLocale(locale))));
   title.append(name, description);
+  row.append(title);
+  if (!url) return row;
   const download = document.createElement("a");
-  bindMessage(download, "results.download", language);
-  download.href = `/api/v1${scientificArtifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}`;
+  download.className = "download-action download-icon-action";
+  download.append(element("download-mark").content.cloneNode(true));
+  download.href = url;
   download.download = artifact.filename;
   download.target = "_blank";
   download.rel = "noopener";
-  download.dataset.actionKey = `scientific-download:${artifact.handle}`;
-  bindMessageLabel(download, "results.download", language, {}, " " + artifact.filename);
+  download.dataset.actionKey = `download:${artifact.handle}`;
+  if (artifact.artifact_type === "analysis_report") download.id = "report-" + artifact.handle;
+  download.dataset.presentationTitle = "results.download";
+  download.title = uiMessage(language, "results.download");
+  bindMessageLabel(download, "results.download", language, {}, " · " + artifact.filename);
   guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
-  row.append(title, download);
+  row.append(download);
   return row;
 }
 
-function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null, figureName = null) {
+function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null) {
   const files = [...new Map(artifacts.filter(supportedScientificFile).map((a) => [a.handle, a])).values()];
   const primaryFiles = primaryScientificFiles(files, selectedOutputs);
   const primary = document.createElement("li"); primary.className = "download-group primary-downloads";
@@ -1322,7 +1356,13 @@ function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], langua
   const title = document.createElement("summary");
   bindMessage(title, "results.additionalFiles", language);
   additional.append(title);
-  for (const file of files) (primaryFiles.has(file.handle) ? primary : additional).append(scientificFileNode(sessionId, file, language, figureName));
+  const purposes = {"Compact analysis-result H5AD": "results.fileAnalysis", "Integrated annotated H5AD": "results.fileAnnotated",
+    "Original measurements with selected analysis": "results.fileIntegrated", "Statistical results": "results.fileStatistics"};
+  for (const file of files) {
+    const purpose = purposes[file.purpose] || "results.fileData";
+    const url = `/api/v1${scientificArtifactPath(sessionId, file.revision_id, file.handle, file.turn_id)}`;
+    (primaryFiles.has(file.handle) ? primary : additional).append(resultFileNode(file, locale => uiMessage(locale, purpose), language, url));
+  }
   const nodes = [primary];
   if (additional.childElementCount > 1) { const item = document.createElement("li"); item.append(additional); nodes.push(item); }
   return nodes;
@@ -1384,43 +1424,18 @@ function renderArtifacts(revision, target, figureName) {
   const sessionId = state.session.session_id;
   const language = state.session?.language;
   const artifacts = revision.artifacts;
-  const reports = artifacts.filter((entry) => entry.artifact_type === "analysis_report");
-  const artifactNode = (artifact) => {
-    const item = document.createElement("div"); item.className = "scientific-file";
-    const supported = ["analysis_report", "analysis_figure"].includes(artifact.artifact_type);
-    const title = document.createElement("span");
-    const kind = artifact.artifact_type;
-    const number = kind === "analysis_report" && reports.length > 1 ? ` ${reports.indexOf(artifact) + 1}` : "";
-    const name = locale => kind === "analysis_report" ? `${uiMessage(locale, "figure.technicalReport")}${number} (TXT)`
-      : kind === "analysis_figure" ? figureName(artifact, locale) + " (PNG)" : uiMessage(locale, "results.acceptedArtifact");
-    const heading = bindLocaleText(document.createElement("strong"), language, name);
-    title.append(heading);
-    if (!supported) {
-      const reference = document.createElement("span"); reference.className = "file-description";
-      bindMessage(reference, "results.inventoryOnly", language);
-      title.append(reference);
-    }
-    item.append(title);
-    if (supported) {
-      const actions = document.createElement("div");
-      actions.className = "artifact-actions";
-      const download = document.createElement("a");
-      bindMessage(download, "results.download", language);
-      bindMessageLabel(download, "results.download", language, {}, locale => " " + name(locale));
-      if (kind === "analysis_report") download.id = "report-" + artifact.handle;
-      download.dataset.actionKey = `artifact-download:${artifact.handle}`;
-      download.href = `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true`;
-      download.target = "_blank";
-      download.rel = "noopener";
-      guardDownload(download, language);
-      actions.append(download);
-      item.append(actions);
-    }
-    return item;
-  };
-  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language, figureName);
+  const key = JSON.stringify([sessionId, revision.revision_id, artifacts, revision.scientific_artifacts, resolveLocale(language)]);
+  if (target.renderKey === key && target.childElementCount) return;
+  target.renderKey = key;
+  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language);
   const primary = nodes[0];
-  for (const artifact of artifacts) primary.append(artifactNode(artifact));
+  for (const artifact of artifacts) {
+    const filename = artifact.download_filename;
+    const purpose = locale => artifact.artifact_type === "analysis_report" ? uiMessage(locale, "figure.technicalReport")
+      : artifact.artifact_type === "analysis_figure" ? figureName(artifact, locale) : uiMessage(locale, "results.inventoryOnly");
+    const url = filename ? `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true` : null;
+    primary.append(resultFileNode({...artifact, filename}, purpose, language, url));
+  }
   if (!primary.childElementCount) nodes.shift();
   if (!nodes.length) {
     const empty = document.createElement("li"); bindMessage(empty, "results.noDownloads", language); nodes.push(empty);
@@ -1663,7 +1678,7 @@ function restoreConversationUi(history, captured) {
   const turn = Array.from(history.children).find((node) => node.dataset.turnId === captured.focus.turnId);
   const target = turn && Array.from(turn.querySelectorAll("[data-action-key]")).find((node) =>
     node.dataset.actionKey === captured.focus.actionKey);
-  if (target) target.focus({ preventScroll: true });
+  if (target && target !== document.activeElement) target.focus({ preventScroll: true });
 }
 
 // Draft storage contains opaque references and display labels, never file bytes.
@@ -1808,9 +1823,10 @@ function referenceUploadKind(turn) {
   return turn ? referenceUploadKinds[kind] || referenceUploadKinds.genome : null;
 }
 
-function openAttachments(referenceQuestion = null, trigger = document.activeElement) {
+function openAttachments(referenceQuestion = null, trigger = document.activeElement, sourceQuestion = null) {
   if (state.upload && state.upload.referenceQuestion !== referenceQuestion) clearPendingUpload();
   state.referenceQuestion = referenceQuestion;
+  element("attachment-dialog").sourceQuestion = sourceQuestion;
   const language = state.session?.language;
   const kind = referenceUploadKind(referenceQuestion);
   bindMessage(element("attachment-heading"), kind?.[1] || "attachment.title", language);
@@ -1911,19 +1927,25 @@ function clearFileSelection() {
 async function uploadDraftFiles() {
   const files = Array.from(element("upload-selection").children, item => item.file);
   if (!files.length || !state.session || element("attach-chat-files").disabled || state.attachments.length + files.length > 16) return;
+  const question = element("attachment-dialog").sourceQuestion;
   const additions = files.map(file => ({file, label: file.name, size: file.size, status: "selected", uploadId: newTurnId(), sessionId: state.session.session_id}));
   state.attachments.push(...additions);
   clearFileSelection();
   closeConversationDialog(element("attachment-dialog"));
   renderAttachments(); updateControls(); saveAttachments();
   for (const a of additions) if (state.attachments.includes(a)) await uploadChatAttachment(a);
+  if (question && additions.every(a => a.status === "uploaded" && state.attachments.includes(a))
+      && state.attachments.every(a => a.status === "uploaded")
+      && state.session?.session_id === question.session_id && state.session.generation === question.base_generation
+      && state.session.active_preparation_turn_id === question.turn_id) recheckPreparation(question);
 }
 
 function recheckPreparation(turn, referenceBinding = null) {
   if (state.posting || state.opening || !state.session || (state.activeTurn && !terminal(state.activeTurn))) return;
   const body = {turn_id: newTurnId(), expected_generation: state.session.generation,
     utterance: "", ...selectedModelConfiguration(), resume_task_id: turn.preparation_task_id};
-  const uploaded = state.attachments.filter((a) => a.status === "uploaded").map((a) => a.resource.resource_id);
+  const uploaded = ["failed", "interrupted"].includes(turn.status) ? [] :
+    state.attachments.filter((a) => a.status === "uploaded").map((a) => a.resource.resource_id);
   if (uploaded.length) body.attachment_ids = uploaded;
   if (referenceBinding) body.parameter_overrides = [referenceBinding];
   startSubmission(body);
@@ -2075,10 +2097,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Referenz hochgeladen. Die ausgewählte wissenschaftliche Ressource wird geprüft…",
     "attachment.waitForUploads": "Warten Sie vor dem Senden auf den Abschluss der Uploads. Entfernen Sie fehlgeschlagene Dateien oder laden Sie sie erneut hoch.",
     "attachment.waitingToUpload": "Warten auf Upload",
+    "clarification.chooseOption": "Auswahl treffen",
+    "clarification.confirmDetails": "Bestätigung",
     "clarification.continue": "Bestätigen und fortfahren",
     "clarification.pending": "Rückfrage",
     "clarification.plotField": "Welches Beobachtungsfeld soll diese Abbildung einfärben?",
     "clarification.plotFieldCount": "{field} ({count} beobachtete Kategorien)",
+    "clarification.provideDetails": "Weitere Angaben erforderlich",
     "clarification.roleFile": "Datei für {role}",
     "clustering.actualCount": "Tatsächliche Clusterzahl",
     "clustering.aswStrategy": "ASW-Auswahl",
@@ -2133,11 +2158,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "Arbeitsbereich wird geöffnet…",
     "conversation.output": "Ausgabe",
     "conversation.readyToRun": "Die Analyse ist vorbereitet. Starten Sie sie, sobald Sie fortfahren möchten.",
-    "conversation.recheckPreparation": "Vorbereitung erneut prüfen",
     "conversation.recoverSavedProgress": "Gespeicherten Fortschritt wiederherstellen",
     "conversation.recoveringSavedProgress": "Gespeicherter Fortschritt wird wiederhergestellt…",
+    "conversation.refreshAnalysisInputs": "Verfügbare Eingaben aktualisieren",
     "conversation.researcher": "Sie",
     "conversation.resultReference": "Ergebnisverweis",
+    "conversation.resumeAnalysis": "Analyse fortsetzen",
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Vorbereitete Analyse starten",
     "conversation.savedResponse": "Gespeicherte Antwort",
@@ -2150,6 +2176,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "Verlauf der Dialogschritte",
     "conversation.unusedAttachments": "Einige Anhänge wurden für diese Anfrage nicht verwendet",
     "conversation.useThisFile": "Diese Datei verwenden",
+    "conversation.useUploadedFiles": "Hochgeladene Dateien verwenden",
     "conversation.usedInTheAcceptedAnalysis": "In der akzeptierten Analyse verwendet",
     "conversation.viewResultDetails": "Ergebnisdetails anzeigen",
     "conversation.welcomeHelp": "Hängen Sie Dateien an oder beschreiben Sie, was Sie herausfinden möchten.",
@@ -2558,6 +2585,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "Welcher Analyseschritt soll die Einstellung „{label}“ verwenden?",
     "preparation.chromosomeSizesReference": "Referenz für Chromosomengrößen",
     "preparation.configuredResource": "Welche konfigurierte wissenschaftliche Ressource soll für diese Quelle verwendet werden?",
+    "preparation.confirmOperand": "Bitte bestätigen Sie {value} für die Angabe {label}.",
+    "preparation.contextChanged": "Der erfasste wissenschaftliche Kontext ist nicht verfügbar oder hat sich geändert.",
     "preparation.continueComposition": "Mit Clustering und Zusammensetzung fortfahren",
     "preparation.continuePairs": "Mit der cCRE-Paarung fortfahren",
     "preparation.controlCoordinateConvention": "Koordinatenkonvention der Kontrollen",
@@ -2576,13 +2605,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "Welche effektive Genomgröße in Basen soll MACS3 für dieses Assembly und diesen Analyseumfang verwenden?",
     "preparation.goOperands": "Wählen Sie für „{label}“ mindestens eine Option für die GO-Anreicherung.",
     "preparation.groupingField": "Gruppierungsfeld",
+    "preparation.human": "Mensch",
     "preparation.inputMatrix": "Eingabematrix",
     "preparation.inputMatrixQuestion": "Was stellen die Werte in der {matrix} dar?",
     "preparation.inputMatrixTfidfQuestion": "Was stellen die Werte in der {matrix} dar? Davon hängt ab, ob die Analyse TF-IDF anwendet oder die bereits normalisierten Werte übernimmt.",
+    "preparation.inputOrganism": "Organismus der Eingabezellen",
     "preparation.insertionCounts": "Insertionszählwerte",
+    "preparation.interrupted": "Die Vorbereitung wurde vor Beginn der Analyse unterbrochen. Ihre Antwort wurde gespeichert.",
     "preparation.louvainClusters": "Louvain-Cluster",
     "preparation.macroCcreGroups": "Makro-cCRE-Gruppen",
     "preparation.motifOperand": "Wählen Sie „{label}“ für die Motivanreicherung aus.",
+    "preparation.mouse": "Maus",
     "preparation.nativeTfidf": "Bereits mit nativem TF-IDF normalisierte Zugänglichkeit",
     "preparation.numberOfClusters": "Anzahl der Cluster",
     "preparation.oneBasedClosed": "Einsbasiert, geschlossen",
@@ -2601,6 +2634,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "Geben Sie „{label}“ für diese Analyse an.",
     "preparation.publishedGroups": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}). Die Makro-cCRE-Paare wurden veröffentlicht.",
+    "preparation.questionStale": "Diese Frage wurde geändert oder bereits beantwortet.",
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "Referenzannotationsfeld",
     "preparation.referenceGenome": "Referenzgenom",
@@ -2609,6 +2643,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "Verfeinerte Gruppen",
     "preparation.regulatoryCategory": "Regulatorische Kategorie",
     "preparation.regulatoryGroups": "Regulatorische Gruppen",
+    "preparation.resumeUnavailable": "Für diese Analyse gibt es keine Vorbereitung, die fortgesetzt werden kann.",
     "preparation.retainedGroups": "Ausgewählte Gruppierung beibehalten (Gruppenanzahl: {before}).",
     "preparation.retainedPairs": "Ausgewählte Gruppierung beibehalten und Makro-cCRE-Paare veröffentlicht.",
     "preparation.scalarQuestion": "Welcher Wert soll für „{label}“ verwendet werden?",
@@ -2700,11 +2735,10 @@ const UI_CATALOG = {
     "reasoning.none": "Keiner",
     "reasoning.xhigh": "Sehr hoch",
     "recent.byId": "Über ID öffnen",
-    "recent.clear": "Liste der letzten Gespräche leeren",
+    "recent.clear": "Verlauf leeren",
     "recent.clearHelp": "Leert die Liste dieses Browsers. Das geöffnete Gespräch und gespeicherte Analysen bleiben über ihre ID verfügbar.",
     "recent.hint": "Bekannte Sitzungs-ID eingeben",
     "recent.noRecentConversations": "Keine letzten Gespräche",
-    "recent.openARecentConversation": "Früheres Gespräch öffnen…",
     "results.acceptedAndEffective": "Akzeptiert und wirksam",
     "results.acceptedArgument": "Akzeptiertes Argument",
     "results.acceptedArtifact": "Akzeptiertes Artefakt",
@@ -2723,6 +2757,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "Ausführungsschritte dieser Revision",
     "results.explicitValue": "Expliziter Wert",
     "results.features": "Merkmale",
+    "results.fileAnalysis": "Kompaktes Analyseergebnis",
+    "results.fileAnnotated": "Annotierte Daten",
+    "results.fileData": "Wissenschaftliche Daten und Tabellen",
+    "results.fileIntegrated": "Originalmesswerte mit Analyse",
+    "results.fileStatistics": "Statistische Ergebnisse",
     "results.inspectField": "Wählen Sie ein akzeptiertes Feld aus, um seinen genauen Wert und seine Herkunft einzusehen.",
     "results.inventoryOnly": "Nur Bestandsliste",
     "results.item": "Ergebnis",
@@ -2937,7 +2976,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "Nachrichtenanhänge",
     "workspace.methodsParameters": "Methoden und Parameter",
     "workspace.oneExplicitlyDeclaredLibrary": "Eine explizit deklarierte Bibliothek",
-    "workspace.openAConversation": "Gespräch öffnen…",
     "workspace.recentConversationsThisBrowser": "Letzte Gespräche · dieser Browser",
     "workspace.recordOffset": "Eintragsoffset",
     "workspace.registeredInput": "Registrierte Eingabe",
@@ -3103,10 +3141,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Reference uploaded. Verifying the selected scientific resource…",
     "attachment.waitForUploads": "Wait for uploads to finish, or retry/remove failed files before sending.",
     "attachment.waitingToUpload": "Waiting to upload",
+    "clarification.chooseOption": "Make a selection",
+    "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirm and continue",
     "clarification.pending": "Clarification needed",
     "clarification.plotField": "Which observation field should color this figure?",
     "clarification.plotFieldCount": "{field} ({count} observed categories)",
+    "clarification.provideDetails": "More information needed",
     "clarification.roleFile": "{role} file",
     "clustering.actualCount": "Actual cluster count",
     "clustering.aswStrategy": "ASW selection",
@@ -3161,11 +3202,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "Opening workspace…",
     "conversation.output": "Output",
     "conversation.readyToRun": "The analysis is ready. Start it when you’re ready to proceed.",
-    "conversation.recheckPreparation": "Recheck preparation",
     "conversation.recoverSavedProgress": "Recover saved progress",
     "conversation.recoveringSavedProgress": "Recovering saved progress…",
+    "conversation.refreshAnalysisInputs": "Refresh available inputs",
     "conversation.researcher": "You",
     "conversation.resultReference": "Result reference",
+    "conversation.resumeAnalysis": "Resume analysis",
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Run prepared analysis",
     "conversation.savedResponse": "Saved response",
@@ -3178,6 +3220,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "Turn history",
     "conversation.unusedAttachments": "Some attachments were not used by this request",
     "conversation.useThisFile": "Use this file",
+    "conversation.useUploadedFiles": "Use uploaded files",
     "conversation.usedInTheAcceptedAnalysis": "Used in the accepted analysis",
     "conversation.viewResultDetails": "View result details",
     "conversation.welcomeHelp": "Attach files or describe what you want to learn.",
@@ -3358,7 +3401,7 @@ const UI_CATALOG = {
     "evidence.recovery": "Recovery contract",
     "evidence.renderFailure": "Accepted evidence rendering failed.",
     "evidence.reportHelp": "Download the complete evidence record, including accepted facts, sources and limitations.",
-    "evidence.reportTitle": "Evidence & provenance",
+    "evidence.reportTitle": "Evidence and provenance",
     "evidence.run": "Source run",
     "evidence.runSha": "Run result SHA",
     "evidence.show": "Show evidence",
@@ -3586,6 +3629,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "Which analysis step should use this {label} setting?",
     "preparation.chromosomeSizesReference": "chromosome sizes reference",
     "preparation.configuredResource": "Which configured scientific resource should be used for this source?",
+    "preparation.confirmOperand": "Please confirm {value} for the {label}.",
+    "preparation.contextChanged": "The captured scientific context is unavailable or changed.",
     "preparation.continueComposition": "Continue with clustering and composition",
     "preparation.continuePairs": "Continue with cCRE pairing",
     "preparation.controlCoordinateConvention": "control coordinate convention",
@@ -3604,13 +3649,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "What effective genome size in bases should MACS3 use for this assembly and analysis scope?",
     "preparation.goOperands": "Select one or more {label} for GO enrichment.",
     "preparation.groupingField": "grouping field",
+    "preparation.human": "Human",
     "preparation.inputMatrix": "input matrix",
     "preparation.inputMatrixQuestion": "What do the values in the {matrix} represent?",
     "preparation.inputMatrixTfidfQuestion": "What do the values in the {matrix} represent? This determines whether the analysis applies TF-IDF or uses the supplied normalized values.",
+    "preparation.inputOrganism": "organism of the input cells",
     "preparation.insertionCounts": "Insertion counts",
+    "preparation.interrupted": "Preparation stopped before analysis started. Your answer was saved.",
     "preparation.louvainClusters": "Louvain clusters",
     "preparation.macroCcreGroups": "macro-cCRE groups",
     "preparation.motifOperand": "Select the {label} for motif enrichment.",
+    "preparation.mouse": "Mouse",
     "preparation.nativeTfidf": "Accessibility already normalized with native TF-IDF",
     "preparation.numberOfClusters": "number of clusters",
     "preparation.oneBasedClosed": "One-based, closed",
@@ -3629,6 +3678,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "Please provide the {label} for this analysis.",
     "preparation.publishedGroups": "Published the confirmed grouping ({before} → {after} groups).",
     "preparation.publishedGroupsAndPairs": "Published the confirmed grouping ({before} → {after} groups). Macro-cCRE pairs were published.",
+    "preparation.questionStale": "This question has changed or already been answered.",
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "reference annotation field",
     "preparation.referenceGenome": "reference genome",
@@ -3637,6 +3687,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "refined groups",
     "preparation.regulatoryCategory": "regulatory category",
     "preparation.regulatoryGroups": "regulatory groups",
+    "preparation.resumeUnavailable": "This analysis has no preparation that can be resumed.",
     "preparation.retainedGroups": "Retained the selected grouping ({before} groups).",
     "preparation.retainedPairs": "Retained the selected grouping and published macro-cCRE pairs.",
     "preparation.scalarQuestion": "What value should be used for {label}?",
@@ -3728,11 +3779,10 @@ const UI_CATALOG = {
     "reasoning.none": "None",
     "reasoning.xhigh": "Extra High",
     "recent.byId": "Open by ID",
-    "recent.clear": "Clear recent conversations",
+    "recent.clear": "Clear recent history",
     "recent.clearHelp": "Clears this browser’s list. The open conversation and saved analyses remain available by ID.",
     "recent.hint": "Enter a known session ID",
     "recent.noRecentConversations": "No recent conversations",
-    "recent.openARecentConversation": "Open a recent conversation…",
     "results.acceptedAndEffective": "Accepted and effective",
     "results.acceptedArgument": "Accepted argument",
     "results.acceptedArtifact": "Accepted artifact",
@@ -3751,6 +3801,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "Execution steps for this revision",
     "results.explicitValue": "Explicit value",
     "results.features": "Features",
+    "results.fileAnalysis": "Compact analysis result",
+    "results.fileAnnotated": "Annotated data",
+    "results.fileData": "Scientific data and tables",
+    "results.fileIntegrated": "Original measurements with analysis",
+    "results.fileStatistics": "Statistical results",
     "results.inspectField": "Select an accepted field to inspect its exact value and provenance.",
     "results.inventoryOnly": "Inventory only",
     "results.item": "Result",
@@ -3965,7 +4020,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "Message attachments",
     "workspace.methodsParameters": "Methods & parameters",
     "workspace.oneExplicitlyDeclaredLibrary": "One explicitly declared library",
-    "workspace.openAConversation": "Open a conversation…",
     "workspace.recentConversationsThisBrowser": "Recent conversations · this browser",
     "workspace.recordOffset": "Record offset",
     "workspace.registeredInput": "Registered input",
@@ -4131,10 +4185,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Referencia cargada. Verificando el recurso científico seleccionado…",
     "attachment.waitForUploads": "Antes de enviar, espere a que finalicen las cargas o reintente o quite los archivos que hayan fallado.",
     "attachment.waitingToUpload": "En espera de carga",
+    "clarification.chooseOption": "Elige una opción",
+    "clarification.confirmDetails": "Confirmación",
     "clarification.continue": "Confirmar y continuar",
     "clarification.pending": "Se necesita una aclaración",
     "clarification.plotField": "¿Qué campo de observación debe usarse para colorear esta figura?",
     "clarification.plotFieldCount": "{field} ({count} categorías observadas)",
+    "clarification.provideDetails": "Se necesita más información",
     "clarification.roleFile": "Archivo de {role}",
     "clustering.actualCount": "Número real de grupos",
     "clustering.aswStrategy": "Selección mediante ASW",
@@ -4189,11 +4246,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "Abriendo el espacio de trabajo…",
     "conversation.output": "Salida",
     "conversation.readyToRun": "El análisis está preparado. Inícielo cuando quiera continuar.",
-    "conversation.recheckPreparation": "Volver a comprobar la preparación",
     "conversation.recoverSavedProgress": "Recuperar el progreso guardado",
     "conversation.recoveringSavedProgress": "Recuperando el progreso guardado…",
+    "conversation.refreshAnalysisInputs": "Actualizar entradas disponibles",
     "conversation.researcher": "Usted",
     "conversation.resultReference": "Referencia al resultado",
+    "conversation.resumeAnalysis": "Reanudar el análisis",
     "conversation.revision": "Revisión",
     "conversation.runPreparedAnalysis": "Ejecutar el análisis preparado",
     "conversation.savedResponse": "Respuesta guardada",
@@ -4206,6 +4264,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "Historial de turnos",
     "conversation.unusedAttachments": "Algunos adjuntos no se utilizaron en esta solicitud",
     "conversation.useThisFile": "Usar este archivo",
+    "conversation.useUploadedFiles": "Usar archivos cargados",
     "conversation.usedInTheAcceptedAnalysis": "Utilizado en el análisis aceptado",
     "conversation.viewResultDetails": "Ver detalles del resultado",
     "conversation.welcomeHelp": "Adjunte archivos o describa qué quiere averiguar.",
@@ -4614,6 +4673,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "¿En qué paso del análisis debe aplicarse el ajuste «{label}»?",
     "preparation.chromosomeSizesReference": "referencia de tamaños cromosómicos",
     "preparation.configuredResource": "¿Qué recurso científico configurado debe usarse para esta fuente?",
+    "preparation.confirmOperand": "Confirma {value} como valor de {label}.",
+    "preparation.contextChanged": "El contexto científico registrado ya no está disponible o ha cambiado.",
     "preparation.continueComposition": "Continuar con el agrupamiento y el análisis de composición",
     "preparation.continuePairs": "Continuar con el emparejamiento de cCRE",
     "preparation.controlCoordinateConvention": "convención de coordenadas del control",
@@ -4632,13 +4693,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "¿Qué tamaño efectivo del genoma, en bases, debe usar MACS3 para este ensamblaje y ámbito de análisis?",
     "preparation.goOperands": "Seleccione una o más opciones de {label} para el enriquecimiento GO.",
     "preparation.groupingField": "campo de agrupación",
+    "preparation.human": "Humano",
     "preparation.inputMatrix": "matriz de entrada",
     "preparation.inputMatrixQuestion": "¿Qué representan los valores de la {matrix}?",
     "preparation.inputMatrixTfidfQuestion": "¿Qué representan los valores de la {matrix}? Esto determina si el análisis aplica TF-IDF o utiliza los valores ya normalizados.",
+    "preparation.inputOrganism": "organismo de las células de entrada",
     "preparation.insertionCounts": "Recuentos de inserciones",
+    "preparation.interrupted": "La preparación se interrumpió antes de comenzar el análisis. Se guardó tu respuesta.",
     "preparation.louvainClusters": "clústeres de Louvain",
     "preparation.macroCcreGroups": "grupos de macro-cCRE",
     "preparation.motifOperand": "Seleccione la opción de {label} para el enriquecimiento de motivos.",
+    "preparation.mouse": "Ratón",
     "preparation.nativeTfidf": "Accesibilidad ya normalizada con TF-IDF nativo",
     "preparation.numberOfClusters": "número de clústeres",
     "preparation.oneBasedClosed": "Base uno, intervalo cerrado",
@@ -4657,6 +4722,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "Indique el ajuste «{label}» para este análisis.",
     "preparation.publishedGroups": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}) junto con los pares de macro-cCRE.",
+    "preparation.questionStale": "Esta pregunta ha cambiado o ya se ha respondido.",
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "campo de anotación de referencia",
     "preparation.referenceGenome": "genoma de referencia",
@@ -4665,6 +4731,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "grupos refinados",
     "preparation.regulatoryCategory": "categoría reguladora",
     "preparation.regulatoryGroups": "grupos reguladores",
+    "preparation.resumeUnavailable": "No hay ninguna preparación de este análisis que se pueda reanudar.",
     "preparation.retainedGroups": "Se conservó la agrupación seleccionada (número de grupos: {before}).",
     "preparation.retainedPairs": "Se conservó la agrupación seleccionada y se publicaron los pares de macro-cCRE.",
     "preparation.scalarQuestion": "¿Qué valor debe usarse para {label}?",
@@ -4756,11 +4823,10 @@ const UI_CATALOG = {
     "reasoning.none": "Ninguno",
     "reasoning.xhigh": "Muy alto",
     "recent.byId": "Abrir por ID",
-    "recent.clear": "Borrar conversaciones recientes",
+    "recent.clear": "Borrar historial reciente",
     "recent.clearHelp": "Borra la lista de este navegador. La conversación abierta y los análisis guardados seguirán disponibles por ID.",
     "recent.hint": "Introduzca un ID de sesión conocido",
     "recent.noRecentConversations": "Sin conversaciones recientes",
-    "recent.openARecentConversation": "Abrir una conversación reciente…",
     "results.acceptedAndEffective": "Aceptado y efectivo",
     "results.acceptedArgument": "Argumento aceptado",
     "results.acceptedArtifact": "Artefacto aceptado",
@@ -4779,6 +4845,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "Pasos de ejecución de esta revisión",
     "results.explicitValue": "Valor explícito",
     "results.features": "Características",
+    "results.fileAnalysis": "Resultado de análisis compacto",
+    "results.fileAnnotated": "Datos anotados",
+    "results.fileData": "Datos y tablas científicas",
+    "results.fileIntegrated": "Mediciones originales con análisis",
+    "results.fileStatistics": "Resultados estadísticos",
     "results.inspectField": "Seleccione un campo aceptado para examinar su valor exacto y su procedencia.",
     "results.inventoryOnly": "Solo inventario",
     "results.item": "Resultado",
@@ -4993,7 +5064,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "Adjuntos del mensaje",
     "workspace.methodsParameters": "Métodos y parámetros",
     "workspace.oneExplicitlyDeclaredLibrary": "Una biblioteca declarada explícitamente",
-    "workspace.openAConversation": "Abrir una conversación…",
     "workspace.recentConversationsThisBrowser": "Conversaciones recientes · este navegador",
     "workspace.recordOffset": "Desplazamiento de registros",
     "workspace.registeredInput": "Entrada registrada",
@@ -5159,10 +5229,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Référence téléversée. Vérification de la ressource scientifique sélectionnée…",
     "attachment.waitForUploads": "Avant l’envoi, attendez la fin des téléversements et réessayez ou retirez les fichiers en échec.",
     "attachment.waitingToUpload": "En attente de téléversement",
+    "clarification.chooseOption": "Choisissez une option",
+    "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirmer et continuer",
     "clarification.pending": "Précision nécessaire",
     "clarification.plotField": "Quel champ d’observation doit servir à colorer cette figure ?",
     "clarification.plotFieldCount": "{field} ({count} catégories observées)",
+    "clarification.provideDetails": "Informations nécessaires",
     "clarification.roleFile": "Fichier pour {role}",
     "clustering.actualCount": "Nombre réel de groupes",
     "clustering.aswStrategy": "Sélection par ASW",
@@ -5217,11 +5290,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "Ouverture de l’espace de travail…",
     "conversation.output": "Sortie",
     "conversation.readyToRun": "L’analyse est prête. Lancez-la lorsque vous souhaitez continuer.",
-    "conversation.recheckPreparation": "Revérifier la préparation",
     "conversation.recoverSavedProgress": "Récupérer l’avancement enregistré",
     "conversation.recoveringSavedProgress": "Récupération de l’avancement enregistré…",
+    "conversation.refreshAnalysisInputs": "Actualiser les entrées disponibles",
     "conversation.researcher": "Vous",
     "conversation.resultReference": "Référence au résultat",
+    "conversation.resumeAnalysis": "Reprendre l’analyse",
     "conversation.revision": "Révision",
     "conversation.runPreparedAnalysis": "Lancer l’analyse préparée",
     "conversation.savedResponse": "Réponse enregistrée",
@@ -5234,6 +5308,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "Historique des échanges",
     "conversation.unusedAttachments": "Certaines pièces jointes n’ont pas été utilisées pour cette demande",
     "conversation.useThisFile": "Utiliser ce fichier",
+    "conversation.useUploadedFiles": "Utiliser les fichiers téléversés",
     "conversation.usedInTheAcceptedAnalysis": "Utilisé dans l’analyse acceptée",
     "conversation.viewResultDetails": "Afficher les détails du résultat",
     "conversation.welcomeHelp": "Joignez des fichiers ou indiquez ce que vous souhaitez savoir.",
@@ -5642,6 +5717,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "À quelle étape de l’analyse appliquer le réglage « {label} » ?",
     "preparation.chromosomeSizesReference": "référence des tailles de chromosomes",
     "preparation.configuredResource": "Quelle ressource scientifique configurée utiliser pour cette source ?",
+    "preparation.confirmOperand": "Veuillez confirmer {value} pour {label}.",
+    "preparation.contextChanged": "Le contexte scientifique enregistré est indisponible ou a changé.",
     "preparation.continueComposition": "Continuer le partitionnement et la composition",
     "preparation.continuePairs": "Continuer l’appariement des cCRE",
     "preparation.controlCoordinateConvention": "convention des coordonnées des témoins",
@@ -5660,13 +5737,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "Quelle taille effective du génome, en bases, MACS3 doit-il utiliser pour cet assemblage et ce périmètre d’analyse ?",
     "preparation.goOperands": "Faites votre sélection pour « {label} » en vue de l’enrichissement GO (un ou plusieurs choix).",
     "preparation.groupingField": "champ de regroupement",
+    "preparation.human": "Humain",
     "preparation.inputMatrix": "matrice d’entrée",
     "preparation.inputMatrixQuestion": "Que représentent les valeurs de la {matrix} ?",
     "preparation.inputMatrixTfidfQuestion": "Que représentent les valeurs de la {matrix} ? Cela détermine si l’analyse applique TF-IDF ou utilise les valeurs déjà normalisées.",
+    "preparation.inputOrganism": "organisme des cellules d’entrée",
     "preparation.insertionCounts": "Comptages d’insertions",
+    "preparation.interrupted": "La préparation s’est interrompue avant le début de l’analyse. Votre réponse a été enregistrée.",
     "preparation.louvainClusters": "clusters de Louvain",
     "preparation.macroCcreGroups": "groupes de macro-cCRE",
     "preparation.motifOperand": "Faites votre sélection pour « {label} » en vue de l’enrichissement en motifs.",
+    "preparation.mouse": "Souris",
     "preparation.nativeTfidf": "Accessibilité déjà normalisée avec le TF-IDF natif",
     "preparation.numberOfClusters": "nombre de clusters",
     "preparation.oneBasedClosed": "Indexation à partir de 1, intervalle fermé",
@@ -5685,6 +5766,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "Indiquez votre choix pour « {label} » dans cette analyse.",
     "preparation.publishedGroups": "Regroupement confirmé publié (nombre de groupes : {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Regroupement confirmé publié (nombre de groupes : {before} → {after}). Les paires de macro-cCRE ont été publiées.",
+    "preparation.questionStale": "Cette question a changé ou a déjà reçu une réponse.",
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "champ d’annotation de référence",
     "preparation.referenceGenome": "génome de référence",
@@ -5693,6 +5775,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "groupes affinés",
     "preparation.regulatoryCategory": "catégorie régulatrice",
     "preparation.regulatoryGroups": "groupes régulateurs",
+    "preparation.resumeUnavailable": "Aucune préparation de cette analyse ne peut être reprise.",
     "preparation.retainedGroups": "Regroupement sélectionné conservé (nombre de groupes : {before}).",
     "preparation.retainedPairs": "Regroupement sélectionné conservé et paires de macro-cCRE publiées.",
     "preparation.scalarQuestion": "Quelle valeur utiliser pour « {label} » ?",
@@ -5784,11 +5867,10 @@ const UI_CATALOG = {
     "reasoning.none": "Aucun",
     "reasoning.xhigh": "Très élevé",
     "recent.byId": "Ouvrir par ID",
-    "recent.clear": "Effacer les conversations récentes",
+    "recent.clear": "Effacer l’historique récent",
     "recent.clearHelp": "Efface la liste dans ce navigateur. La conversation ouverte et les analyses enregistrées restent accessibles par ID.",
     "recent.hint": "Saisir un ID de session connu",
     "recent.noRecentConversations": "Aucune conversation récente",
-    "recent.openARecentConversation": "Ouvrir une conversation récente…",
     "results.acceptedAndEffective": "Accepté et appliqué",
     "results.acceptedArgument": "Argument accepté",
     "results.acceptedArtifact": "Artefact accepté",
@@ -5807,6 +5889,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "Étapes d’exécution de cette révision",
     "results.explicitValue": "Valeur explicite",
     "results.features": "Éléments mesurés",
+    "results.fileAnalysis": "Résultat d’analyse compact",
+    "results.fileAnnotated": "Données annotées",
+    "results.fileData": "Données et tableaux scientifiques",
+    "results.fileIntegrated": "Mesures d’origine avec analyse",
+    "results.fileStatistics": "Résultats statistiques",
     "results.inspectField": "Sélectionnez un champ accepté pour examiner sa valeur exacte et sa provenance.",
     "results.inventoryOnly": "Inventaire uniquement",
     "results.item": "Résultat",
@@ -6021,7 +6108,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "Pièces jointes au message",
     "workspace.methodsParameters": "Méthodes et paramètres",
     "workspace.oneExplicitlyDeclaredLibrary": "Une bibliothèque explicitement déclarée",
-    "workspace.openAConversation": "Ouvrir une conversation…",
     "workspace.recentConversationsThisBrowser": "Conversations récentes · ce navigateur",
     "workspace.recordOffset": "Décalage dans les enregistrements",
     "workspace.registeredInput": "Entrée enregistrée",
@@ -6187,10 +6273,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "参照データをアップロードしました。選択した科学リソースを検証しています…",
     "attachment.waitForUploads": "アップロードが完了するまでお待ちください。失敗したファイルは送信前に再試行するか、削除してください。",
     "attachment.waitingToUpload": "アップロード待ち",
+    "clarification.chooseOption": "選択してください",
+    "clarification.confirmDetails": "確認",
     "clarification.continue": "確認して続行",
     "clarification.pending": "追加の確認が必要です",
     "clarification.plotField": "この図の色分けに使用する観測フィールドを選択してください。",
     "clarification.plotFieldCount": "{field}（観測カテゴリ数 {count}）",
+    "clarification.provideDetails": "追加情報が必要です",
     "clarification.roleFile": "{role} ファイル",
     "clustering.actualCount": "実際のクラスター数",
     "clustering.aswStrategy": "ASW による選択",
@@ -6245,11 +6334,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "ワークスペースを開いています…",
     "conversation.output": "出力",
     "conversation.readyToRun": "解析の準備ができました。続行するには解析を開始してください。",
-    "conversation.recheckPreparation": "準備状態を再確認",
     "conversation.recoverSavedProgress": "保存された進捗を復旧",
     "conversation.recoveringSavedProgress": "保存された進捗を復旧しています…",
+    "conversation.refreshAnalysisInputs": "利用可能な入力を更新",
     "conversation.researcher": "あなた",
     "conversation.resultReference": "参照した結果",
+    "conversation.resumeAnalysis": "解析を再開",
     "conversation.revision": "リビジョン",
     "conversation.runPreparedAnalysis": "準備済みの解析を実行",
     "conversation.savedResponse": "保存された応答",
@@ -6262,6 +6352,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "ターン履歴",
     "conversation.unusedAttachments": "この要求で使用しなかった添付ファイルがあります",
     "conversation.useThisFile": "このファイルを使用",
+    "conversation.useUploadedFiles": "アップロード済みファイルを使用",
     "conversation.usedInTheAcceptedAnalysis": "受理された解析で使用",
     "conversation.viewResultDetails": "結果の詳細を表示",
     "conversation.welcomeHelp": "ファイルを添付するか、調べたいことを記述してください。",
@@ -6670,6 +6761,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "この {label} 設定をどの解析ステップに適用しますか？",
     "preparation.chromosomeSizesReference": "染色体サイズの参照データ",
     "preparation.configuredResource": "このソースに使用する設定済みの科学リソースを選択してください。",
+    "preparation.confirmOperand": "{label}が{value}であることを確認してください。",
+    "preparation.contextChanged": "記録された科学的な条件が変更されたか、利用できません。",
     "preparation.continueComposition": "クラスタリングと構成解析を続行",
     "preparation.continuePairs": "cCRE のペアリングを続行",
     "preparation.controlCoordinateConvention": "対照の座標規約",
@@ -6688,13 +6781,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "このアセンブリと解析範囲に対し、MACS3 に指定する有効ゲノムサイズは何塩基ですか？",
     "preparation.goOperands": "GO エンリッチメントに使用する {label} を1つ以上選択してください。",
     "preparation.groupingField": "グループ化フィールド",
+    "preparation.human": "ヒト",
     "preparation.inputMatrix": "入力行列",
     "preparation.inputMatrixQuestion": "{matrix}の値は何を表していますか？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}の値は何を表していますか？回答によって、TF-IDF 正規化を行うか、正規化済みの値を使うかが決まります。",
+    "preparation.inputOrganism": "入力細胞の生物種",
     "preparation.insertionCounts": "挿入部位のカウント",
+    "preparation.interrupted": "解析の開始前に準備が中断されました。回答は保存されています。",
     "preparation.louvainClusters": "Louvain クラスター",
     "preparation.macroCcreGroups": "macro-cCRE グループ",
     "preparation.motifOperand": "モチーフエンリッチメントに使用する {label} を選択してください。",
+    "preparation.mouse": "マウス",
     "preparation.nativeTfidf": "ネイティブの TF-IDF で正規化済みのアクセシビリティ",
     "preparation.numberOfClusters": "クラスター数",
     "preparation.oneBasedClosed": "1始まりの閉区間",
@@ -6713,6 +6810,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "この解析に使用する {label} を指定してください。",
     "preparation.publishedGroups": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。",
     "preparation.publishedGroupsAndPairs": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。macro-cCRE ペアも公開しました。",
+    "preparation.questionStale": "この質問は変更されたか、すでに回答済みです。",
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参照アノテーションのフィールド",
     "preparation.referenceGenome": "参照ゲノム",
@@ -6721,6 +6819,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "細分化したグループ",
     "preparation.regulatoryCategory": "制御カテゴリー",
     "preparation.regulatoryGroups": "制御グループ",
+    "preparation.resumeUnavailable": "この解析には再開できる準備がありません。",
     "preparation.retainedGroups": "選択したグループ分けを保持しました（{before} グループ）。",
     "preparation.retainedPairs": "選択したグループ分けを保持し、macro-cCRE ペアを公開しました。",
     "preparation.scalarQuestion": "{label} に使用する値を指定してください。",
@@ -6812,11 +6911,10 @@ const UI_CATALOG = {
     "reasoning.none": "なし",
     "reasoning.xhigh": "非常に高い",
     "recent.byId": "ID で開く",
-    "recent.clear": "最近の会話をクリア",
+    "recent.clear": "最近の履歴を消去",
     "recent.clearHelp": "このブラウザーの一覧を消去します。開いている会話と保存済みの解析は引き続き ID で利用できます。",
     "recent.hint": "既知のセッション ID を入力",
     "recent.noRecentConversations": "最近の会話はありません",
-    "recent.openARecentConversation": "最近の会話を開く…",
     "results.acceptedAndEffective": "受理された値と実際に使用した値",
     "results.acceptedArgument": "受理された引数",
     "results.acceptedArtifact": "受理された成果物",
@@ -6835,6 +6933,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "このリビジョンの実行ステップ",
     "results.explicitValue": "明示された値",
     "results.features": "特徴量",
+    "results.fileAnalysis": "コンパクトな解析結果",
+    "results.fileAnnotated": "注釈付きデータ",
+    "results.fileData": "科学データと表",
+    "results.fileIntegrated": "解析結果付きの元の測定値",
+    "results.fileStatistics": "統計結果",
     "results.inspectField": "受理されたフィールドを選択し、その正確な値と来歴を確認してください。",
     "results.inventoryOnly": "一覧のみ",
     "results.item": "結果",
@@ -7049,7 +7152,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "メッセージの添付ファイル",
     "workspace.methodsParameters": "手法とパラメーター",
     "workspace.oneExplicitlyDeclaredLibrary": "明示的に宣言された単一のライブラリ",
-    "workspace.openAConversation": "会話を開く…",
     "workspace.recentConversationsThisBrowser": "最近の会話 · このブラウザー",
     "workspace.recordOffset": "レコードのオフセット",
     "workspace.registeredInput": "登録済みの入力",
@@ -7215,10 +7317,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "참조 데이터를 업로드했습니다. 선택한 과학 리소스를 검증하는 중…",
     "attachment.waitForUploads": "업로드가 끝날 때까지 기다리세요. 실패한 파일은 보내기 전에 다시 시도하거나 제거하세요.",
     "attachment.waitingToUpload": "업로드 대기 중",
+    "clarification.chooseOption": "옵션 선택",
+    "clarification.confirmDetails": "확인",
     "clarification.continue": "확인하고 계속",
     "clarification.pending": "추가 확인 필요",
     "clarification.plotField": "이 그림의 색상에 사용할 관측 필드를 선택하세요.",
     "clarification.plotFieldCount": "{field} (관측 범주 {count}개)",
+    "clarification.provideDetails": "추가 정보 필요",
     "clarification.roleFile": "{role} 파일",
     "clustering.actualCount": "실제 클러스터 수",
     "clustering.aswStrategy": "ASW 선택",
@@ -7273,11 +7378,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "작업 공간 여는 중…",
     "conversation.output": "출력",
     "conversation.readyToRun": "분석 준비가 끝났습니다. 진행할 준비가 되면 시작하세요.",
-    "conversation.recheckPreparation": "준비 상태 다시 확인",
     "conversation.recoverSavedProgress": "저장된 진행 상태 복구",
     "conversation.recoveringSavedProgress": "저장된 진행 상태 복구 중…",
+    "conversation.refreshAnalysisInputs": "사용 가능한 입력 새로고침",
     "conversation.researcher": "나",
     "conversation.resultReference": "참조한 결과",
+    "conversation.resumeAnalysis": "분석 재개",
     "conversation.revision": "리비전",
     "conversation.runPreparedAnalysis": "준비된 분석 실행",
     "conversation.savedResponse": "저장된 응답",
@@ -7290,6 +7396,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "턴 기록",
     "conversation.unusedAttachments": "이 요청에서 사용하지 않은 첨부 파일이 있습니다",
     "conversation.useThisFile": "이 파일 사용",
+    "conversation.useUploadedFiles": "업로드한 파일 사용",
     "conversation.usedInTheAcceptedAnalysis": "승인된 분석에 사용됨",
     "conversation.viewResultDetails": "결과 세부 정보 보기",
     "conversation.welcomeHelp": "파일을 첨부하거나 알아보고 싶은 내용을 작성하세요.",
@@ -7698,6 +7805,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "이 {label} 설정을 어느 분석 단계에 적용할까요?",
     "preparation.chromosomeSizesReference": "염색체 크기 참조 데이터",
     "preparation.configuredResource": "이 소스에 어떤 설정된 과학 리소스를 사용할까요?",
+    "preparation.confirmOperand": "{label} 항목의 값이 {value}인지 확인해 주세요.",
+    "preparation.contextChanged": "기록된 과학적 맥락이 변경되었거나 사용할 수 없습니다.",
     "preparation.continueComposition": "군집화 및 구성 분석 계속",
     "preparation.continuePairs": "cCRE 짝짓기 계속",
     "preparation.controlCoordinateConvention": "대조군 좌표 규약",
@@ -7716,13 +7825,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "이 어셈블리와 분석 범위에서 MACS3에 사용할 유효 유전체 크기는 몇 염기인가요?",
     "preparation.goOperands": "GO 풍부도 분석에 사용할 {label} 항목을 하나 이상 선택하세요.",
     "preparation.groupingField": "그룹화 필드",
+    "preparation.human": "사람",
     "preparation.inputMatrix": "입력 행렬",
     "preparation.inputMatrixQuestion": "{matrix}의 값은 무엇을 나타내나요?",
     "preparation.inputMatrixTfidfQuestion": "{matrix}의 값은 무엇을 나타내나요? 이 답변에 따라 TF-IDF를 적용할지, 이미 정규화된 값을 사용할지 결정됩니다.",
+    "preparation.inputOrganism": "입력 세포의 생물종",
     "preparation.insertionCounts": "삽입 위치 카운트",
+    "preparation.interrupted": "분석이 시작되기 전에 준비가 중단되었습니다. 답변은 저장되었습니다.",
     "preparation.louvainClusters": "Louvain 클러스터",
     "preparation.macroCcreGroups": "macro-cCRE 그룹",
     "preparation.motifOperand": "모티프 풍부도 분석에 사용할 {label} 항목을 선택하세요.",
+    "preparation.mouse": "생쥐",
     "preparation.nativeTfidf": "기본 TF-IDF로 이미 정규화된 접근성",
     "preparation.numberOfClusters": "클러스터 수",
     "preparation.oneBasedClosed": "1부터 시작하는 닫힌 구간",
@@ -7741,6 +7854,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "이 분석에 사용할 {label} 항목을 제공하세요.",
     "preparation.publishedGroups": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹).",
     "preparation.publishedGroupsAndPairs": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹). macro-cCRE 쌍도 게시했습니다.",
+    "preparation.questionStale": "이 질문이 변경되었거나 이미 답변했습니다.",
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
     "preparation.referenceAnnotationField": "참조 주석 필드",
     "preparation.referenceGenome": "참조 유전체",
@@ -7749,6 +7863,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "세분화된 그룹",
     "preparation.regulatoryCategory": "조절 범주",
     "preparation.regulatoryGroups": "조절 그룹",
+    "preparation.resumeUnavailable": "이 분석에는 재개할 수 있는 준비 작업이 없습니다.",
     "preparation.retainedGroups": "선택한 그룹 구성을 유지했습니다({before}개 그룹).",
     "preparation.retainedPairs": "선택한 그룹 구성을 유지하고 macro-cCRE 쌍을 게시했습니다.",
     "preparation.scalarQuestion": "{label}에 어떤 값을 사용할까요?",
@@ -7840,11 +7955,10 @@ const UI_CATALOG = {
     "reasoning.none": "없음",
     "reasoning.xhigh": "매우 높음",
     "recent.byId": "ID로 열기",
-    "recent.clear": "최근 대화 목록 지우기",
+    "recent.clear": "최근 기록 지우기",
     "recent.clearHelp": "이 브라우저의 목록을 지웁니다. 열려 있는 대화와 저장된 분석은 ID로 계속 이용할 수 있습니다.",
     "recent.hint": "알고 있는 세션 ID 입력",
     "recent.noRecentConversations": "최근 대화 없음",
-    "recent.openARecentConversation": "최근 대화 열기…",
     "results.acceptedAndEffective": "승인된 값 및 실제 적용값",
     "results.acceptedArgument": "승인된 인수",
     "results.acceptedArtifact": "승인된 산출물",
@@ -7863,6 +7977,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "이 리비전의 실행 단계",
     "results.explicitValue": "명시된 값",
     "results.features": "특성",
+    "results.fileAnalysis": "간결한 분석 결과",
+    "results.fileAnnotated": "주석이 추가된 데이터",
+    "results.fileData": "과학 데이터 및 표",
+    "results.fileIntegrated": "분석 결과가 포함된 원본 측정값",
+    "results.fileStatistics": "통계 결과",
     "results.inspectField": "승인된 필드를 선택해 정확한 값과 출처를 확인하세요.",
     "results.inventoryOnly": "목록만",
     "results.item": "결과",
@@ -8077,7 +8196,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "메시지 첨부 파일",
     "workspace.methodsParameters": "방법 및 매개변수",
     "workspace.oneExplicitlyDeclaredLibrary": "명시적으로 선언된 단일 라이브러리",
-    "workspace.openAConversation": "대화 열기…",
     "workspace.recentConversationsThisBrowser": "최근 대화 · 이 브라우저",
     "workspace.recordOffset": "레코드 오프셋",
     "workspace.registeredInput": "등록된 입력",
@@ -8243,10 +8361,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "参考资源已上传。正在验证所选科学资源…",
     "attachment.waitForUploads": "请等待文件上传完成。若上传失败，请重试或移除该文件后再发送。",
     "attachment.waitingToUpload": "等待上传",
+    "clarification.chooseOption": "请选择",
+    "clarification.confirmDetails": "请确认",
     "clarification.continue": "确认并继续",
     "clarification.pending": "需要补充信息",
     "clarification.plotField": "请选择为这张图着色的观测字段。",
     "clarification.plotFieldCount": "{field}（{count} 个观测类别）",
+    "clarification.provideDetails": "请补充信息",
     "clarification.roleFile": "{role}文件",
     "clustering.actualCount": "实际聚类数",
     "clustering.aswStrategy": "ASW 选参",
@@ -8301,11 +8422,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "正在打开工作台…",
     "conversation.output": "输出",
     "conversation.readyToRun": "分析已准备就绪，可以开始运行。",
-    "conversation.recheckPreparation": "重新检查准备状态",
     "conversation.recoverSavedProgress": "恢复已保存的进度",
     "conversation.recoveringSavedProgress": "正在恢复已保存的进度…",
+    "conversation.refreshAnalysisInputs": "刷新可用输入",
     "conversation.researcher": "你",
     "conversation.resultReference": "结果引用",
+    "conversation.resumeAnalysis": "继续分析",
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "运行已准备的分析",
     "conversation.savedResponse": "已保存的回复",
@@ -8318,6 +8440,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "回合历史",
     "conversation.unusedAttachments": "本次分析有部分附件未使用",
     "conversation.useThisFile": "使用此文件",
+    "conversation.useUploadedFiles": "使用已上传的文件",
     "conversation.usedInTheAcceptedAnalysis": "已用于验收通过的分析",
     "conversation.viewResultDetails": "查看结果详情",
     "conversation.welcomeHelp": "添加文件或描述你想了解的问题。",
@@ -8726,6 +8849,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "应在哪个分析步骤使用「{label}」这一设置？",
     "preparation.chromosomeSizesReference": "染色体长度参考",
     "preparation.configuredResource": "此输入应使用哪一个已配置的科学资源？",
+    "preparation.confirmOperand": "请确认{label}为{value}。",
+    "preparation.contextChanged": "先前记录的科学分析上下文已变更或不可用。",
     "preparation.continueComposition": "继续聚类和组成分析",
     "preparation.continuePairs": "继续进行 cCRE 配对",
     "preparation.controlCoordinateConvention": "对照坐标约定",
@@ -8744,13 +8869,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "在此组装和分析范围内，MACS3 应使用多少碱基作为有效基因组大小？",
     "preparation.goOperands": "请选择用于 GO 富集分析的一个或多个{label}。",
     "preparation.groupingField": "分组字段",
+    "preparation.human": "人类",
     "preparation.inputMatrix": "输入矩阵",
     "preparation.inputMatrixQuestion": "{matrix}中的数值代表什么？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}中的数值代表什么？这将决定分析是进行 TF-IDF 归一化，还是直接使用已有的归一化数值。",
+    "preparation.inputOrganism": "输入细胞的物种",
     "preparation.insertionCounts": "插入位点计数",
+    "preparation.interrupted": "分析开始前，准备工作中断。已保存你的回答。",
     "preparation.louvainClusters": "Louvain 簇",
     "preparation.macroCcreGroups": "宏观 cCRE 分组",
     "preparation.motifOperand": "请选择用于 motif 富集分析的{label}。",
+    "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 归一化的可及性",
     "preparation.numberOfClusters": "聚类数",
     "preparation.oneBasedClosed": "一基闭区间",
@@ -8769,6 +8898,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "请提供本次分析所用的「{label}」。",
     "preparation.publishedGroups": "已发布确认的分组（{before} → {after} 组）。",
     "preparation.publishedGroupsAndPairs": "已发布确认的分组（{before} → {after} 组）。已发布 macro-cCRE 配对。",
+    "preparation.questionStale": "此问题已更改或已回答。",
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参考注释字段",
     "preparation.referenceGenome": "参考基因组",
@@ -8777,6 +8907,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "细化分组",
     "preparation.regulatoryCategory": "调控元件类别",
     "preparation.regulatoryGroups": "调控元件分组",
+    "preparation.resumeUnavailable": "此分析没有可继续的准备工作。",
     "preparation.retainedGroups": "已保留原分组（{before} 组）。",
     "preparation.retainedPairs": "已保留原分组并发布 macro-cCRE 配对。",
     "preparation.scalarQuestion": "请提供本次分析所用的「{label}」。",
@@ -8868,11 +8999,10 @@ const UI_CATALOG = {
     "reasoning.none": "无",
     "reasoning.xhigh": "极高",
     "recent.byId": "通过 ID 打开",
-    "recent.clear": "清空最近对话列表",
+    "recent.clear": "清除最近记录",
     "recent.clearHelp": "仅清空此浏览器的列表。仍可通过 ID 打开当前对话和已保存的分析。",
     "recent.hint": "输入已知的会话 ID",
     "recent.noRecentConversations": "暂无最近对话",
-    "recent.openARecentConversation": "打开最近对话…",
     "results.acceptedAndEffective": "已验收且实际生效",
     "results.acceptedArgument": "已验收参数",
     "results.acceptedArtifact": "已验收产物",
@@ -8891,6 +9021,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "此版本的执行步骤",
     "results.explicitValue": "显式指定值",
     "results.features": "特征数",
+    "results.fileAnalysis": "精简分析结果",
+    "results.fileAnnotated": "已注释的数据",
+    "results.fileData": "科学数据与表格",
+    "results.fileIntegrated": "含分析结果的原始测量数据",
+    "results.fileStatistics": "统计结果",
     "results.inspectField": "选择已验收的字段以查看确切值及其来源。",
     "results.inventoryOnly": "仅列于清单",
     "results.item": "结果",
@@ -9105,7 +9240,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "消息附件",
     "workspace.methodsParameters": "方法与参数",
     "workspace.oneExplicitlyDeclaredLibrary": "一个明确声明的文库",
-    "workspace.openAConversation": "打开对话…",
     "workspace.recentConversationsThisBrowser": "最近对话 · 此浏览器",
     "workspace.recordOffset": "记录偏移量",
     "workspace.registeredInput": "已登记输入",
@@ -9271,10 +9405,13 @@ const UI_CATALOG = {
     "attachment.verifyReference": "參考資料已上傳。正在驗證所選科學資源…",
     "attachment.waitForUploads": "請等候上傳完成，或重試、移除上傳失敗的檔案，再傳送訊息。",
     "attachment.waitingToUpload": "等待上傳",
+    "clarification.chooseOption": "請選擇",
+    "clarification.confirmDetails": "請確認",
     "clarification.continue": "確認並繼續",
     "clarification.pending": "需要補充說明",
     "clarification.plotField": "請選擇為這張圖著色的觀測欄位。",
     "clarification.plotFieldCount": "{field}（{count} 個觀測類別）",
+    "clarification.provideDetails": "請補充資訊",
     "clarification.roleFile": "{role} 檔案",
     "clustering.actualCount": "實際分群數",
     "clustering.aswStrategy": "ASW 選參",
@@ -9329,11 +9466,12 @@ const UI_CATALOG = {
     "conversation.openingWorkspace": "正在開啟工作區…",
     "conversation.output": "輸出",
     "conversation.readyToRun": "分析已準備就緒。準備好繼續時即可啟動。",
-    "conversation.recheckPreparation": "重新檢查準備狀態",
     "conversation.recoverSavedProgress": "還原已儲存的進度",
     "conversation.recoveringSavedProgress": "正在還原已儲存的進度…",
+    "conversation.refreshAnalysisInputs": "重新整理可用輸入",
     "conversation.researcher": "您",
     "conversation.resultReference": "結果參照",
+    "conversation.resumeAnalysis": "繼續分析",
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "執行已備妥的分析",
     "conversation.savedResponse": "已儲存的回應",
@@ -9346,6 +9484,7 @@ const UI_CATALOG = {
     "conversation.turnHistory": "回合歷程",
     "conversation.unusedAttachments": "此要求未使用部分附件",
     "conversation.useThisFile": "使用此檔案",
+    "conversation.useUploadedFiles": "使用已上傳的檔案",
     "conversation.usedInTheAcceptedAnalysis": "已用於獲接納的分析",
     "conversation.viewResultDetails": "檢視結果詳細資料",
     "conversation.welcomeHelp": "請附加檔案，或說明您想瞭解的問題。",
@@ -9754,6 +9893,8 @@ const UI_CATALOG = {
     "preparation.chooseStep": "哪個分析步驟應套用「{label}」設定？",
     "preparation.chromosomeSizesReference": "染色體大小參考資料",
     "preparation.configuredResource": "此來源應使用哪個已設定的科學資源？",
+    "preparation.confirmOperand": "請確認{label}為{value}。",
+    "preparation.contextChanged": "先前記錄的科學分析脈絡已變更或無法使用。",
     "preparation.continueComposition": "繼續進行分群與組成分析",
     "preparation.continuePairs": "繼續進行 cCRE 配對",
     "preparation.controlCoordinateConvention": "對照組座標慣例",
@@ -9772,13 +9913,17 @@ const UI_CATALOG = {
     "preparation.genomeSizeQuestion": "針對此組裝版本和分析範圍，MACS3 應採用多少個鹼基作為有效基因組大小？",
     "preparation.goOperands": "請為 GO 富集分析選取一或多個「{label}」選項。",
     "preparation.groupingField": "分組欄位",
+    "preparation.human": "人類",
     "preparation.inputMatrix": "輸入矩陣",
     "preparation.inputMatrixQuestion": "{matrix}中的數值代表什麼？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}中的數值代表什麼？這將決定分析是進行 TF-IDF 正規化，還是直接使用已有的正規化數值。",
+    "preparation.inputOrganism": "輸入細胞的物種",
     "preparation.insertionCounts": "插入位點計數",
+    "preparation.interrupted": "分析開始前，準備工作中斷。已儲存你的回答。",
     "preparation.louvainClusters": "Louvain 群集",
     "preparation.macroCcreGroups": "macro-cCRE 分組",
     "preparation.motifOperand": "請為序列基序富集分析選取「{label}」。",
+    "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 正規化的可及性",
     "preparation.numberOfClusters": "群集數",
     "preparation.oneBasedClosed": "從 1 起算的閉區間",
@@ -9797,6 +9942,7 @@ const UI_CATALOG = {
     "preparation.provideOperand": "請提供此分析的「{label}」。",
     "preparation.publishedGroups": "已發布確認的分組（群組數：{before} → {after}）。",
     "preparation.publishedGroupsAndPairs": "已發布確認的分組（群組數：{before} → {after}）及 macro-cCRE 配對。",
+    "preparation.questionStale": "此問題已變更或已回答。",
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "參考註釋欄位",
     "preparation.referenceGenome": "參考基因組",
@@ -9805,6 +9951,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "細分後的分組",
     "preparation.regulatoryCategory": "調控類別",
     "preparation.regulatoryGroups": "調控分組",
+    "preparation.resumeUnavailable": "此分析沒有可繼續的準備工作。",
     "preparation.retainedGroups": "已保留所選分組（群組數：{before}）。",
     "preparation.retainedPairs": "已保留所選分組並發布 macro-cCRE 配對。",
     "preparation.scalarQuestion": "「{label}」應使用什麼值？",
@@ -9896,11 +10043,10 @@ const UI_CATALOG = {
     "reasoning.none": "無",
     "reasoning.xhigh": "極高",
     "recent.byId": "依 ID 開啟",
-    "recent.clear": "清除最近的對話",
+    "recent.clear": "清除最近紀錄",
     "recent.clearHelp": "清除此瀏覽器的清單。您仍可透過 ID 開啟目前的對話和已儲存的分析。",
     "recent.hint": "輸入已知的工作階段 ID",
     "recent.noRecentConversations": "沒有最近的對話",
-    "recent.openARecentConversation": "開啟最近的對話…",
     "results.acceptedAndEffective": "已接納且已生效",
     "results.acceptedArgument": "已接納的引數",
     "results.acceptedArtifact": "已接納的產物",
@@ -9919,6 +10065,11 @@ const UI_CATALOG = {
     "results.executionStepsForThisRevision": "此版本的執行步驟",
     "results.explicitValue": "明確指定的值",
     "results.features": "特徵",
+    "results.fileAnalysis": "精簡分析結果",
+    "results.fileAnnotated": "已註釋的資料",
+    "results.fileData": "科學資料與表格",
+    "results.fileIntegrated": "含分析結果的原始測量資料",
+    "results.fileStatistics": "統計結果",
     "results.inspectField": "選取已接納的欄位，即可檢視確切值與來源。",
     "results.inventoryOnly": "僅列清單",
     "results.item": "結果",
@@ -10133,7 +10284,6 @@ const UI_CATALOG = {
     "workspace.messageAttachments": "訊息附件",
     "workspace.methodsParameters": "方法與參數",
     "workspace.oneExplicitlyDeclaredLibrary": "一個明確宣告的文庫",
-    "workspace.openAConversation": "開啟對話…",
     "workspace.recentConversationsThisBrowser": "最近的對話 · 此瀏覽器",
     "workspace.recordOffset": "紀錄起始偏移量",
     "workspace.registeredInput": "已登錄的輸入",
@@ -10156,7 +10306,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -10382,20 +10532,27 @@ function localizeChrome(language, refreshBindings = false) {
   }
 }
 
-function recheckButton(turn) {
+function preparationButton(turn, label) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "secondary";
-  button.textContent = chromeMessage("conversation.recheckPreparation");
+  bindMessage(button, label, turn.language || state.session?.language);
+  button.dataset.actionKey = "resume-preparation";
   button.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
   button.addEventListener("click", () => recheckPreparation(turn));
   return button;
+}
+
+function preparationActionMessage(action) {
+  if (action === "execute") return "conversation.runPreparedAnalysis";
+  return action === "resume" ? "conversation.resumeAnalysis" : "conversation.refreshAnalysisInputs";
 }
 
 function renderHistory({presentationOnly = false} = {}) {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
   const history = element("conversation-history");
+  const previousTurns = new Map(Array.from(history.children, node => [node.dataset.turnId, node]));
   const captured = captureConversationUi(history);
   const focusedControl = history.contains(document.activeElement) ? document.activeElement : null;
   const previousQuestions = new Map(Array.from(history.querySelectorAll(".clarification-choices"), choices =>
@@ -10427,12 +10584,27 @@ function renderHistory({presentationOnly = false} = {}) {
     placeActivity();
     return;
   }
-  history.replaceChildren(...turns.map((turn) => {
+  const articles = turns.map((turn) => {
+    const language = turn.language || state.session?.language;
+    const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn);
+    const question = turn.preparation_question;
+    const currentQuestion = question && turn.turn_id === state.session.active_preparation_turn_id;
+    const accepted = acceptedInputs.get(turn.preparation_task_id);
+    const continuation = state.continuationRevision && turn.revision_id === state.continuationRevision;
+    const filesAffectQuestion = currentQuestion && (question.kind === "input_role"
+      || turn.clarification_choices?.some(option => option.action === "upload_source"));
+    const key = JSON.stringify([turn, resolveLocale(language), Boolean(currentQuestion), liveHere,
+      accepted ? Array.from(accepted) : null,
+      continuation ? [state.requestOptions?.results, state.selectedResults] : null,
+      filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null]);
+    const mounted = previousTurns.get(turn.turn_id);
+    if (!liveHere && mounted?.renderKey === key && mounted.dataset.sessionId === state.session.session_id) return mounted;
     const article = document.createElement("article");
     article.className = "turn";
     article.dataset.turnId = turn.turn_id;
+    article.dataset.sessionId = state.session.session_id;
+    article.renderKey = key;
     // Each historical turn keeps its recorded control context independently of the workspace.
-    const language = turn.language || state.session?.language;
     const wording = id => uiMessage(language, id);
     article.dataset.controlLanguage = language || "";
     article.lang = displayLocale(language);
@@ -10441,11 +10613,10 @@ function renderHistory({presentationOnly = false} = {}) {
       answer.text ?? `${answer.label} · ${typeof answer.value === "string" ? answer.value
         : typeof answer.value === "boolean" ? wording(answer.value ? "conversation.yes" : "conversation.no") : JSON.stringify(answer.value)}`).join("\n"), "user"));
     else if (turn.preparation_action) article.append(messageNode(wording("conversation.researcher"),
-      wording(turn.preparation_action === "execute" ? "conversation.runPreparedAnalysis" : "conversation.recheckPreparation"), "user"));
+      wording(preparationActionMessage(turn.preparation_action)), "user"));
     else if (turn.rerun_revision_id) article.append(messageNode(wording("conversation.researcher"), wording("editor.run"), "user"));
     const submittedAttachments = (turn.attachments || []).filter((a) =>
       turn.submitted_attachment_ids === undefined || turn.submitted_attachment_ids.includes(a.resource_id));
-    const accepted = acceptedInputs.get(turn.preparation_task_id);
     let unused = false;
     if (submittedAttachments.length) {
       const attachments = document.createElement("ul"); attachments.className = "message-attachments";
@@ -10467,8 +10638,6 @@ function renderHistory({presentationOnly = false} = {}) {
       (article.querySelector(".user") || article).append(attachments);
     }
     let response = null;
-    const question = turn.preparation_question;
-    const currentQuestion = question && turn.turn_id === state.session.active_preparation_turn_id;
     const referenceUpload = currentQuestion && question.reference_upload;
     let options = turn.clarification_choices || [];
     if (question) options = currentQuestion ? options.filter((option) => option.requirement_id === question.requirement_id) : [];
@@ -10483,13 +10652,14 @@ function renderHistory({presentationOnly = false} = {}) {
       ? uiMessage(locale, "status.resultUnavailable") : publicErrorMessage(error, locale);
     const text = explanation || question?.text || (errorFallback ? failureText(language)
       : options.some((o) => o.action === "execute_preparation") ? wording("conversation.readyToRun") : "");
+    const confirming = currentQuestion && question.mode === "confirm" && options.length === 1;
     const needsSourceUpload = currentQuestion && question.kind === "input_role" && turn.preparation_recheck;
     const stagedSource = question && (needsSourceUpload || options.some((o) => o.action === "upload_source"))
       && state.attachments.some((a) => a.status === "uploaded") && state.attachments.every((a) => a.status === "uploaded");
     if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
       response = messageNode("Agent", text, "assistant", text === savedText ? savedLanguage : question ? "" : displayLocale(language));
       if (!text) response.querySelector(".message-text").remove();
-      const questionMessage = (currentQuestion && question.question_message)
+      const questionMessage = (currentQuestion && !confirming && question.question_message)
         || (options.some(option => option.action === "visualization_field") && "clarification.plotField");
       if (text && (errorFallback || questionMessage)) {
         const node = response.querySelector(".message-text");
@@ -10504,7 +10674,8 @@ function renderHistory({presentationOnly = false} = {}) {
         const heading = document.createElement("h3");
         heading.className = "question-heading";
         const pendingQuestion = question ? currentQuestion : options.length || turn === turns.at(-1);
-        heading.textContent = wording(pendingQuestion ? "clarification.pending" : "conversation.earlierClarification");
+        const modeHeading = {confirm: "clarification.confirmDetails", select: "clarification.chooseOption", provide: "clarification.provideDetails"};
+        heading.textContent = wording(pendingQuestion ? modeHeading[question?.mode] || "clarification.pending" : "conversation.earlierClarification");
         response.querySelector(".message-label").after(heading);
       }
       if (archivedQuestion && savedText) {
@@ -10514,14 +10685,19 @@ function renderHistory({presentationOnly = false} = {}) {
       if (turn.response?.guidance) response.append(guidanceNode(turn.response.guidance, language, savedLanguage));
       if (turn.response?.cluster_refinement) response.append(clusterRefinementControl(turn));
       if (options.length || referenceUpload || needsSourceUpload) {
-        const key = JSON.stringify([state.session.session_id, state.session.generation, question, options,
-          referenceUpload, needsSourceUpload, stagedSource, state.attachments.map(file => [file.resource?.resource_id, file.status]),
-          state.posting, Boolean(state.activeTurn && !terminal(state.activeTurn)), language]);
+        const key = JSON.stringify([state.session.session_id, question, options,
+          referenceUpload, needsSourceUpload, stagedSource, filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null,
+          language]);
         const previous = previousQuestions.get(turn.turn_id);
-        if (previous && (presentationOnly || previous.bindingKey === key)) {
+        if (previous && mounted?.dataset.sessionId === state.session.session_id && (presentationOnly || previous.bindingKey === key)) {
           response.append(previous);
         } else if (!presentationOnly) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
+          const simple = !referenceUpload && !needsSourceUpload && !question?.single_selection
+            && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
+          if (simple && (confirming || options.every(option => !option.description && (option.display_label || option.label || "").length <= 42))) {
+            choices.classList.add("clarification-inline");
+          }
           if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
@@ -10529,6 +10705,7 @@ function renderHistory({presentationOnly = false} = {}) {
               ...options.map((option) => [option.handle, option.display_label || option.label, option.display_label ? resolveLocale(language) : ""])]);
             const confirm = document.createElement("button");
             confirm.type = "button";
+            confirm.dataset.requiresSelection = "true";
             bindMessage(select.options[0], "conversation.chooseATissueScope", language);
             bindMessage(confirm, "clarification.continue", language);
             confirm.disabled = true;
@@ -10550,6 +10727,7 @@ function renderHistory({presentationOnly = false} = {}) {
               selectOptions(select, [["", wording("conversation.chooseFile")], ...files]);
               bindMessage(select.options[0], "conversation.chooseFile", language);
               const apply = document.createElement("button"); apply.type = "button";
+              apply.dataset.requiresSelection = "true";
               bindMessage(apply, "conversation.useThisFile", language);
               select.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn)) || !files.size;
               apply.disabled = true;
@@ -10572,7 +10750,18 @@ function renderHistory({presentationOnly = false} = {}) {
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
-            if (option.field_presentation) {
+            if (confirming) {
+              const label = button.textContent;
+              bindMessage(button, "clarification.continue", language);
+              bindMessageLabel(button, "clarification.continue", language, {}, " · " + label);
+              button.title = label;
+              if (label && !text.includes(label)) {
+                const value = document.createElement("span");
+                value.className = "clarification-value";
+                value.textContent = label;
+                choices.append(value);
+              }
+            } else if (option.field_presentation) {
               const field = option.field_presentation;
               bindLocaleText(button, language, locale => {
                 const caption = field.count == null ? field.label
@@ -10587,7 +10776,7 @@ function renderHistory({presentationOnly = false} = {}) {
             button.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
             button.addEventListener("click", () => {
               if (option.action === "upload_source") {
-                openAttachments(null, button);
+                openAttachments(null, button, turn);
               } else submitRequest("", null,
                 {question_turn_id: turn.turn_id, handle: option.handle});
             });
@@ -10606,19 +10795,18 @@ function renderHistory({presentationOnly = false} = {}) {
             upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording("conversation.attachAFile");
             upload.dataset.actionKey = "source-upload";
             upload.disabled = element("attach-chat-files").disabled;
-            upload.addEventListener("click", () => openAttachments(null, upload));
+            upload.addEventListener("click", () => openAttachments(null, upload, turn));
             choices.append(upload);
           }
           choices.bindingKey = key;
           response.append(choices);
         }
       }
-      if (turn.preparation_recheck && stagedSource) response.append(recheckButton(turn));
+      if (stagedSource) response.append(preparationButton(turn, "conversation.useUploadedFiles"));
       if (turn.response && !presentationOnly) loadRequestedArtifacts(turn);
     }
     const status = document.createElement("p");
     status.className = "turn-status-note";
-    const liveHere = state.activeTurn?.turn_id === turn.turn_id && !terminal(turn);
     const delivered = ["activated", "succeeded"].includes(turn.status) && turn.revision_id
       && turn.response && !turn.error && !turn.response.error;
     const notes = [];
@@ -10631,8 +10819,11 @@ function renderHistory({presentationOnly = false} = {}) {
       notes.push(wording("conversation.acceptedContinuation"));
     }
     status.textContent = notes.join(" · ");
-    if (turn.preparation_recheck && !stagedSource && !options.some(o => o.action === "execute_preparation")) {
-      (response || article).append(recheckButton(turn));
+    const retry = turn.preparation_recheck && ["failed", "interrupted"].includes(turn.status);
+    const refresh = turn.preparation_recheck && !options.length && !referenceUpload && !needsSourceUpload
+      && (!currentQuestion || ["resource", "input_resource"].includes(question.kind));
+    if (retry || refresh) {
+      (response || article).append(preparationButton(turn, retry ? "conversation.resumeAnalysis" : "conversation.refreshAnalysisInputs"));
     }
     const scientific = turn.response?.scientific;
     const discussed = [...new Set((scientific?.targets || []).map((target) => target.revision_id))];
@@ -10721,7 +10912,7 @@ function renderHistory({presentationOnly = false} = {}) {
       }
     }
     if (error) {
-      if ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response)) {
+      if (!retry && ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response))) {
         const recover = document.createElement("button");
         recover.type = "button"; recover.className = "secondary";
         recover.textContent = wording("conversation.recoverSavedProgress");
@@ -10742,9 +10933,17 @@ function renderHistory({presentationOnly = false} = {}) {
       }
     }
     return article;
-  }));
+  });
+  const kept = new Set(articles);
+  for (const child of Array.from(history.children)) {
+    if (!kept.has(child) && child !== inlineActivity) child.remove();
+  }
+  articles.forEach((article, index) => {
+    const current = history.children[index];
+    if (current !== article) history.insertBefore(article, current || null);
+  });
   if (followLatest && previousLast && turns.at(-2)?.turn_id === previousLast) {
-    history.lastElementChild.classList.add("turn-arrived");
+    articles.at(-1).classList.add("turn-arrived");
   }
   placeActivity();
   restoreConversationUi(history, captured);
@@ -10769,18 +10968,25 @@ function updateControls() {
     else button.removeAttribute("aria-current");
   });
   document.querySelectorAll(".clarification-choices button[data-handle]").forEach((button) => {
+    if (!button.classList.contains("preparation-upload")) button.disabled = cannotSubmit;
     const choice = pending?.clarification_choice;
     if (choice && choice.question_turn_id === button.closest(".turn").dataset.turnId &&
         choice.handle === button.dataset.handle) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
   });
+  document.querySelectorAll('[data-action-key="resume-preparation"]').forEach(button => { button.disabled = cannotSubmit; });
   document.querySelectorAll(".clarification-choices fieldset").forEach((fields) => { fields.disabled = cannotSubmit; });
+  document.querySelectorAll(".clarification-choices [data-requires-selection]").forEach(button => {
+    const select = button.parentElement.querySelector("select");
+    select.disabled = cannotSubmit || select.options.length < 2;
+    button.disabled = select.disabled || !select.value;
+  });
   element("utterance").disabled = !state.session;
   document.querySelectorAll(".result-action").forEach((button) => { button.disabled = cannotSubmit; });
   element("open-history").disabled = !state.session;
   element("new-session").disabled = state.opening || state.posting;
   element("reopen-session").disabled = state.opening;
-  element("recent-sessions").disabled = state.opening || state.posting;
+  for (const button of element("recent-sessions").children) button.disabled = state.opening || state.posting;
   const cancel = element("cancel-turn");
   cancel.hidden = !(state.activeTurn && state.activeTurn.run_id &&
     ["planning", "validated", "running"].includes(state.activeTurn.status) && !terminal(state.activeTurn));
@@ -11040,7 +11246,7 @@ function renderExecution() {
 }
 
 function sameRunningPresentation(previous, turn) {
-  if (previous?.status !== "running" || turn.status !== "running" || terminal(turn)) return false;
+  if (previous?.status !== turn.status || terminal(turn)) return false;
   const {steps: previousSteps, state_revision: previousRevision, ...before} = previous;
   const {steps, state_revision, ...after} = turn;
   return JSON.stringify(before) === JSON.stringify(after);
@@ -11082,11 +11288,11 @@ function mergeTurn(turn) {
   }
   if (languageChanged) refreshSessionChrome(language);
   const progress = inlineActivity.querySelector(".execution-steps");
-  const progressOnly = !firstCapture && !languageChanged && turn.steps?.length && progress?.isConnected
-      && progress.dataset.interaction === JSON.stringify([turn.session_id, turn.turn_id])
-      && sameRunningPresentation(previous, turn);
+  const progressOnly = !firstCapture && !languageChanged && sameRunningPresentation(previous, turn)
+      && (!turn.steps?.length || progress?.isConnected
+        && progress.dataset.interaction === JSON.stringify([turn.session_id, turn.turn_id]));
   if (progressOnly) {
-    progress.updateSteps(turn.steps, turn.status, turn.language || language);
+    if (turn.steps?.length) progress.updateSteps(turn.steps, turn.status, turn.language || language);
   } else {
     renderHistory();
   }
@@ -11133,9 +11339,6 @@ function displaySession(view, preferredRevisionId = null, addRecent = false, ref
   context.title = view.conversation_title || "";
   element("context-full").textContent = context.title;
   element("context-short").textContent = context.title.split(" · ").at(-1);
-  const fullTitle = element("recent-context");
-  fullTitle.textContent = context.title;
-  fullTitle.hidden = !context.title;
   localizeChrome(view.language);
   if (refreshOptions) refreshRequestOptions(view.session_id);
   rememberSession(view, addRecent);
@@ -11917,12 +12120,16 @@ function renderModelChoices(savedProfileId) {
     || state.models.find(choice => choice.is_default) || state.models[0]);
 }
 
-function positionModelMenu() {
-  if (modelMenu.hidden) return;
+function positionToolbarPopover(menu) {
   // Keep the menu aligned to the trigger unless its leading edge needs room.
-  modelMenu.style.insetInlineEnd = "";
-  const left = modelMenu.getBoundingClientRect().left;
-  if (left < 12) modelMenu.style.insetInlineEnd = `${left - 12}px`;
+  menu.style.insetInlineEnd = "";
+  const {left, right} = menu.getBoundingClientRect();
+  if (left < 12) menu.style.insetInlineEnd = `${left - 12}px`;
+  else if (right > innerWidth - 12) menu.style.insetInlineEnd = `${right - innerWidth + 12}px`;
+}
+
+function positionModelMenu() {
+  if (!modelMenu.hidden) positionToolbarPopover(modelMenu);
 }
 
 function closeModelMenu(restoreFocus) {
@@ -11945,17 +12152,200 @@ function openModelMenu(key) {
 }
 
 function navigateToolbarMenu(event, closeMenu, selector = '[role="menuitemradio"]') {
-  const options = Array.from(event.currentTarget.querySelectorAll(selector));
+  const options = Array.from(event.currentTarget.querySelectorAll(selector)).filter(option => !option.disabled);
+  if (event.key === "Escape") {
+    closeMenu(true);
+    event.preventDefault();
+    return;
+  }
+  if (!options.length) return;
   const index = options.indexOf(document.activeElement);
   switch (event.key) {
     case "ArrowDown": options[(index + 1) % options.length].focus(); break;
     case "ArrowUp": options[(index + options.length - 1) % options.length].focus(); break;
     case "Home": options[0].focus(); break;
     case "End": options.at(-1).focus(); break;
-    case "Escape": closeMenu(true); break;
-    default: return;
+    default: {
+      if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.altKey || event.metaKey) return;
+      const menu = event.currentTarget;
+      const now = performance.now();
+      menu.search = (now - menu.searchAt < 500 ? menu.search : "") + event.key.toLocaleLowerCase();
+      menu.searchAt = now;
+      const ordered = [...options.slice(index + 1), ...options.slice(0, index + 1)];
+      ordered.find(option => option.textContent.trim().toLocaleLowerCase().startsWith(menu.search))?.focus();
+    }
   }
   event.preventDefault();
+}
+
+function installSelectionMenus() {
+  // The select still owns the values, validation and existing change handler.
+  // Small screens and touch input keep the platform's picker.
+  const wide = matchMedia("(min-width: 901px)");
+  const touch = matchMedia("(pointer: coarse)");
+  const menu = document.createElement("div");
+  menu.id = "selection-menu";
+  menu.hidden = true;
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  let active = null;
+
+  function close(returnFocus = false) {
+    if (!active) return;
+    const {trigger} = active;
+    active = null;
+    trigger.setAttribute("aria-expanded", "false");
+    menu.hidden = true;
+    if (returnFocus) trigger.focus({preventScroll: true});
+  }
+
+  function position() {
+    if (!active) return;
+    const anchor = active.trigger.getBoundingClientRect();
+    const below = innerHeight - anchor.bottom - 18;
+    const above = anchor.top - 18;
+    const placeAbove = below < 180 && above > below;
+    const minimum = active.select.dataset.selectionMenu === "navigation" ? anchor.width : Math.max(anchor.width, 160);
+    menu.style.minWidth = `${Math.min(minimum, innerWidth - 24)}px`;
+    menu.style.maxHeight = `${Math.max(72, placeAbove ? above : below)}px`;
+    const width = menu.getBoundingClientRect().width;
+    menu.style.left = `${Math.max(12, Math.min(anchor.left, innerWidth - width - 12))}px`;
+    menu.style.top = `${placeAbove ? anchor.top - menu.offsetHeight - 6 : anchor.bottom + 6}px`;
+  }
+
+  const optionDisabled = option => option.disabled || (option.parentElement.tagName === "OPTGROUP" && option.parentElement.disabled);
+  const menuKey = select => JSON.stringify([select.value, Array.from(select.options, option =>
+    [option.value, option.label, option.lang, optionDisabled(option)])]);
+
+  function renderOptionLabel(label, option) {
+    const primary = document.createElement("span");
+    primary.className = "selection-primary";
+    primary.textContent = option?.dataset.selectionPrimary || option?.label || "";
+    label.replaceChildren(primary);
+    const detail = option?.dataset.selectionSecondary;
+    if (detail) {
+      const secondary = document.createElement("span");
+      secondary.className = "selection-secondary";
+      secondary.textContent = detail;
+      label.append(secondary);
+    }
+    if (option?.hasAttribute("lang")) label.lang = option.lang;
+    else label.removeAttribute("lang");
+  }
+
+  function open(control, key) {
+    close();
+    dismissRecent(false);
+    closeLanguageMenu(false);
+    closeModelMenu(false);
+    const {select, trigger} = control;
+    active = control;
+    control.menuKey = menuKey(select);
+    menu.search = "";
+    menu.searchAt = 0;
+    menu.setAttribute("aria-label", trigger.getAttribute("aria-label"));
+    menu.replaceChildren(...Array.from(select.options, option => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.tabIndex = -1;
+      item.value = option.value;
+      item.setAttribute("role", "menuitemradio");
+      item.setAttribute("aria-checked", String(option.selected));
+      const label = document.createElement("span");
+      label.className = "selection-label";
+      renderOptionLabel(label, option);
+      item.append(label);
+      item.setAttribute("aria-label", option.label);
+      item.disabled = optionDisabled(option);
+      return item;
+    }));
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    position();
+    const choices = Array.from(menu.children).filter(item => !item.disabled);
+    const focus = key === "ArrowDown" ? choices[0] : key === "ArrowUp" ? choices.at(-1)
+      : choices.find(item => item.getAttribute("aria-checked") === "true") || choices[0];
+    focus?.focus({preventScroll: true});
+    focus?.scrollIntoView({block: "nearest"});
+  }
+
+  const selects = document.querySelectorAll("select[data-selection-menu]");
+  for (const select of selects) {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = `selection-trigger selection-${select.dataset.selectionMenu}`;
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-controls", menu.id);
+    trigger.setAttribute("aria-expanded", "false");
+    const text = document.createElement("span");
+    text.className = "selection-label";
+    trigger.append(text, element("selection-chevron").content.cloneNode(true));
+    select.after(trigger);
+    const control = {select, trigger};
+    select.focusSelection = (options) => (select.hidden ? trigger : select).focus(options);
+    select.refreshSelection = () => {
+      const useMenu = wide.matches && !touch.matches;
+      const previous = document.activeElement;
+      const labels = Array.from(select.labels, label => label.textContent.trim());
+      const value = select.selectedOptions[0];
+      const caption = value?.label || "";
+      renderOptionLabel(text, value);
+      trigger.setAttribute("aria-label", [...labels, caption].filter(Boolean).join(" · "));
+      trigger.title = caption;
+      trigger.disabled = select.disabled || !select.options.length;
+      select.hidden = useMenu;
+      trigger.hidden = !useMenu;
+      if (active === control && (!useMenu || trigger.disabled || control.menuKey !== menuKey(select))) close(useMenu);
+      if ((previous === select && useMenu) || (previous === trigger && !useMenu)) {
+        select.focusSelection({preventScroll:true});
+      }
+    };
+    new MutationObserver(() => select.refreshSelection()).observe(select, {
+      subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["disabled", "label", "lang", "selected", "value"],
+    });
+    select.addEventListener("change", select.refreshSelection);
+    for (const label of select.labels) label.addEventListener("click", event => {
+      if (!select.hidden) return;
+      event.preventDefault();
+      trigger.focus();
+    });
+    trigger.addEventListener("click", () => active === control ? close(true) : open(control));
+    trigger.addEventListener("keydown", event => {
+      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+      event.preventDefault();
+      open(control, event.key);
+    });
+  }
+  function refresh() {
+    for (const select of selects) select.refreshSelection();
+  }
+  wide.addEventListener("change", refresh);
+  touch.addEventListener("change", refresh);
+  menu.addEventListener("click", event => {
+    const item = event.target.closest('[role="menuitemradio"]');
+    if (!active || !item || item.disabled) return;
+    const {select} = active;
+    close(true);
+    const matches = Array.from(select.options).filter(option => option.value === item.value);
+    if (select.value === item.value || matches.length !== 1 || optionDisabled(matches[0])) return;
+    select.value = item.value;
+    select.dispatchEvent(new Event("change", {bubbles:true}));
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Tab") close(true);
+    else navigateToolbarMenu(event, close);
+  });
+  document.addEventListener("pointerdown", event => {
+    if (active && !menu.contains(event.target) && !active.trigger.contains(event.target)) close(false);
+  });
+  document.addEventListener("focusin", event => {
+    if (active && !menu.contains(event.target) && event.target !== active.trigger) close(false);
+  });
+  window.addEventListener("resize", position);
+  window.addEventListener("scroll", event => {
+    if (!menu.contains(event.target)) close(false);
+  }, true);
+  refresh();
 }
 
 modelChoice.addEventListener("click", () => modelMenu.hidden ? openModelMenu() : closeModelMenu(true));
@@ -12067,13 +12457,37 @@ document.addEventListener("click", event => {
 
 const recentMenu = element("recent-menu");
 const recentContent = recentMenu.querySelector(".recent-content");
-recentMenu.addEventListener("toggle", () => { recentContent.inert = !recentMenu.open; });
+const recentToggle = element("recent-toggle");
+const recentList = element("recent-sessions");
+recentMenu.addEventListener("toggle", () => {
+  recentContent.inert = !recentMenu.open;
+  if (recentMenu.open) {
+    closeModelMenu(false);
+    closeLanguageMenu(false);
+    positionToolbarPopover(recentContent);
+  } else element("recent-by-id").open = false;
+});
 function dismissRecent(returnFocus) {
   if (!recentMenu.open) return;
   recentMenu.open = false;
   recentContent.inert = true;
-  if (returnFocus) element("recent-toggle").focus({ preventScroll: true });
+  if (returnFocus) recentToggle.focus({ preventScroll: true });
 }
+recentToggle.addEventListener("keydown", event => {
+  if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+  event.preventDefault();
+  recentMenu.open = true;
+  recentContent.inert = false;
+  const rows = recentList.querySelectorAll("button:enabled");
+  (event.key === "ArrowDown" ? rows[0] : rows[rows.length - 1])?.focus();
+});
+recentList.addEventListener("keydown", event => navigateToolbarMenu(event, dismissRecent));
+recentList.addEventListener("focusin", event => {
+  for (const button of recentList.children) button.tabIndex = button === event.target ? 0 : -1;
+});
+window.addEventListener("resize", () => {
+  if (recentMenu.open) positionToolbarPopover(recentContent);
+});
 document.addEventListener("pointerdown", event => {
   if (!languageToggle.parentElement.contains(event.target) && !languageMenu.hidden) closeLanguageMenu(false);
   if (!recentMenu.contains(event.target)) dismissRecent(false);
@@ -12092,10 +12506,11 @@ recentMenu.addEventListener("focusout", (event) => {
 });
 
 element("new-session").addEventListener("click", () => createSession());
-element("recent-sessions").addEventListener("change", (event) => {
-  if (event.target.value) {
+recentList.addEventListener("click", event => {
+  const option = event.target.closest('[role="menuitemradio"]');
+  if (option && !option.disabled) {
     dismissRecent(true);
-    openSession(event.target.value, "", null, true);
+    if (option.value !== state.session?.session_id) openSession(option.value, "", null, true);
   }
 });
 element("clear-recent-sessions").addEventListener("click", () => {
@@ -12160,8 +12575,7 @@ function renderTurnRecords() {
     metadataLabel.dataset.actionKey = "turn-details";
     const answers = turn.preparation_answers?.map(answer => answer.text || [answer.label,
       typeof answer.value === "object" ? JSON.stringify(answer.value) : answer.value].join(" · ")).join(", ");
-    const instruction = turn.utterance || answers || (turn.preparation_action ? wording(turn.preparation_action === "execute"
-      ? "conversation.runPreparedAnalysis" : "conversation.recheckPreparation") : "") || turn.response?.text || turn.turn_id;
+    const instruction = turn.utterance || answers || (turn.preparation_action ? wording(preparationActionMessage(turn.preparation_action)) : "") || turn.response?.text || turn.turn_id;
     metadataLabel.textContent = instruction.slice(0, 160);
     metadata.append(metadataLabel);
     const checkpoint = document.createElement("div");
@@ -13643,6 +14057,7 @@ element("cancel-turn").addEventListener("click", async () => {
   }
 });
 
+element("evidence-download").prepend(element("download-mark").content.cloneNode(true));
 guardDownload(element("evidence-download"));
 element("input-choice").addEventListener("change", () => {
   if (state.upload) clearPendingUpload();
@@ -13779,6 +14194,7 @@ async function initialize() {
 }
 
 initialize();
+installSelectionMenus();
 setupWorkspaceSplit();
 setupComposerResize();
 document.addEventListener("pointerdown", () => { document.documentElement.dataset.focusModality = "pointer"; }, true);
@@ -13830,7 +14246,8 @@ matchMedia('(max-width: 900px)').addEventListener('change', event => {
   const focus = document.activeElement;
   if (event.matches && focus.closest('#native-form, #native-outputs')) nativePane(focus.closest('#native-form') ? 'config' : 'outputs');
   if (!event.matches && focus.closest('.native-navigation')) {
-    element(element('native-workspace').dataset.pane === 'config' ? 'native-package' : 'native-outputs').focus({preventScroll: true});
+    if (element('native-workspace').dataset.pane === 'config') element('native-package').focusSelection({preventScroll: true});
+    else element('native-outputs').focus({preventScroll: true});
   }
 });
 function nativeAvailability() {
@@ -13908,7 +14325,7 @@ element('native-new').addEventListener('click', async () => {
     nativeRenderResults(); nativeRefreshSources(); nativePane('config');
     if (element('native-package').disabled) await nativeOpen();
     nativeError(null); element('native-status').replaceChildren();
-    element('native-package').focus();
+    element('native-package').focusSelection();
   } catch (error) { nativeError(error); }
   finally { nativeView.creating = false; nativeAvailability(); }
 });

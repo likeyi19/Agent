@@ -206,7 +206,7 @@ def test_interrupted_ready_reservation_requires_explicit_recovery_and_never_reex
     turns=fresh._application.sessions.load('session').turns
     if reserved:
         result=fresh.submit_turn('session','resume','',expected_generation=0,resume_task_id=first.preparation_task_id)
-        assert result.status=='failed' and result.error.code=='INTERACTIVE_TURN_CONFLICT',result.to_dict()
+        assert result.status=='failed' and result.error.code=='PREPARATION_RESUME_UNAVAILABLE',result.to_dict()
     else:
         result=fresh.submit_turn('session','resume','',expected_generation=0,resume_task_id=first.preparation_task_id)
         assert result.status=='answered',result.to_dict()
@@ -397,7 +397,7 @@ def test_http_distinct_competing_answers_reserve_only_one_plan(tmp_path, monkeyp
         accepted=[body for body,r in zip(bodies,responses) if r.status_code==202]
         assert accepted
         results=[wait_turn(client,body['turn_id']) for body in accepted]
-        assert [r['error']['code'] for r in results]==['INTERACTIVE_TURN_CONFLICT','TEST_SCIENCE_WITHHELD'],results
+        assert [r['error']['code'] for r in results]==['PREPARATION_QUESTION_STALE','TEST_SCIENCE_WITHHELD'],results
         assert client.post('/api/v1/sessions/session/turns',json=bodies[0]).status_code==202
         assert wait_turn(client,'answer_a')==results[0]
     state=app._application.sessions.load('session')

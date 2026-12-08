@@ -572,6 +572,7 @@ class ArtifactHandle(_JsonModel):
     revision_id: str | None
     turn_id: str
     figure: object = dataclass_field(default=None, kw_only=True, metadata={'omit_none': True})
+    download_filename: str | None = dataclass_field(init=False, default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         for name in ('handle', 'artifact_type', 'turn_id'):
@@ -580,6 +581,10 @@ class ArtifactHandle(_JsonModel):
         if self.revision_id is None and self.artifact_type not in ('analysis_figure', 'scientific_composition'):
             raise ValueError('Only Interaction presentations and recipes can omit a scientific revision.')
         _sha256(self.sha256, 'artifact')
+        if self.artifact_type == 'analysis_report':
+            object.__setattr__(self, 'download_filename', f'agent-report-{self.handle[:16]}.txt')
+        elif self.artifact_type == 'analysis_figure':
+            object.__setattr__(self, 'download_filename', f'agent-figure-{self.handle[:16]}.png')
         if self.figure is not None:
             if self.artifact_type != 'analysis_figure':
                 raise ValueError('Figure provenance belongs to a scientific figure.')

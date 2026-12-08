@@ -942,7 +942,7 @@ class InteractiveAgentApplication:
                     latest = self._load(session_id)
                     captured = next((i for i in latest.interactions if i.turn_id == turn_id), None)
                     code = ('INTERACTIVE_GENERATION_CONFLICT'
-                        if latest.generation != expected_generation and captured is None
+                        if latest.generation != expected_generation
                         else 'INTERACTIVE_TURN_CONFLICT')
                     if (captured is None or any(t.turn_id == turn_id for t in latest.turns)
                             or captured.utterance != utterance or _serialize(captured.submission) != submission):
@@ -951,6 +951,9 @@ class InteractiveAgentApplication:
                     # interrupted scientific Run or authority to retry it.
                     sessions._store._update(session_id, lambda state: replace(state, interactions=tuple(
                         replace(i, status='failed') if i.turn_id == turn_id else i for i in state.interactions)))
+                    if code == 'INTERACTIVE_TURN_CONFLICT' and (resume_task_id or
+                            (clarification_choice or {}).get('handle', '').startswith('spp.')):
+                        code = 'PREPARATION_QUESTION_STALE'
                     error = _fail(code).error
                     presentation = PresentedResponse.failure(error, captured.language if captured.language_source else None)
                 except Exception as exc:
@@ -1008,8 +1011,10 @@ class InteractiveAgentApplication:
         response = (None if interaction is None or interaction.presentation is None
                     else PresentedResponse.from_dict(_serialize(interaction.presentation)))
         admitted = {} if interaction is None or interaction.admitted is None else interaction.admitted
+        from . import preparation_state as preparation
+        interrupted_preparation = interaction is not None and preparation.interrupted_answer(interaction)
         run_id = turn.run_id if turn is not None else (
-            admitted['request_id'] + ':run' if admitted.get('kind') == 'execute' else None)
+            admitted['request_id'] + ':run' if admitted.get('kind') == 'execute' and not interrupted_preparation else None)
         status = turn.status if turn is not None else interaction.status
         if response is not None and response.artifacts and response.kind == 'answer':
             status = response.status
@@ -1130,14 +1135,14 @@ class InteractiveAgentApplication:
         preceding = () if interaction is None else state.interactions[:state.interactions.index(interaction) + 1]
         language = conversation_language(preceding, historical_controls=True)
         if interaction is not None and interaction.preparation is not None:
-            from . import preparation_state as preparation
             record = interaction.preparation
             task_id=record['task_id']
             result = preparation.observation(interaction)
-            task_turns={i.turn_id for i in state.interactions if i.preparation is not None and i.preparation['task_id']==task_id}
             is_head = preparation.head(state.interactions, task_id) == interaction
-            recheck=(is_head and status in ('answered','failed','clarification')
-                and not any(t.turn_id in task_turns for t in state.turns))
+            recheck = preparation.resumable(state, interaction) and (
+                interrupted_preparation and status in {'failed', 'interrupted'} and interaction.base_generation == state.generation
+                or (result or {}).get('status') in {'NEEDS_INPUT', 'READY'}
+                and status in {'answered', 'clarification'})
             current = preparation.current_requirement(result)
             if current is not None and status == 'clarification':
                 # A saved single-question response owns its original wording.
@@ -1147,7 +1152,8 @@ class InteractiveAgentApplication:
                 labels = (response.preparation_labels or {}) if response else {}
                 question = dict(requirement_id=current['requirement_id'],
                     text=saved_question or preparation.legacy_question_text(current, language),
-                    label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'])
+                    label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'],
+                    mode=preparation.question_mode(current))
                 if is_head:
                     question.update(preparation.field_question_presentation(current))
                 if preparation.is_annotation_tissue(current):
@@ -1177,7 +1183,7 @@ class InteractiveAgentApplication:
                 choices=preparation.choices(interaction)
             answer_display = preparation.displayed_answers(interaction, preceding, language) or None
             if record.get('resume') is not None:
-                action = 'recheck'
+                action = 'resume' if record['resume'].get('continue_answer') else 'recheck'
             elif record.get('authorization') is not None:
                 action = 'execute'
         return TurnView(session_id=state.session_id, turn_id=turn_id,
@@ -1647,7 +1653,7 @@ class InteractiveAgentApplication:
             if 'Software' in image.info and image.info['Software'] != 'Agent plotting spec v1':
                 raise ValueError('Unsupported figure metadata.')
             image.verify()
-        return ArtifactContent(reference, 'image/png', f'agent-figure-{reference.handle[:16]}.png',
+        return ArtifactContent(reference, 'image/png', reference.download_filename,
             original, reference.sha256, 'accepted_png',
             ('This is the accepted persisted figure, not fresh scientific reconstruction.',))
 
@@ -1704,7 +1710,7 @@ class InteractiveAgentApplication:
             data = ('\n'.join(lines) + '\n').encode('utf-8')
             if len(data) > 1_048_576:
                 raise ValueError('Report projection exceeds the byte bound.')
-            return ArtifactContent(reference, 'text/plain; charset=utf-8', f'agent-report-{handle[:16]}.txt',
+            return ArtifactContent(reference, 'text/plain; charset=utf-8', reference.download_filename,
                 data, hashlib.sha256(data).hexdigest(), 'client_safe_report_projection',
                 ('The original accepted report is digest-checked but its raw bytes are not delivered.',
                  'The delivered text is a bounded presentation of existing accepted evidence, not scientific authority.'))

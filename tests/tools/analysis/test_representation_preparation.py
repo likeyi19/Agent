@@ -6,6 +6,38 @@ from agent.tools.analysis import cell_representation as owner
 from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificDiagnostic
 
 
+def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeypatch):
+    import anndata as ad
+    import numpy as np
+    from agent.application.preparation_state import question_mode, question_text
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.scientific_inputs import OperationPreparationContext
+
+    registry = build_default_tool_registry()
+    context = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {}, {}, {}, [], None, None, None)
+    entries = [dict(kind='representation_model', id='fixture', resource=dict(method='epiagent', species='human', assembly='hg38'))]
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries, check=lambda entry: entry['resource']))
+    path = tmp_path/'matrix.h5ad'
+    ad.AnnData(np.eye(3)).write_h5ad(path)
+    args = dict(input_path=str(path), method='epiagent')
+    with pytest.raises(ScientificInputRequired) as question:
+        owner.prepare_operation(args, context)
+    requirement, = question.value.requirements
+    row = dict(argument=requirement.argument, kind=requirement.kind, choices=requirement.choices)
+    assert question_mode(row) == 'confirm'
+    assert 'organism of the input cells' in question_text(row, 'en')
+    assert '人类' in question_text(row, 'zh-CN')
+    with pytest.raises(ScientificInputRequired) as multiple:
+        owner.prepare_operation(dict(args, method='epizoo'), context)
+    assert question_mode(dict(row, choices=multiple.value.requirements[0].choices)) == 'select'
+    assert question_mode(dict(row, choices=())) == 'provide'
+    qualified = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {},
+                                            {'source_coordinates': {'species': 'human', 'assembly': 'hg38'}},
+                                            {}, [], None, None, None)
+    prepared = owner.prepare_operation(dict(args, matrix_semantics='fragment_counts'), qualified)
+    assert prepared['species'] == 'human' and prepared['assembly'] == 'hg38'
+
+
 def test_resource_choices_and_measurement_are_bound_before_execution(monkeypatch):
     entries = []
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries, check=lambda entry: entry['resource']))

@@ -44,17 +44,19 @@
         <span class="action-label" data-presentation-text="toolbar.recent">Recent</span>
       </summary>
       <div class="recent-content" inert>
-        <p id="recent-context" class="muted small" hidden></p>
-        <label for="recent-sessions" data-presentation-text="workspace.recentConversationsThisBrowser">Recent conversations · this browser</label>
-        <select id="recent-sessions" aria-describedby="recent-history-help"><option value="" data-presentation-text="workspace.openAConversation">Open a conversation…</option></select>
-        <form id="reopen-form" class="reopen-form">
-          <label for="session-input" data-presentation-text="recent.byId">Open by ID</label>
-          <div class="inline-fields">
-            <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" data-presentation-placeholder="recent.hint" required>
-            <button id="reopen-session" type="submit" data-presentation-text="workspace.reopen">Reopen</button>
-          </div>
-        </form>
-        <button id="clear-recent-sessions" type="button" class="secondary small" aria-describedby="recent-history-help" data-presentation-text="recent.clear">Clear recent conversations</button>
+        <div id="recent-sessions" role="menu" aria-label="Recent conversations · this browser" data-presentation-label="workspace.recentConversationsThisBrowser"></div>
+        <p id="recent-empty" class="muted small" data-presentation-text="recent.noRecentConversations" hidden>No recent conversations</p>
+        <div class="recent-actions">
+          <details id="recent-by-id">
+            <summary data-presentation-text="recent.byId">Open by ID</summary>
+            <form id="reopen-form" class="reopen-form inline-fields">
+              <label class="visually-hidden" for="session-input" data-presentation-text="recent.byId">Open by ID</label>
+              <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" data-presentation-placeholder="recent.hint" required>
+              <button id="reopen-session" type="submit" data-presentation-text="workspace.reopen">Reopen</button>
+            </form>
+          </details>
+          <button id="clear-recent-sessions" type="button" class="ghost small" aria-describedby="recent-history-help" data-presentation-text="recent.clear">Clear recent history</button>
+        </div>
         <span id="recent-history-help" class="visually-hidden" data-presentation-text="recent.clearHelp">Clears this browser’s list. The open conversation and saved analyses remain available by ID.</span>
       </div>
     </details>
@@ -91,9 +93,9 @@
             <h3 class="native-title" data-presentation-text="native.functionCall">Function call</h3>
             <div class="native-signature">
               <div><label for="native-package" data-presentation-text="native.package">Package</label>
-                <select id="native-package" disabled><option value="" data-presentation-text="native.chooseAPackage">Choose a package…</option></select></div>
+                <select id="native-package" data-selection-menu="field" disabled><option value="" data-presentation-text="native.chooseAPackage">Choose a package…</option></select></div>
               <div><label for="native-function" data-presentation-text="native.function">Function</label>
-                <select id="native-function" disabled><option value="" data-presentation-text="native.chooseAFunction">Choose a function…</option></select></div>
+                <select id="native-function" data-selection-menu="field" disabled><option value="" data-presentation-text="native.chooseAFunction">Choose a function…</option></select></div>
             </div>
             <p id="native-description" class="muted small" role="status"></p>
             <section aria-labelledby="native-input-heading"><h4 id="native-input-heading" data-presentation-text="native.inputs" hidden>Inputs</h4><div id="native-inputs"></div></section>
@@ -109,7 +111,7 @@
             <button id="native-new" type="button" disabled class="secondary" data-presentation-text="native.newWorkspace">New workspace</button></header>
           <div class="native-inner">
             <p id="native-session-id" class="muted small"></p>
-            <div id="native-history-controls" hidden><label for="native-history" data-presentation-text="native.savedCalls">Saved calls</label><select id="native-history"></select></div>
+            <div id="native-history-controls" class="selection-navigation-group" hidden><label for="native-history" data-presentation-text="native.savedCalls">Saved calls</label><select id="native-history" data-selection-menu="navigation"></select></div>
             <div id="native-call-results" aria-busy="true"></div>
           </div>
         </section>
@@ -127,9 +129,9 @@
     <aside id="scientific-details" class="scientific-state" aria-labelledby="scientific-heading" tabindex="-1">
       <div class="results-heading">
         <h2 id="scientific-heading"><span id="result-method" data-default-text="results.title">Results</span></h2>
-        <div id="result-navigation" hidden>
+        <div id="result-navigation" class="selection-navigation-group" hidden>
           <label for="result-choice" class="visually-hidden" data-presentation-text="workspace.browseAResult">Browse a result</label>
-          <select id="result-choice" disabled><option data-presentation-text="results.emptyPicker">No results yet</option></select>
+          <select id="result-choice" data-selection-menu="navigation" disabled><option data-presentation-text="results.emptyPicker">No results yet</option></select>
         </div>
       </div>
       <p id="scientific-empty" class="muted small" data-default-text="results.empty">Your accepted results will appear here. Start with a question or attach data in the conversation.</p>
@@ -162,10 +164,17 @@
           <ol id="result-operations" class="compact-list"></ol>
         </details>
         <section id="evidence-panel" aria-labelledby="evidence-heading">
-          <h3 id="evidence-heading" data-presentation-text="evidence.reportTitle">Evidence &amp; provenance</h3>
-          <p class="muted" data-presentation-text="evidence.reportHelp">Download the complete evidence record, including accepted facts, sources and limitations.</p>
-          <a id="evidence-download" download="evidence-report.json" data-presentation-text="evidence.downloadReport">Download evidence report</a>
+          <h3 id="evidence-heading" data-presentation-text="evidence.reportTitle">Evidence and provenance</h3>
+          <span id="evidence-description" class="visually-hidden" data-presentation-text="evidence.reportHelp">Download the complete evidence record, including accepted facts, sources and limitations.</span>
+          <a id="evidence-download" class="download-action" download="evidence-report.json" aria-describedby="evidence-description">
+            <span data-download-caption data-presentation-text="evidence.downloadReport">Download evidence report</span>
+          </a>
         </section>
+        <template id="download-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg></template>
+        <template id="selection-chevron"><img src="/static/selection-chevron.svg" alt=""></template>
+        <template id="file-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v5h4"/></svg></template>
+        <template id="table-file-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M4 14h16m-10-4v9"/></svg></template>
+        <template id="image-file-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1"/><path d="m4 17 5-4 3 3 4-5 4 4"/></svg></template>
       </div>
     </aside>
     </section>

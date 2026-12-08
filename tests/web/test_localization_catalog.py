@@ -155,7 +155,7 @@ def test_saved_message_language_and_text_are_independent_of_document_locale():
 
 def test_chrome_update_and_missing_catalog_are_entirely_local():
     script = (STATIC / 'app.js').read_text()
-    chrome = script[script.index('function labelAppearance'):script.index('function recheckButton')]
+    chrome = script[script.index('function labelAppearance'):script.index('function preparationButton')]
     result = _javascript_value('(() => {' + chrome + '''
       const button = {textContent:"Send", dataset:{presentationText:"action.send"}, setAttribute(){}};
       const element = () => button;

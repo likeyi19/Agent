@@ -335,14 +335,35 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             const uploads = document.querySelector('#choose-uploads').getBoundingClientRect();
             const send = document.querySelector('#submit-turn').getBoundingClientRect();
             const hint = document.querySelector('#composer-help');
-            return {width: region.width, hintVisible: getComputedStyle(hint).clipPath === 'none',
+            const files = [...footer.querySelectorAll('.composer-attachments button')];
+            const iconCenters = files.map(button => {
+                const icon = button.querySelector('svg').getBoundingClientRect();
+                return icon.top + icon.height / 2;
+            });
+            const singleLine = files.every(button => {
+                const text = document.createRange();
+                text.selectNodeContents(button.querySelector('span'));
+                return text.getClientRects().length === 1 && text.getBoundingClientRect().right <= button.getBoundingClientRect().right;
+            });
+            return {locale: document.documentElement.lang, labels: [...files.map(button => button.textContent.trim()),
+                    document.querySelector('#submit-turn').textContent.trim()],
+                descriptions: files.map(button => button.title),
+                fileGeometry: singleLine && attach.height === uploads.height && attach.height >= 44 &&
+                    Math.abs(iconCenters[0] - iconCenters[1]) < 1,
+                width: region.width, hintVisible: getComputedStyle(hint).clipPath === 'none',
                 anchored: Math.abs(send.right - region.right) < 1 && Math.abs(send.bottom - region.bottom) < 1,
                 left: Math.abs(attach.left - region.left) < 1,
                 attachmentsFit: uploads.left >= attach.right && uploads.right <= send.left,
                 oneRow: Math.min(send.bottom, attach.bottom, uploads.bottom) > Math.max(send.top, attach.top, uploads.top),
                 noOverflow: footer.scrollWidth <= footer.clientWidth};""")
         assert layout['hintVisible'] is hint_visible, layout
-        assert all(layout[key] for key in ('anchored', 'left', 'attachmentsFit', 'oneRow', 'noOverflow')), layout
+        assert all(layout[key] for key in ('anchored', 'left', 'attachmentsFit', 'oneRow', 'noOverflow', 'fileGeometry')), layout
+        chinese = layout['locale'] == 'zh-CN'
+        assert layout['labels'] == (['上传', '已有文件', '发送'] if chinese else ['Upload', 'Files', 'Send'])
+        descriptions = ['上传新文件', '选择已有文件'] if chinese else ['Upload new files', 'Choose uploaded files']
+        assert layout['descriptions'] == descriptions
+        for selector, name in zip(('#attach-chat-files', '#choose-uploads'), descriptions):
+            assert firefox.request('GET', firefox.element(selector) + '/computedlabel') == name
         return layout['width']
 
     def check_desktop_widths():
@@ -409,9 +430,13 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             assert js("return document.querySelector('.page-header').offsetHeight") == toolbar_height
 
             firefox.click('#appearance')
+            check_desktop_widths()
             firefox.click('#language-toggle')
             firefox.click('#language-menu [value="zh-CN"]')
             check_desktop_widths()
+            firefox.click('#appearance')
+            check_desktop_widths()
+            firefox.click('#appearance')
             firefox.click(choice)
             assert js("return document.documentElement.dataset.theme") == 'dark'
             assert js("return document.documentElement.lang") == 'zh-CN'
@@ -471,9 +496,30 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
                                     dict(using='css selector', value='#mobile-viewport'))
             firefox.request('POST', firefox.path + '/frame', dict(id=frame))
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
-            assert js("return [innerWidth, innerHeight]") == [390, 844]
-            check_composer(False)
-            assert js("return document.documentElement.dataset.theme") == 'dark'
+            def capture_mobile(filename):
+                firefox.request('POST', firefox.path + '/frame', dict(id=None))
+                png = firefox.request('GET', firefox.element('#mobile-viewport') + '/screenshot')
+                (tmp_path / filename).write_bytes(base64.b64decode(png))
+                firefox.request('POST', firefox.path + '/frame', dict(id=frame))
+
+            for locale in ('zh-CN', 'en'):
+                firefox.click('#language-toggle')
+                firefox.click(f'#language-menu [value="{locale}"]')
+                for theme in ('dark', 'light'):
+                    if js("return document.documentElement.dataset.theme") != theme:
+                        firefox.click('#appearance')
+                    for width in (320, 375, 390):
+                        firefox.request('POST', firefox.path + '/frame', dict(id=None))
+                        js(f"document.querySelector('#mobile-viewport').style.width = '{width}px';")
+                        firefox.request('POST', firefox.path + '/frame', dict(id=frame))
+                        assert js("return [innerWidth, innerHeight]") == [width, 844]
+                        check_composer(False)
+                        if width in (320, 390) and (locale, theme) in (('en', 'light'), ('zh-CN', 'dark')):
+                            capture_mobile(f'composer-{width}-{locale}-{theme}.png')
+
+            firefox.click('#appearance')
+            firefox.click('#language-toggle')
+            firefox.click('#language-menu [value="zh-CN"]')
             assert js("""const trigger = document.querySelector('#model-choice');
                 return trigger.scrollWidth <= trigger.clientWidth &&
                     document.querySelector('.page-header').offsetHeight === 87;""")
@@ -484,12 +530,6 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
                 const name = document.querySelector('#model-value');
                 return menu.left >= 11 && menu.right <= innerWidth - 11 && footer.bottom <= innerHeight
                     && name.scrollWidth <= name.clientWidth;""")
-            def capture_mobile(filename):
-                firefox.request('POST', firefox.path + '/frame', dict(id=None))
-                png = firefox.request('GET', firefox.element('#mobile-viewport') + '/screenshot')
-                (tmp_path / filename).write_bytes(base64.b64decode(png))
-                firefox.request('POST', firefox.path + '/frame', dict(id=frame))
-
             capture_mobile('mobile-dark-openai.png')
             firefox.click('#appearance')
             firefox.click('#language-toggle')

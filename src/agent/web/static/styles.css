@@ -374,10 +374,8 @@ summary::-webkit-details-marker { display: none; }
 .composer-footer { display: flex; align-items: end; gap: 4px; margin-top: 6px; }
 .composer-attachments { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .composer-attachments button {
-  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
-  white-space: normal; overflow-wrap: anywhere; text-align: start;
+  display: inline-flex; flex: none; align-items: center; gap: 4px; min-height: 44px;
 }
-#attach-chat-files { flex: none; }
 .composer-attachments svg { flex: none; width: 16px; height: 16px; }
 #submit-turn { flex: none; }
 .shortcut-hint { align-self: center; flex: none; max-width: 37%; font-size: 11px; color: var(--muted); }

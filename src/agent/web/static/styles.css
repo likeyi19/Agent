@@ -85,11 +85,11 @@ body { margin: 0; }
 .model-picker { position: relative; min-width: 0; }
 .page-header .toolbar-action {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 34px;
-  min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 7px;
-  background: transparent; color: var(--ink); font-size: 12px; font-weight: 540; cursor: pointer;
+  min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 7px; font-size: 12px; cursor: pointer;
 }
 #new-session { border-color: var(--line); background: var(--field); font-weight: 600; }
-.page-header .toolbar-action:hover:enabled, #new-session:hover:enabled, #recent-toggle:hover,
+.page-header .toolbar-action:hover:enabled, button.ghost:is(:hover, :focus-visible):enabled,
+#new-session:hover:enabled, #recent-toggle:hover,
 .conversation-navigation[open] > summary, #model-choice[aria-expanded="true"] { background: var(--hover); }
 #model-choice { max-width: min(38ch, 100%); }
 #model-choice:disabled { cursor: default; }
@@ -208,6 +208,10 @@ button:where(:hover:enabled) { background: var(--accent); }
 button.secondary { color: var(--ink); background: var(--field); border-color: var(--strong-line); }
 button.secondary:hover:enabled { background: var(--hover); }
 button:disabled { color: var(--muted); background: var(--hover); border-color: var(--line); }
+.page-header .toolbar-action, button.ghost {
+  border-color: transparent; background: transparent; color: var(--ink); font-weight: 540;
+}
+button.ghost:active:enabled { background: var(--selected); }
 button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .58; cursor: default; }
 .step-parameters dd, .revision-metadata, .native-argument code, code, pre, #session-input { font-family: var(--mono); }
 .fact-values, .scientific-table, .result-values, .step-progress-summary, .native-result table { font-variant-numeric: tabular-nums; }
@@ -362,7 +366,7 @@ summary::-webkit-details-marker { display: none; }
 .turn > .turn-error { padding: 8px 10px; border-inline-start: 2px solid var(--error); }
 .turn-error { color: var(--error); margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .composer-inputs { max-height: min(25dvh, 240px); overflow: auto; overscroll-behavior: contain; }
-.composer-field { flex: none; position: relative; container: composer / inline-size; padding: 8px 10px; border: 1px solid var(--strong-line); border-radius: 12px; background: var(--field); }
+.composer-field { flex: none; position: relative; container: composer / inline-size; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); }
 .composer-field:has(#utterance:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
 #utterance {
   resize: none; min-height: calc(2lh + 6px); max-height: max(calc(2lh + 6px), 28dvh);
@@ -371,16 +375,21 @@ summary::-webkit-details-marker { display: none; }
 }
 #utterance:focus-visible { outline: 0; }
 #selected-result-inputs li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
-.composer-footer { display: flex; align-items: end; gap: 4px; margin-top: 6px; }
+.composer-footer { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
 .composer-attachments { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .composer-attachments button {
-  display: inline-flex; flex: none; align-items: center; gap: 4px; min-height: 44px;
+  display: inline-flex; flex: none; align-items: center; gap: 4px;
 }
 .composer-attachments svg { flex: none; width: 16px; height: 16px; }
 #submit-turn { flex: none; }
-.shortcut-hint { align-self: center; flex: none; max-width: 37%; font-size: 11px; color: var(--muted); }
+.shortcut-hint { flex: none; max-width: 37%; margin-inline-end: 8px; font-size: 11px; color: var(--muted); }
 @container composer (max-width: 620px) {
   .shortcut-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 620px), (any-pointer: coarse) {
+  .composer-field { padding-block: 5px; }
+  .composer-footer { margin-top: 4px; }
+  .composer-footer button { min-height: 44px; }
 }
 #retry-turn { align-self: flex-start; margin-top: 8px; }
 #selected-input-context { overflow-wrap: anywhere; }

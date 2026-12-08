@@ -348,16 +348,18 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             return {locale: document.documentElement.lang, labels: [...files.map(button => button.textContent.trim()),
                     document.querySelector('#submit-turn').textContent.trim()],
                 descriptions: files.map(button => button.title),
-                fileGeometry: singleLine && attach.height === uploads.height && attach.height >= 44 &&
+                fileGeometry: singleLine && attach.height === uploads.height && attach.height === send.height &&
+                    attach.height === (innerWidth <= 620 ? 44 : 36) && attach.top === send.top &&
                     Math.abs(iconCenters[0] - iconCenters[1]) < 1,
                 width: region.width, hintVisible: getComputedStyle(hint).clipPath === 'none',
                 anchored: Math.abs(send.right - region.right) < 1 && Math.abs(send.bottom - region.bottom) < 1,
                 left: Math.abs(attach.left - region.left) < 1,
                 attachmentsFit: uploads.left >= attach.right && uploads.right <= send.left,
                 oneRow: Math.min(send.bottom, attach.bottom, uploads.bottom) > Math.max(send.top, attach.top, uploads.top),
-                noOverflow: footer.scrollWidth <= footer.clientWidth};""")
+                noOverflow: footer.scrollWidth <= footer.clientWidth,
+                quiet: files.every(button => getComputedStyle(button).backgroundColor === "rgba(0, 0, 0, 0)")};""")
         assert layout['hintVisible'] is hint_visible, layout
-        assert all(layout[key] for key in ('anchored', 'left', 'attachmentsFit', 'oneRow', 'noOverflow', 'fileGeometry')), layout
+        assert all(layout[key] for key in ('anchored', 'left', 'attachmentsFit', 'oneRow', 'noOverflow', 'fileGeometry', 'quiet')), layout
         chinese = layout['locale'] == 'zh-CN'
         assert layout['labels'] == (['上传', '已有文件', '发送'] if chinese else ['Upload', 'Files', 'Send'])
         descriptions = ['上传新文件', '选择已有文件'] if chinese else ['Upload new files', 'Choose uploaded files']

@@ -24,14 +24,19 @@
       <label id="model-label" for="model-choice" data-presentation-text="toolbar.model">Conversation model</label>
       <div class="model-picker">
         <button id="model-choice" type="button" class="toolbar-action" value="" aria-haspopup="menu"
-          aria-controls="model-menu" aria-expanded="false" aria-labelledby="model-label model-value" disabled>
+          aria-controls="model-menu" aria-expanded="false" aria-labelledby="model-label model-value model-effort-value" disabled>
           <span id="model-value" data-presentation-text="workspace.loadingModelChoices">Loading model choices…</span>
+          <span id="model-effort-value" hidden></span>
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
         </button>
-        <div id="model-menu" role="menu" aria-labelledby="model-label" hidden></div>
+        <div id="model-menu" role="menu" aria-labelledby="model-label" hidden>
+          <div id="model-options" role="none"></div>
+          <div id="model-reasoning" role="group" aria-labelledby="model-reasoning-label" hidden>
+            <span id="model-reasoning-label" data-presentation-text="toolbar.reasoning">Reasoning effort</span>
+            <div id="model-efforts" role="none"></div>
+          </div>
+        </div>
       </div>
-      <label class="visually-hidden" for="reasoning-effort" data-presentation-text="toolbar.reasoning">Reasoning effort</label>
-      <select id="reasoning-effort" class="toolbar-action" title="Reasoning effort" data-presentation-title="toolbar.reasoning" hidden></select>
     </div>
     <details id="recent-menu" class="conversation-navigation research-only">
       <summary id="recent-toggle" class="toolbar-action">
@@ -200,10 +205,12 @@
           <label for="utterance" class="visually-hidden" data-presentation-text="workspace.askAgent">Ask Agent</label>
           <textarea id="utterance" name="utterance" rows="2" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="composer.hint" aria-describedby="composer-help" required disabled></textarea>
           <div class="composer-footer">
-            <button id="attach-chat-files" class="secondary" type="button" aria-haspopup="dialog" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9"/></svg><span data-presentation-text="attachment.addFiles">Add files</span>
-            </button>
-            <button id="choose-uploads" class="secondary" type="button" aria-haspopup="dialog" aria-controls="uploaded-dialog" disabled data-presentation-text="attachment.chooseUploaded">Choose uploaded files</button>
+            <div class="composer-attachments">
+              <button id="attach-chat-files" class="secondary" type="button" aria-haspopup="dialog" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9"/></svg><span data-presentation-text="attachment.addFiles">Add files</span>
+              </button>
+              <button id="choose-uploads" class="secondary" type="button" aria-haspopup="dialog" aria-controls="uploaded-dialog" disabled data-presentation-text="attachment.chooseUploaded">Choose uploaded files</button>
+            </div>
             <span id="composer-help" class="shortcut-hint" data-presentation-text="composer.keyboardHelp">Enter to send · Shift+Enter for a new line</span>
             <button id="submit-turn" type="submit" disabled aria-describedby="composer-help" data-presentation-text="action.send">Send</button>
           </div>

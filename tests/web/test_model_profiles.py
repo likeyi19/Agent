@@ -328,9 +328,38 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
     def js(script):
         return firefox.request('POST', firefox.path + '/execute/sync', dict(script=script, args=[]))
 
+    def check_composer(hint_visible):
+        layout = js("""const footer = document.querySelector('.composer-footer');
+            const region = footer.getBoundingClientRect();
+            const attach = document.querySelector('#attach-chat-files').getBoundingClientRect();
+            const uploads = document.querySelector('#choose-uploads').getBoundingClientRect();
+            const send = document.querySelector('#submit-turn').getBoundingClientRect();
+            const hint = document.querySelector('#composer-help');
+            return {width: region.width, hintVisible: getComputedStyle(hint).clipPath === 'none',
+                anchored: Math.abs(send.right - region.right) < 1 && Math.abs(send.bottom - region.bottom) < 1,
+                left: Math.abs(attach.left - region.left) < 1,
+                attachmentsFit: uploads.left >= attach.right && uploads.right <= send.left,
+                oneRow: Math.min(send.bottom, attach.bottom, uploads.bottom) > Math.max(send.top, attach.top, uploads.top),
+                noOverflow: footer.scrollWidth <= footer.clientWidth};""")
+        assert layout['hintVisible'] is hint_visible, layout
+        assert all(layout[key] for key in ('anchored', 'left', 'attachmentsFit', 'oneRow', 'noOverflow')), layout
+        return layout['width']
+
+    def check_desktop_widths():
+        intermediate = check_composer(False)
+        firefox.type('#workspace-splitter', '\ue011')
+        wide = check_composer(True)
+        firefox.type('#workspace-splitter', '\ue010')
+        narrow = check_composer(False)
+        assert narrow < intermediate < wide
+        firefox.type('#workspace-splitter', '\ue012' * 17)
+
     choice = '#model-choice'
-    selected = '#model-menu [aria-checked="true"]'
-    effort = '#reasoning-effort'
+    selected = '#model-options [aria-checked="true"]'
+    menu_open = "return !document.querySelector('#model-menu').hidden"
+    effort_value = "return document.querySelector('#model-efforts [aria-checked=true]')?.value"
+    hidden_effort = "return document.querySelector('#model-reasoning').hidden"
+    overrides = {openai[0][0]: 'medium', groq[0]: 'medium', alibaba[0]: 'low'}
     focus = 'return document.activeElement.value || document.activeElement.id'
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -342,12 +371,13 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             firefox.request('POST', firefox.path + '/url',
                             dict(url=f'http://127.0.0.1:{listener.getsockname()[1]}/'))
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
-            assert firefox.request('GET', firefox.element(choice) + '/computedlabel') == 'Conversation model GPT-6.2 Sol'
-            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == 'Reasoning effort'
-            assert js("return document.querySelector('#reasoning-effort').value") == 'medium'
-            short_width = js("return document.querySelector('#model-choice').offsetWidth")
+            assert firefox.request('GET', firefox.element(choice) + '/computedlabel') == 'Conversation model GPT-6.2 Sol Medium'
+            assert js(effort_value) == 'medium'
+            check_desktop_widths()
+            toolbar_height = js("return document.querySelector('.page-header').offsetHeight")
+            firefox.screenshot(tmp_path / 'desktop-collapsed.png')
             firefox.click(choice)
-            assert js("""return [...document.querySelectorAll('#model-menu [role="group"]')].map(group =>
+            assert js("""return [...document.querySelectorAll('#model-options [role="group"]')].map(group =>
                 [document.getElementById(group.getAttribute('aria-labelledby')).textContent,
                  [...group.querySelectorAll('[role="menuitemradio"]')].map(option => option.value)])""") == [
                 ['OpenAI', [row[0] for row in openai]], ['Groq', [groq[0]]],
@@ -356,27 +386,32 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             ]
             assert firefox.request('GET', firefox.element(selected) + '/text') == 'GPT-6.2 Sol — Default'
             assert js(focus) == default_id
-            assert js("return document.querySelector('#model-menu').offsetWidth") > short_width
             firefox.screenshot(tmp_path / 'desktop-light-openai.png')
-
-            firefox.type(selected, '\ue010')  # End and wrap across the provider headings.
-            assert js(focus) == 'future'
-            firefox.type('#model-menu [value="future"]', '\ue015\ue013')
-            assert js(focus) == 'future'
-            firefox.type('#model-menu [value="future"]', '\ue00c')
-            assert js("return document.querySelector('#model-menu').hidden && document.activeElement.id") == 'model-choice'
+            firefox.type(selected, '\ue010')
+            assert js(focus) == 'max'
+            firefox.type('#model-efforts [value="max"]', '\ue012\ue007')
+            assert js(effort_value) == 'xhigh' and js(menu_open)
+            firefox.type('#model-efforts [value="xhigh"]', '\ue00c')
+            assert not js(menu_open) and js('return document.activeElement.id') == 'model-choice'
             firefox.type(choice, '\ue015')
-            firefox.type(selected, '\ue010\ue013\ue013\ue00d')
-            assert js(focus) == standard_id
-            assert js("return document.querySelector('#model-choice').offsetWidth") > short_width
-            firefox.type(choice, '\ue007')
-            assert js(focus) == standard_id
+            firefox.click(f'#model-options [value="{standard_id}"]')
+            assert js(menu_open) and js(hidden_effort) and js(focus) == standard_id
+            assert firefox.request('GET', firefox.element(choice) + '/computedlabel') == 'Conversation model GPT-5.6 Sol (Standard)'
+            firefox.screenshot(tmp_path / 'desktop-openrouter.png')
             firefox.type(selected, '\ue004')
-            assert js("return document.querySelector('#model-menu').hidden && document.activeElement.id") == 'recent-toggle'
+            assert not js(menu_open) and js(focus) == 'recent-toggle'
+            firefox.click(choice)
+            firefox.click(choice)
+            assert not js(menu_open)
+            firefox.click(choice)
+            firefox.click('#utterance')
+            assert not js(menu_open)
+            assert js("return document.querySelector('.page-header').offsetHeight") == toolbar_height
 
             firefox.click('#appearance')
             firefox.click('#language-toggle')
             firefox.click('#language-menu [value="zh-CN"]')
+            check_desktop_widths()
             firefox.click(choice)
             assert js("return document.documentElement.dataset.theme") == 'dark'
             assert js("return document.documentElement.lang") == 'zh-CN'
@@ -395,34 +430,35 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
                         groq[0]: ['low', 'medium', 'high'],
                         alibaba[0]: ['none', 'low', 'medium', 'xhigh'],
                     }
-                    assert js("return [...document.querySelector('#reasoning-effort').options].map(o => o.value)") == expected_options[profile_id]
-                    firefox.type(effort, '\ue011\ue015')
+                    assert js("return Array.from(document.querySelectorAll('#model-efforts button'), b => b.value)") == expected_options[profile_id]
+                    firefox.click(f'#model-efforts [value="{overrides[profile_id]}"]')
+                    assert js(menu_open) and js(effort_value) == overrides[profile_id]
                 if profile_id in (floor[0], standard_id):
-                    assert js("return document.querySelector('#reasoning-effort').hidden")
+                    assert js(hidden_effort)
                 firefox.type('#utterance', f'Clarify model selection {index}.')
                 firefox.click('#submit-turn')
                 eventually(lambda: len(submissions) == index)
                 session_id, body, status = submissions[-1]
                 assert status == 202 and body['profile_id'] == profile_id
-                overrides = {openai[0][0]: 'medium', groq[0]: 'medium', alibaba[0]: 'low'}
-                assert body.get('reasoning_effort') == overrides.get(profile_id)
+                expected_override = 'xhigh' if profile_id == default_id else overrides.get(profile_id)
+                assert body.get('reasoning_effort') == expected_override
                 eventually(lambda: service.turn(session_id, body['turn_id']).response)
                 turn = service.turn(session_id, body['turn_id'])
                 assert turn.status == 'clarification' and turn.profile_id == profile_id
                 configured_effort = defaults.get(model_id) if provider_id == 'openai' else None
-                assert turn.reasoning_effort == overrides.get(profile_id, configured_effort)
+                assert turn.reasoning_effort == (expected_override or configured_effort)
                 eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
 
             # Reload an unsupported choice, then return to previously used models.
             firefox.request('POST', firefox.path + '/refresh', {})
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
             assert js("return document.querySelector('#model-choice').value") == standard_id
+            firefox.click(choice)
             for profile_id, saved in overrides.items():
-                firefox.click(choice)
-                firefox.click(f'#model-menu [value="{profile_id}"]')
-                assert js("return document.querySelector('#reasoning-effort').value") == saved
-            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == '推理强度'
-            assert js("return document.querySelector('#reasoning-effort').selectedOptions[0].textContent") == '低'
+                firefox.click(f'#model-options [value="{profile_id}"]')
+                assert js(menu_open) and js(effort_value) == saved
+            assert firefox.request('GET', firefox.element('#model-reasoning') + '/computedlabel') == '推理强度'
+            assert js("return document.querySelector('#model-effort-value').textContent") == '低'
 
             # Firefox desktop windows have a minimum width. A same-origin
             # frame gives the application an exact 390 × 844 CSS viewport.
@@ -436,27 +472,42 @@ def test_browser_groups_profiles_and_submits_the_exact_selected_identity(tmp_pat
             firefox.request('POST', firefox.path + '/frame', dict(id=frame))
             eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
             assert js("return [innerWidth, innerHeight]") == [390, 844]
+            check_composer(False)
             assert js("return document.documentElement.dataset.theme") == 'dark'
-            assert js("""const model = document.querySelector('#model-choice').getBoundingClientRect();
-                const effort = document.querySelector('#reasoning-effort').getBoundingClientRect();
-                return model.right <= effort.left && effort.right <= innerWidth && Math.abs(model.top - effort.top) < 2;""")
+            assert js("""const trigger = document.querySelector('#model-choice');
+                return trigger.scrollWidth <= trigger.clientWidth &&
+                    document.querySelector('.page-header').offsetHeight === 87;""")
+            firefox.click(choice)
+            firefox.click(f'#model-options [value="{default_id}"]')
+            assert js("""const menu = document.querySelector('#model-menu').getBoundingClientRect();
+                const footer = document.querySelector('#model-reasoning').getBoundingClientRect();
+                const name = document.querySelector('#model-value');
+                return menu.left >= 11 && menu.right <= innerWidth - 11 && footer.bottom <= innerHeight
+                    && name.scrollWidth <= name.clientWidth;""")
             def capture_mobile(filename):
                 firefox.request('POST', firefox.path + '/frame', dict(id=None))
                 png = firefox.request('GET', firefox.element('#mobile-viewport') + '/screenshot')
                 (tmp_path / filename).write_bytes(base64.b64decode(png))
                 firefox.request('POST', firefox.path + '/frame', dict(id=frame))
 
-            capture_mobile('mobile-dark-alibaba.png')
+            capture_mobile('mobile-dark-openai.png')
             firefox.click('#appearance')
             firefox.click('#language-toggle')
             firefox.click('#language-menu [value="en"]')
             assert js("return document.documentElement.dataset.theme") == 'light'
-            assert firefox.request('GET', firefox.element(effort) + '/computedlabel') == 'Reasoning effort'
-            assert js("return document.querySelector('#model-choice').getBoundingClientRect().width") >= 75
-            capture_mobile('mobile-light-alibaba.png')
+            check_composer(False)
+            firefox.click(choice)
+            assert firefox.request('GET', firefox.element('#model-reasoning') + '/computedlabel') == 'Reasoning effort'
+            capture_mobile('mobile-light-openai.png')
+            firefox.request('POST', firefox.path + '/frame', dict(id=None))
+            js("document.querySelector('#mobile-viewport').style.height = '490px';")
+            firefox.request('POST', firefox.path + '/frame', dict(id=frame))
+            assert js("""const list = document.querySelector('#model-options');
+                const footer = document.querySelector('#model-reasoning').getBoundingClientRect();
+                return list.scrollHeight > list.clientHeight && footer.bottom <= innerHeight;""")
             firefox.click('#new-session')
             eventually(lambda: js("return document.querySelector('#model-choice').value") == default_id)
-            assert js("return document.querySelector('#reasoning-effort').value") == 'medium'
+            assert js(effort_value) == 'medium'
             assert service.reopen_session(session_id).turns[-1].profile_id == standard_id
             assert len(submissions) == 9
         finally:

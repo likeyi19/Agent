@@ -50,9 +50,9 @@ authenticates access to this loopback service. The application rejects foreign
 Origin headers for mutations; use the UI and API through the same forwarded URL.
 No firewall change is needed.
 
-**Conversation model** lists the configured profiles by provider. The adjacent
-**Reasoning effort** control appears for profiles with adjustable effort.
-Changes apply to the next submitted turn. GPT-5.6 Sol remains selectable for
+**Conversation model** lists the configured profiles by provider. Its menu
+shows **Reasoning effort** below the model list when the selected profile
+supports manual adjustment. Changes apply to the next submitted turn. GPT-5.6 Sol remains selectable for
 comparison with the historical scientific validation baseline.
 Use **Open by ID** beside recent conversations to reopen a known Session.
 Start with **New conversation**. **Recent conversations · this browser** is browser-local history;

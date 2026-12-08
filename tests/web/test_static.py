@@ -593,7 +593,7 @@ def test_header_keeps_navigation_without_global_settings():
     assert attrs['model-choice']['aria-controls'] == 'model-menu'
     assert attrs['model-choice']['aria-expanded'] == 'false'
     assert attrs['model-choice']['aria-haspopup'] == attrs['model-menu']['role'] == 'menu'
-    assert attrs['model-choice']['aria-labelledby'] == 'model-label model-value'
+    assert attrs['model-choice']['aria-labelledby'] == 'model-label model-value model-effort-value'
     assert attrs['model-menu']['aria-labelledby'] == 'model-label'
     assert attrs['mode-native']['aria-controls'] == 'native-workspace'
     assert attrs['mode-research']['aria-controls'] == 'research-layout'

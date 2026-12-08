@@ -11787,7 +11787,9 @@ const languageMenu = element("language-menu");
 const modelChoice = element("model-choice");
 const modelMenu = element("model-menu");
 const modelControl = modelChoice.closest(".toolbar-model");
-const reasoningChoice = element("reasoning-effort");
+const modelOptions = element("model-options");
+const modelReasoning = element("model-reasoning");
+const modelEfforts = element("model-efforts");
 const modelProviderNames = {openai: "OpenAI", groq: "Groq", openrouter: "OpenRouter", alibaba: "Alibaba Cloud"};
 const reasoningLabels = {
   none: "reasoning.none", low: "reasoning.low", medium: "reasoning.medium",
@@ -11797,7 +11799,7 @@ const reasoningLabels = {
 function selectedModelConfiguration() {
   const profile_id = modelChoice.value;
   const effort = state.reasoningEfforts.get(profile_id);
-  return effort && !reasoningChoice.hidden ? {profile_id, reasoning_effort: effort} : {profile_id};
+  return effort && !modelReasoning.hidden ? {profile_id, reasoning_effort: effort} : {profile_id};
 }
 
 function restoreModelConfiguration(view, conveniences) {
@@ -11835,23 +11837,36 @@ function selectModel(choice) {
     bindMessage(label, "error.modelUnavailable", state.session?.language);
     modelChoice.title = "";
   }
-  for (const option of modelMenu.querySelectorAll("button")) {
+  for (const option of modelOptions.querySelectorAll("button")) {
     option.setAttribute("aria-checked", String(option.value === modelChoice.value));
   }
   const efforts = choice?.reasoning_efforts || [];
-  reasoningChoice.hidden = !efforts.length;
-  reasoningChoice.replaceChildren(...efforts.map(effort => {
-    const option = document.createElement("option");
+  modelReasoning.hidden = !efforts.length;
+  modelEfforts.replaceChildren(...efforts.map(effort => {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.tabIndex = -1;
+    option.setAttribute("role", "menuitemradio");
     option.value = effort;
     return bindMessage(option, reasoningLabels[effort], state.session?.language);
   }));
-  reasoningChoice.value = state.reasoningEfforts.get(modelChoice.value) || choice?.default_reasoning_effort || "";
+  updateModelEffort(state.reasoningEfforts.get(modelChoice.value) || choice?.default_reasoning_effort);
 }
 
-reasoningChoice.addEventListener("change", () => {
-  state.reasoningEfforts.set(modelChoice.value, reasoningChoice.value);
-  saveConveniences();
-});
+function updateModelEffort(effort) {
+  const value = element("model-effort-value");
+  value.hidden = modelReasoning.hidden;
+  if (value.hidden) {
+    delete value.dataset.presentationText;
+    value.textContent = "";
+  } else {
+    bindMessage(value, reasoningLabels[effort], state.session?.language);
+  }
+  for (const option of modelEfforts.children) {
+    option.setAttribute("aria-checked", String(option.value === effort));
+  }
+  positionModelMenu();
+}
 
 function renderModelChoices(savedProfileId) {
   const groups = new Map();
@@ -11884,7 +11899,7 @@ function renderModelChoices(savedProfileId) {
     option.append(label);
     group.append(option);
   }
-  modelMenu.replaceChildren(...groups.values());
+  modelOptions.replaceChildren(...groups.values());
   modelChoice.disabled = !state.models.length;
   selectModel(state.models.find(choice => choice.profile_id === savedProfileId)
     || state.models.find(choice => choice.is_default) || state.models[0]);
@@ -11911,14 +11926,14 @@ function openModelMenu(key) {
   modelMenu.hidden = false;
   modelChoice.setAttribute("aria-expanded", "true");
   positionModelMenu();
-  const options = modelMenu.querySelectorAll("button");
+  const options = modelOptions.querySelectorAll("button");
   const option = key === "ArrowDown" ? options[0] : key === "ArrowUp" ? options[options.length - 1]
-    : modelMenu.querySelector('[aria-checked="true"]');
+    : modelOptions.querySelector('[aria-checked="true"]');
   option?.focus();
 }
 
-function navigateToolbarMenu(event, closeMenu) {
-  const options = Array.from(event.currentTarget.querySelectorAll('[role="menuitemradio"]'));
+function navigateToolbarMenu(event, closeMenu, selector = '[role="menuitemradio"]') {
+  const options = Array.from(event.currentTarget.querySelectorAll(selector));
   const index = options.indexOf(document.activeElement);
   switch (event.key) {
     case "ArrowDown": options[(index + 1) % options.length].focus(); break;
@@ -11941,13 +11956,22 @@ modelChoice.addEventListener("keydown", event => {
 modelMenu.addEventListener("click", event => {
   const option = event.target.closest('[role="menuitemradio"]');
   if (!option) return;
-  selectModel(state.models.find(choice => choice.profile_id === option.value));
+  if (modelEfforts.contains(option)) {
+    state.reasoningEfforts.set(modelChoice.value, option.value);
+    updateModelEffort(option.value);
+  } else {
+    selectModel(state.models.find(choice => choice.profile_id === option.value));
+  }
   saveConveniences();
-  closeModelMenu(true);
 });
 modelMenu.addEventListener("keydown", event => {
   if (event.key === "Tab") closeModelMenu(true);
-  else navigateToolbarMenu(event, closeModelMenu);
+  else if (modelEfforts.contains(event.target) && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+    const options = Array.from(modelEfforts.children);
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    options[(options.indexOf(event.target) + direction + options.length) % options.length].focus();
+    event.preventDefault();
+  } else navigateToolbarMenu(event, closeModelMenu, "#model-options button, #model-reasoning:not([hidden]) button");
 });
 modelControl.addEventListener("focusout", event => {
   if (event.relatedTarget && !modelControl.contains(event.relatedTarget)) closeModelMenu(false);

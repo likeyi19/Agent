@@ -92,8 +92,14 @@ def test_source_field_role_assertion_preserves_native_cell_axis_qualification(tm
         assert LABEL not in public['source_fields'][0]['fields']
 
 
-@pytest.mark.parametrize('single', [False, True], ids=['selection', 'confirmation'])
-def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox, single):
+@pytest.mark.parametrize('single,theme,width', [
+    pytest.param(False, 'light', 1440, id='selection'),
+    pytest.param(True, 'light', 1440, id='confirmation-desktop-light'),
+    pytest.param(True, 'dark', 1440, id='confirmation-desktop-dark'),
+    pytest.param(True, 'light', 500, id='confirmation-mobile-light'),
+    pytest.param(True, 'dark', 500, id='confirmation-mobile-dark'),
+])
+def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox, single, theme, width):
     field = 'obs.细胞类型 Δ (reference)!'
     predicted_field = 'External clustering (α)'
     path = tmp_path / 'clustered.h5ad'
@@ -138,8 +144,13 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
     script = lambda code, *args: firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
     browser_text = lambda selector: firefox.request('GET', firefox.element(selector) + '/text')
     with serve(app) as port:
+        firefox.request('POST', firefox.path + '/window/rect', dict(width=width, height=900))
         firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
         eventually(lambda: firefox.request('GET', firefox.element('#submit-turn') + '/enabled'))
+        if theme == 'dark':
+            firefox.click('#appearance')
+        assert script("return document.documentElement.dataset.theme") == theme
+        assert script("return innerWidth") == width
         firefox.click('.conversation-navigation summary')
         script("document.getElementById('session-input').value = 'session'; document.getElementById('reopen-form').requestSubmit();")
         eventually(lambda: '参考注释字段' in browser_text(prompt_text))
@@ -147,15 +158,15 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
         if single:
             assert question.preparation_question['mode'] == 'confirm'
             assert field in script("return document.querySelector(arguments[0]).getAttribute('aria-label')", button)
+            assert browser_text(button + ' > span:first-child') == '确认并继续'
+            assert field in browser_text(button + ' + .clarification-value')
         else:
             assert browser_text(button + ' > span:first-child') == field
             assert browser_text(button + ' .clarification-value') == '实际出现 3 个类别'
-        assert script("""const list = document.querySelector('.clarification-list');
-            const rows = [...list.querySelectorAll('button')];
-            return rows.length === arguments[0]
-              && (rows.length === 1 || rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top)
-              && rows.every(row => !row.querySelector('svg,img') && getComputedStyle(row).borderTopWidth === '0px');""",
-            1 if single else 2)
+            assert script("""const list = document.querySelector('.clarification-list');
+                const rows = [...list.querySelectorAll('button')];
+                return rows.length === 2 && rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top
+                  && rows.every(row => !row.querySelector('svg,img') && getComputedStyle(row).borderTopWidth === '0px');""")
         firefox.screenshot(tmp_path / 'automatic-zh.png')
         firefox.click('#language-toggle')
         firefox.click('#language-menu [value="en"]')
@@ -166,7 +177,55 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             assert browser_text(button + ' > span:first-child') == field
             assert browser_text(button + ' .clarification-value') == '3 observed categories'
         firefox.screenshot(tmp_path / 'manual-en.png')
-        firefox.click(button)
+        if single:
+            center = script("""const button = document.querySelector(arguments[0]);
+                const send = document.querySelector('#submit-turn');
+                const bounds = button.getBoundingClientRect();
+                const group = button.parentElement.getBoundingClientRect();
+                const label = button.firstElementChild.getBoundingClientRect();
+                const style = getComputedStyle(button), primary = getComputedStyle(send);
+                if (button.parentElement.classList.contains('clarification-list') || button.querySelector('svg,img')
+                    || !['backgroundColor', 'color', 'borderTopWidth', 'borderRadius', 'paddingInlineStart', 'fontWeight']
+                        .every(property => style[property] === primary[property])
+                    || bounds.left !== group.left || bounds.width >= group.width
+                    || Math.abs(bounds.width - label.width - 2 * (parseFloat(style.paddingLeft) + parseFloat(style.borderLeftWidth))) > 1
+                    || bounds.height !== parseFloat(style.minHeight) || style.minHeight !== primary.minHeight) return null;
+                return [Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2)];""", button)
+            assert center is not None, 'Confirmation should match the primary button style and fit its label'
+            x, y = center
+            move = dict(type='pointerMove', x=x, y=y, duration=0)
+            if width == 500:
+                firefox.request('POST', firefox.path + '/actions', dict(actions=[
+                    dict(type='pointer', id='finger', parameters=dict(pointerType='touch'), actions=[
+                        move, dict(type='pointerDown', button=0), dict(type='pointerUp', button=0),
+                    ]),
+                ]))
+            else:
+                firefox.request('POST', firefox.path + '/actions', dict(actions=[
+                    dict(type='pointer', id='mouse', actions=[move]),
+                ]))
+                eventually(lambda: script("""const button = document.querySelector(arguments[0]);
+                    return button.matches(':hover') && getComputedStyle(button).backgroundColor
+                        === getComputedStyle(document.querySelector('#appearance')).color;""", button))
+                firefox.screenshot(tmp_path / 'hover.png')
+                if theme == 'light':
+                    script("document.querySelector(arguments[0]).focus();", button)
+                    firefox.request('POST', firefox.path + '/actions', dict(actions=[
+                        dict(type='key', id='keyboard', actions=[
+                            dict(type='keyDown', value='\ue008'), dict(type='keyDown', value='\ue004'),
+                            dict(type='keyUp', value='\ue004'), dict(type='keyUp', value='\ue008'),
+                            dict(type='keyDown', value='\ue004'), dict(type='keyUp', value='\ue004'),
+                        ]),
+                    ]))
+                    assert script("""const button = document.querySelector(arguments[0]);
+                        return button === document.activeElement && button.matches(':focus-visible')
+                          && getComputedStyle(button).outlineStyle === 'solid';""", button)
+                    firefox.screenshot(tmp_path / 'focus.png')
+                    firefox.type(button, '\ue007')
+                else:
+                    firefox.click(button)
+        else:
+            firefox.click(button)
         sessions = app._application.sessions
         state = eventually(lambda: (state if (state := sessions.load('session')).turns else None))
         run = eventually(lambda: app._application.run_store.load(state.turns[-1].run_id))

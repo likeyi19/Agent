@@ -11139,7 +11139,7 @@ function renderHistory({presentationOnly = false} = {}) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
           const simple = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
-          if (simple) choices.classList.add("clarification-list");
+          if (simple && !confirming) choices.classList.add("clarification-list");
           if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
@@ -11188,11 +11188,13 @@ function renderHistory({presentationOnly = false} = {}) {
               continue;
             }
             const button = document.createElement("button"); button.type = "button";
-            if (option.action !== "execute_preparation") button.className = "secondary";
+            choices.append(button);
+            if (!confirming && option.action !== "execute_preparation") button.className = "secondary";
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
             if (confirming) {
+              button.classList.add("clarification-confirm");
               const label = button.textContent;
               button.replaceChildren(bindMessage(document.createElement("span"), "clarification.continue", language));
               bindMessageLabel(button, "clarification.continue", language, {}, " · " + label);
@@ -11200,7 +11202,7 @@ function renderHistory({presentationOnly = false} = {}) {
                 const value = document.createElement("span");
                 value.className = "clarification-value";
                 value.textContent = label;
-                button.append(value);
+                choices.append(value);
               }
             } else if (option.field_presentation) {
               const field = option.field_presentation;
@@ -11228,7 +11230,6 @@ function renderHistory({presentationOnly = false} = {}) {
               } else submitRequest("", null,
                 {question_turn_id: turn.turn_id, handle: option.handle});
             });
-            choices.append(button);
           }
           if (referenceUpload) {
             const upload = document.createElement("button");

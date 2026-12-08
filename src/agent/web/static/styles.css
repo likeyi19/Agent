@@ -416,7 +416,7 @@ summary::-webkit-details-marker { display: none; }
 @media (max-width: 620px), (any-pointer: coarse) {
   .composer-field { padding-block: 5px; }
   .composer-footer { margin-top: 4px; }
-  .composer-footer button { min-height: 44px; }
+  .composer-footer button, .clarification-choices > .clarification-confirm { min-height: 44px; }
 }
 #retry-turn { align-self: flex-start; margin-top: 8px; }
 #selected-input-context { overflow-wrap: anywhere; }
@@ -692,6 +692,7 @@ summary::-webkit-details-marker { display: none; }
 .clarification-value { display: grid; color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .clarification-choices fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .clarification-choices button { justify-self: start; max-width: 100%; min-height: 36px; text-align: start; }
+.clarification-confirm:focus-visible { outline-offset: 1px; }
 @media (pointer: coarse) { .clarification-choices button { min-height: 44px; } }
 .clarification-select { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .clarification-select select { width: 100%; min-width: 0; }

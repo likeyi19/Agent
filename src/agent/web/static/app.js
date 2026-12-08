@@ -15306,8 +15306,12 @@ function nativeRenderResults() {
     img.src = url; figure.append(img, caption); container.append(figure);
   };
   if (call.preview) {
-    for (const [name, value] of [[nativeLabel('native.returnValue'), call.preview.return_value], ...Object.entries(call.preview.modified_inputs || {}).map(([k,v]) => [nativeLabel('native.modifiedInput') + ' · ' + k,v])]) {
-      section.append(nativeText('h4', name));
+    const values = [[null, call.preview.return_value], ...Object.entries(call.preview.modified_inputs || {})];
+    for (const [name, value] of values) {
+      const heading = name === null ? nativeMessage('h4', 'native.returnValue')
+        : bindLocaleText(nativeText('h4', ''), nativeLanguage(),
+          locale => uiMessage(locale, 'native.modifiedInput') + ' · ' + name);
+      section.append(heading);
       if (value) {
         try { nativeRenderValue(section, value, image); }
         catch { section.append(nativeMessage('p', 'native.previewUnavailable', 'turn-error')); }
@@ -15433,7 +15437,9 @@ function nativeRenderValue(container, value, image) {
     const region = nativeText('div', '', 'native-table');
     region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', identity);
     const caption = table.createCaption();
-    caption.textContent = (value.file || value.type) + ' · ' + nativeLabel('native.previewRows') + ' ' + rows.length;
+    bindLocaleText(caption, nativeLanguage(),
+      locale => (value.file || value.type) + ' · ' + uiMessage(locale, 'native.previewRows') + ' '
+        + new Intl.NumberFormat(displayLocale(locale)).format(rows.length));
     const header = table.createTHead().insertRow();
     const numeric = columns.map((_, i) => rows.some(row => typeof (Array.isArray(row) ? row[i] : row) === 'number') &&
       rows.every(row => { const item = Array.isArray(row) ? row[i] : row; return item == null || typeof item === 'number'; }));

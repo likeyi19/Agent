@@ -945,7 +945,7 @@ class InteractiveAgentApplication:
         if single_h5ad or candidate_group or (not registered_input and not inputs):
             if existing is not None:
                 # Retry the original offer, even after later uploads or navigation.
-                for key in ('available_input', 'available_input_overflow'):
+                for key in ('available_input', 'available_input_overflow', 'scientific_source_inventory'):
                     if key in (existing.submission or {}):
                         submission[key] = _serialize(existing.submission[key])
             elif not state.interactions or (state.interactions[-1].prerequisite is None
@@ -963,22 +963,31 @@ class InteractiveAgentApplication:
                 if single_h5ad and len(current_ids) > 1:
                     submission['candidate_input'] = self.resources.compose_group(tuple(captured),
                         attachment_candidates=True, verify_source=False).attribution()
-                for prior in state.interactions:
-                    for item in (prior.submission or {}).get('attachments', ()):
-                        identity = (item['resource_id'], item['record_sha256'])
-                        if item['resource_id'] in captured and captured[item['resource_id']] != identity:
-                            raise _fail('INTERACTIVE_REFERENCE_INVALID')
-                        captured[item['resource_id']] = identity
+                from .scientific_context import capture_sources
+                try:
+                    inventory = capture_sources(state, submission, self.resources)
+                except SessionConflictError as exc:
+                    raise _fail('INTERACTIVE_REFERENCE_INVALID') from exc
+                captured.update((row['resource_id'], (row['resource_id'], row['record_sha256']))
+                                for row in inventory)
+                offered = tuple(captured)
                 if len(captured) > 16:
-                    # Do not silently choose a recent subset or a first match.
+                    # Keep bounded Interpreter offers and let Preparation query
+                    # all captured identities when an operation needs a source.
                     submission['available_input_overflow'] = True
-                elif set(captured) - current_ids:
-                    for resource_id, record_sha in captured.values():
+                    submission['scientific_source_inventory'] = list(inventory)
+                    focused = {ref['resource_id'] for refs in state.scientific_focus.values()
+                               for ref in refs if 'resource_id' in ref}
+                    offered = tuple(resource_id for resource_id in offered
+                                    if resource_id in current_ids or resource_id in focused)[:16]
+                if set(offered) - current_ids:
+                    for resource_id in offered:
+                        _, record_sha = captured[resource_id]
                         record = self.resources.load(resource_id)
-                        if ((resource_id not in current_ids and record.session_id != session_id)
+                        if ((resource_id not in current_ids and record.session_id not in (None, session_id))
                                 or record.record_sha256 != record_sha):
                             raise _fail('INTERACTIVE_REFERENCE_INVALID')
-                    candidates = self.resources.compose_group(tuple(captured),
+                    candidates = self.resources.compose_group(offered,
                         attachment_candidates=True, verify_source=False)
                     submission['candidate_input' if single_h5ad else 'available_input'] = candidates.attribution()
         if len(canonical(submission)) > 65536:

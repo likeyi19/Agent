@@ -1381,13 +1381,8 @@ def admit_role_request(sessions, interaction, decision):
     admitted.update(inputs=values, roles=roles, registered_input=metadata)
     if decision.arguments:
         admitted['arguments'] = [asdict(d) for d in decision.arguments]
-    if decision.context == 'current':
-        admitted['context'] = 'current'
-        if not decision.input_results:
-            context, _ = sessions.planning_context_for_interaction(sessions._interaction_session_id,
-                interaction.turn_id, integrity=False)
-            if context is None or not context.items:
-                raise IntentError('unavailable_context')
+    if decision.context != 'none':
+        admitted['context'] = decision.context
     return admitted
 
 
@@ -1500,9 +1495,10 @@ def validate_prerequisite(interaction, preceding):
             return
     if record is not None and 'resume' in record:
         from .scientific_preparation import resume_admission
+        from .preparation_state import PREPARATION_OUTPUT_FIELDS
         expected = resume_admission(interaction, preceding, record)
         actual = {k: _serialize(v) for k, v in admitted.items()
-                  if k not in {'preparation_result','native_resource_bindings','choices','resource_options'}}
+                  if k not in PREPARATION_OUTPUT_FIELDS}
         if admitted and actual != expected:
             raise SessionError('Resumed preparation changed its original admission.')
         return
@@ -1516,13 +1512,13 @@ def validate_prerequisite(interaction, preceding):
             and all(a['kind'] in (('scalar', 'scope', 'resource') if record['version'] >= 2 else ('scalar', 'scope')) and a['provenance'] in ('exact_submission','interpreted_resource','interpreted_parameter')
                     for a in record['answers'])):
         if admitted:
-            from .preparation_state import continued_admission
+            from .preparation_state import PREPARATION_OUTPUT_FIELDS, continued_admission
             expected = continued_admission(preceding, record, admitted.get('request_id'))
             if record['version'] == 1:
                 previous = next(i for i in preceding if i.turn_id == record['previous'])
                 expected.update({k: _serialize(v) for k, v in previous.admitted.items() if k in {'choices', 'resource_options'}})
             actual = {k: _serialize(v) for k, v in admitted.items()
-                      if k not in ({'preparation_result', 'native_resource_bindings', 'choices', 'resource_options'}
+                      if k not in (PREPARATION_OUTPUT_FIELDS
                                   if record['version'] >= 2 else {'preparation_result', 'native_resource_bindings'})}
             if actual != expected:
                 raise SessionError('Exact preparation answer changed its admitted task.')
@@ -1590,14 +1586,14 @@ def validate_prerequisite(interaction, preceding):
         return
     if 'context' in admitted:
         captured = interaction.snapshot
-        if (admitted['context'] != 'current' or interaction.base_revision_id is None
+        if (admitted['context'] not in ('current', 'new')
                 or captured['relations'].get('current') != interaction.base_revision_id
                 or not (admitted.get('operation') == 'plan' or 'parameter_continuation' in admitted)):
             raise SessionError('Invalid captured execution context.')
         continuation = admitted.get('parameter_continuation', admitted.get('continuation'))
         if continuation is not None:
             origin = next((i for i in preceding if i.turn_id == continuation['origin_turn_id']), None)
-            if origin is None or (origin.admitted or {}).get('context') != 'current':
+            if origin is None or (origin.admitted or {}).get('context') != admitted['context']:
                 raise SessionError('Pending execution context changed.')
     continuation = admitted.get('parameter_continuation', admitted.get('continuation'))
     if continuation is not None:
@@ -1832,13 +1828,8 @@ def admit(sessions, interaction, decision, inputs):
         raise IntentError('unsupported_intent')
     values = _with_retained(sessions._application.registry, values, admitted.get('retained_parameters', ()))
     admitted['inputs'] = values
-    if decision.context == 'current':
-        admitted['context'] = 'current'
-        if not decision.input_results:
-            context, _ = sessions.planning_context_for_interaction(
-                sessions._interaction_session_id, interaction.turn_id, integrity=False)
-            if context is None or not context.items:
-                raise IntentError('unavailable_context')
+    if decision.context != 'none':
+        admitted['context'] = decision.context
     if decision.arguments or admitted.get('retained_parameters'):
         values = _bind_arguments(sessions._application.registry, interaction.utterance, values, decision.arguments,
             field_choices=_argument_fields(sessions._application.registry, replace(interaction, admitted=admitted),
@@ -2098,7 +2089,10 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             # before execution; scientific compatibility still belongs to the tools.
             try:
                 from .scientific_preparation import validate_direct_source
-                validate_direct_source(sessions.load(sid).interactions, interaction.preparation)
+                checked_sources = validate_direct_source(sessions.load(sid).interactions, interaction.preparation)
+                from .scientific_context import verify_registered_selection
+                verify_registered_selection(resources or LocalResourceAdmission(app._workspace),
+                                            sid, admitted.get('scientific_selection', {}), checked_sources)
                 if registered:
                     resources.validate_plan(interaction.submission, plan)
                 if registered and any(effective.inputs.get(key) != value
@@ -2115,8 +2109,12 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             captured = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
             if captured.preparation is not None:
                 from .preparation_state import head, observation
+                from .scientific_context import combine_focus
+                expected_focus = captured.snapshot.get('scientific_focus', state.scientific_focus)
+                expected_focus = combine_focus(expected_focus, admitted.get('scientific_explicit_focus', {}))
                 if (state.active_revision_id != captured.base_revision_id
                         or state.generation != captured.base_generation
+                        or expected_focus != _serialize(state.scientific_focus)
                         or head(state.interactions, captured.preparation['task_id']) != captured
                         or captured.status != 'admitted'
                         or (observation(captured) or {}).get('status') != 'READY'):

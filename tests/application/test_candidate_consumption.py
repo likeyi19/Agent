@@ -164,6 +164,37 @@ def test_candidate_empty_roles_never_pass_selected_group_validator(sources):
         owner.validate_plan(dict(registered_input=pool.attribution(), execution_inputs={}), plan)
 
 
+def test_resolver_completes_root_matrix_port_with_a_downstream_matrix_producer(sources, tmp_path):
+    import anndata as ad
+    import numpy as np
+    from agent.orchestration import AgentRequest
+    from agent.orchestration.semantic_compiler import (
+        SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource,
+        SemanticStepOutputSource, analyze_candidate,
+    )
+    from agent.schemas import StepOutputRef
+
+    _, _, _, _, sessions = sources
+    path = tmp_path/'matrix.h5ad'
+    ad.AnnData(np.eye(6)).write_h5ad(path)
+    pca = SemanticPlanStep('pca', 'run_scanpy', (SemanticRegisteredChoiceSource('function_name', 'pp.pca'),))
+    neighbors = SemanticPlanStep('graph', 'run_scanpy', (SemanticRegisteredChoiceSource('function_name', 'pp.neighbors'),
+        SemanticStepOutputSource('dataset', 'pca', 'dataset')))
+
+    def resolve(tool, port, arguments, *, step_id, required):
+        if step_id == 'pca' and port.name == 'dataset':
+            assert required
+            return {'input_path': str(path)}
+        return {}
+
+    analysis = analyze_candidate(AgentRequest('test', 'Compute PCA and neighbors.', {'output_dir': str(tmp_path/'out')}),
+        SemanticPlanCandidate((pca, neighbors)), sessions._application.registry, resolve_ports=resolve)
+    assert analysis.error is None
+    first, second = analysis.operations
+    assert first.arguments['input_path'] == str(path)
+    assert second.arguments['input_path'] == StepOutputRef('pca', 'matrix_path')
+
+
 @pytest.mark.parametrize('bad', ['checksum', 'role_duplicate', 'role_unknown', 'path_companion'])
 def test_invalid_selected_registration_and_roles_fail_closed(sources, bad):
     owner, records, pool, item, sessions = sources

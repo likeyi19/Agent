@@ -340,10 +340,10 @@ def companion_output_bindings(binding, store, registry):
                  if (view := project(binding, store, registry)) is not None)
 
 
-def qualified_dependencies_for_locator(locator, store, registry):
+def qualified_dependencies_for_locator(locator, store, registry, *, through_reusable=False):
     """Exact accepted argument lineage, independent of display selections.
 
-    Stop at reusable publications. Never discover siblings, control dependencies,
+    Optionally include the scientific input closure of reusable publications. Never discover siblings, control dependencies,
     filesystem paths or absent scientific products. Unqualified results remain
     unqualified; only their explicitly recorded sources can supply authority.
     """
@@ -363,8 +363,9 @@ def qualified_dependencies_for_locator(locator, store, registry):
         binding = _optional_member_binding(run_id, step_id, output_key, anchor, store, registry)
         if binding is not None:
             found[binding] = None
-            visited.add(key)
-            return
+            if not through_reusable:
+                visited.add(key)
+                return
         walking.add(key)
         stored, _, state = _accepted_step(store, run_id, step_id)
         unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
@@ -383,6 +384,9 @@ def qualified_dependencies_for_locator(locator, store, registry):
             if isinstance(argument, PriorOutputRef):
                 validate_binding(argument.binding, store=store, registry=registry)
                 found[argument.binding] = None
+                if through_reusable:
+                    parent = argument.binding
+                    walk(parent.run_id, parent.step_id, argument.output_key, parent.accepted_step_sha256)
             elif isinstance(argument, StepOutputRef):
                 source, _, _ = _accepted_step(store, run_id, argument.step_id)
                 walk(run_id, argument.step_id, argument.output_key, accepted_step_digest(source))

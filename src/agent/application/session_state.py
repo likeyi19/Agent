@@ -1,7 +1,8 @@
 """Versioned navigation metadata. These records never establish scientific authority."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from agent.schemas.orchestration import freeze_json_mapping, _serialize
@@ -322,12 +323,33 @@ class AnalysisSession:
     turns: tuple[SessionTurn, ...] = ()
     navigation: tuple[Navigation, ...] = ()
     interactions: tuple[Interaction, ...] = ()
+    scientific_focus: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         text(self.session_id)
         if type(self.schema_version) is not int or self.schema_version != 1:
             raise SessionError('Unsupported session schema.')
         natural(self.generation)
+        from agent.schemas.prior_output import PriorOutputBinding
+        focus = freeze_json_mapping(self.scientific_focus, 'scientific_focus')
+        for references in focus.values():
+            if not isinstance(references, tuple) or not references:
+                raise SessionError('Invalid scientific focus role.')
+            for reference in references:
+                fields = set(reference)
+                if fields & {'field', 'axis'}:
+                    text(reference.get('field'))
+                    if reference.get('axis') not in ('obs', 'var'):
+                        raise SessionError('Invalid scientific field axis.')
+                    fields -= {'field','axis'}
+                if fields == {'resource_id', 'record_sha256'}:
+                    text(reference['resource_id'])
+                    sha(reference['record_sha256'])
+                elif fields == {'accepted'}:
+                    PriorOutputBinding(**reference['accepted'])
+                else:
+                    raise SessionError('Invalid scientific focus reference.')
+        object.__setattr__(self, 'scientific_focus', focus)
         _unique(self.revisions, AnalysisRevision, 'revision_id')
         _unique(self.turns, SessionTurn, 'turn_id')
         _unique(self.navigation, Navigation, 'turn_id')
@@ -383,6 +405,7 @@ class AnalysisSession:
                     or history[interaction.base_generation] != interaction.base_revision_id):
                 raise SessionError('Invalid captured interaction base.')
             captured = _serialize(interaction.snapshot)
+            captured.pop('scientific_focus', None)
             if 'preparation_resources' in captured:
                 resources = captured.pop('preparation_resources')
                 if (not (interaction.submission or {}).get('resume_task_id')
@@ -436,7 +459,9 @@ class AnalysisSession:
         from dataclasses import fields
         value = {f.name: tuple(asdict(v) for v in getattr(self, f.name))
                  if f.name in {'revisions', 'turns', 'navigation'} else getattr(self, f.name)
-                 for f in fields(self) if f.name != 'interactions'}
+                 for f in fields(self) if f.name not in {'interactions','scientific_focus'}}
+        if self.scientific_focus:
+            value['scientific_focus'] = _serialize(self.scientific_focus)
         if self.interactions:
             value['interactions'] = tuple({f.name: _serialize(getattr(i, f.name)) for f in fields(i)
                 if f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
@@ -463,8 +488,10 @@ class AnalysisSession:
             if model is OutputSelection and type(data) is dict:
                 data = dict(data)
                 data.setdefault('use', None)
-            if model is cls and type(data) is dict and 'interactions' not in data:
-                data = dict(data, interactions=[])
+            if model is cls and type(data) is dict:
+                data = dict(data)
+                data.setdefault('interactions', [])
+                data.setdefault('scientific_focus', {})
             if model is SessionTurn and type(data) is dict:
                 data = dict(data)
                 data.setdefault('retained_outputs', [])

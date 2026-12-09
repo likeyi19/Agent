@@ -114,7 +114,7 @@ def _referent_choices(captured, state, groups, preceding):
     return result
 
 
-def capture(sessions, state, snapshot, requested_predecessor, *, tool_names=None):
+def capture(sessions, state, snapshot, requested_predecessor, *, tool_names=None, selected_results=()):
     """Choose a unique conversation leaf at capture, never completion order."""
     completed = [i for i in state.interactions if i.status == 'answered' and _scientific(i)]
     if requested_predecessor is not None:
@@ -150,7 +150,9 @@ def capture(sessions, state, snapshot, requested_predecessor, *, tool_names=None
     # whole revisions within the existing bound; no scientific result is selected
     # by this inventory ordering. Older snapshots keep their original inventory.
     historical = []
-    for revision in reversed(state.revisions):
+    requested = {row['revision_id'] for row in selected_results}
+    revisions_by_intent = sorted(reversed(state.revisions), key=lambda r: r.revision_id not in requested)
+    for revision in revisions_by_intent:
         extra = [(revision.revision_id, o.name) for o in revision.outputs
                  if (revision.revision_id, o.name) not in refs]
         if extra and len(refs) + len(extra) <= 128:
@@ -1520,7 +1522,8 @@ def _completion_task_context(state, admitted, labels):
             for answer, requirement in active_answers(state.interactions, interaction.preparation):
                 offer = answer['value']
                 if (answer['kind'] == 'resource' and answer['provenance'] == 'exact_submission'
-                        and (turn.run_id, answer['step_id']) in selected and 'parameter_change' in offer
+                        and (turn.run_id, answer['step_id']) in selected
+                        and ('parameter_change' in offer or offer.get('source_input') or 'accepted_binding' in offer)
                         and offer in requirement['offers'] and not _unsafe_fact_value(offer['label'])):
                     choices.append(dict(run_id=turn.run_id, step_id=answer['step_id'],
                         turn_id=answer['answering_interaction'], selected_option=offer['label']))
@@ -1533,7 +1536,7 @@ def _completion_task_context(state, admitted, labels):
         researcher_declarations=declarations, bound_resources=bindings,
         **({'subsequent_researcher_choices': choices,
             'choice_meaning': 'These later explicit choices amend the original request for the identified steps. '
-                              'Explain the accepted result in light of the amended request.'} if choices else {}),
+                              'The selected operands have already been used. Explain the accepted result and do not repeat resolved prerequisites.'} if choices else {}),
         meaning='Use the researcher request and captured declarations for attributed sample context only. '
                 'They are supplied context, not computed observations. Bound resources describe execution '
                 'choices and do not establish the identity of the biological specimen. Preserve differences '

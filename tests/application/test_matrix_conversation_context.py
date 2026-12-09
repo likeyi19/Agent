@@ -3,14 +3,14 @@ from dataclasses import asdict, replace
 import pytest
 from agent.application.turn_context import snapshot
 from test_dialogue_evidence import app, accepted
-from test_scientific_matrix_artifacts import matrix_accepted
 
 
 @pytest.mark.parametrize('reverse', [False, True])
 def test_matrix_cooutputs_capture_one_exact_source(app, monkeypatch, reverse):
-    revision_id, _, _ = matrix_accepted(app, monkeypatch)
+    accepted(app, 'inspect_scATAC')
     state = app.sessions.load('session')
     revision = state.revisions[0]
+    revision_id = revision.revision_id
     source = revision.outputs[0]
     outputs = (source, replace(source, name='cells', output_key='n_cells'),
                replace(source, name='features', output_key='n_features'))
@@ -28,7 +28,7 @@ def test_matrix_cooutputs_capture_one_exact_source(app, monkeypatch, reverse):
 
 
 def test_independent_historical_matrix_sources_are_preserved_without_arbitrary_selection(app):
-    accepted(app, 'build_scATAC_cell_by_ccre', copies=2)
+    accepted(app, 'inspect_scATAC', copies=2)
     captured = snapshot(app.sessions, app.sessions.load('session'))
     base, = captured['bases'].values()
     assert len(base['outputs']) == 2

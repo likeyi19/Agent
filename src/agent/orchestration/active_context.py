@@ -15,6 +15,9 @@ MAX_CONTEXT_ITEMS = 32
 class ActiveContextItem:
     handle: str
     binding: PriorOutputBinding
+    label: str | None = None
+    selected: bool = False
+    focused: bool = False
 
 
 @dataclass(frozen=True)
@@ -32,7 +35,7 @@ class ActivePlanningContext:
                 or self.base_revision_id is None and self.items
                 or type(self.base_generation) is not int or self.base_generation < 0):
             raise ValueError('Invalid captured context identity.')
-        if (type(self.items) is not tuple or len(self.items) > MAX_CONTEXT_ITEMS
+        if (type(self.items) is not tuple
                 or any(not isinstance(i, ActiveContextItem) or not isinstance(i.binding, PriorOutputBinding)
                        or i.handle != f'ctx.{n}' for n, i in enumerate(self.items))):
             raise ValueError('Invalid bounded active planning context.')
@@ -40,7 +43,7 @@ class ActivePlanningContext:
         object.__setattr__(self, 'task', freeze_json_mapping({} if self.task is None else self.task, 'captured task'))
 
     def binding(self, handle):
-        for item in self.items:
+        for item in self.items[:MAX_CONTEXT_ITEMS]:
             if item.handle == handle:
                 return item.binding
         raise ValueError('Unknown or unoffered active context handle.')
@@ -48,7 +51,11 @@ class ActivePlanningContext:
     def public_items(self):
         return tuple({'handle': i.handle, 'semantic_type': i.binding.semantic_type,
                       'producer_tool': i.binding.tool_name, 'source_port': i.binding.source_port,
-                      'verification_mode': i.binding.verification_mode} for i in self.items)
+                      'verification_mode': i.binding.verification_mode,
+                      **({'label': i.label} if i.label else {}),
+                      **({'explicitly_selected': True} if i.selected else {}),
+                      **({'focused': True} if i.focused else {})}
+                     for i in self.items[:MAX_CONTEXT_ITEMS])
 
     def public_research_context(self):
         selected = set(self.task.get('references', ()))
@@ -61,9 +68,9 @@ class ActivePlanningContext:
                 break
             selected.update(dependencies)
         results = [_serialize(row) for row in self.results if row['handle'] in selected]
+        available = {item.handle for item in self.items[:MAX_CONTEXT_ITEMS]}
         for row in results:
-            row['reusable_inputs'] = [h for h in row.get('reusable_inputs', ())
-                                      if h in {item.handle for item in self.items}]
+            row['reusable_inputs'] = [h for h in row.get('reusable_inputs', ()) if h in available]
         task = _serialize(self.task)
         task.pop('parameter_sources', None)
         if task.get('delivery'):

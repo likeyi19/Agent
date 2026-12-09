@@ -1062,6 +1062,24 @@ class LocalResourceAdmission:
         except (ValueError, TypeError, OSError, KeyError, RecursionError) as exc:
             raise _fail('LOCAL_RESOURCE_RECORD_INVALID') from exc
 
+    def session_records(self, session_id):
+        """Read registration metadata scoped to one Session, without payload I/O."""
+        try:
+            directory = self._directory()
+        except ResourceAdmissionError as exc:
+            if exc.code == 'LOCAL_RESOURCE_UNAVAILABLE':
+                return ()
+            raise
+        records = []
+        for path in sorted(directory.glob('*.json')):
+            try:
+                record = self.load(path.stem)
+            except ResourceAdmissionError:
+                continue
+            if isinstance(record, LocalResourceRecord) and record.session_id == session_id:
+                records.append(record)
+        return tuple(records)
+
     def list_records(self, *, source_root, limit=MAX_DISCOVERY_CHOICES, listing='all'):
         """Bounded durable discovery beneath an explicitly selected source root.
 

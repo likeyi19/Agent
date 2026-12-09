@@ -187,9 +187,10 @@ def prepare(tool, args, context):
                     if primary and tool != POSTTRAIN:
                         coordinates = context.coordinate_context(source, observe=not existing or isinstance(source, PriorOutputRef))
                     elif isinstance(source, (PriorOutputRef, StepOutputRef)):
-                        coordinates = replace(context, admitted={}).coordinate_context(source)
+                        coordinates = replace(context, admitted={'scientific_context': context.admitted.get('scientific_context')}).coordinate_context(source)
                     else:
-                        coordinates = {}
+                        view = context.admitted.get('scientific_context')
+                        coordinates = {} if view is None else view.source_facts(source, context.selected)
                     choices = compatible_roles(roles, role, scope, coordinates, declared)
                     scope = coordinates | scope
                 except ValueError as exc:
@@ -220,7 +221,7 @@ def prepare(tool, args, context):
                     args[key] = value
             if args.get(key) not in (None,value):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED','Selected model and '+key+' differ.')
-            if key == 'assembly' and not args.get(key) and args.get('input_path'):
+            if key in ('species','assembly') and not args.get(key) and args.get('input_path'):
                 raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar', choices=(value,),
                     dependencies=('declaration:species',)), bindings=args)
             args[key]=value

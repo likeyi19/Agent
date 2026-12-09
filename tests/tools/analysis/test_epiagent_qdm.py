@@ -226,25 +226,3 @@ def test_preparation_rejects_k_above_selected_rdi_population(monkeypatch):
     args=dict(method='epiagent',species='human',assembly='hg38',trained_model_path='manifest.json',trained_model_sha256='pin')
     with pytest.raises(ScientificDiagnostic,match='between 1 and 8'):
         owner.prepare_operation(args,SimpleNamespace(),tool=owner.QDM)
-
-
-def test_captured_reference_bundles_follow_active_revision_ancestry(monkeypatch):
-    from types import SimpleNamespace as Record
-    from agent.application.input_sets import captured_models
-    from agent.orchestration import verification_authority
-
-    admitted = []
-    def revision(name, parent=None):
-        return Record(revision_id=name, parent_revision_id=parent, outputs=[Record(run_id=name, step_id='rdi')])
-    def load(run_id):
-        step = Record(step_id='rdi',tool_name='integrate_reference_data', result=dict(
-            manifest_path=f'/{run_id}/manifest.json', manifest_sha256=run_id*64, n_cells=32))
-        return Record(steps=[step], plan=Record(steps=[Record(step_id='rdi',depends_on=[])]))
-    monkeypatch.setattr(verification_authority,'_accepted_step',lambda store,run,step:admitted.append((run,step)))
-    sessions = Record(_validate_revision=lambda r:None, _application=Record(run_store=Record(load=load)))
-    state = Record(active_revision_id='b', revisions=[revision('a'),revision('c'),revision('b','a')])
-    choices = captured_models(sessions,state)
-    assert admitted==[('b','rdi'),('a','rdi')] and len({choice.input_set_id for choice in choices})==2
-    assert [choice.inputs() for choice in choices]==[
-        {'trained_model_path':f'/{key}/manifest.json','trained_model_sha256':key*64} for key in ('b','a')]
-    assert all(choice.h5ad_companion for choice in choices)

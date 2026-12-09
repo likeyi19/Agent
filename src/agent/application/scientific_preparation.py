@@ -32,7 +32,7 @@ def _direct_source_capture(path):
 def validate_direct_source(interactions, record):
     """Recheck the captured direct source at live preparation/admission only."""
     if record is None:
-        return
+        return {}
     source = (record if 'task' in record else records.origin_record(interactions, record))['task']['sources']
     pins = [source] if source.get('source_path') and source.get('source_sha256') else []
     candidate_origin = (record if 'candidate' in record else next(
@@ -58,6 +58,7 @@ def validate_direct_source(interactions, record):
         unchanged = False
     if not unchanged:
         raise ResourceAdmissionError('LOCAL_RESOURCE_INTEGRITY_INVALID')
+    return {pin['source_path']: pin['source_sha256'] for pin in pins}
 
 
 def _context(sessions, interaction, admitted):
@@ -299,6 +300,35 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     if record is None:
         latest = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
         record = latest.preparation
+    from .dialogue_execution import captured_input_group
+    from .scientific_context import ScientificContext
+    source_group = captured_input_group(current, state.interactions)
+    view = ScientificContext.for_task(sessions, state, current, context, admitted, source_group)
+    selected_source_pins = {}
+    port_offers = {}
+    answers_by_step = {} if record is None else records.resource_bindings(state.interactions, record)
+    from .local_resources import ResourceAdmissionError
+
+    def resolve_ports(tool, port, arguments, *, step_id, required):
+        answer = answers_by_step.get(step_id, {}).get(port.members[0].field_name)
+        if answer is not None and 'accepted_binding' not in answer:
+            answer = None
+        optional_current = (port.name == 'model' and admitted.get('context') == 'current'
+                            and arguments.get('model_resource_id') is None
+                            and all(p.name != 'model' for p in tool.semantic_planning.producer_ports))
+        if not required and not optional_current and answer is None:
+            return {}
+        values, offers = view.bind(tool, port, arguments, answer, needs=required)
+        if not required and not values and not offers:
+            return {}
+        if offers:
+            port_offers[step_id, port.name] = offers
+        for value in values.values():
+            member = next((member for member in view.members if member['source_path'] == value), None)
+            if member is not None:
+                selected_source_pins[value] = dict(source_path=value, source_sha256=member['source_sha256'])
+        return values
+
     with scientific_resource_scope(None if reference_owner is None else reference_owner.library), planning_context(context), prior_output_store(app.run_store):
         candidate = None if record is None else records.candidate_for(state.interactions, record)
         if candidate is None:
@@ -309,8 +339,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 acquired = planner.acquire_candidate(prepared, app.registry)
             except PlannerError as exc:
                 return admitted, None, ClientError(exc.code, str(exc)), None
-            analysis = acquired.attempt.analysis
-            candidate = analysis.candidate
+            candidate = acquired.attempt.analysis.candidate
+            analysis = analyze_candidate(prepared, candidate, app.registry, resolve_ports=resolve_ports)
             contract_identity = acquired.attempt.context.catalog_fingerprint
             if record is None:
                 sources = admitted.get('registered_input') or admitted.get('inputs', {})
@@ -331,7 +361,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             from pathlib import Path
             captured = (record if 'task' in record else records.origin_record(state.interactions, record))['task']['sources']
             registered = admitted.get('registered_input') or {}
-            known = [captured, *captured.get('members', ()), registered, *registered.get('members', ())]
+            known = [captured, *captured.get('members', ()), registered, *registered.get('members', ()),
+                     *selected_source_pins.values()]
             origin = interaction if record['task_origin'] == interaction.turn_id else next(
                 i for i in state.interactions if i.turn_id == record['task_origin'])
             received = origin.submission or {}
@@ -369,13 +400,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             _update(sessions, interaction.turn_id, preparation=record)
         else:
             bindings = records.scalar_bindings(state.interactions, record)
-            analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings)
+            analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings, resolve_ports=resolve_ports)
         if interaction.preparation is not None and record is not None:
             _update(sessions, interaction.turn_id, preparation=record)
-        from .local_resources import ResourceAdmissionError
         try:
-            validate_direct_source(state.interactions, record)
-        except ResourceAdmissionError:
+            verified = validate_direct_source(state.interactions, record)
+            from agent.tools._file_identity import checked_file
+            for pin in selected_source_pins.values():
+                if verified.get(pin['source_path']) != pin['source_sha256']:
+                    checked_file(pin['source_path'], pin['source_sha256'])
+        except (ResourceAdmissionError, OSError, ValueError):
             return invalid_source(record)
         # Parsed invalidity always wins; no scientific owner or prompt hides it.
         owner_requirements, bindings_receipt = [], []
@@ -398,6 +432,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 i for i in state.interactions if i.turn_id == answer['question_turn_id'])
                 for answer, _ in records.active_answers(state.interactions, record)
                 if answer['kind'] == 'resource' and 'source_field' in answer['value']}
+            from .structured_parameters import bound_records
+            explicit = bound_records(admitted, state.interactions, app.registry, interaction=current)
+            admitted = dict(admitted, **view.preparation_receipts(analysis.operations,
+                explicit, records.scalar_bindings(state.interactions, record), scoped_resources))
             observation_reuse = {}
             for row in admitted.get('retained_parameters', ()):
                 if 'observation' in row:
@@ -434,7 +472,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         references.setdefault(requirement['port'], set()).add(value['handle'].removeprefix('resource.'))
                         if step_id == answer['step_id']:
                             own.update(value['coordinates'])
-                scoped['source_coordinates'] = coordinates(matched) | own | selected_coordinates | coordinates(
+                primary = arguments.get('input_path')
+                dataset = next((port for port in tool.semantic_planning.consumer_ports
+                                if any(m.field_name == 'input_path' for m in port.members)), None)
+                established = view.source_facts(primary, selected, port=dataset, tool_name=tool.name)
+                scoped['source_coordinates'] = {k: established[k] for k in coordinate_fields if k in established} | coordinates(matched) | own | selected_coordinates | coordinates(
                     [row for scope, row in declarations if paths and paths == scope]) | {
                     key: raw[key] for key in ('species', 'assembly') if raw.get(key) is not None}
                 anatomy = scoped.get(str(intake_owner), {}).get('tissue_context')
@@ -468,6 +510,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                 and has_field(observed.path, choice['field'], axis='obs')):
                             arguments[name] = choice['field']
                     for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
+                        plan = spec.planning
+                        if name not in arguments and plan is not None and plan.observation_source:
+                            port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
+                            operand = arguments.get(port.members[0].field_name)
+                            field = view.retained_field(operand, port, tool, plan, selected)
+                            if field is not None:
+                                observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
+                                                                      app.run_store, retained_obs=True)
+                                if observed is not None and field not in overwritten and field in observed.fields(plan.observation_axis):
+                                    arguments[name] = field
                         if name not in arguments or spec.planning is None or spec.planning.observation_source is None:
                             continue
                         source = source_field_path(tool, name, arguments, selected, app.registry)
@@ -490,6 +542,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             raise ValueError('Selected source field no longer matches its exact consumer, axis or source.')
                         from agent.tools._file_identity import checked_file
                         checked_file(answer['component']['path'], answer['component']['sha256'])
+                    scoped['scientific_context'] = view
                     if tool.preparation_owner is not None:
                         from agent.orchestration.scientific_inputs import OperationPreparationContext
                         owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
@@ -502,10 +555,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     owner_requirements.extend(_owner_requirements(analysis.candidate_id, step_id, tool, original, exc, operations=analysis.operations, registry=app.registry))
                     return original if exc.bindings is None else exc.bindings
                 return arguments
-            bindings = {} if record is None else records.scalar_bindings(state.interactions, record)
-            from .local_resources import ResourceAdmissionError
+            bindings = records.scalar_bindings(state.interactions, record)
             try:
-                analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings, prepare_inputs=resolve)
+                analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings,
+                                             prepare_inputs=resolve, resolve_ports=resolve_ports)
             except (ResourceAdmissionError, ScientificDiagnostic) as exc:
                 result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=exc.code, message=str(exc)),))
                 return dict(admitted, preparation_result=result), None, (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(exc.code, str(exc))), None
@@ -514,6 +567,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 code=analysis.error.code, fields=analysis.error.diagnostic_fields),))
             return dict(admitted, preparation_result=result), None, ClientError(analysis.error.code, str(analysis.error)), None
         requirements = [r.to_dict() for r in analysis.requirements]
+        required_ports = {(r['step_id'],r['port']) for r in requirements}
+        for (step_id, port), offers in port_offers.items():
+            if (step_id, port) in required_ports or port != 'model':
+                continue
+            op = next(row for row in analysis.operations if row.step_id == step_id)
+            spec = app.registry.get(op.tool_name)
+            arg = next(p.members[0].field_name for p in spec.semantic_planning.consumer_ports if p.name == port)
+            if op.arguments.get(arg) is None:
+                req = ScientificRequirement(analysis.candidate_id, step_id, op.tool_name, None, port, arg, 'resource')
+                requirements.append(dict(req.to_dict(), offers=offers))
         from .dialogue_execution import _parameter_input
         for index, requested in enumerate(admitted.get('requested_parameters', ())):
             row = dict(tool=admitted['tool'], argument=requested) if isinstance(requested, str) else requested
@@ -565,9 +628,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
             if operation is None:
                 continue
-            if req['kind']=='external_input':
+            if req['kind'] == 'external_input' or (req['kind'] == 'resource'
+                    and (req['step_id'], req['port']) in port_offers and not req.get('offers')):
                 from .source_observations import source_offers
-                offers = source_offers(current, state.interactions, app.registry.get(operation.tool_name), req['port'])
+                offers = port_offers.get((req['step_id'], req['port']), ()) or source_offers(
+                    current, state.interactions, app.registry.get(operation.tool_name), req['port'])
                 if offers and (scopes := req.get('applicability', {}).get('association_source_scopes')):
                     from agent.tools.analysis.gwas_inputs import association_source_offers
                     offers = association_source_offers(offers, operation.arguments, scopes)
@@ -746,7 +811,7 @@ def role_answer_admission(sessions, interaction, record, *, arguments=()):
     values, roles, missing, metadata = _role_completion(sessions._application.registry,
         original, previous, interaction, roles, arguments)
     admitted = {k: _serialize(v) for k, v in previous.admitted.items()
-                if k not in {'preparation_result', 'native_resource_bindings', 'choices', 'resource_options', 'arguments'}}
+                if k not in records.PREPARATION_OUTPUT_FIELDS | {'arguments'}}
     admitted.update(kind='request_roles' if missing else 'execute', operation='plan',
         revision_id=interaction.base_revision_id, inputs=values, roles=roles, registered_input=metadata,
         arguments=[_serialize(vars(a)) for a in arguments],
@@ -810,7 +875,7 @@ def validate_role_admission(interaction, preceding):
             # admitted sources; verify the entire admission, not a new intake.
             expected = records.continued_admission(preceding, record, admitted['request_id'])
             actual = {k: _serialize(v) for k, v in admitted.items()
-                      if k not in {'preparation_result','native_resource_bindings','choices','resource_options'}}
+                      if k not in records.PREPARATION_OUTPUT_FIELDS}
             if actual != expected:
                 raise SessionError('Canonical role task changed after intake.')
             return
@@ -859,7 +924,7 @@ def resume_admission(interaction, preceding, record):
     previous = next(i for i in preceding if i.turn_id == record['previous'])
     original_admission = saved_admission(previous, preceding[:preceding.index(previous)])
     admitted = {k: _serialize(v) for k, v in original_admission.items()
-                if k not in {'preparation_result','native_resource_bindings','choices','resource_options'}}
+                if k not in records.PREPARATION_OUTPUT_FIELDS}
     admitted.update(revision_id=interaction.base_revision_id,
         request_id='turn-' + digest(dict(session=record['task_id'], turn=interaction.turn_id, action='resume')))
     if records.interrupted_answer(previous):

@@ -66,22 +66,35 @@ def test_aggregate_offers_observe_only_selected_population(tmp_path):
 
 def test_accepted_only_requirement_uses_exact_registry_channel():
     from types import SimpleNamespace
-    from agent.schemas import PriorOutputBinding,PriorOutputRef
-    from agent.orchestration.active_context import ActivePlanningContext,ActiveContextItem
-    binding=PriorOutputBinding('accepted-run','da','run_replicate_differential_accessibility','differential_accessibility',
-        'differential_accessibility.v1','a'*64,'b'*64,'c'*64,'accepted-file.v1')
-    # A controlled context witness tests transport; real Session projection owns
-    # publication authentication, independently covered by source contract tests.
-    sessions=SimpleNamespace(_interaction_session_id='s',planning_context_for_interaction=lambda *a,**k:(ActivePlanningContext('s','r',1,(ActiveContextItem('ctx.0',binding),)),{}))
-    ctx=replace(selected('prepare_scatac_regulatory_sequences'),sessions=sessions,interaction=SimpleNamespace(turn_id='answer'))
-    with pytest.raises(ScientificInputRequired) as missing:regions.prepare_operation(dict(selection_method='differential_accessibility'),ctx)
-    req,=missing.value.requirements;offer,=req.offers
-    assert offer['accepted_binding']==binding.to_dict() and not offer.get('source_input')
-    answered=replace(ctx,answers={'da_path':offer})
-    values=regions.prepare_operation(dict(selection_method='differential_accessibility'),answered)
-    assert values['da_path']==PriorOutputRef(binding,'da_path')
-    forged=dict(offer,accepted_binding=dict(offer['accepted_binding'],run_id='another-run'))
-    with pytest.raises(ScientificDiagnostic,match='captured'):regions.prepare_operation(dict(selection_method='differential_accessibility'),replace(ctx,answers={'da_path':forged}))
+    from agent.application.scientific_context import ScientificContext
+    from agent.schemas import PriorOutputBinding, PriorOutputRef
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.orchestration.active_context import ActiveContextItem
+
+    def binding(run):
+        return PriorOutputBinding(run, 'da', 'run_replicate_differential_accessibility',
+            'differential_accessibility', 'differential_accessibility.v1',
+            'a'*64, 'b'*64, 'c'*64, 'accepted-file.v1')
+
+    first, second = binding('first'), binding('second')
+    ctx = selected('prepare_scatac_regulatory_sequences')
+    sessions = SimpleNamespace(_application=SimpleNamespace(registry=ctx.registry, run_store=None))
+    items = (ActiveContextItem('ctx.0', first), ActiveContextItem('ctx.1', second))
+    interaction = SimpleNamespace(submission={})
+    view = ScientificContext(sessions, interaction, items, {'context':'current'}, (), {}, {})
+    context = replace(ctx, admitted={'scientific_context': view})
+    arguments = dict(selection_method='differential_accessibility')
+    one = replace(context, admitted={'scientific_context':replace(view, items=items[:1])})
+    assert regions.prepare_operation(arguments, one)['da_path'] == PriorOutputRef(first, 'da_path')
+    with pytest.raises(ScientificInputRequired) as missing:
+        regions.prepare_operation(arguments, context)
+    req, = missing.value.requirements
+    assert [offer['accepted_binding'] for offer in req.offers] == [first.to_dict(), second.to_dict()]
+    answered = replace(context, answers={'da_path':req.offers[1]})
+    assert regions.prepare_operation(arguments, answered)['da_path'] == PriorOutputRef(second, 'da_path')
+    forged = dict(req.offers[1], accepted_binding=binding('foreign').to_dict())
+    with pytest.raises(AuthorityError, match='captured'):
+        regions.prepare_operation(arguments, replace(context, answers={'da_path':forged}))
 
 
 def test_observation_digest_metadata_does_not_change_acceptance_mode():

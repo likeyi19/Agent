@@ -567,7 +567,9 @@ class AnalysisSessions:
             turns = tuple(updated if t.turn_id == turn_id else t for t in state.turns)
             changes = dict(revisions=state.revisions + (revision,), turns=turns)
             if valid:
-                changes.update(active_revision_id=revision_id, generation=state.generation + 1,
+                from .scientific_context import revision_focus
+                changes.update(scientific_focus=revision_focus(self, state, revision),
+                    active_revision_id=revision_id, generation=state.generation + 1,
                     navigation=state.navigation + (Navigation(turn_id, state.active_revision_id,
                                                                revision_id, state.generation + 1),))
             return replace(state, **changes)
@@ -593,7 +595,9 @@ class AnalysisSessions:
             self._validate_revision(revision)
             turn = SessionTurn(turn_id, state.active_revision_id, state.generation,
                                None, None, None, 'activated', revision_id=revision_id)
+            from .scientific_context import revision_focus
             return replace(state, active_revision_id=revision_id, generation=state.generation + 1,
+                           scientific_focus=revision_focus(self, state, revision),
                            turns=state.turns + (turn,), navigation=state.navigation + (
                                Navigation(turn_id, state.active_revision_id, revision_id, state.generation + 1),))
         return self._store._update(session_id, change)
@@ -665,24 +669,19 @@ class AnalysisSessions:
         groups = {g['handle']: g for g in result_groups(interaction.snapshot, state)}
         if any(handle not in groups for handle in selected):
             raise IntentError('unavailable_context')
-        if any(groups[handle]['canonical']['revision_id'] != interaction.base_revision_id
-               for handle in selected):
-            # Existing execution offers belong to the captured current Revision.
-            # A historical presentation operand must never alias a same-named
-            # current output; ordinary navigation can change the scientific base.
-            raise IntentError('unavailable_context')
         outputs = None
         if selected:
-            names = {member['output_name'] for handle in selected for member in groups[handle]['members']}
-            revision = next(r for r in state.revisions if r.revision_id == interaction.base_revision_id)
-            outputs = tuple(o for o in revision.outputs if o.name in names)
+            identities = {(member['revision_id'], member['output_name'])
+                          for handle in selected for member in groups[handle]['members']}
+            outputs = tuple(o for revision in state.revisions for o in revision.outputs
+                            if (revision.revision_id, o.name) in identities)
             if not outputs:
                 raise IntentError('unavailable_context')
             task = dict(task, input_results=list(selected))
         reuse = bool(selected) or value.get('context') == 'current'
         context, locators = self.planning_context_for_interaction(session_id, turn_id,
             reuse=reuse, selected_outputs=outputs, admitted=value)
-        if reuse and (context is None or not context.items):
+        if selected and (context is None or not any(item.selected for item in context.items)):
             raise IntentError('unavailable_context')
         return (replace(context, task=task) if context is not None else None), locators
 
@@ -695,8 +694,7 @@ class AnalysisSessions:
         science. The captured base is never replaced by the mutable active pointer.
         """
         from agent.orchestration.active_context import ActivePlanningContext, ActiveContextItem
-        from agent.orchestration.prior_outputs import (optional_binding_for_locator, validate_binding,
-                                                      qualified_dependencies_for_locator, companion_output_bindings)
+        from .scientific_context import accepted_objects
         from agent.schemas.orchestration import _serialize
         if type(integrity) is not bool or type(reuse) is not bool:
             raise TypeError('Planning context policies must be boolean.')
@@ -728,28 +726,43 @@ class AnalysisSessions:
             raise SessionError('Planning context differs from its captured Session revision.')
         if selected_outputs is not None and (type(selected_outputs) is not tuple
                 or not selected_outputs or len(set(selected_outputs)) != len(selected_outputs)
-                or any(output not in revision.outputs for output in selected_outputs)):
+                or any(not any(output in r.outputs for r in state.revisions) for output in selected_outputs)):
             raise SessionError('Scientific inputs differ from captured accepted outputs.')
-        bindings, sources = {}, {}
+        bindings, sources, labels, selected_bindings = {}, {}, {}, set()
+        focused = ()
         if reuse:
-            for output in revision.outputs if selected_outputs is None else selected_outputs:
-                binding = optional_binding_for_locator(output, self._application.run_store,
-                                                       self._application.registry)
-                sources[output] = ((binding,) if binding is not None else qualified_dependencies_for_locator(
-                    output, self._application.run_store, self._application.registry))
-                representations = tuple(view for source in sources[output] for view in
-                    companion_output_bindings(source, self._application.run_store, self._application.registry))
-                sources[output] = tuple(dict.fromkeys((*sources[output], *representations)))
-                for source in sources[output]:
-                    if source not in bindings:
-                        if integrity:
-                            validate_binding(source, store=self._application.run_store,
-                                registry=self._application.registry, integrity=True)
-                        # Upstream sources are offered without becoming selected
-                        # or retained outputs in the captured Revision.
-                        bindings[source] = []
-                if binding is not None:
-                    bindings[binding].append(output)
+            count = captured.get('dialogue', {}).get('context', {}).get('revision_count', len(state.revisions))
+            published = accepted_objects(self, state.revisions[:count])
+            focus = interaction.snapshot.get('scientific_focus', state.scientific_focus)
+            from agent.schemas.prior_output import PriorOutputBinding
+            focused = [PriorOutputBinding(**ref['accepted']) for values in focus.values()
+                       for ref in values if 'accepted' in ref]
+            order = tuple(dict.fromkeys((*(selected_outputs or ()), *revision.outputs, *published)))
+            inventory = {binding for _, values in published.values() for binding in values}
+            # A focused scientific dependency need not have its own displayed output.
+            for binding in focused:
+                if binding.run_id in {r.run_id for r in state.revisions}:
+                    inventory.add(binding)
+            versions = {r.run_id: number for number, r in enumerate(state.revisions, 1)}
+            for output in order:
+                primary, related = published[output]
+                sources[output] = related
+                if output in (selected_outputs or ()):
+                    selected_bindings.update(related)
+                for binding in related:
+                    version = versions.get(binding.run_id, versions.get(output.run_id))
+                    labels.setdefault(binding, f'{output.name} · {binding.tool_name} · {version}')
+            preferred = tuple(dict.fromkeys((
+                *(b for output in selected_outputs or () for b in sources[output]),
+                *(b for b in focused if b in inventory),
+                *(b for output in revision.outputs for b in sources[output]),
+                *(b for output in order for b in sources[output]))))
+            for binding in preferred:
+                bindings[binding] = []
+            for output in revision.outputs:
+                primary, _ = published[output]
+                if primary is not None:
+                    bindings[primary].append(output)
         from .turn_context import result_descriptions
         descriptions = captured.get('dialogue', {}).get('results')
         if descriptions is None:
@@ -768,7 +781,8 @@ class AnalysisSessions:
                     raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
         if not bindings and not descriptions:
             return None, MappingProxyType({})
-        items = tuple(ActiveContextItem(f'ctx.{index}', binding)
+        items = tuple(ActiveContextItem(f'ctx.{index}', binding, labels.get(binding),
+                                      binding in selected_bindings, binding in focused)
                       for index, binding in enumerate(bindings))
         locators = MappingProxyType({item.handle: tuple(bindings[item.binding]) for item in items})
         from .turn_context import result_groups

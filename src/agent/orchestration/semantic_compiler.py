@@ -717,6 +717,7 @@ def _analyze_candidate(
     planner_name: str = "semantic-compiler-contract",
     bindings: Mapping[str, Mapping[str, object]] | None = None,
     prepare_inputs=None,
+    resolve_ports=None,
 ) -> CandidateAnalysis:
     """The shared source, graph, operand and requirement passes."""
     from .native_parameters import request_source_applies
@@ -809,9 +810,18 @@ def _analyze_candidate(
                 except ValueError as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                         'Unknown or incompatible historical source.') from exc
-                # A captured model can be offered both as accepted context and
-                # as the selected checkpoint companion on a new query upload.
-                # Bind the complete request pair only for the same publication.
+                from agent.schemas.verification_authority import AuthorityError
+                chosen = [item.binding for item in context.items if item.selected]
+                if chosen and binding not in chosen:
+                    for exact in chosen:
+                        try:
+                            channel_for(exact, step.tool_name, source.target_port, registry)
+                        except AuthorityError:
+                            continue
+                        _raise_compile("EXPLICIT_INPUT_CONFLICT",
+                            "Scientific source differs from the explicitly selected result.")
+                # An explicit checkpoint pair retains authority when the
+                # planned accepted reference identifies the same publication.
                 from agent.tools.analysis.cell_representation import MODEL_SOURCE
                 if (step.tool_name in MODEL_SOURCE and source.target_port == 'model'
                         and 'trained_model_path' in request.inputs):
@@ -958,6 +968,23 @@ def _analyze_candidate(
             if all(rule.argument_name in tool.optional_arguments for rule in rules):
                 optional_occurrences[selector] += 1
 
+    ordered = _semantic_order(candidate)
+    ancestors = {}
+    for step in ordered:
+        dependencies = {*states[step.step_id].dependencies, *step.control_dependencies}
+        ancestors[step.step_id] = dependencies.union(*(ancestors[parent] for parent in dependencies))
+
+    def possible_producer(step, target_port):
+        return any(
+            producer.step_id != step.step_id
+            and step.step_id not in ancestors[producer.step_id]
+            and channel.producer_tool_name == producer.tool_name
+            and channel.consumer_tool_name == step.tool_name
+            and channel.target_port == target_port
+            for producer in candidate.steps
+            for channel in contract.step_output_channels
+        )
+
     for step in candidate.steps:
         tool = registry.get(step.tool_name)
         state = states[step.step_id]
@@ -1008,15 +1035,7 @@ def _analyze_candidate(
             if not available:
                 continue
             selector, rules = available[0]
-            selected_producer_is_available = any(
-                producer.step_id != step.step_id
-                and channel.producer_tool_name == producer.tool_name
-                and channel.consumer_tool_name == step.tool_name
-                and channel.target_port == target_port
-                for producer in candidate.steps
-                for channel in contract.step_output_channels
-            )
-            if selected_producer_is_available:
+            if possible_producer(step, target_port):
                 _raise_compile(
                     "AMBIGUOUS_SOURCE_SELECTION",
                     f"Target {step.tool_name}.{target_port} can use either a "
@@ -1057,56 +1076,6 @@ def _analyze_candidate(
                     'Function-qualified request input belongs to another selected function.',
                     diagnostic_fields={'step_id': step.step_id, 'tool_name': step.tool_name,
                                        'input_name': name})
-
-    blocked_lineages = []
-    for step in _semantic_order(candidate):
-        state = states[step.step_id]
-        for producer_step_id, channel in state.channel_sources:
-            lineage = None
-            if channel.producer_lineage_port is not None:
-                lineage = states[producer_step_id].lineages.get(
-                    channel.producer_lineage_port
-                )
-            if lineage is None and channel.producer_lineage_port is not None:
-                producer_state = states[producer_step_id]
-                dependencies = [(origin, port) for consumer, target, origin, port in blocked_lineages
-                                if consumer == producer_step_id and target == channel.producer_lineage_port]
-                if dependencies or channel.producer_lineage_port not in producer_state.target_ports:
-                    blocked_lineages.extend((step.step_id, channel.target_port, origin, port) for origin, port in
-                        (dependencies or [(producer_step_id, channel.producer_lineage_port)]))
-                    continue
-            if (
-                channel.required_lineage is not None
-                and lineage is not channel.required_lineage
-            ):
-                _raise_compile(
-                    "BROKEN_BRANCH_LINEAGE",
-                    f"Source for {step.tool_name}.{channel.target_port} does not "
-                    f"carry required {channel.required_lineage.value!r} lineage.",
-                    diagnostic_fields={
-                        "step_id": step.step_id,
-                        "tool_name": step.tool_name,
-                        "target_port": channel.target_port,
-                        "producer_step_id": producer_step_id,
-                        "source_port": channel.source_port,
-                    },
-                )
-            if lineage is not None:
-                existing = state.lineages.get(channel.target_port)
-                if existing is not None and existing is not lineage:
-                    _raise_compile(
-                        "CONFLICTING_BRANCH_LINEAGE",
-                        f"Target {step.tool_name}.{channel.target_port} receives "
-                        "conflicting branch lineage.",
-                        diagnostic_fields={
-                            "step_id": step.step_id,
-                            "tool_name": step.tool_name,
-                            "target_port": channel.target_port,
-                            "producer_step_id": producer_step_id,
-                            "source_port": channel.source_port,
-                        },
-                    )
-                state.lineages[channel.target_port] = lineage
 
     if bindings:
         for step_id, values in bindings.items():
@@ -1157,6 +1126,96 @@ def _analyze_candidate(
         raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Invalid explicit parameter binding.') from exc
     for step_id, (_, arguments) in selected.items():
         states[step_id].arguments = arguments
+    if resolve_ports is not None:
+        from agent.schemas import PriorOutputRef
+        from .prior_outputs import channel_for, validate_binding
+        from .scientific_inputs import missing_contract_ports
+        for step in candidate.steps:
+            tool = registry.get(step.tool_name)
+            arguments = states[step.step_id].arguments
+            if tool.semantic_planning is None:
+                continue
+            required = set(missing_contract_ports(tool, arguments))
+            for port in tool.semantic_planning.consumer_ports:
+                if any(m.field_name in arguments for m in port.members):
+                    continue
+                if not (port.request_sources and port.name in tool.source_input_types or port.accepted_upstream_types):
+                    continue
+                if possible_producer(step, port.name):
+                    continue
+                additions = resolve_ports(tool, port, arguments, step_id=step.step_id,
+                    required=port.required or any(m.field_name in required for m in port.members))
+                if not additions:
+                    continue
+                if set(additions) != {member.field_name for member in port.members}:
+                    raise ValueError('Scientific context did not supply a complete consumer port.')
+                references = [value for value in additions.values() if isinstance(value, PriorOutputRef)]
+                if references:
+                    binding = references[0].binding
+                    channel = channel_for(binding, tool.name, port.name, registry)
+                    expected = {member.argument_name: PriorOutputRef(binding, member.output_key)
+                                for member in channel.members}
+                    if additions != expected:
+                        raise ValueError('Scientific context changed an atomic accepted port.')
+                    validate_binding(binding, registry=registry, integrity=True)
+                    lineage = channel.required_lineage
+                else:
+                    roles = {source.lineage for source in port.request_sources}
+                    lineage = next(iter(roles)) if len(roles) == 1 else None
+                arguments.update(additions)
+                states[step.step_id].target_ports.add(port.name)
+                if lineage is not None:
+                    states[step.step_id].lineages[port.name] = lineage
+    blocked_lineages = []
+    for step in ordered:
+        state = states[step.step_id]
+        for producer_step_id, channel in state.channel_sources:
+            lineage = None
+            if channel.producer_lineage_port is not None:
+                lineage = states[producer_step_id].lineages.get(
+                    channel.producer_lineage_port
+                )
+            if lineage is None and channel.producer_lineage_port is not None:
+                producer_state = states[producer_step_id]
+                dependencies = [(origin, port) for consumer, target, origin, port in blocked_lineages
+                                if consumer == producer_step_id and target == channel.producer_lineage_port]
+                if dependencies or channel.producer_lineage_port not in producer_state.target_ports:
+                    blocked_lineages.extend((step.step_id, channel.target_port, origin, port) for origin, port in
+                        (dependencies or [(producer_step_id, channel.producer_lineage_port)]))
+                    continue
+            if (
+                channel.required_lineage is not None
+                and lineage is not channel.required_lineage
+            ):
+                _raise_compile(
+                    "BROKEN_BRANCH_LINEAGE",
+                    f"Source for {step.tool_name}.{channel.target_port} does not "
+                    f"carry required {channel.required_lineage.value!r} lineage.",
+                    diagnostic_fields={
+                        "step_id": step.step_id,
+                        "tool_name": step.tool_name,
+                        "target_port": channel.target_port,
+                        "producer_step_id": producer_step_id,
+                        "source_port": channel.source_port,
+                    },
+                )
+            if lineage is not None:
+                existing = state.lineages.get(channel.target_port)
+                if existing is not None and existing is not lineage:
+                    _raise_compile(
+                        "CONFLICTING_BRANCH_LINEAGE",
+                        f"Target {step.tool_name}.{channel.target_port} receives "
+                        "conflicting branch lineage.",
+                        diagnostic_fields={
+                            "step_id": step.step_id,
+                            "tool_name": step.tool_name,
+                            "target_port": channel.target_port,
+                            "producer_step_id": producer_step_id,
+                            "source_port": channel.source_port,
+                        },
+                    )
+                state.lineages[channel.target_port] = lineage
+
     # This policy belongs to AI semantic planning, after exact researcher binding.
     # Native Functions builds its own explicit plan and never enters this compiler.
     from .native_parameters import coordinate_native_parameters, select_native_parameters
@@ -1353,11 +1412,12 @@ def _analyze_candidate(
         operations, tuple(requirements), tuple(blocked_checks))
 
 
-def analyze_candidate(request, candidate, registry, contract=None, *, bindings=None, prepare_inputs=None):
+def analyze_candidate(request, candidate, registry, contract=None, *, bindings=None, prepare_inputs=None, resolve_ports=None):
     """Analyze a candidate without ever constructing an executable AgentPlan."""
     try:
         return _analyze_candidate(request, candidate, registry,
-            contract or build_semantic_compiler_contract(registry), bindings=bindings, prepare_inputs=prepare_inputs)
+            contract or build_semantic_compiler_contract(registry), bindings=bindings, prepare_inputs=prepare_inputs,
+            resolve_ports=resolve_ports)
     except SemanticPlanCompileError as exc:
         return CandidateAnalysis(candidate, AnalysisDisposition.INVALID, error=exc)
 

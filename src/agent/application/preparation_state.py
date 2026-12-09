@@ -15,6 +15,9 @@ from .session_state import SessionError, SessionConflictError, digest
 VERSION = 2
 
 
+PREPARATION_OUTPUT_FIELDS = frozenset({'preparation_result', 'native_resource_bindings',
+    'choices', 'resource_options', 'scientific_selection', 'scientific_declarations', 'scientific_explicit_focus'})
+
 def origin_record(interactions, record):
     origin = next((i for i in interactions if i.turn_id == record['task_origin']), None)
     if origin is None or origin.preparation is None or 'task' not in origin.preparation:
@@ -106,7 +109,7 @@ def choices(interaction):
         if req.get('member') is not None:
             identity['member'] = req['member']
         if req['kind']=='external_input' or req.get('applicability',{}).get('source_input_types'):
-            options.append(dict(identity, handle=token+'.upload', action='upload_source', label=message('en', 'preparation.uploadArgument', argument=req['argument'])))
+            options.append(dict(identity, handle=token+'.upload', action='upload_source', label=message('en', 'preparation.uploadArgument', argument=operand_label(req, 'en'))))
         if req['kind'] == 'scalar' and not req.get('choices'):
             option = dict(identity, action='parameter')
             selection = req.get('applicability', {})
@@ -156,6 +159,10 @@ _MEASUREMENT_LABELS = {
     'native_tfidf': 'preparation.nativeTfidf',
 }
 _OPERAND_LABELS = {
+    'input_path': 'preparation.inputMatrix',
+    'reference_input_path': 'preparation.referenceMatrix',
+    'partner_input_path': 'preparation.partnerMatrix',
+    'trained_model_path': 'native.model',
     'species': 'preparation.inputOrganism',
     'assembly': 'preparation.inputAssembly',
     'method': 'preparation.representationMethod',
@@ -236,6 +243,8 @@ def operand_label(requirement, language=None):
         return message(language, 'preparation.refinedGroups')
     if requirement.get('applicability', {}).get('field_selection'):
         return message(language, 'preparation.groupingField')
+    if requirement.get('port') == 'dataset' and name in ('path','dataset'):
+        return message(language, 'preparation.inputMatrix')
     label = _OPERAND_LABELS.get(name)
     if label:
         return message(language, label)
@@ -682,7 +691,7 @@ def continued_admission(interactions, record, request_id):
     """
     previous = next(i for i in interactions if i.turn_id == record['previous'])
     admitted = {k: _serialize(v) for k, v in previous.admitted.items()
-                if k not in {'preparation_result', 'native_resource_bindings', 'choices', 'resource_options'}}
+                if k not in PREPARATION_OUTPUT_FIELDS}
     requirements = {r['requirement_id']: r for r in observation(previous)['requirements']}
     for answer in record['answers']:
         if answer['provenance'] not in ('exact_submission', 'interpreted_resource', 'interpreted_parameter') or answer['kind'] not in ('scope', 'scalar', 'resource'):

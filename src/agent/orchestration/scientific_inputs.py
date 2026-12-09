@@ -135,7 +135,9 @@ class OperationPreparationContext:
             accepted = accepted_scientific_context(source, self.registry, store=store,
                                                    reference_roles=reference_roles)
         inherited = accepted.get('coordinates', {})
-        scoped = self.admitted.get('source_coordinates', {})
+        session_context = self.admitted.get('scientific_context')
+        known = {} if session_context is None else session_context.source_facts(source, self.selected)
+        scoped = known | self.admitted.get('source_coordinates', {})
         values = inherited | scoped | planned
         species_claims.extend(row['species'] for row in (scoped, inherited) if row.get('species') is not None)
         assembly_claims.update(row['assembly'] for row in (scoped, inherited) if row.get('assembly'))
@@ -238,9 +240,19 @@ class OperationPreparationContext:
         return replace(self,observe_existing=False).planned(source).get(rule['property'])
 
     def accepted_input(self, port, arguments):
-        """Exact accepted-result options through the existing captured context."""
-        from agent.application.source_observations import accepted_input
-        return accepted_input(self,port,arguments)
+        """Validate an owner-requested publication through the Session resolver."""
+        semantic = next(p for p in self.tool.semantic_planning.consumer_ports if p.name == port)
+        if all(arguments.get(m.field_name) is not None for m in semantic.members):
+            return arguments
+        view = self.admitted.get('scientific_context')
+        field = semantic.members[0].field_name
+        bindings, offers = ({}, ()) if view is None else view.bind(
+            self.tool, semantic, arguments, self.answers.get(field), needs=True)
+        if bindings:
+            return dict(arguments, **bindings)
+        raise ScientificInputRequired(ScientificInputRequirement(port, field, 'resource',
+            dependencies=('source:bytes',), offers=offers,
+            messages=('Select the exact accepted '+port+' result.',)))
 
     def existing(self, value):
         if not self.observe_existing:return None

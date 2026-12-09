@@ -11,6 +11,26 @@ exact original attachment in its captured raw declaration. Its derived native
 registration does not replace that identity or extend the parameter to a
 downstream matrix, another file, or another input port.
 
+## Reusing scientific objects in a Session
+
+AI Research derives available scientific objects from the Session's input
+registrations, accepted Revisions and scientific publications. A Session holds
+working references by role alongside its active Revision. Each continuation uses
+these same captured objects for interpretation, planning, and preparation.
+When a required role has one suitable candidate, preparation binds it. When
+several choices fit, it offers their exact identities. Selecting a historical
+object can supply a new operation without changing the recorded history of the
+source result. Reading or previewing a historical result preserves the working
+references.
+
+A dataset's confirmed species, assembly, and measurement apply to its exact
+recorded source. The model publication supplies its method and preprocessing
+identity. A new dataset needs its own applicable evidence. An explicit
+correction applies to the identified source in later work. Confirmed
+declarations remain available even if the task that requested them fails.
+Training settings stay with their training operation. Native Functions continue
+to consume their explicitly supplied operands.
+
 ## Canonical research preparation
 
 A clear scientific objective reaches planning even when an external file or an

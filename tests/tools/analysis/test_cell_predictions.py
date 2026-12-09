@@ -63,6 +63,7 @@ def test_classifier_preparation_binds_official_scope_and_excludes_other_tasks(mo
 
     args = dict(method='epiagent', species='human', assembly='hg38', input_path='query')
     context = SimpleNamespace(properties=lambda *_: {'measurement.X':'fragment_counts'},
+                              coordinate_context=lambda *_,**__: {'conflicts':()}, admitted={},
                               selected={'train':(owner.DI, args)})
     entries = [dict(id='base', kind='representation_model', resource=dict(args, files={}))]
     for variant, tissue in [('B','brain'), ('NT','other')]:
@@ -161,6 +162,7 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
         load=lambda path, pin: (dict(training=training, result=dict(n_cells=64)), pin)))
     context = SimpleNamespace(tool=SimpleNamespace(name=consumer), step_id='query',
         properties=lambda *_: {'measurement.X':'fragment_counts'}, existing=lambda _: None,
+        coordinate_context=lambda *_,**__: {'conflicts':()}, admitted={},
         interaction=SimpleNamespace(submission={}), selected={})
     args = dict(method='epiagent', species='human', assembly='hg38', input_path='cells',
                 trained_model_path='model', trained_model_sha256='a'*64, model_resource_id='alternative')
@@ -170,6 +172,9 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
     from agent.tools.analysis.unified_annotation import Gene, Vocabulary
     monkeypatch.setattr(panel, 'vocabulary', lambda: Vocabulary([Gene('HGNC:783', 'ATF1')]))
     explicit = dict(tool=consumer, argument='model_resource_id', value='alternative')
+    args.pop('method')
+    if consumer == owner.EMBED:
+        monkeypatch.setattr(owner.species_models, 'parent_operation', lambda path, pin: None)
     with planning_context(ActivePlanningContext('session',None,0,(),task={})):
         assert owner.prepare_operation(args, context, tool=consumer)['model_resource_id'] == 'base'
         context.selected['fit'] = (owner.MODEL_SOURCE[consumer], dict(method='epiagent', species='human'))

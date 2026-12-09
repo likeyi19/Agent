@@ -101,13 +101,30 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             return prepared
     arguments = dict(arguments)
     saved = arguments.get('trained_model_path')
-    cancer_parent = None
-    if tool in (TRAIN, EMBED) and saved:
-        accepted = context.existing(saved)
-        if accepted:
-            value, _ = OWNERS[TRAIN].load(accepted.path, accepted.sha256)
-            if cancer.is_cancer(value['training']):
-                cancer_parent = value['training']
+    from agent.schemas import PriorOutputRef, StepOutputRef
+    selected_training = publication = None
+    if saved is not None and tool in MODEL_SOURCE:
+        if isinstance(saved, StepOutputRef):
+            producer = context.selected.get(saved.step_id)
+            if producer is not None and producer[0] == MODEL_SOURCE[tool]:
+                selected_training = producer[1]
+        else:
+            pin = arguments.get('trained_model_sha256')
+            model = context.existing(saved) if isinstance(saved, PriorOutputRef) else None
+            if model is not None:
+                saved, pin = model.path, model.sha256
+            if isinstance(saved, (str, Path)) and isinstance(pin, str):
+                publication, _ = OWNERS[MODEL_SOURCE[tool]].load(saved, pin)
+                if tool == QDM:
+                    k = arguments.get('k', 20)
+                    if type(k) is not int or not 1 <= k <= publication['result']['n_cells']:
+                        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                            f"k must be an integer between 1 and {publication['result']['n_cells']}, inclusive.")
+                selected_training = publication['training']
+        if selected_training is not None and selected_training.get('method') is not None:
+            arguments.setdefault('method', selected_training['method'])
+    cancer_parent = (selected_training if tool in (TRAIN, EMBED) and publication is not None
+                     and cancer.is_cancer(selected_training) else None)
     cancer_model = cancer_parent or arguments.get('model_type') == cancer.MODEL_TYPE
     if tool not in ko.TOOLS:
         arguments = dataset_coordinates(arguments, context)
@@ -133,6 +150,16 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     if tool in ko.TOOLS:
         arguments = {'method':'epiagent','species':'human','assembly':'hg38',**arguments}
+    if not arguments.get('method') and arguments.get('model_resource_id'):
+        from agent.tools._native_process import NativeExecutionError
+        try:
+            selected_resource = library().get(arguments['model_resource_id'])
+        except (NativeExecutionError, ValueError, KeyError, OSError) as exc:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'The selected model resource is unavailable.') from exc
+        method = selected_resource['resource'].get('method')
+        if method in ('epiagent','epizoo'):
+            arguments['method'] = method
     method, species = arguments.get('method'), arguments.get('species')
     if tool in HUMAN_ONLY:
         if method not in (None, 'epiagent') or arguments.get('assembly') not in (None, 'hg38') or (
@@ -208,7 +235,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             ids, chosen = matches, matches[0] if len(matches) == 1 else None
     training = {}
     saved = arguments.get('trained_model_path')
-    from agent.schemas import PriorOutputRef, StepOutputRef
     pin = arguments.get('trained_model_sha256')
     if isinstance(saved, PriorOutputRef):
         accepted = context.existing(saved)
@@ -229,12 +255,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             inherited = producer[1].get('model_resource_id')
     base_checkpoint = None
     if isinstance(saved, (str, Path)) and isinstance(pin, str):
-        manifest, _ = OWNERS[MODEL_SOURCE[tool]].load(saved, pin)
-        if tool == QDM:
-            k = arguments.get('k', 20)
-            if type(k) is not int or not 1 <= k <= manifest['result']['n_cells']:
-                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                    f"k must be an integer between 1 and {manifest['result']['n_cells']}, inclusive.")
+        manifest = publication
         training = manifest['training']
         same_species = species_match(training['species'], species)
         if tool != EMBED and not same_species:
@@ -500,7 +521,9 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
             observed = None
         choice = getattr(context, 'answers', {}).get(measurement_key, {})
         selected = choice.get('parameter_change', {}).get(measurement_key)
-        declared = selected or arguments.get(measurement_key)
+        scope = getattr(context, 'admitted', {}).get('scientific_context')
+        prior = {} if scope is None else scope.source_facts(source, getattr(context, 'selected', {}))
+        declared = selected or arguments.get(measurement_key) or prior.get('matrix_semantics')
         if observed and (observed not in measurements or not shared_declaration and declared and observed != declared):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model preprocessing requires measured accessibility. The selected matrix has measurement ' + observed)
         if not (observed or declared) and source is not None:

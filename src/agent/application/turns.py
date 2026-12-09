@@ -41,8 +41,17 @@ def _update(sessions, turn_id, **changes):
             previous = head(tuple(i for i in state.interactions if i.turn_id != turn_id), record['task_id'])
             if previous is None or previous.turn_id != record['previous']:
                 raise SessionConflictError('Preparation answer raced with another continuation.')
-        return replace(state, interactions=tuple(replace(i, **changes) if i.turn_id == turn_id else i
-                                                  for i in state.interactions))
+        updates = dict(interactions=tuple(replace(i, **changes) if i.turn_id == turn_id else i
+                                          for i in state.interactions))
+        admitted = changes.get('admitted') or {}
+        focus = admitted.get('scientific_explicit_focus')
+        if focus:
+            from .scientific_context import combine_focus
+            interaction = next(i for i in state.interactions if i.turn_id == turn_id)
+            if (interaction.base_generation == state.generation
+                    and interaction.snapshot.get('scientific_focus') == state.scientific_focus):
+                updates['scientific_focus'] = combine_focus(state.scientific_focus, focus)
+        return replace(state, **updates)
     return sessions._store._update(sessions_id(sessions), change)
 
 
@@ -279,8 +288,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     if any(t.turn_id == turn_id for t in state.turns): raise SessionConflictError('Turn identity already used.')
     generation = state.generation if expected_generation is None else expected_generation
     if generation != state.generation: raise SessionConflictError('Session generation changed.')
-    from .input_sets import captured_models
-    input_sets = tuple(input_sets) + captured_models(sessions, state)
+    input_sets = tuple(input_sets)
     if reference_resources is not None:
         from .shared_resources import discover
         input_sets = tuple(input_sets) + discover(reference_resources, session_id)
@@ -288,8 +296,10 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     try:
         tool_names = {}
         captured = snapshot(sessions, state, tool_names=tool_names)
+        captured['scientific_focus'] = _serialize(state.scientific_focus)
         from .scientific_dialogue import capture as dialogue_capture
-        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id, tool_names=tool_names)
+        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id, tool_names=tool_names,
+            selected_results=(submission or {}).get('selected_results', ()))
         captured['dialogue']['prerequisite_capture_version'] = 2
         if (submission or {}).get('resume_task_id'):
             from .resource_continuation import catalog
@@ -337,7 +347,8 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                               submission=submission, language=inherited_language or 'en', language_source='inherited')
     def capture(current):
         if (current.generation != generation or current.interactions != state.interactions
-                or current.revisions != state.revisions or current.turns != state.turns):
+                or current.revisions != state.revisions or current.turns != state.turns
+                or current.scientific_focus != state.scientific_focus):
             raise SessionConflictError('Interaction capture raced with another turn.')
         return replace(current, interactions=current.interactions+(interaction,))
     sessions._store._update(session_id, capture)
@@ -431,7 +442,11 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             from .local_resources import LocalResourceAdmission, group_choices
             binding = LocalResourceAdmission._submission_binding(role_submission)
             choices = group_choices(binding, sessions._application.registry)
-            visible['dialogue']['selected_sources'] = choices['sources']
+            from .scientific_context import ScientificContext
+            projected = ScientificContext.for_task(sessions, state, interaction, context, {}, binding)
+            scientific = {row['source']:row for row in projected.public_sources()}
+            visible['dialogue']['selected_sources'] = [dict(row, **scientific[row['source']])
+                                                       for row in choices['sources']]
             visible['dialogue']['input_roles'] = choices['roles']
             current = (submission or {}).get('registered_input', {})
             current_ids = {member['resource_id'] for member in current.get('members', ())}
@@ -507,7 +522,8 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             decision = merge_decision(decision, interaction, sessions._application.registry)
         if chosen_groups:
             if isinstance(decision, (Execute, RequestRoles, RequestResources)):
-                decision = replace(decision, input_results=tuple(g['handle'] for g in chosen_groups), context='current')
+                decision = replace(decision, input_results=tuple(g['handle'] for g in chosen_groups),
+                                   context='new' if decision.context == 'new' else 'current')
             elif isinstance(decision, Answer) and decision.intent == 'scientific' and len(chosen_groups) == 1:
                 from .turn_decisions import ScientificTarget
                 decision = replace(decision, scientific=replace(decision.scientific,

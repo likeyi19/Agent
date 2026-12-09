@@ -568,18 +568,14 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             result['fastq_members'] = list(members)
         return result
 
-    def representation_models(state):
-        from agent.application.input_sets import captured_models
-        return [model for model in captured_models(application._application.sessions, state)
-                if 'trained_model_path' in model.execution_inputs]
-
     @app.get('/api/v1/sessions/{session_id}/interaction-options')
     def interaction_options(session_id: str, resource_ids: list[str] = Query(default=[])):
         from agent.application.structured_parameters import interaction_options
         from agent.application.local_resources import group_choices, source_field_choices, source_slot_choices
         state = application._application.sessions.load(session_id)
         result = interaction_options(application._application.sessions, state)
-        result['trained_models'] = [model.choice() for model in representation_models(state)]
+        from agent.application.scientific_context import model_choices
+        result['trained_models'] = [public for public, _ in model_choices(application._application.sessions, state).values()]
         result['sources'] = []
         if resource_ids:
             binding = application.resources.compose_group(tuple(resource_ids), attachment_candidates=True, verify_source=False)
@@ -817,10 +813,18 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         input_set = None
         if body.input_set_id is not None:
             input_set = inputs_by_id.get(body.input_set_id)
-            if input_set is None and body.input_set_id.startswith('captured-model-'):
-                state = application._application.sessions.load(session_id)
-                input_set = next((s for s in representation_models(state) if s.input_set_id == body.input_set_id), None)
-            if input_set is None:
+            if input_set is None and body.input_set_id.startswith('session-model-'):
+                from agent.application.scientific_context import model_choices
+                sessions = application._application.sessions
+                choice = model_choices(sessions, sessions.load(session_id)).get(body.input_set_id)
+                if choice is None:
+                    raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
+                _, selection = choice
+                selections = body.selected_results
+                if selection not in selections:
+                    selections = [*selections, selection]
+                body = body.model_copy(update=dict(input_set_id=None, selected_results=selections))
+            elif input_set is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
         if body.resource_ids is not None:
             if (uploads is None

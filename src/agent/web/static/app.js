@@ -14674,7 +14674,7 @@ async function refreshRequestOptions(sessionId = state.session?.session_id) {
     const selector = element("input-choice");
     const previousModel = selector.value;
     for (const option of selector.querySelectorAll("option[data-trained-model]")) option.remove();
-    state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("captured-model-"));
+    state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("session-model-"));
     for (const model of view.trained_models || []) {
       state.inputSets.push(model);
       const option = nativeOption(model.input_set_id, model.display_label);

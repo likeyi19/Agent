@@ -43,7 +43,7 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
         loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn_for_SCA)
         cuda = torch.device(device).type == 'cuda'
         options = inspect.signature(fine_tune_epiagent_for_SCA).bind(model, loader, num_steps=steps,
-            device=device, save_dir=str(root), optimizer_fused=cuda, offload_optimizer_state=cuda, **parameters)
+            device=device, save_dir=str(root), optimizer_fused=cuda, **parameters)
         options.apply_defaults()
         model = fine_tune_epiagent_for_SCA(*options.args, **options.kwargs)
         training_config = {k:v for k,v in options.arguments.items() if k not in ('model','train_dataloader','save_dir')}

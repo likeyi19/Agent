@@ -142,10 +142,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "6ea405a4e4d1a01329390f3564d491e24fadb87adcb2826196a4aaa53366203d",
-      "vendored_bytes": 47164,
+      "vendored_sha256": "642ef2c5043f1dedc871a110a26175425caa2202cf71a86f891a56eb5a279f22",
+      "vendored_bytes": 46195,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW and CPU staging of unmodified optimizer moments reduce peak GPU memory. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares the AdamW options and records actual AMP update outcomes. RDI uses exact partial epochs, shared AdamW memory options, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW keeps optimizer state on the training device. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares fused AdamW support and records actual AMP update outcomes. RDI uses exact partial epochs, fused AdamW support, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches."
     },
     {
       "path": "epiagent/utils.py",

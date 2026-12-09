@@ -141,7 +141,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     batch_classifier = classifier(512, len(classes))
     cuda = torch.device(device).type == 'cuda'
     training = {key:options[key] for key in ('learning_rate','classifier_learning_rate','weight_decay','warmup_steps','save_steps','log_steps')}
-    training.update(num_steps=options['steps'], optimizer_fused=cuda, offload_optimizer_state=cuda)
+    training.update(num_steps=options['steps'], optimizer_fused=cuda)
     fine_tune_epiagent_for_RDI(model, batch_classifier, loader, device=device, save_dir=str(root),
                                **training)
     model.zero_grad(set_to_none=True)

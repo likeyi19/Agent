@@ -8,23 +8,6 @@ from sklearn.metrics import roc_auc_score, average_precision_score
 from torch.optim.lr_scheduler import _LRScheduler
 from sklearn.metrics import accuracy_score, cohen_kappa_score, f1_score
 
-def _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state, *, weight_decay=0.01):
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay, fused=optimizer_fused)
-
-    if offload_optimizer_state:
-        # Keep AdamW moments in host RAM during the next forward/backward.
-        # The native optimizer consumes the same FP32 values on the same device.
-        def move_moments(to_host):
-            for parameter, state in optimizer.state.items():
-                for key in ('exp_avg', 'exp_avg_sq'):
-                    if key in state:
-                        state[key] = state[key].to('cpu' if to_host else parameter.device)
-
-        optimizer.register_step_pre_hook(lambda *_: move_moments(False))
-        optimizer.register_step_post_hook(lambda *_: move_moments(True))
-
-    return optimizer
-
 
 def fine_tune_epiagent_for_UFE(
     model,
@@ -38,7 +21,6 @@ def fine_tune_epiagent_for_UFE(
     warmup_steps=10000,
     is_logging=True,
     optimizer_fused=None,
-    offload_optimizer_state=False
 ):
     """
     Fine-tunes a pre-trained EpiAgent model using the provided DataLoader for unsupervised feature extraction.
@@ -82,7 +64,7 @@ def fine_tune_epiagent_for_UFE(
         logging.getLogger('').addHandler(console)
 
     # Initialize optimizer and learning rate scheduler
-    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, fused=optimizer_fused)
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
         return min((step+1)**-0.5, (step+1)*(warmup_steps**-1.5))
@@ -267,7 +249,6 @@ def fine_tune_epiagent_for_SCA(
     warmup_steps=10000,
     is_logging=True,
     optimizer_fused=None,
-    offload_optimizer_state=False,
 ):
     """
     Fine-tunes a pre-trained supervised EpiAgent model for Supervised Cell Type Annotation (SCA).
@@ -311,7 +292,7 @@ def fine_tune_epiagent_for_SCA(
         logging.getLogger('').addHandler(console)
 
     # Initialize optimizer and learning rate scheduler
-    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, fused=optimizer_fused)
 
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):
@@ -463,7 +444,6 @@ def fine_tune_epiagent_for_OSP(
     warmup_steps=30000,
     is_logging=True,
     optimizer_fused=None,
-    offload_optimizer_state=False,
     seed=None
 ):
     """
@@ -523,8 +503,8 @@ def fine_tune_epiagent_for_OSP(
         logging.getLogger('').addHandler(console)
 
     # Initialize the optimizer with parameters from both the main model and the classifier model.
-    optimizer = _training_optimizer(torch.nn.ModuleList([model, classifier_model]), learning_rate,
-                                    optimizer_fused, offload_optimizer_state)
+    optimizer = torch.optim.AdamW(torch.nn.ModuleList([model, classifier_model]).parameters(),
+                                  lr=learning_rate, fused=optimizer_fused)
 
     # Define a Noam-style learning rate scheduler.
     def noam_scheduler(step):
@@ -756,7 +736,7 @@ def fine_tune_epiagent_for_RDI(
     log_steps=500,
     warmup_steps=30000,
     is_logging=True,
-    *, classifier_learning_rate=1e-5, weight_decay=0.01, optimizer_fused=None, offload_optimizer_state=False,
+    *, classifier_learning_rate=1e-5, weight_decay=0.01, optimizer_fused=None,
 ):
     """
     Fine-tunes a pre-trained EpiAgent_BC model for the task of Reference Data Integration (RDI). 
@@ -806,8 +786,9 @@ def fine_tune_epiagent_for_RDI(
         logging.getLogger('').addHandler(console)
 
     # Initialize the optimizers
-    optimizer = _training_optimizer(model, learning_rate, optimizer_fused, offload_optimizer_state, weight_decay=weight_decay)
-    optimizer_classifier = _training_optimizer(classifier_model, classifier_learning_rate, optimizer_fused, False, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay, fused=optimizer_fused)
+    optimizer_classifier = torch.optim.AdamW(classifier_model.parameters(), lr=classifier_learning_rate,
+                                             weight_decay=weight_decay, fused=optimizer_fused)
 
     # Define a Noam learning rate scheduler
     def noam_scheduler(step):

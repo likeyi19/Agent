@@ -1260,6 +1260,8 @@ class InteractiveAgentApplication:
                     mode=preparation.question_mode(current))
                 if is_head:
                     question.update(preparation.field_question_presentation(current))
+                    if question['mode'] == 'confirm':
+                        question['correction_handle'] = 'spp.' + result['question_version'] + '.correct'
                 if preparation.is_annotation_tissue(current):
                     question['single_selection'] = True
                 if is_head:

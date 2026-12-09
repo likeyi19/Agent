@@ -157,6 +157,8 @@ _MEASUREMENT_LABELS = {
 }
 _OPERAND_LABELS = {
     'species': 'preparation.inputOrganism',
+    'assembly': 'preparation.inputAssembly',
+    'method': 'preparation.representationMethod',
     'sequence_model_resource': 'preparation.trainedSequenceModel',
     'sequence_ids': 'preparation.dnaRecords',
     'track_windows': 'preparation.orientedGenomicWindows',
@@ -355,11 +357,30 @@ def question_mode(requirement):
     return 'provide'
 
 
+def correction_requirement(interaction, preceding):
+    selection = (interaction.submission or {}).get('clarification_choice') or {}
+    if not selection.get('handle', '').endswith('.correct'):
+        return None
+    _, previous = intake_context(interaction, preceding)
+    result = observation(previous)
+    requirement = current_requirement(result)
+    if (not interaction.utterance.strip() or selection['question_turn_id'] != previous.turn_id
+            or selection['handle'] != 'spp.' + result['question_version'] + '.correct'
+            or requirement is None or question_mode(requirement) != 'confirm'):
+        raise SessionConflictError('Correction requires the current scientific confirmation.')
+    return requirement
+
+
 def question_text(requirement, language=None):
     from .dialogue_evidence import _unsafe_fact_value
     name = requirement['argument']
     label = operand_label(requirement, language)
     applicability = requirement.get('applicability', {})
+    if applicability.get('coordinate_conflict'):
+        return message(language, 'preparation.coordinateConflict', label=label)
+    if method := applicability.get('incompatible_method'):
+        return message(language, 'preparation.incompatibleRepresentation', method=method,
+                       species=applicability['species'], alternative=requirement['choices'][0])
     upload = applicability.get('reference_upload')
     if upload:
         kind = upload.get('kind')
@@ -813,7 +834,9 @@ def validate_record(session_id, interaction, preceding):
             if answer['question_turn_id'] != previous.turn_id:
                 raise SessionError('Answer question identity changed.')
             if answer['provenance'] == 'interpreted_parameter':
+                correction = correction_requirement(interaction, preceding)
                 if (answer['kind'] != 'scalar' or interaction.snapshot.get('preparation', {}).get('binding_turn_id') != previous.turn_id
+                        or correction is not None and correction != matches[0]
                         or parameter_value(interaction, matches[0], answer['grounding']) != _serialize(answer['value'])):
                     raise SessionError('Interpreted parameter changed its captured value or scope.')
             if answer['provenance'] == 'interpreted_source':
@@ -927,6 +950,15 @@ def active_answers(interactions, record):
             question_turn = by_id[answer['question_turn_id']]
             requirement = next(r for r in observation(question_turn)['requirements']
                                if r['requirement_id'] == answer['requirement_id'])
+            if answer['kind'] == 'scalar' and (answer['provenance'] == 'interpreted_parameter'
+                    or requirement.get('applicability', {}).get('incompatible_method')):
+                member = answer['argument']
+                paths = set(requirement.get('source_dependencies', ()))
+                active = {key: entry for key, entry in active.items() if not (
+                    any(dep.endswith(':declaration:' + member) for dep in entry[1].get('dependencies', ()))
+                    and (answer['step_id'] == entry[0]['step_id'] or
+                         paths and paths == set(entry[1].get('source_dependencies', ()))
+                         and member in ('species', 'assembly')))}
             if answer['kind'] == 'resource' and requirement['port'] == 'reference':
                 paths = set(requirement.get('source_dependencies', ()))
                 active = {key: value for key, value in active.items()
@@ -1100,9 +1132,18 @@ def public_question(interaction, preceding):
     resource_requirements = {r['requirement_id'] for r in requirements if r['kind'] in ('resource', 'input_resource')}
     result['resource_answer_choices'] = [dict(handle=c['handle'], label=c['label'])
         for c in choices(previous) if c['requirement_id'] in resource_requirements and 'choice_identity' in c]
-    if previous.preparation['candidate_origin'] is not None and requirements and all(r['kind']=='scalar' for r in requirements):
+    correction = correction_requirement(interaction, preceding)
+    if correction is not None:
+        requirements = [correction]
+        result['correction'] = True
+        correction_choices = {choice['handle'] for choice in choices(previous)
+                              if choice['requirement_id'] == correction['requirement_id']}
+        result['resource_answer_choices'] = [choice for choice in result['resource_answer_choices']
+                                             if choice['handle'] in correction_choices]
+    if previous.preparation['candidate_origin'] is not None and any(r['kind']=='scalar' for r in requirements):
         result.update(handle='@parameters', field='parameters',
-            missing=[{k:r[k] for k in ('step_id','tool_name','native_function','argument','member')} for r in requirements])
+            missing=[{k:r[k] for k in ('step_id','tool_name','native_function','argument','member')}
+                     for r in requirements if r['kind'] == 'scalar'])
     return result
 
 
@@ -1126,8 +1167,12 @@ def parameter_value(interaction, requirement, grounding, registry=None):
     value, = values.values()
     if requirement.get('member') is not None:
         value = value[requirement['member']]
-    if requirement.get('choices') and value not in requirement['choices']:
-        raise SessionError('Parameter value is outside the captured choices.')
+    if (question_mode(requirement) != 'confirm' and requirement.get('choices')
+            and value not in requirement['choices']):
+        from agent.tools.data.scatac_reference import species_match
+        if requirement['argument'] not in ('species', 'reference_species') or not any(
+                species_match(value, option) for option in requirement['choices']):
+            raise SessionError('Parameter value is outside the captured choices.')
     return _serialize(value)
 
 

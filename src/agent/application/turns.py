@@ -484,8 +484,11 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         scoped_admitted = None
         from .resource_continuation import selected_answer
         from .guidance_selection import selected_candidate
-        decision = (Execute(scoped_admitted['tool']) if scoped_admitted is not None else
-                    selected_candidate(interaction) or selected_answer(interaction, state.interactions))
+        correction = pending_public and pending_public.get('correction')
+        if scoped_admitted is not None:
+            decision = Execute(scoped_admitted['tool'])
+        elif not correction:
+            decision = selected_candidate(interaction) or selected_answer(interaction, state.interactions)
         if decision is None:
             from .structured_parameters import resolve_sources
             from .dialogue_execution import captured_input_group
@@ -495,6 +498,10 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             if language is not None:
                 _update(sessions, turn_id, language=language, language_source='authored')
                 interaction = replace(interaction, language=language, language_source='authored')
+        if correction:
+            answer_kind = {'@parameters': ParameterAnswer, '@roles': RoleAnswer, '@resources': ResourceAnswer}
+            if not isinstance(decision, (answer_kind[pending_public['handle']], Clarify)):
+                raise IntentError('invalid_prerequisite')
         from .structured_parameters import merge_decision
         if scoped_admitted is None:
             decision = merge_decision(decision, interaction, sessions._application.registry)

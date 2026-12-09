@@ -103,13 +103,14 @@ class OperationPreparationContext:
         properties.update(contract.outputs.get(port.name, {}))
         return properties
 
-    def coordinate_context(self, source, *, observe=True, reference_roles=()):
+    def coordinate_context(self, source, *, observe=True, reference_roles=(), report_conflicts=False):
         """Use the task's exact source scope and the selected producer's declarations."""
         from agent.schemas import PriorOutputRef, StepOutputRef
         from agent.application.source_observations import accepted_scientific_context, identity_parent
         from agent.tools.data.scatac_reference import canonical_species, species_match
         planned = {}
         species_claims = []
+        assembly_claims = set()
         anatomy_claims = set()
         seen = set()
         while isinstance(source, StepOutputRef) and source.step_id not in seen:
@@ -123,6 +124,8 @@ class OperationPreparationContext:
                     planned.setdefault(key, arguments[key])
                     if key == 'species':
                         species_claims.append(arguments[key])
+                    if key == 'assembly':
+                        assembly_claims.add(arguments[key])
                     if key == 'tissue_context':
                         anatomy_claims.add(arguments[key])
             source = parent
@@ -135,8 +138,27 @@ class OperationPreparationContext:
         scoped = self.admitted.get('source_coordinates', {})
         values = inherited | scoped | planned
         species_claims.extend(row['species'] for row in (scoped, inherited) if row.get('species') is not None)
+        assembly_claims.update(row['assembly'] for row in (scoped, inherited) if row.get('assembly'))
+        if report_conflicts and observe and source is not None:
+            from pathlib import Path
+            import h5py
+            if isinstance(source, PriorOutputRef) or isinstance(source, (str, Path)) and h5py.is_hdf5(source):
+                observed = self.existing(source)
+                if observed is not None and h5py.is_hdf5(observed.path):
+                    from agent.tools.analysis.peak_h5ad import dataset_species
+                    from agent.tools.analysis.sequence_reference import assembly_observations
+                    species = dataset_species(observed.path)
+                    if species is not None:
+                        species_claims.append(species)
+                        values.setdefault('species', species)
+                    claims = assembly_observations(observed.path, observed.sha256)['observations']
+                    labels = {label for row in claims for label in row['values']}
+                    if len(labels) > 1 or any(row['complete'] for row in claims):
+                        assembly_claims.update(labels)
+                        if len(assembly_claims) == 1:
+                            values.setdefault('assembly', next(iter(assembly_claims)))
         identities = {identity for value in species_claims if (identity := canonical_species(value)) is not None}
-        if 'species' in accepted.get('conflicts', ()) or len(identities) > 1:
+        if not report_conflicts and ('species' in accepted.get('conflicts', ()) or len(identities) > 1):
             raise ScientificDiagnostic('SCIENTIFIC_SOURCE_SPECIES_CONFLICT',
                 'Conflicting species declarations refer to the selected scientific source.')
         if len(species_claims) > 1 and any(not species_match(species_claims[0], claim) for claim in species_claims[1:]):
@@ -151,6 +173,13 @@ class OperationPreparationContext:
             values.pop('tissue_context', None)
         if accepted:
             values['accepted_source'] = accepted
+        if report_conflicts:
+            conflicts = set(accepted.get('conflicts', ()))
+            if len(species_claims) > 1 and any(not species_match(species_claims[0], claim) for claim in species_claims[1:]):
+                conflicts.add('species')
+            if len(assembly_claims) > 1:
+                conflicts.add('assembly')
+            return dict(values, conflicts=conflicts)
         if not observe or values.get('assembly') is not None:
             return values
         from pathlib import Path

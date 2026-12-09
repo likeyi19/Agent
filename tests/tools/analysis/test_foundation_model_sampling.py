@@ -102,7 +102,7 @@ def test_supervised_training_samples_native_tokens(monkeypatch, tmp_path, observ
         def construct(*args, is_random=False, **kwargs):
             assert is_random is True
             return native(*args, is_random=is_random, **kwargs)
-        def fit(model, train_dataloader, *, num_steps, device, save_dir, optimizer_fused, offload_optimizer_state):
+        def fit(model, train_dataloader, *, num_steps, device, save_dir, optimizer_fused):
             assert_sampling(train_dataloader.dataset, sentences, lambda row: row[0])
             return model
         monkeypatch.setattr(epiagent_data, 'CellDatasetForSCA', construct)

@@ -54,8 +54,7 @@ def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size
     model.train()
     model.criterion_CCA.pos_weight = torch.tensor(1., device=device)
     trained = fine_tune_epiagent_for_UFE(model, loader, num_steps=steps, device=device,
-                                         save_dir=str(output_dir), optimizer_fused=torch.device(device).type == 'cuda',
-                                         offload_optimizer_state=torch.device(device).type == 'cuda', **parameters)
+                                         save_dir=str(output_dir), optimizer_fused=torch.device(device).type == 'cuda', **parameters)
     from agent.tools.training_progress import phase
     phase('saving_checkpoint')
     torch.save(trained.state_dict(), output_dir / 'model.pth')

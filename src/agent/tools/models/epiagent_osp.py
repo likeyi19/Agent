@@ -105,7 +105,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings):
         rows[condition], rows.label_for_classification, labels, max_length=options['max_length'])
     loader = DataLoader(dataset, batch_size=options['batch_size'], collate_fn=collate_fn_for_OSP, shuffle=True)
     cuda = torch.device(device).type == 'cuda'
-    config = dict(num_steps=options['steps'], optimizer_fused=cuda, offload_optimizer_state=cuda,
+    config = dict(num_steps=options['steps'], optimizer_fused=cuda,
                   learning_rate=options['learning_rate'], warmup_steps=options['warmup_steps'],
                   log_steps=options['log_steps'], is_logging=False)
     head = classifier(model.config.hidden_size, 2)

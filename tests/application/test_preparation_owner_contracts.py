@@ -216,3 +216,79 @@ def test_selected_genome_retains_finite_motif_choices_and_taxonomy_conflict(tmp_
     monkeypatch.setattr(sequence_reference,'qualified_genome_entries',lambda:[entries[0],entries[2]])
     with pytest.raises(ScientificDiagnostic,match='Declared species'):
         tool.preparation_owner(dict(args,taxonomy_id=10090),context)
+
+
+def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, monkeypatch):
+    from agent.tools.analysis import cell_representation as representation
+
+    class TrainingModel(Model):
+        def complete(self, *, prompt, response_schema):
+            public = json.loads(prompt)
+            if 'turn_schema_version' in public:
+                self.calls.append(public)
+                utterance = public['utterance']
+                if utterance == 'Actually, these cells are 小鼠.':
+                    assert public['dialogue']['pending_prerequisite']['correction']
+                    argument = dict(tool=self.tool, argument='species', literal='小鼠', native_function=None,
+                                    start=utterance.index('小鼠'), end=utterance.index('小鼠') + 2)
+                    decision = dict(kind='answer_parameters', pending='@parameters', arguments=[argument])
+                else:
+                    arguments = [dict(tool=self.tool, argument='method', literal='EpiAgent', value='epiagent',
+                                      native_function=None, start=0, end=8)]
+                    for name, literal in [('steps', '9'), ('batch_size', '7')]:
+                        start = utterance.index(literal)
+                        arguments.append(dict(tool=self.tool, argument=name, literal=literal,
+                                              native_function=None, start=start, end=start + 1))
+                    decision = dict(kind='execute_plan', target=self.tool, arguments=arguments)
+                return json.dumps(dict(turn_schema_version=1, decision=decision))
+            if 'semantic_prompt_version' in public:
+                self.calls.append(public)
+                sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                    dict(step_id='train', tool=self.tool, sources=sources, control_dependencies=[])])))
+            if 'output_selection_schema_version' in public:
+                return json.dumps(dict(outputs=[dict(name='model', step_id='train', output_key='manifest_path')]))
+            return super().complete(prompt=prompt, response_schema=response_schema)
+
+    entries = [dict(id=method + species, kind='representation_model',
+                    resource=dict(method=method, species=species, assembly=assembly))
+               for method, species, assembly in [('epiagent', 'human', 'hg38'), ('epizoo', 'mouse', 'mm10')]]
+    monkeypatch.setattr(representation, 'library', lambda: SimpleNamespace(
+        entries=lambda: entries, check=lambda entry: entry['resource']))
+    model = TrainingModel(representation.TRAIN, roles=False)
+    app, executor = setup(tmp_path, model)
+    matrix = tmp_path / 'cells.h5ad'
+    data = ad.AnnData(np.eye(3))
+    data.uns['matrix_semantics'] = 'fragment_counts'
+    data.write_h5ad(matrix)
+    initial = app.submit_turn('session', 'original', 'EpiAgent unsupervised fine-tuning for 9 steps with batch size 7.',
+                              expected_generation=0, execution_inputs={'input_path': str(matrix)})
+    assert initial.status == 'clarification', initial.to_dict()
+    assert [option.get('value') for option in initial.clarification_choices
+            if option['argument'] == 'species'] == ['human']
+    corrected = app.submit_turn('session', 'correction', 'Actually, these cells are 小鼠.',
+        expected_generation=0, clarification_choice=dict(question_turn_id='original',
+            handle=initial.preparation_question['correction_handle']))
+    assert corrected.status == 'clarification', corrected.to_dict()
+    alternate = next(option for option in corrected.clarification_choices if option['argument'] == 'method')
+    assert alternate['value'] == 'epizoo'
+    assert 'incompatible' in corrected.preparation_question['text']
+    switched = app.submit_turn('session', 'switch', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='correction', handle=alternate['handle']))
+    assert switched.status == 'clarification', switched.to_dict()
+    assembly, = [option for option in switched.clarification_choices if option['argument'] == 'assembly']
+    assert assembly['value'] == 'mm10'
+    assert not executor.plans
+    done = app.submit_turn('session', 'assembly', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='switch', handle=assembly['handle']))
+    assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
+    state = app._application.sessions.load('session')
+    origin, correction, switch, confirmed = state.interactions
+    assert len({row.preparation['candidate_id'] for row in (origin, correction, switch, confirmed)}) == 1
+    assert origin.admitted['inputs'] == confirmed.admitted['inputs']
+    plan, = executor.plans
+    step, = plan.steps
+    expected = dict(method='epizoo', species='mouse', assembly='mm10',
+                    batch_size=7, steps=9, input_path=str(matrix))
+    assert {key: step.arguments[key] for key in expected} == expected
+    assert sum('semantic_prompt_version' in call for call in model.calls) == 1

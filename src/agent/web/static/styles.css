@@ -636,9 +636,15 @@ summary::-webkit-details-marker { display: none; }
 .scientific-result > summary { font-weight: 600; }
 .execution-progress { display: grid; gap: 5px; font-size: .85rem; margin: 0 0 .45rem; }
 .execution-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.execution-progress-row:first-child { display: flex; }
 .execution-operation { overflow-wrap: anywhere; }
-.execution-duration, .execution-percentage { color: var(--muted); white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; }
-.execution-percentage { inline-size: 6ch; }
+.execution-duration { margin-inline-start: auto; }
+.execution-duration, .execution-percentage, .progress-quantity { color: var(--muted); }
+.execution-duration, .execution-percentage, .progress-quantity, .attachment-state, #upload-status {
+  font-variant-numeric: tabular-nums;
+}
+.execution-duration, .execution-percentage, .progress-quantity { white-space: nowrap; text-align: end; }
+.execution-percentage { min-inline-size: 7ch; }
 .execution-progress-track { height: .3rem; overflow: hidden; border-radius: 99px; background: var(--line); }
 .execution-progress-track > span {
   display: block; height: 100%; background: var(--accent); transform-origin: left center;

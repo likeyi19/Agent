@@ -1737,15 +1737,22 @@ function renderAttachments(refreshHistory = true) {
     detail.className = "attachment-state";
     bindLocaleText(detail, language, locale => {
       const wording = id => uiMessage(locale, id);
+      const transfer = measuredProgress(a.completed, a.total, locale);
+      if (a.status === "uploading") {
+        const status = transfer?.fraction === 1 ? "attachment.transferCompleteRegistering" : "attachment.uploading";
+        return [wording(status), transfer?.quantity, transfer?.percent].filter(Boolean).join(" · ");
+      }
       return [formatBytes(a.size), a.status === "uploaded" ? wording("attachment.registeredEligibility")
-        : a.status === "uploading" ? (a.percent === 100 ? wording("attachment.transferCompleteRegistering") : `${wording("attachment.uploading")} ${a.percent || 0}%`)
-          : a.status === "failed" ? a.error || wording("attachment.uploadFailed") : wording("attachment.waitingToUpload")].filter(Boolean).join(" · ");
+        : a.status === "failed" ? a.error || wording("attachment.uploadFailed") : wording("attachment.waitingToUpload")].filter(Boolean).join(" · ");
     });
     label.append(name, detail);
     row.append(label);
     if (a.status === "uploading") {
       const progress = document.createElement("progress");
-      progress.max = 100; progress.value = a.percent || 0;
+      if (measuredProgress(a.completed, a.total, language)) {
+        progress.max = a.total;
+        progress.value = a.completed;
+      }
       bindMessageLabel(progress, "attachment.progress", language, {file: a.label});
       row.append(progress);
     }
@@ -1817,7 +1824,7 @@ async function uploadChatAttachment(a) {
     a.error = chromeMessage("attachment.limit", {limit: formatBytes(state.uploadMaxBytes)});
     renderAttachments(); updateControls(); saveAttachments(); return;
   }
-  a.status = "uploading"; a.percent = 0;
+  a.status = "uploading"; a.completed = a.total = null;
   renderAttachments(); updateControls(); saveAttachments();
   try {
     a.resource = await new Promise((resolve, reject) => {
@@ -1827,7 +1834,8 @@ async function uploadChatAttachment(a) {
       request.open("PUT", `/api/v1/sessions/${encodeURIComponent(a.sessionId)}/uploads/${encodeURIComponent(a.uploadId)}?filename=${encodeURIComponent(a.file.name)}&input_type=${inputType}`);
       request.setRequestHeader("Content-Type", "application/octet-stream");
       request.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable) a.percent = Math.floor(event.loaded * 100 / event.total);
+        a.completed = event.lengthComputable ? event.loaded : null;
+        a.total = event.lengthComputable ? event.total : null;
         if (state.attachments.includes(a)) renderAttachments();
       });
       request.addEventListener("load", () => {
@@ -2137,6 +2145,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "Auswahl treffen",
     "clarification.confirmDetails": "Bestätigung",
     "clarification.continue": "Bestätigen und fortfahren",
+    "clarification.correct": "Angaben korrigieren",
     "clarification.pending": "Rückfrage",
     "clarification.plotField": "Welches Beobachtungsfeld soll diese Abbildung einfärben?",
     "clarification.plotFieldCount": "{field} ({count} beobachtete Kategorien)",
@@ -2639,6 +2648,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "Koordinatenkonvention der Kontrollen",
     "preparation.controlGroupingField": "Gruppierungsfeld der Kontrollen",
     "preparation.controlPopulations": "Kontrollpopulationen",
+    "preparation.coordinateConflict": "Die gewählte Eingabe enthält widersprüchliche Angaben für {label}. Welcher Wert ist richtig?",
     "preparation.coordinateConvention": "Koordinatenkonvention",
     "preparation.crossSpeciesGeneRelationships": "Artübergreifende Genbeziehungen",
     "preparation.deNovo": "Zum De-novo-Transfer wechseln",
@@ -2653,6 +2663,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "Wählen Sie für „{label}“ mindestens eine Option für die GO-Anreicherung.",
     "preparation.groupingField": "Gruppierungsfeld",
     "preparation.human": "Mensch",
+    "preparation.incompatibleRepresentation": "Das gewünschte Modell {method} ist mit der gewählten Eingabe ({species}) nicht kompatibel. Stattdessen {alternative} verwenden?",
+    "preparation.inputAssembly": "Referenzgenom-Assembly",
     "preparation.inputMatrix": "Eingabematrix",
     "preparation.inputMatrixQuestion": "Was stellen die Werte in der {matrix} dar?",
     "preparation.inputMatrixTfidfQuestion": "Was stellen die Werte in der {matrix} dar? Davon hängt ab, ob die Analyse TF-IDF anwendet oder die bereits normalisierten Werte übernimmt.",
@@ -2690,6 +2702,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "Verfeinerte Gruppen",
     "preparation.regulatoryCategory": "Regulatorische Kategorie",
     "preparation.regulatoryGroups": "Regulatorische Gruppen",
+    "preparation.representationMethod": "Repräsentationsmethode",
     "preparation.resumeUnavailable": "Für diese Analyse gibt es keine Vorbereitung, die fortgesetzt werden kann.",
     "preparation.retainedGroups": "Ausgewählte Gruppierung beibehalten (Gruppenanzahl: {before}).",
     "preparation.retainedPairs": "Ausgewählte Gruppierung beibehalten und Makro-cCRE-Paare veröffentlicht.",
@@ -3232,6 +3245,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "Make a selection",
     "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirm and continue",
+    "clarification.correct": "Correct information",
     "clarification.pending": "Clarification needed",
     "clarification.plotField": "Which observation field should color this figure?",
     "clarification.plotFieldCount": "{field} ({count} observed categories)",
@@ -3734,6 +3748,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "control coordinate convention",
     "preparation.controlGroupingField": "control grouping field",
     "preparation.controlPopulations": "control populations",
+    "preparation.coordinateConflict": "The selected input has conflicting information for {label}. What is the correct value?",
     "preparation.coordinateConvention": "coordinate convention",
     "preparation.crossSpeciesGeneRelationships": "cross-species gene relationships",
     "preparation.deNovo": "Switch to de novo transfer",
@@ -3748,6 +3763,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "Select one or more {label} for GO enrichment.",
     "preparation.groupingField": "grouping field",
     "preparation.human": "Human",
+    "preparation.incompatibleRepresentation": "The requested {method} model is incompatible with the selected input ({species}). Use {alternative} instead?",
+    "preparation.inputAssembly": "reference genome assembly",
     "preparation.inputMatrix": "input matrix",
     "preparation.inputMatrixQuestion": "What do the values in the {matrix} represent?",
     "preparation.inputMatrixTfidfQuestion": "What do the values in the {matrix} represent? This determines whether the analysis applies TF-IDF or uses the supplied normalized values.",
@@ -3785,6 +3802,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "refined groups",
     "preparation.regulatoryCategory": "regulatory category",
     "preparation.regulatoryGroups": "regulatory groups",
+    "preparation.representationMethod": "representation method",
     "preparation.resumeUnavailable": "This analysis has no preparation that can be resumed.",
     "preparation.retainedGroups": "Retained the selected grouping ({before} groups).",
     "preparation.retainedPairs": "Retained the selected grouping and published macro-cCRE pairs.",
@@ -4327,6 +4345,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "Elige una opción",
     "clarification.confirmDetails": "Confirmación",
     "clarification.continue": "Confirmar y continuar",
+    "clarification.correct": "Corregir información",
     "clarification.pending": "Se necesita una aclaración",
     "clarification.plotField": "¿Qué campo de observación debe usarse para colorear esta figura?",
     "clarification.plotFieldCount": "{field} ({count} categorías observadas)",
@@ -4829,6 +4848,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "convención de coordenadas del control",
     "preparation.controlGroupingField": "campo de agrupación del control",
     "preparation.controlPopulations": "poblaciones de control",
+    "preparation.coordinateConflict": "La entrada seleccionada contiene información contradictoria para {label}. ¿Cuál es el valor correcto?",
     "preparation.coordinateConvention": "convención de coordenadas",
     "preparation.crossSpeciesGeneRelationships": "relaciones entre genes de especies distintas",
     "preparation.deNovo": "Cambiar a transferencia de novo",
@@ -4843,6 +4863,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "Seleccione una o más opciones de {label} para el enriquecimiento GO.",
     "preparation.groupingField": "campo de agrupación",
     "preparation.human": "Humano",
+    "preparation.incompatibleRepresentation": "El modelo solicitado {method} es incompatible con la entrada seleccionada ({species}). ¿Usar {alternative} en su lugar?",
+    "preparation.inputAssembly": "ensamblaje del genoma de referencia",
     "preparation.inputMatrix": "matriz de entrada",
     "preparation.inputMatrixQuestion": "¿Qué representan los valores de la {matrix}?",
     "preparation.inputMatrixTfidfQuestion": "¿Qué representan los valores de la {matrix}? Esto determina si el análisis aplica TF-IDF o utiliza los valores ya normalizados.",
@@ -4880,6 +4902,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "grupos refinados",
     "preparation.regulatoryCategory": "categoría reguladora",
     "preparation.regulatoryGroups": "grupos reguladores",
+    "preparation.representationMethod": "método de representación",
     "preparation.resumeUnavailable": "No hay ninguna preparación de este análisis que se pueda reanudar.",
     "preparation.retainedGroups": "Se conservó la agrupación seleccionada (número de grupos: {before}).",
     "preparation.retainedPairs": "Se conservó la agrupación seleccionada y se publicaron los pares de macro-cCRE.",
@@ -5422,6 +5445,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "Choisissez une option",
     "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirmer et continuer",
+    "clarification.correct": "Corriger les informations",
     "clarification.pending": "Précision nécessaire",
     "clarification.plotField": "Quel champ d’observation doit servir à colorer cette figure ?",
     "clarification.plotFieldCount": "{field} ({count} catégories observées)",
@@ -5924,6 +5948,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "convention des coordonnées des témoins",
     "preparation.controlGroupingField": "champ de regroupement des témoins",
     "preparation.controlPopulations": "populations témoins",
+    "preparation.coordinateConflict": "Les informations sur {label} sont contradictoires pour l’entrée sélectionnée. Quelle est la valeur correcte ?",
     "preparation.coordinateConvention": "convention des coordonnées",
     "preparation.crossSpeciesGeneRelationships": "relations entre gènes de différentes espèces",
     "preparation.deNovo": "Passer au transfert de novo",
@@ -5938,6 +5963,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "Faites votre sélection pour « {label} » en vue de l’enrichissement GO (un ou plusieurs choix).",
     "preparation.groupingField": "champ de regroupement",
     "preparation.human": "Humain",
+    "preparation.incompatibleRepresentation": "Le modèle demandé {method} est incompatible avec l’entrée sélectionnée ({species}). Utiliser {alternative} à la place ?",
+    "preparation.inputAssembly": "assemblage du génome de référence",
     "preparation.inputMatrix": "matrice d’entrée",
     "preparation.inputMatrixQuestion": "Que représentent les valeurs de la {matrix} ?",
     "preparation.inputMatrixTfidfQuestion": "Que représentent les valeurs de la {matrix} ? Cela détermine si l’analyse applique TF-IDF ou utilise les valeurs déjà normalisées.",
@@ -5975,6 +6002,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "groupes affinés",
     "preparation.regulatoryCategory": "catégorie régulatrice",
     "preparation.regulatoryGroups": "groupes régulateurs",
+    "preparation.representationMethod": "méthode de représentation",
     "preparation.resumeUnavailable": "Aucune préparation de cette analyse ne peut être reprise.",
     "preparation.retainedGroups": "Regroupement sélectionné conservé (nombre de groupes : {before}).",
     "preparation.retainedPairs": "Regroupement sélectionné conservé et paires de macro-cCRE publiées.",
@@ -6517,6 +6545,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "選択してください",
     "clarification.confirmDetails": "確認",
     "clarification.continue": "確認して続行",
+    "clarification.correct": "情報を訂正",
     "clarification.pending": "追加の確認が必要です",
     "clarification.plotField": "この図の色分けに使用する観測フィールドを選択してください。",
     "clarification.plotFieldCount": "{field}（観測カテゴリ数 {count}）",
@@ -7019,6 +7048,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "対照の座標規約",
     "preparation.controlGroupingField": "対照のグループ化フィールド",
     "preparation.controlPopulations": "対照集団",
+    "preparation.coordinateConflict": "選択した入力で{label}の情報が一致しません。正しい値を指定してください。",
     "preparation.coordinateConvention": "座標規約",
     "preparation.crossSpeciesGeneRelationships": "種間の遺伝子関係",
     "preparation.deNovo": "de novo 転移に切り替え",
@@ -7033,6 +7063,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "GO エンリッチメントに使用する {label} を1つ以上選択してください。",
     "preparation.groupingField": "グループ化フィールド",
     "preparation.human": "ヒト",
+    "preparation.incompatibleRepresentation": "要求された {method} モデルは選択された入力（{species}）に対応していません。代わりに {alternative} を使用しますか？",
+    "preparation.inputAssembly": "参照ゲノムのアセンブリ",
     "preparation.inputMatrix": "入力行列",
     "preparation.inputMatrixQuestion": "{matrix}の値は何を表していますか？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}の値は何を表していますか？回答によって、TF-IDF 正規化を行うか、正規化済みの値を使うかが決まります。",
@@ -7070,6 +7102,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "細分化したグループ",
     "preparation.regulatoryCategory": "制御カテゴリー",
     "preparation.regulatoryGroups": "制御グループ",
+    "preparation.representationMethod": "表現学習の手法",
     "preparation.resumeUnavailable": "この解析には再開できる準備がありません。",
     "preparation.retainedGroups": "選択したグループ分けを保持しました（{before} グループ）。",
     "preparation.retainedPairs": "選択したグループ分けを保持し、macro-cCRE ペアを公開しました。",
@@ -7612,6 +7645,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "옵션 선택",
     "clarification.confirmDetails": "확인",
     "clarification.continue": "확인하고 계속",
+    "clarification.correct": "정보 수정",
     "clarification.pending": "추가 확인 필요",
     "clarification.plotField": "이 그림의 색상에 사용할 관측 필드를 선택하세요.",
     "clarification.plotFieldCount": "{field} (관측 범주 {count}개)",
@@ -8114,6 +8148,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "대조군 좌표 규약",
     "preparation.controlGroupingField": "대조군 그룹화 필드",
     "preparation.controlPopulations": "대조 집단",
+    "preparation.coordinateConflict": "선택한 입력의 {label} 정보가 서로 다릅니다. 올바른 값을 알려 주세요.",
     "preparation.coordinateConvention": "좌표 규약",
     "preparation.crossSpeciesGeneRelationships": "종 간 유전자 관계",
     "preparation.deNovo": "de novo 전이로 전환",
@@ -8128,6 +8163,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "GO 풍부도 분석에 사용할 {label} 항목을 하나 이상 선택하세요.",
     "preparation.groupingField": "그룹화 필드",
     "preparation.human": "사람",
+    "preparation.incompatibleRepresentation": "요청한 {method} 모델은 선택한 입력({species})과 호환되지 않습니다. 대신 {alternative}을 사용하시겠습니까?",
+    "preparation.inputAssembly": "참조 유전체 어셈블리",
     "preparation.inputMatrix": "입력 행렬",
     "preparation.inputMatrixQuestion": "{matrix}의 값은 무엇을 나타내나요?",
     "preparation.inputMatrixTfidfQuestion": "{matrix}의 값은 무엇을 나타내나요? 이 답변에 따라 TF-IDF를 적용할지, 이미 정규화된 값을 사용할지 결정됩니다.",
@@ -8165,6 +8202,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "세분화된 그룹",
     "preparation.regulatoryCategory": "조절 범주",
     "preparation.regulatoryGroups": "조절 그룹",
+    "preparation.representationMethod": "표현 학습 방법",
     "preparation.resumeUnavailable": "이 분석에는 재개할 수 있는 준비 작업이 없습니다.",
     "preparation.retainedGroups": "선택한 그룹 구성을 유지했습니다({before}개 그룹).",
     "preparation.retainedPairs": "선택한 그룹 구성을 유지하고 macro-cCRE 쌍을 게시했습니다.",
@@ -8707,6 +8745,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "请选择",
     "clarification.confirmDetails": "请确认",
     "clarification.continue": "确认并继续",
+    "clarification.correct": "更正信息",
     "clarification.pending": "需要补充信息",
     "clarification.plotField": "请选择为这张图着色的观测字段。",
     "clarification.plotFieldCount": "{field}（{count} 个观测类别）",
@@ -9209,6 +9248,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "对照坐标约定",
     "preparation.controlGroupingField": "对照分组字段",
     "preparation.controlPopulations": "对照序列组",
+    "preparation.coordinateConflict": "所选输入的{label}信息存在冲突。请提供正确值。",
     "preparation.coordinateConvention": "坐标约定",
     "preparation.crossSpeciesGeneRelationships": "跨物种基因关系表",
     "preparation.deNovo": "切换为从头迁移",
@@ -9223,6 +9263,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "请选择用于 GO 富集分析的一个或多个{label}。",
     "preparation.groupingField": "分组字段",
     "preparation.human": "人类",
+    "preparation.incompatibleRepresentation": "所请求的 {method} 模型与所选输入（{species}）不兼容。是否改用 {alternative}？",
+    "preparation.inputAssembly": "参考基因组版本",
     "preparation.inputMatrix": "输入矩阵",
     "preparation.inputMatrixQuestion": "{matrix}中的数值代表什么？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}中的数值代表什么？这将决定分析是进行 TF-IDF 归一化，还是直接使用已有的归一化数值。",
@@ -9260,6 +9302,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "细化分组",
     "preparation.regulatoryCategory": "调控元件类别",
     "preparation.regulatoryGroups": "调控元件分组",
+    "preparation.representationMethod": "表征方法",
     "preparation.resumeUnavailable": "此分析没有可继续的准备工作。",
     "preparation.retainedGroups": "已保留原分组（{before} 组）。",
     "preparation.retainedPairs": "已保留原分组并发布 macro-cCRE 配对。",
@@ -9802,6 +9845,7 @@ const UI_CATALOG = {
     "clarification.chooseOption": "請選擇",
     "clarification.confirmDetails": "請確認",
     "clarification.continue": "確認並繼續",
+    "clarification.correct": "更正資訊",
     "clarification.pending": "需要補充說明",
     "clarification.plotField": "請選擇為這張圖著色的觀測欄位。",
     "clarification.plotFieldCount": "{field}（{count} 個觀測類別）",
@@ -10304,6 +10348,7 @@ const UI_CATALOG = {
     "preparation.controlCoordinateConvention": "對照組座標慣例",
     "preparation.controlGroupingField": "對照組分組欄位",
     "preparation.controlPopulations": "對照族群",
+    "preparation.coordinateConflict": "所選輸入的{label}資訊互相衝突。請提供正確值。",
     "preparation.coordinateConvention": "座標慣例",
     "preparation.crossSpeciesGeneRelationships": "跨物種基因關係",
     "preparation.deNovo": "切換為 de novo 轉移",
@@ -10318,6 +10363,8 @@ const UI_CATALOG = {
     "preparation.goOperands": "請為 GO 富集分析選取一或多個「{label}」選項。",
     "preparation.groupingField": "分組欄位",
     "preparation.human": "人類",
+    "preparation.incompatibleRepresentation": "所要求的 {method} 模型與所選輸入（{species}）不相容。是否改用 {alternative}？",
+    "preparation.inputAssembly": "參考基因組版本",
     "preparation.inputMatrix": "輸入矩陣",
     "preparation.inputMatrixQuestion": "{matrix}中的數值代表什麼？",
     "preparation.inputMatrixTfidfQuestion": "{matrix}中的數值代表什麼？這將決定分析是進行 TF-IDF 正規化，還是直接使用已有的正規化數值。",
@@ -10355,6 +10402,7 @@ const UI_CATALOG = {
     "preparation.refinedGroups": "細分後的分組",
     "preparation.regulatoryCategory": "調控類別",
     "preparation.regulatoryGroups": "調控分組",
+    "preparation.representationMethod": "表徵方法",
     "preparation.resumeUnavailable": "此分析沒有可繼續的準備工作。",
     "preparation.retainedGroups": "已保留所選分組（群組數：{before}）。",
     "preparation.retainedPairs": "已保留所選分組並發布 macro-cCRE 配對。",
@@ -11341,6 +11389,23 @@ function renderHistory({presentationOnly = false} = {}) {
                 option.field_presentation?.label || option.display_label || option.label);
             });
           }
+          if (confirming && question.correction_handle) {
+            const correct = document.createElement("button");
+            correct.type = "button";
+            correct.className = "secondary clarification-confirm";
+            correct.dataset.actionKey = "correct-clarification";
+            correct.dataset.handle = question.correction_handle;
+            bindMessage(correct, "clarification.correct", language);
+            correct.addEventListener("click", () => {
+              const composer = element("utterance");
+              composer.correctionQuestion = {
+                sessionId: state.session.session_id,
+                question_turn_id: turn.turn_id, handle: question.correction_handle
+              };
+              composer.focus();
+            });
+            choices.append(correct);
+          }
           if (referenceUpload) {
             const upload = document.createElement("button");
             upload.type = "button"; upload.className = "secondary preparation-upload"; upload.textContent = wording(question.reference_kind ? referenceUploadKind(turn)[3] : "attachment.addReferenceFasta");
@@ -11608,13 +11673,25 @@ function updateProgressText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+function measuredProgress(completed, total, language) {
+  if (!Number.isSafeInteger(total) || total <= 0 ||
+      !Number.isSafeInteger(completed) || completed < 0 || completed > total) return null;
+  const fraction = completed / total;
+  const tenths = completed === total ? 1000 : Math.min(999, Math.round(fraction * 1000));
+  const percent = new Intl.NumberFormat(displayLocale(language), {
+    style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1
+  }).format(tenths / 1000);
+  return {fraction, quantity: `${completed}/${total}`, percent};
+}
+
 function executionProgressPanel() {
   const panel = document.createElement("div"); panel.className = "execution-progress";
   const row = document.createElement("div"); row.className = "execution-progress-row";
   const label = document.createElement("span"); label.className = "execution-operation";
+  const quantity = document.createElement("span"); quantity.className = "progress-quantity";
   const duration = document.createElement("span"); duration.className = "execution-duration";
   duration.setAttribute("aria-live", "off");
-  row.append(label, duration);
+  row.append(label, quantity, duration);
   const measure = document.createElement("div"); measure.className = "execution-progress-row";
   const bar = document.createElement("div"); bar.className = "execution-progress-track";
   bar.setAttribute("role", "progressbar");
@@ -11671,19 +11748,18 @@ function executionProgressPanel() {
     }
     if (!detail) return;
     updateProgressText(label, detail.name);
-    const {completed, total} = detail;
-    const known = Number.isSafeInteger(total) && total > 0 &&
-      Number.isSafeInteger(completed) && completed >= 0 && completed <= total;
-    if (measure.hidden === known) measure.hidden = !known;
-    if (!known) {
+    const measured = measuredProgress(detail.completed, detail.total, language);
+    measure.hidden = quantity.hidden = !measured;
+    if (!measured) {
       shown = null;
       return;
     }
-    const fraction = completed / total;
-    const percent = completed === total ? 100 : Math.min(99, Math.floor(fraction * 100));
-    updateProgressText(percentage, new Intl.NumberFormat(displayLocale(language), {style: "percent"}).format(percent / 100));
+    const {fraction, percent} = measured;
+    updateProgressText(quantity, measured.quantity);
+    updateProgressText(percentage, percent);
     if (bar.getAttribute("aria-label") !== detail.name) bar.setAttribute("aria-label", detail.name);
-    if (bar.getAttribute("aria-valuenow") !== String(percent)) bar.setAttribute("aria-valuenow", String(percent));
+    bar.setAttribute("aria-valuenow", String(fraction * 100));
+    bar.setAttribute("aria-valuetext", `${measured.quantity} · ${percent}`);
     if (shown?.key !== detail.key || shown.fraction !== fraction) {
       fill.style.setProperty("--completed-fraction", fraction);
       shown = {key: detail.key, fraction};
@@ -12412,10 +12488,19 @@ function transferUpload(upload) {
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.responseType = "json";
     request.upload.addEventListener("progress", (event) => {
-      if (state.upload !== upload || !event.lengthComputable || event.total <= 0) return;
-      const percent = Math.min(100, Math.round(event.loaded * 100 / event.total));
-      element("upload-progress").value = percent;
-      uploadStatus(percent === 100 ? chromeMessage("attachment.registering") : chromeMessage("attachment.uploadProgress", {file: upload.file.name, percent}));
+      if (state.upload !== upload) return;
+      const bar = element("upload-progress");
+      const measured = event.lengthComputable && measuredProgress(event.loaded, event.total, displayLocale());
+      if (!measured) {
+        bar.removeAttribute("value");
+        uploadStatus(chromeMessage("attachment.uploadStart", {file: upload.file.name}));
+        return;
+      }
+      bar.max = event.total;
+      bar.value = event.loaded;
+      const status = measured.fraction === 1 ? chromeMessage("attachment.registering")
+        : chromeMessage("attachment.uploadStart", {file: upload.file.name});
+      uploadStatus(`${status} · ${measured.quantity} · ${measured.percent}`);
     });
     request.onload = () => {
       const data = request.response;
@@ -12441,7 +12526,7 @@ async function uploadSelectedFile() {
   if (!state.resourcesEnabled || !upload || upload.status === "uploading") return;
   upload.status = "uploading";
   element("upload-progress").hidden = false;
-  element("upload-progress").value = 0;
+  element("upload-progress").removeAttribute("value");
   uploadStatus(chromeMessage("attachment.uploadStart", {file: upload.file.name}));
   updateControls();
   try {
@@ -14599,6 +14684,7 @@ function startSubmission(body, answer = "") {
     answer, files: Object.freeze(files) });
   state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitting", steps: [] };
   appendLocalSubmission(state.submission);
+  if (body.clarification_choice) delete element("utterance").correctionQuestion;
   if (body.utterance && element("utterance").value === body.utterance) setComposerDraft("");
   saveConveniences();
   postSubmission(state.submission);
@@ -14614,9 +14700,13 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
     utterance, ...selectedModelConfiguration(),
   };
   if (candidateSelection !== null) body.candidate_selection = Object.freeze(candidateSelection);
+  if (clarificationChoice !== null) body.clarification_choice = Object.freeze(clarificationChoice);
+  if (clarificationChoice?.handle.endsWith(".correct")) {
+    startSubmission(body);
+    return;
+  }
   if (state.selectedResults?.length) body.selected_results = [...state.selectedResults];
   if (predecessorTurnId !== null) body.predecessor_turn_id = predecessorTurnId;
-  if (clarificationChoice !== null) body.clarification_choice = Object.freeze(clarificationChoice);
   const selectedIds = selectedResourceIds();
   const h5ads = state.attachments.filter((a) => a.resource.input_type === "h5ad").map((a) => a.resource.resource_id);
   if (state.attachments.length) body.attachment_ids = Object.freeze(state.attachments.map((a) => a.resource.resource_id));
@@ -14645,7 +14735,13 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
 
 element("turn-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!composing) submitRequest(element("utterance").value);
+  if (composing) return;
+  const composer = element("utterance");
+  const correction = composer.correctionQuestion;
+  if (correction?.sessionId === state.session?.session_id && composer.value.trim()) {
+    const {question_turn_id, handle} = correction;
+    submitRequest(composer.value, null, {question_turn_id, handle});
+  } else submitRequest(composer.value);
 });
 
 element("retry-turn").addEventListener("click", () => {

@@ -1,6 +1,5 @@
 """Species-local preparation for native joint EpiZooX datasets."""
 from pathlib import Path
-import json
 import shutil
 
 import anndata as ad
@@ -27,32 +26,10 @@ def _paths(value):
 
 
 def dataset_scope(path, checksum):
-    from .peak_h5ad import inspect, metadata_item
+    from .peak_h5ad import dataset_species
     from .sequence_reference import assembly_observations
-    from agent.tools.data.scatac_reference import canonical_species
-    scope = {}
-    with h5py.File(path) as handle:
-        item = metadata_item(handle, 'uns/species')
-        if isinstance(item, h5py.Dataset) and item.shape == () and item.dtype.kind in ('O','S','i','u'):
-            inspect(handle, require_matrix=False, metadata_paths=('uns/species',), max_logical_bytes=4096)
-            value = int(item[()]) if item.dtype.kind in ('i','u') else item.asstr()[()]
-            if isinstance(value, str) and value.startswith('{'):
-                try:
-                    value = json.loads(value)
-                except ValueError:
-                    value = None
-            if isinstance(value, (int, str)) or canonical_species(value):
-                scope['species'] = value
-        elif isinstance(item, h5py.Group):
-            # AnnData can encode the same qualified species descriptor as a mapping.
-            paths = ('uns/species/scientific_name', 'uns/species/taxonomy_id')
-            if all(isinstance(metadata_item(handle, p), h5py.Dataset) and handle[p].ndim == 0 for p in paths):
-                inspect(handle, require_matrix=False, metadata_paths=paths, max_logical_bytes=4096)
-                value = dict(scientific_name=read_elem(handle[paths[0]]), taxonomy_id=read_elem(handle[paths[1]]))
-                if isinstance(value['taxonomy_id'], (int, np.integer)):
-                    value['taxonomy_id'] = int(value['taxonomy_id'])
-                    if canonical_species(value):
-                        scope['species'] = value
+    species = dataset_species(path)
+    scope = {} if species is None else {'species': species}
     rows = assembly_observations(path, checksum)['observations']
     assemblies = {value for row in rows for value in row['values']}
     if len(assemblies) == 1 and any(row['complete'] for row in rows):

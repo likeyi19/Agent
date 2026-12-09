@@ -211,6 +211,35 @@ def matrix_measurement(handle, slot):
     return None
 
 
+def dataset_species(path):
+    """Read the bounded AnnData species declaration when present."""
+    import json
+    from anndata.io import read_elem
+    from agent.tools.data.scatac_reference import canonical_species
+    with h5py.File(path) as handle:
+        item = metadata_item(handle, 'uns/species')
+        if isinstance(item, h5py.Dataset) and item.shape == () and item.dtype.kind in ('O','S','i','u'):
+            inspect(handle, require_matrix=False, metadata_paths=('uns/species',), max_logical_bytes=4096)
+            value = int(item[()]) if item.dtype.kind in ('i','u') else item.asstr()[()]
+            if isinstance(value, str) and value.startswith('{'):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    value = None
+            if isinstance(value, (int, str)) or canonical_species(value):
+                return value
+        elif isinstance(item, h5py.Group):
+            # AnnData can encode the same qualified species descriptor as a mapping.
+            paths = ('uns/species/scientific_name', 'uns/species/taxonomy_id')
+            if all(isinstance(metadata_item(handle, p), h5py.Dataset) and handle[p].ndim == 0 for p in paths):
+                inspect(handle, require_matrix=False, metadata_paths=paths, max_logical_bytes=4096)
+                value = dict(scientific_name=read_elem(handle[paths[0]]), taxonomy_id=read_elem(handle[paths[1]]))
+                if isinstance(value['taxonomy_id'], (int, np.integer)):
+                    value['taxonomy_id'] = int(value['taxonomy_id'])
+                    if canonical_species(value):
+                        return value
+
+
 def scientific_properties(path, names, *, graph_inputs=()):
     """Read storage capabilities without loading matrices or recomputing science."""
     if not h5py.is_hdf5(path):

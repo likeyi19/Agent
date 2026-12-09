@@ -445,6 +445,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         scoped['source_coordinates']['tissue_context'] = anatomy
                 scoped['coordinate_resources'] = {port: next(iter(ids)) for port, ids in references.items()
                                                   if len(ids) == 1}
+                scoped['coordinate_answers'] = tuple(answer['argument'] for answer, requirement in history
+                    if answer['step_id'] == step_id and answer['kind'] == 'scalar'
+                    and requirement.get('applicability', {}).get('coordinate_conflict'))
                 try:
                     from pathlib import Path
                     from agent.tools.analysis.categorical import has_field
@@ -554,7 +557,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         # prerequisites before generic requested-parameter forms for that step.
         observed_keys = ('observed_selection', 'multiple_selection', 'selection_mapping',
                          'selection_builder', 'indexed_selection')
-        observed = [r for r in owner_requirements if any(r['applicability'].get(k) for k in observed_keys)]
+        observed = [r for r in owner_requirements if any(r['applicability'].get(k) for k in observed_keys)
+                    or r['kind'] == 'scalar' and r['argument'] in ('method', 'species', 'assembly')]
         requirements = observed + requirements + [r for r in owner_requirements if r not in observed]
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
         for index, req in enumerate(requirements):
@@ -631,7 +635,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
 def typed_answer(sessions, interaction):
     """Reduce every exact preparation answer once, before language dispatch."""
     selection = (interaction.submission or {}).get('clarification_choice') or {}
-    if not selection.get('handle', '').startswith('spp.'):
+    if not selection.get('handle', '').startswith('spp.') or selection['handle'].endswith('.correct'):
         return None
     state = sessions.load(sessions._interaction_session_id)
     preceding = tuple(i for i in state.interactions if i.turn_id != interaction.turn_id)
@@ -1083,6 +1087,9 @@ def interpreted_resource(sessions, interaction, decision):
     if len(matches)!=1:
         raise IntentError('invalid_prerequisite')
     req, option = matches[0]
+    correction = records.correction_requirement(interaction, preceding)
+    if correction is not None and correction != req:
+        raise IntentError('invalid_prerequisite')
     record = records.answer_question(preceding, interaction,
         values={req['requirement_id']:_serialize(option)}, interpreted=True)
     if req['kind'] == 'input_resource':
@@ -1202,6 +1209,7 @@ def interpreted_parameters(sessions, interaction, decision):
     if decision.pending != '@parameters' or state.interactions[-1].turn_id != interaction.turn_id:
         raise IntentError('invalid_prerequisite')
     records.validate_exact_submission(preceding, interaction, previous)
+    correction = records.correction_requirement(interaction, preceding)
     values, grounding = {}, {}
     for declaration in decision.arguments:
         from .dialogue_execution import _bind_arguments
@@ -1217,6 +1225,8 @@ def interpreted_parameters(sessions, interaction, decision):
         if len({r['step_id'] for r in matches}) != 1:
             raise IntentError('ambiguous_parameter')
         for req in matches:
+            if correction is not None and correction['requirement_id'] != req['requirement_id']:
+                raise IntentError('invalid_prerequisite')
             key=req['requirement_id']
             if key in values:
                 raise IntentError('conflicting_scientific_parameter')

@@ -1115,9 +1115,12 @@ def _analyze_candidate(
             tool = registry.get(semantic_steps[step_id].tool_name)
             for name, value in values.items():
                 argument = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+                representation_method = name == 'method' and tool.name in (
+                    'extract_cell_embeddings', 'fine_tune_foundation_model')
                 if (argument is None or argument.planning is None or not argument.planning.scientific_parameter
                         or argument.planning.accepted_artifact_kinds
                         or name in tool.application_inputs and name not in ('kwargs', 'species', 'assembly')
+                        and not representation_method
                         or name == 'function_name' and name in states[step_id].arguments):
                     raise SemanticPlanCompileError('INVALID_REQUEST_BINDING',
                         'Answer overlay cannot replace source identity or a selected method.')

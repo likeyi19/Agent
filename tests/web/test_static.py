@@ -732,10 +732,23 @@ def test_compact_execution_duration_boundaries():
               '1h 04m 05s','23h 59m 59s','1d 00h 00m','1d 01h 00m']
 
 
+def test_measured_progress_rounds_without_rounding_up_to_completion():
+    assert _execution_progress_javascript("""
+      return [0, 35, 100, 19999, 20000, null].map(n => measuredProgress(n, 20000, "en"));
+    """) == [
+        dict(fraction=0, quantity='0/20000', percent='0.0%'),
+        dict(fraction=35 / 20000, quantity='35/20000', percent='0.2%'),
+        dict(fraction=100 / 20000, quantity='100/20000', percent='0.5%'),
+        dict(fraction=19999 / 20000, quantity='19999/20000', percent='99.9%'),
+        dict(fraction=1, quantity='20000/20000', percent='100.0%'),
+        None,
+    ]
+
+
 def test_elapsed_clock_keeps_second_boundaries_through_quantized_polling():
     assert _execution_progress_javascript("""
       const panel = executionProgressPanel();
-      const value = () => panel.children[0].children[1].textContent;
+      const value = () => panel.children[0].children[2].textContent;
       const poll = (elapsed, key = "phase") => panel.updateProgress({elapsed, key, name:"Running"}, "en");
       const frames = [];
       poll(0);
@@ -753,8 +766,8 @@ def test_elapsed_clock_keeps_second_boundaries_through_quantized_polling():
 
 
 @pytest.mark.parametrize('status,phase,expected_name,percent,elapsed', [
-    ('running', 'inference', 'Cell embedding extraction', '57%', '2s'),
-    ('running', 'training', 'Cell embedding extraction', '57%', '5s'),
+    ('running', 'inference', 'Cell embedding extraction', '57.1%', '2s'),
+    ('running', 'training', 'Cell embedding extraction', '57.1%', '5s'),
     ('running', 'saving_result', 'Saving result', None, '5s'),
     ('running', None, 'Cell embedding extraction', None, '5s'),
     ('activated', None, None, None, None),
@@ -774,7 +787,7 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
         const details = section.children.at(-1);
         const progress = section.children.find(node => node.className === "execution-progress");
         const row = progress?.children[0], measure = progress?.children[1];
-        return {label: row?.children[0].textContent ?? null, elapsed: row?.children[1].textContent ?? null,
+        return {label: row?.children[0].textContent ?? null, elapsed: row?.children[2].textContent ?? null,
           percent: measure && !measure.hidden ? measure.children[1].textContent : null,
           operations: details.children[1].children.map(row => row.textContent),
           errors: section.children.at(-2).children.map(note => note.textContent)};
@@ -795,7 +808,7 @@ def test_workflow_percentage_counts_only_finished_operations_and_completion_keep
          finalProgress:final.children.some(node => node.className === "execution-progress"),
          names:final.children.at(-1).children[1].children.map(item => item.textContent)};
     """)
-    assert value == dict(name='pp.select_features', percent='33%', finalProgress=False,
+    assert value == dict(name='pp.select_features', percent='33.3%', finalProgress=False,
                          names=['pp.import_fragments', 'pp.select_features', 'tl.umap'])
 
 

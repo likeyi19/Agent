@@ -4,8 +4,9 @@ This code-only snapshot is EpiAgent 0.0.3 at upstream commit
 `9c4b7902537b14871bdb13d2fad43bff9974310a` from
 https://github.com/xy-chen16/EpiAgent. The independent research checkout was clean.
 `SOURCE.json` records the exact upstream Git blobs and source/vendored SHA-256
-identities. The training module includes the step-budget, optimizer memory and
-update-accounting changes recorded in the manifest. The RDI trainer records model and classifier AMP outcomes separately. The
+identities. The training module includes the step-budget, fused AdamW and
+update-accounting changes recorded in the manifest. AdamW moments stay on
+the training device. The RDI trainer records model and classifier AMP outcomes separately. The
 Dataset module documents native sampling defaults and preserves the RDI caller's
 signal matrix. The RDI matching utility uses the supplied batch column, keeps
 original cell IDs and records both cells in each simulated row. Pair indices use the same

@@ -6,6 +6,10 @@ from agent.tools.analysis import cell_representation as owner
 from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificDiagnostic
 
 
+def prepared_context(**kwargs):
+    return SimpleNamespace(coordinate_context=lambda *args, **options: {'conflicts': ()}, admitted={}, **kwargs)
+
+
 def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeypatch):
     import anndata as ad
     import numpy as np
@@ -15,7 +19,10 @@ def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeyp
 
     registry = build_default_tool_registry()
     context = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {}, {}, {}, [], None, None, None)
-    entries = [dict(kind='representation_model', id='fixture', resource=dict(method='epiagent', species='human', assembly='hg38'))]
+    entries = [dict(kind='representation_model', id=method + species,
+                    resource=dict(method=method, species=species, assembly=assembly))
+               for method, species, assembly in [('epiagent', 'human', 'hg38'),
+                   ('epizoo', 'human', 'hg38'), ('epizoo', 'mouse', 'mm10')]]
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries, check=lambda entry: entry['resource']))
     path = tmp_path/'matrix.h5ad'
     ad.AnnData(np.eye(3)).write_h5ad(path)
@@ -38,12 +45,40 @@ def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeyp
     assert prepared['species'] == 'human' and prepared['assembly'] == 'hg38'
 
 
+@pytest.mark.parametrize(('method', 'species', 'assembly'), [
+    ('epiagent', '人类', 'hg38'), ('epizoo', 'Mus musculus', 'mm10'),
+])
+def test_representation_uses_source_assembly_independently_of_species(tmp_path, monkeypatch, method, species, assembly):
+    import anndata as ad
+    import numpy as np
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.scientific_inputs import OperationPreparationContext
+
+    entry = dict(kind='representation_model', id='base',
+                 resource=dict(method=method, species=species, assembly=assembly))
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: [entry], check=lambda e: e['resource']))
+    registry = build_default_tool_registry()
+    context = OperationPreparationContext(registry.get(owner.TRAIN), 'train', registry, {}, {}, {}, [], None, None, None)
+    path = tmp_path / 'cells.h5ad'
+    data = ad.AnnData(np.eye(3))
+    data.uns['assembly'] = assembly
+    data.write_h5ad(path)
+    args = dict(method=method, species=species, input_path=str(path), matrix_semantics='fragment_counts')
+    assert owner.prepare_operation(args, context, tool=owner.TRAIN)['assembly'] == assembly
+    assert 'assembly' not in args
+    with pytest.raises(ScientificInputRequired) as question:
+        owner.prepare_operation(dict(args, assembly='hg19'), context, tool=owner.TRAIN)
+    requirement, = question.value.requirements
+    assert requirement.argument == 'assembly' and requirement.applicability['coordinate_conflict']
+    assert question.value.bindings['assembly'] == 'hg19'
+
+
 def test_resource_choices_and_measurement_are_bound_before_execution(monkeypatch):
     entries = []
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries, check=lambda entry: entry['resource']))
     args = dict(method='epizoo', species='mouse', assembly='mm10', input_path='matrix')
     observed = {'measurement.X':'peak_counts'}
-    context = SimpleNamespace(properties=lambda *args: observed, existing=lambda _: None)
+    context = prepared_context(properties=lambda *args: observed, existing=lambda _: None)
     def entry(identity):
         return dict(kind='representation_model', id=identity, resource=dict(method='epizoo', species='mouse', assembly='mm10'))
     with pytest.raises(ScientificDiagnostic, match='unavailable'):
@@ -53,7 +88,7 @@ def test_resource_choices_and_measurement_are_bound_before_execution(monkeypatch
     entries.append(entry('second'))
     with pytest.raises(ScientificInputRequired) as exc:
         owner.prepare_operation(args,context)
-    assert exc.value.requirements[0].choices == ('first','second')
+    assert [offer['handle'] for offer in exc.value.requirements[0].offers] == ['first', 'second']
     args['model_resource_id']='second'
     assert owner.prepare_operation(args,context)['model_resource_id']=='second'
     observed.clear()
@@ -79,7 +114,7 @@ def test_preparation_checks_selected_files_and_compiler_ownership(tmp_path, monk
                             provenance='Test bytes', usage='Preparation test')
     monkeypatch.setattr(owner, 'library', lambda: catalog)
     args = dict(method='epiagent', species='人类', assembly='hg38', input_path='matrix')
-    context = SimpleNamespace(properties=lambda *_: {'measurement.X': 'fragment_counts'})
+    context = prepared_context(properties=lambda *_: {'measurement.X': 'fragment_counts'})
     registry = build_default_tool_registry()
     for tool in (owner.TRAIN, owner.EMBED):
         spec = registry.get(tool)
@@ -93,15 +128,19 @@ def test_preparation_checks_selected_files_and_compiler_ownership(tmp_path, monk
 
 
 @pytest.mark.parametrize('species', ['人类', 'Human', 'Homo sapiens', '9606', 'NCBITaxon:9606'])
-def test_pretrained_embedding_binds_species_and_assembly_without_inventing_measurement(monkeypatch, species):
+def test_pretrained_embedding_requires_source_assembly_before_binding_model(monkeypatch, species):
     entry = dict(kind='representation_model', id='original',
                  resource=dict(method='epiagent', species='human', assembly='hg38'))
     classifier = dict(entry, id='classifier', resource=dict(entry['resource'], files={'classes': {}}))
     catalog = SimpleNamespace(entries=lambda: [entry, classifier], check=lambda selected: selected['resource'])
     monkeypatch.setattr(owner, 'library', lambda: catalog)
     args = dict(method='epiagent', species=species, input_path='matrix')
-    context = SimpleNamespace(properties=lambda *_: {}, existing=lambda _: None)
-    assert owner.prepare_operation(args, context) == dict(
+    context = prepared_context(properties=lambda *_: {}, existing=lambda _: None)
+    with pytest.raises(ScientificInputRequired) as question:
+        owner.prepare_operation(args, context)
+    assert question.value.requirements[0].choices == ('hg38',)
+    assert 'assembly' not in question.value.bindings
+    assert owner.prepare_operation(dict(args, assembly='hg38'), context) == dict(
         args, species='human', assembly='hg38', model_resource_id='original')
     assert args['species'] == species
 
@@ -118,7 +157,7 @@ def test_same_species_trained_model_retains_its_preprocessing(monkeypatch):
                  resource=dict(method='epizoo', species='mouse', assembly='mm10'))
     catalog = SimpleNamespace(entries=lambda: [entry], check=lambda selected: selected['resource'])
     monkeypatch.setattr(owner, 'library', lambda: catalog)
-    context = SimpleNamespace(
+    context = prepared_context(
         selected={'train': (owner.CLASSIFIER, dict(method='epizoo', species='mouse', model_resource_id='original'))},
         properties=lambda *_: {'measurement.X': 'fragment_counts'})
     args = dict(method='epizoo', species='Mus musculus', assembly='mm10', input_path='matrix',

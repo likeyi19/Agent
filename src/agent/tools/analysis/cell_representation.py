@@ -67,8 +67,30 @@ def representation_resources(catalog, method, species, assembly, *, classifier=F
     return {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
             and ('classes' in e['resource'].get('files', {})) == classifier
             and (not classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
-            and e['resource']['method'] == method and species_match(species, e['resource']['species'])
+            and e['resource']['method'] == method and (species is None or species_match(species, e['resource']['species']))
             and (not assembly or e['resource']['assembly'] == assembly)}
+
+
+def dataset_coordinates(arguments, context):
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
+    source = arguments.get('input_path')
+    if source is None:
+        return arguments
+    values = context.coordinate_context(source, report_conflicts=True)
+    arguments = dict(arguments)
+    answered = context.admitted.get('coordinate_answers', ())
+    for key in ('species', 'assembly'):
+        observed, declared = values.get(key), arguments.get(key)
+        equal = species_match if key == 'species' else lambda left, right: left == right
+        if key not in answered and (key in values['conflicts'] or (
+                observed is not None and declared is not None and not equal(observed, declared))):
+            raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar',
+                applicability={'coordinate_conflict': True}), bindings=arguments)
+        if declared is None and observed is not None:
+            if key == 'species':
+                observed = observed['scientific_name'] if isinstance(observed, dict) else str(observed)
+            arguments[key] = observed
+    return arguments
 
 
 def prepare_operation(arguments, context, *, tool=EMBED):
@@ -87,6 +109,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             if cancer.is_cancer(value['training']):
                 cancer_parent = value['training']
     cancer_model = cancer_parent or arguments.get('model_type') == cancer.MODEL_TYPE
+    if tool not in ko.TOOLS:
+        arguments = dataset_coordinates(arguments, context)
     if cancer_model:
         if species_match(arguments.get('species'), 'human'):
             arguments['species'] = 'human'
@@ -94,7 +118,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             if arguments.get(field) not in (None, value):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                     'EpiZooCancer uses the official human hg38 EpiZoo vocabulary.')
-            arguments[field] = value
+        arguments['method'] = 'epizoo'
         if tool == TRAIN:
             if arguments.get('strategy') is not None or saved and not cancer_parent:
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
@@ -109,8 +133,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     if tool in ko.TOOLS:
         arguments = {'method':'epiagent','species':'human','assembly':'hg38',**arguments}
-    if arguments.get('input_path') is not None and arguments.get('method') and 'species' not in arguments:
-        arguments = context.coordinate_arguments(arguments, arguments['input_path'])
     method, species = arguments.get('method'), arguments.get('species')
     if tool in HUMAN_ONLY:
         if method not in (None, 'epiagent') or arguments.get('assembly') not in (None, 'hg38') or (
@@ -118,20 +140,24 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
         if species is not None:
             arguments['species'] = species = 'human'
-    if tool == EMBED and not method:
+    if tool in (EMBED, TRAIN) and not method:
         raise ScientificInputRequired(ScientificInputRequirement('method', 'method', 'scalar',
-            choices=('epiagent', 'epizoo'), messages=('Select the method for embedding extraction.',)), bindings=arguments)
-    if method and not species:
-        choices = ('human',) if method == 'epiagent' else ('human', 'mouse')
-        raise ScientificInputRequired(ScientificInputRequirement('species', 'species', 'scalar', choices=choices,
-            messages=('Select the species of the input cells.',)), bindings=arguments)
-    if not method or not species:
+            choices=('epiagent', 'epizoo')), bindings=arguments)
+    if not method:
         return arguments
     from agent.tools._native_process import NativeExecutionError
     try:
         catalog = library()
     except NativeExecutionError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Configure the scientific model resource library.') from exc
+    if not species:
+        explicit, assembly = arguments.get('model_resource_id'), arguments.get('assembly')
+        entries = representation_resources(catalog, method, None, assembly,
+            classifier=tool == PREDICT and not saved, tissue=arguments.get('tissue_scope'))
+        choices = ('human',) if method == 'epiagent' or cancer_model else tuple(dict.fromkeys(
+            entry['resource']['species'] for key, entry in entries.items() if explicit in (None, key)))
+        raise ScientificInputRequired(ScientificInputRequirement('species', 'species', 'scalar', choices=choices,
+            messages=('Select the species of the input cells.',)), bindings=arguments)
     if tool in ko.TOOLS:
         from agent.schemas import PriorOutputRef, StepOutputRef
         role = 'knockout' if tool == ko.EVALUATE else 'reference'
@@ -173,7 +199,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if cancer_model:
         applicable = {key: entry for key, entry in applicable.items() if cancer.official_resource(entry['resource'])}
     ids = tuple(applicable)
-    chosen = arguments.get('model_resource_id')
+    chosen = explicit or getattr(context, 'answers', {}).get('model_resource_id', {}).get(
+        'parameter_change', {}).get('model_resource_id')
     if library_classifier and chosen and chosen not in applicable:
         matches = tuple(key for key,entry in applicable.items()
                         if entry['resource'].get('official_classifier') == chosen)
@@ -226,6 +253,18 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     if base_checkpoint:
         ids = tuple(identity for identity in ids
                     if applicable[identity]['resource']['files']['checkpoint']['sha256'] == base_checkpoint)
+    if not ids and tool in (TRAIN, EMBED) and not saved and not cancer_model:
+        alternative = 'epizoo' if method == 'epiagent' else 'epiagent'
+        if representation_resources(catalog, alternative, species, arguments.get('assembly')):
+            raise ScientificInputRequired(ScientificInputRequirement('method', 'method', 'scalar',
+                choices=(alternative,), dependencies=('declaration:species', 'declaration:assembly'),
+                applicability={'incompatible_method': method, 'species': species}), bindings=arguments)
+    if not arguments.get('assembly') and arguments.get('input_path') is not None:
+        candidates = (chosen,) if chosen in ids else ids if chosen is None else ()
+        assemblies = tuple(sorted({applicable[key]['resource']['assembly'] for key in candidates}))
+        if assemblies:
+            raise ScientificInputRequired(ScientificInputRequirement('assembly', 'assembly', 'scalar',
+            choices=assemblies, dependencies=('declaration:species',)), bindings=arguments)
     result = dict(arguments)
     if model_owns_resource and chosen is None:
         # The preceding training step will supply its prepared resource in the publication.
@@ -247,8 +286,11 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             if chosen:
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                     'The specified model resource is not among the compatible installed resources.')
-            raise ScientificInputRequired(ScientificInputRequirement('model_resource_id','model_resource_id','scalar',choices=ids,
-                messages=('Select the installed preprocessing and model resource.',)))
+            offers = tuple(dict(handle=key, label=applicable[key].get('label', key),
+                                parameter_change={'model_resource_id': key}) for key in ids)
+            raise ScientificInputRequired(ScientificInputRequirement('model_resource_id', 'model_resource_id', 'resource',
+                offers=offers, dependencies=('declaration:species', 'declaration:assembly', 'declaration:method'),
+                messages=('Select the installed preprocessing and model resource.',)), bindings=arguments)
         try:
             catalog.check(applicable[chosen])
         except (OSError, ValueError) as exc:
@@ -256,8 +298,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                                        'Required model or preprocessing files are unavailable or have changed.') from exc
         result['model_resource_id'] = chosen
         result['species'] = applicable[chosen]['resource']['species']
-        if tool == EMBED and not result.get('assembly'):
-            result['assembly'] = applicable[chosen]['resource']['assembly']
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT) and 'max_length' in arguments:
         from agent.tools.models.epiagent_osp import ARCHITECTURE
         capacity = ARCHITECTURE['max_rank_embeddings']
@@ -1234,8 +1274,7 @@ def _execute(tool, args, execution_identity):
             record['training_config'] = {k:kwargs.get(k, native[k].default) for k in
                                          ('learning_rate','warmup_steps','log_steps','save_steps')}
             record['training_config'].update(num_steps=options['steps'], alpha_for_CCA=1,
-                optimizer_fused=torch.device(device).type == 'cuda',
-                offload_optimizer_state=torch.device(device).type == 'cuda')
+                optimizer_fused=torch.device(device).type == 'cuda')
             trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
         else:
             lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous or cancer_model else None))

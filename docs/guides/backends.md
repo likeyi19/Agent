@@ -48,8 +48,12 @@ It also includes cancer-conditioned training and inference, MAF parsing, and
 native variant prioritization. `SOURCE.json` records the original research
 notebooks, synchronized file identities and the Agent training progress observer.
 EpiZoo declares `pyBigWig` in its `sequence` and `full` extras, and PyRanges
-`0.1.4` in `variant-prioritization` and `full`. EpiAgent's native UFE trainer supports exact partial epochs,
-fused AdamW and CPU staging of optimizer state.
+`0.1.4` in `variant-prioritization` and `full`. Managed EpiAgent UFE, SCA, RDI,
+OSP and PT use fused AdamW on CUDA. AdamW's moment tensors stay on the training
+device across iterations. For FP32 parameters, the two moments occupy about
+8 bytes per trainable parameter alongside weights, gradients and activations.
+Full-parameter runs may therefore need more GPU memory. Existing accepted model
+checkpoints contain model weights and remain usable.
 Original MIT licenses and attribution remain; EpiZoo's SEAM configuration also
 retains its Apache-2.0 notice and DNABERT-2/MosaicBERT attribution. See
 [EpiZoo NOTICE](../../third_party/epizoo/NOTICE) and

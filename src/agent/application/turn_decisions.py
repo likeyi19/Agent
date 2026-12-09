@@ -1940,6 +1940,13 @@ def interpret(model, utterance, public, *, diagnostic_context=None, authoritativ
     projected = _interpretation_public(public, utterance)
     payload = {'turn_schema_version': 1, 'utterance': utterance, **projected,
         'instructions': _intent_instructions()}
+    pending = public.get('dialogue', {}).get('pending_prerequisite') or {}
+    if pending.get('correction'):
+        payload['instructions'] = (*payload['instructions'],
+            'This message corrects the captured pending scientific question. Continue its original objective and inputs. '
+            'For a parameter correction, return answer_parameters with the exact tool, argument and literal from the current message. '
+            'The offered value is a proposal. Ground the researcher’s correction even if it differs from that value. '
+            'If the correction is unclear, ask for the needed declaration.')
     response_schema = decision_schema(public, utterance=utterance, include_language=include_language)
     if include_language:
         payload['instructions'] = (*payload['instructions'], INTERACTION_LANGUAGE)

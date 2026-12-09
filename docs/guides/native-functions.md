@@ -157,8 +157,8 @@ original human checkpoint with architecture `EpiAgent_OSP`. Construct
 accepted return as `classifier_model`. Construct the training DataLoader from
 the matched AnnData with Dataset `CellDatasetForOSP`, the condition column, and
 the same two `perturbation_labels` in resting/stimulated order. The native
-trainer saves model, classifier and loss history. CUDA users can select the
-native fused optimizer and CPU staging of its moments.
+trainer saves model, classifier and loss history. CUDA users can select fused
+AdamW. Its optimizer moments stay on the training device across iterations.
 
 For `inference.infer_reconstructed_signals`, select the accepted trained model.
 Construct the DataLoader with `TestCellDatasetForOSP` and **resting Query cells**

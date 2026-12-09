@@ -234,6 +234,27 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
     """Shared effective request rows; literal declarations retain their owners."""
     rows=bound_records(admitted,interactions,registry,interaction=interaction,
         current_utterance=None if interaction is None else interaction.utterance)
+    if interaction is not None and interaction.preparation is not None:
+        from .preparation_state import active_answers, candidate_for
+        record = interaction.preparation
+        correction_turns = {i.turn_id for i in interactions if (i.submission or {}).get(
+            'clarification_choice', {}).get('handle', '').endswith('.correct')}
+        replacements = {(answer['step_id'], requirement['tool_name'], answer['argument'], requirement['native_function'])
+                        for answer, requirement in active_answers(interactions, record)
+                        if answer['kind'] == 'scalar' and (
+                            requirement.get('applicability', {}).get('incompatible_method')
+                            or requirement.get('applicability', {}).get('coordinate_conflict')
+                            or answer['answering_interaction'] in correction_turns)}
+        if replacements:
+            candidate = candidate_for(interactions, record)
+            def replaced(row):
+                step_id = row.get('step_id')
+                if step_id is None:
+                    matches = [step.step_id for step in candidate.steps if step.tool_name == row['tool']]
+                    if len(matches) == 1:
+                        step_id = matches[0]
+                return (step_id, row['tool'], row['argument'], row.get('native_function')) in replacements
+            rows = [row for row in rows if not replaced(row)]
     from agent.tools.data.scatac_reference import canonical_species
     projected = []
     for row in rows:
@@ -348,6 +369,7 @@ def prepared_resource_values(plan, admitted, interactions, registry, *, interact
     for row in preparation_parameter_values(interaction,interactions,registry):
         step,value=resolved_parameter(plan.steps,row,registry,admitted,row['value'])
         actual=_serialize(step.arguments.get(row['argument']))
+        value = project_species_parameter(registry, step.tool_name, row['argument'], value, actual)
         if ((row['argument']=='kwargs' and (not isinstance(actual,dict) or any(actual.get(k)!=v for k,v in value.items())))
                 or (row['argument']!='kwargs' and actual!=value)
                 or (row['argument']!='function_name' and step.arguments.get('function_name')!=row.get('native_function'))):

@@ -145,7 +145,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_for_PT_train)
     native_options = dict(num_steps=options['steps'], learning_rate=options['learning_rate'],
         warmup_steps=options['warmup_steps'], log_steps=options['log_steps'], is_logging=False,
-        optimizer_fused=torch.device(device).type=='cuda', offload_optimizer_state=torch.device(device).type=='cuda')
+        optimizer_fused=torch.device(device).type=='cuda')
     fine_tune_epiagent_for_UFE(model, loader, device=device, save_dir=str(root), **native_options)
     phase('saving_checkpoint')
     torch.save(model.state_dict(), root/'model.pth')

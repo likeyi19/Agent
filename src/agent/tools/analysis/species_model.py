@@ -30,7 +30,7 @@ def parent_operation(path, checksum):
 def prepare(tool, args, context):
     from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement, ScientificDiagnostic
     from agent.schemas import PriorOutputRef, StepOutputRef
-    from .cell_representation import _prepare_measurement
+    from .cell_representation import _prepare_measurement, dataset_coordinates
     from .sequence_reference import genome_species_names
     args = dict(args)
     def question(key, message, choices=()):
@@ -73,15 +73,19 @@ def prepare(tool, args, context):
         for answer in context.answers.values():
             args.update(answer.get('parameter_change', {}))
         entries = library().entries()
-        if tool == JOINT and args.get('input_path') and not args.get('assembly'):
-            observed = context.coordinate_context(args['input_path'])
-            if observed.get('assembly'):
-                args['assembly'] = observed['assembly']
+        args = dataset_coordinates(args, context)
         species = args.get('species')
         genomes = [e for e in entries if e['kind']=='genome' and
                    args.get('assembly') in (None,e['resource']['assembly']) and
                    (not species or species_match(species, e['resource']['species'])
                     or species in genome_species_names(e['resource']['species']))]
+        if args.get('input_path') and not args.get('assembly') and genomes:
+            selected = args.get('genome_resource_id')
+            assemblies = tuple(sorted({e['resource']['assembly'] for e in genomes
+                                       if selected in (None, e['id'])}))
+            if assemblies:
+                raise ScientificInputRequired(ScientificInputRequirement('assembly', 'assembly', 'scalar',
+                    choices=assemblies, dependencies=('declaration:species',)), bindings=args)
         def request_reference(key, message, *, alternative=(), **details):
             raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource',
                 applicability={'reference_upload': details}, messages=(message,), offers=alternative), bindings=args)
@@ -203,6 +207,7 @@ def prepare(tool, args, context):
                                      measurement_key=measurement, shared_declaration=not primary)
         return args
     bound_resource = inherited.get('model_resource') or inherited.get('model_resource_id')
+    args = dataset_coordinates(args, context)
     if args.get('model_resource_id') and args['model_resource_id'] != bound_resource:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected resource conflicts with the inherited model.')
     for key in ('method','species','assembly'):
@@ -215,6 +220,9 @@ def prepare(tool, args, context):
                     args[key] = value
             if args.get(key) not in (None,value):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED','Selected model and '+key+' differ.')
+            if key == 'assembly' and not args.get(key) and args.get('input_path'):
+                raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar', choices=(value,),
+                    dependencies=('declaration:species',)), bindings=args)
             args[key]=value
     result = _prepare_measurement(args, context, args)
     additional = args.get('additional_input_path')

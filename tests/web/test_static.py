@@ -274,7 +274,7 @@ def test_result_chrome_tracks_language_and_keeps_other_language_fallback():
     ]
 
 
-def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, durable=True):
+def _javascript_poll(turn, *, refresh_error=None, reopen=False, durable=True, title='Analysis'):
     """Run the production poll/control functions with a bounded DOM/HTTP transport.
 
     JavaScriptCore drains the async Promise jobs after evaluation. setTimeout is
@@ -288,11 +288,12 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, dura
     locale = code[code.index('const UI_CATALOG'):code.index('function preparationButton')]
     controls = code[code.index('function updateControls'):code.index('function mergeTurn')]
     polling = code[code.index('function stopPolling'):code.index('// Display choice only:')]
+    polling += code[code.index('function revisionIsPresentable'):code.index('function displaySession')]
     polling += code[code.index('async function refreshCurrentSession'):code.index('async function openSession')]
     if reopen:
         polling += code[code.index('async function openSession'):code.index('function newTurnId')]
     session = dict(session_id='session', generation=1, turns=[turn], conversation_title='Analysis', active_revision_id=turn.get('revision_id'),
-                   revisions=[dict(revision_id=turn['revision_id'])] if turn.get('revision_id') else [])
+                   revisions=[dict(revision_id=turn['revision_id'], turn_id=turn['turn_id'])] if turn.get('revision_id') else [])
     setup = '''
       const result = {calls: [], errors: [], delays: [], displayed: [], merged: []};
       const dom = {};
@@ -311,18 +312,23 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, dura
       const saveConveniences = () => {};
       const readConveniences = () => ({});
       const renderHistory = () => {};
+      const inputContext = () => {};
       const setComposerDraft = value => {element('utterance').value = value;};
       const sessionPath = () => "/session";
       const turnPath = () => "/turn";
+      const revisionPath = () => "/revision";
+      const readRequestedArtifacts = async () => undefined;
       const mergeTurn = turn => {result.merged.push(turn);};
-      const displaySession = view => {state.session = view; result.displayed.push(view); updateControls();};
+      const displaySession = (view, preferred, addRecent, refreshOptions, read) => {
+        state.session = view; result.displayed.push(view); result.read = read; updateControls();
+      };
       element("retry-turn").hidden = true;
     '''
     setup += '\nconst turn = ' + json.dumps(turn) + ';'
     setup += '\nconst refreshed = ' + json.dumps(session) + ';'
     setup += '\nconst refreshError = ' + json.dumps(refresh_error) + ';'
     setup += '\nconst state = ' + json.dumps(dict(
-        session=dict(session_id='session', conversation_title='Analysis', turns=[], revisions=[dict(revision_id=value) for value in offered]),
+        session=dict(session_id='session', conversation_title=title, turns=[], revisions=[]),
         models=[{}], activeTurn=None, submission=dict(body=dict(turn_id='turn')), epoch=1, pollEpoch=0, posting=False,
         attachments=[], resources=[], fastqMembers=[], epizooResources=[])) + ';'
     setup += 'state.durableTurnIds = new Set(' + json.dumps(['turn'] if durable else []) + ');\n'
@@ -331,6 +337,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, dura
       const api = async path => {
         result.calls.push(path);
         if (path === "/turn/status") return turn;
+        if (path === "/revision") return {revision_id:turn.revision_id, result:turn.response};
         if (refreshError) throw refreshError;
         return refreshed;
       };
@@ -342,21 +349,18 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, dura
                              + setup + '\n' + invocation + '; return result;})()')
 
 
-def test_pending_poll_exposes_accepted_revision_and_keeps_submission_disabled():
+def test_pending_poll_keeps_previous_revision_and_disables_submission():
     turn = dict(session_id='session', turn_id='turn', status='finalizing', revision_id='new-result',
                 response=None, error=None, steps=[])
     pending = _javascript_poll(turn)
-    assert pending['calls'] == ['/turn/status', '/session']
-    assert pending['displayed'][0]['active_revision_id'] == 'new-result'
+    assert pending['calls'] == ['/turn/status']
+    assert pending['displayed'] == []
     assert pending['state']['activeTurn'] == turn and pending['state']['submission'] == {'body': {'turn_id': 'turn'}}
     assert pending['delays'] == [2000] and pending['errors'] == [None]
     assert pending['dom']['submit-turn']['disabled'] is True
     assert pending['dom']['cancel-turn']['hidden'] is True
     assert pending['dom']['retry-turn'].get('hidden') is not False
-    assert pending['dom']['turn-status']['textContent'].startswith('Analysis completed.')
-    already_visible = _javascript_poll(turn, offered=('new-result',))
-    assert already_visible['calls'] == ['/turn/status']
-    assert already_visible['dom']['submit-turn']['disabled'] is True
+    assert 'Preparing' in pending['dom']['turn-status']['textContent']
 
 
 def test_read_only_answer_poll_remains_pending_without_a_scientific_run():
@@ -389,7 +393,7 @@ def test_terminal_errors_stop_polling_and_are_owned_by_the_turn(status, error):
                 response=None, error=dict(code=error, message='Recorded failure.'), steps=[])
     result = _javascript_poll(turn)
     assert result['errors'] == [None]
-    assert result['merged'][0]['error'] == turn['error']
+    assert result['displayed'][0]['turns'][0]['error'] == turn['error']
     assert result['delays'] == [] and result['state']['activeTurn'] is None
     assert result['state']['submission'] is None
     assert result['dom']['submit-turn']['disabled'] is False
@@ -401,17 +405,18 @@ def test_saved_response_and_artifacts_complete_exactly_without_pending_inference
     turn = dict(session_id='session', turn_id='turn', status='answered', revision_id='result',
                 response=shown, error=None, steps=[])
     result = _javascript_poll(turn)
-    assert result['calls'] == ['/turn/status', '/session']
-    assert result['merged'][0]['response'] == shown
+    assert result['calls'] == ['/turn/status', '/session', '/revision']
+    assert result['merged'] == []
     assert result['displayed'][0]['turns'][0]['response'] == shown
+    assert result['read']['revision']['result'] == shown
     assert result['state']['activeTurn'] is None and result['delays'] == []
     assert result['dom']['submit-turn']['disabled'] is False
 
 
-def test_result_refresh_failure_does_not_stop_an_active_response_poll():
+def test_title_refresh_failure_does_not_stop_an_active_response_poll():
     turn = dict(session_id='session', turn_id='turn', status='finalizing', revision_id='result',
                 response=None, error=None, steps=[])
-    result = _javascript_poll(turn, refresh_error=dict(code='RESPONSE_UNAVAILABLE', message='Retry reading results.'))
+    result = _javascript_poll(turn, title='', refresh_error=dict(code='RESPONSE_UNAVAILABLE', message='Retry reading Session.'))
     assert result['calls'] == ['/turn/status', '/session'] and result['delays'] == [2000]
     assert result['state']['activeTurn'] == turn
     assert result['errors'][-1]['code'] == 'RESPONSE_UNAVAILABLE'
@@ -479,7 +484,7 @@ def test_pane_choice_survives_empty_session_refresh_and_resets_for_a_new_session
     code = (STATIC / 'app.js').read_text()
     navigation = code[code.index('function showWorkspacePanel'):code.index('function showResult(')]
     revisions = code[code.index('function renderRevisionHistory'):code.index('function clearArtifactView')]
-    display = code[code.index('function revisionToDisplay'):code.index('async function refreshCurrentSession')]
+    display = code[code.index('function revisionIsPresentable'):code.index('async function refreshCurrentSession')]
     actual = _javascript_value('(() => {' + navigation + revisions + display + """
       const nodes = {}, state = {}, snapshots = [];
       let focused = null;
@@ -652,7 +657,7 @@ def test_history_restores_details_and_focus_by_exact_turn_and_action_identity():
 ])
 def test_result_display_follows_server_active_identity_without_discarding_preview(previous_active, viewed, active, offered, expected):
     code = (STATIC / 'app.js').read_text()
-    function = code[code.index('function revisionToDisplay'):code.index('function displaySession')]
+    function = code[code.index('function revisionIsPresentable'):code.index('function displaySession')]
     previous = dict(session_id='s', active_revision_id=previous_active)
     view = dict(session_id='s', active_revision_id=active,
                 revisions=[dict(revision_id=name) for name in offered])
@@ -663,13 +668,13 @@ def test_result_display_follows_server_active_identity_without_discarding_previe
 
 def test_result_display_does_not_carry_preview_into_another_session():
     code = (STATIC / 'app.js').read_text()
-    function = code[code.index('function revisionToDisplay'):code.index('function displaySession')]
+    function = code[code.index('function revisionIsPresentable'):code.index('function displaySession')]
     assert _javascript_value('(() => {' + function + "return revisionToDisplay({session_id:'old',active_revision_id:'two'}, {session_id:'new',active_revision_id:'two',revisions:[{revision_id:'one'},{revision_id:'two'}]}, 'one');})()") == 'two'
 
 
 def test_answer_and_failed_turn_refresh_do_not_replace_same_revision_content():
     code = (STATIC / 'app.js').read_text()
-    functions = code[code.index('function revisionToDisplay'):code.index('async function refreshCurrentSession')]
+    functions = code[code.index('function revisionIsPresentable'):code.index('async function refreshCurrentSession')]
     # Run the production refresh path with the same accepted revision and changed
     # conversation status. No tool or provider interface exists in this renderer.
     script = """(() => {
@@ -679,7 +684,7 @@ def test_answer_and_failed_turn_refresh_do_not_replace_same_revision_content():
       const loads=[];
       const loadRevision=id=>loads.push(id), clearRevisionView=()=>loads.push(null);
       const rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},refreshRequestOptions=()=>{},localizeChrome=()=>{};
-      const shortIdentity=x=>x,resultLabel=x=>x;
+      const shortIdentity=x=>x,resultLabel=x=>x,terminal=()=>true;
     """ + functions + """
       for(const status of ['answered','clarification','running','failed','cancelled']) {
         displaySession({session_id:'s',active_revision_id:'one',generation:1,

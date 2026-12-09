@@ -99,7 +99,7 @@ def test_rich_view_is_reconstructed_without_persisting_scientific_state_locally(
     assert initialize.index('state.inputSets = inputs.choices') < initialize.index('resources = loadResources()')
     display = source[source.index('function displaySession'):source.index('async function refreshCurrentSession')]
     assert 'renderRevisionHistory()' in display
-    assert 'if (refreshRevision) loadRevision(nextRevisionId)' in display
+    assert 'loadRevision(nextRevisionId, revisionRead?.id === nextRevisionId ? revisionRead : null)' in display
     assert 'state.session = view' in display
 
 

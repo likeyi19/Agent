@@ -124,7 +124,7 @@ function saveConveniences() {
     polledTurnId: state.activeTurn ? state.activeTurn.turn_id : "",
     draft: element("utterance").value,
     inputSetId: element("input-choice").value,
-    viewedRevisionId: state.session && state.viewedRevisionId !== state.session.active_revision_id ? state.viewedRevisionId : null,
+    viewedRevisionId: state.session && state.viewedRevisionId !== presentedActiveRevision(state.session) ? state.viewedRevisionId : null,
     workspacePanel: element("research-layout").dataset.panel,
   };
   if (localSubmission()) value.submission = state.submission;
@@ -479,7 +479,7 @@ function focusWorkspacePanel(panel) {
 }
 
 function renderResultNavigation() {
-  const hasResults = Boolean(state.session?.revisions.length);
+  const hasResults = state.session?.revisions.some(revision => revisionIsPresentable(state.session, revision)) ?? false;
   element("research-layout").classList.toggle("has-results", hasResults);
   element("result-navigation").hidden = !hasResults;
 }
@@ -492,7 +492,8 @@ function showResult(revisionId) {
 }
 
 function renderRevisionHistory() {
-  const revisions = state.session ? state.session.revisions : [];
+  const revisions = state.session ? state.session.revisions.filter(revision => revisionIsPresentable(state.session, revision)) : [];
+  const currentRevision = presentedActiveRevision(state.session);
   const language = state.session?.language;
   const current = uiMessage(language, "results.current");
   element("result-choice").disabled = !revisions.length;
@@ -500,14 +501,14 @@ function renderRevisionHistory() {
     const option = document.createElement("option");
     option.value = revision.revision_id;
     const primary = `${uiMessage(language, "results.item")} ${revision.number ?? index + 1}`;
-    const secondary = revision.is_active ? current : "";
+    const secondary = revision.revision_id === currentRevision ? current : "";
     option.dataset.selectionPrimary = primary;
     option.dataset.selectionSecondary = secondary;
     option.dataset.selectionDescription = revision.outputs[0] || "";
     option.textContent = [primary, secondary, option.dataset.selectionDescription].filter(Boolean).join(" · ");
     return option;
   }));
-  element("result-choice").value = state.viewedRevisionId || state.session?.active_revision_id || "";
+  element("result-choice").value = state.viewedRevisionId || currentRevision || "";
 
 }
 
@@ -540,8 +541,9 @@ function clearRevisionView() {
   updateControls();
 }
 
-async function loadRevision(revisionId) {
+async function loadRevision(revisionId, read = null) {
   if (!state.session) return;
+  if (state.revision?.revision_id === revisionId) return;
   const sessionId = state.session.session_id;
   const epoch = state.epoch;
   const revisionEpoch = ++state.revisionEpoch;
@@ -554,13 +556,16 @@ async function loadRevision(revisionId) {
   renderResultNavigation();
   saveConveniences();
   clearArtifactView();
-  element("revision-view").hidden = true;
-  element("scientific-empty").hidden = false;
-  delete element("scientific-empty").dataset.localeText;
-  bindMessage(element("scientific-empty"), "results.loadingResults", state.session.language);
-  updateControls();
+  if (!read) {
+    element("revision-view").hidden = true;
+    element("scientific-empty").hidden = false;
+    delete element("scientific-empty").dataset.localeText;
+    bindMessage(element("scientific-empty"), "results.loadingResults", state.session.language);
+    updateControls();
+  }
   try {
-    const revision = await api(revisionPath(sessionId, revisionId));
+    if (read?.error) throw read.error;
+    const revision = read ? read.revision : await api(revisionPath(sessionId, revisionId));
     if (epoch !== state.epoch || revisionEpoch !== state.revisionEpoch) return;
     state.revision = revision;
     renderRevision(revision);
@@ -1404,30 +1409,37 @@ function primaryScientificFiles(artifacts, selectedOutputs = []) {
   }).map((a) => a.handle));
 }
 
-function loadRequestedArtifacts(turn) {
-  const presentation = Boolean(turn.response.artifacts?.length);
+function requestedArtifactKey(sessionId, turn) {
+  return JSON.stringify([sessionId, turn.turn_id, turn.revision_id]);
+}
+
+async function readRequestedArtifacts(sessionId, turn) {
+  const presentation = Boolean(turn.response?.artifacts?.length);
   const recipe = turn.export_requested === true;
   if (!presentation && !recipe) return;
+  const [inventory, figures] = await Promise.allSettled([
+    recipe ? api(`${turnPath(sessionId, turn.turn_id)}/scientific-artifacts`) : { artifacts: [] },
+    presentation ? api(`${turnPath(sessionId, turn.turn_id)}/artifacts`) : { artifacts: [] },
+  ]);
+  return {
+    artifacts: (inventory.value?.artifacts || []).filter(artifact => supportedScientificFile(artifact)
+      && artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id
+        || recipe && artifact.artifact_type === "scientific_composition" && artifact.revision_id === null)),
+    presentations: figures.value?.artifacts || [],
+  };
+}
+
+function loadRequestedArtifacts(turn) {
+  if (!turn.response.artifacts?.length && turn.export_requested !== true) return;
   const sessionId = state.session.session_id;
-  const key = JSON.stringify([sessionId, turn.turn_id, turn.revision_id]);
-  const cached = state.scientificFiles.get(key);
-  if (cached) return;
+  const key = requestedArtifactKey(sessionId, turn);
+  if (state.scientificFiles.has(key)) return;
   const epoch = state.epoch;
   const entry = { artifacts: [], presentations: [] };
   state.scientificFiles.set(key, entry);
-  // Inventory is metadata only and requested once per captured result. Regular
-  // conversation polling reuses this display cache; refresh reads it afresh.
-  Promise.allSettled([
-    recipe ? api(`${turnPath(sessionId, turn.turn_id)}/scientific-artifacts`) : Promise.resolve({ artifacts: [] }),
-    presentation ? api(`${turnPath(sessionId, turn.turn_id)}/artifacts`) : Promise.resolve({ artifacts: [] }),
-  ]).then(([inventory, figures]) => {
+  readRequestedArtifacts(sessionId, turn).then(files => {
     if (epoch !== state.epoch || state.scientificFiles.get(key) !== entry) return;
-    if (inventory.status === "fulfilled") {
-      entry.artifacts = inventory.value.artifacts.filter((artifact) => supportedScientificFile(artifact)
-        && artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id
-          || recipe && artifact.artifact_type === "scientific_composition" && artifact.revision_id === null));
-    }
-    if (figures.status === "fulfilled") entry.presentations = figures.value.artifacts;
+    state.scientificFiles.set(key, files);
     renderHistory();
     if (state.revision && presentationChoices().some(choice => choice.turn.turn_id === turn.turn_id)) {
       if (state.artifactPreview) state.pendingArtifactRefresh = true;
@@ -1723,10 +1735,7 @@ function saveAttachments() {
 
 function renderAttachments(refreshHistory = true) {
   const language = state.session?.language;
-  const sent = localSubmission();
-  const pendingIds = sent && state.activeTurn?.turn_id === sent.body.turn_id && !terminal(state.activeTurn)
-    ? sent.body.attachment_ids : null;
-  const draftFiles = state.attachments.filter(a => !pendingIds?.includes(a.resource?.resource_id));
+  const draftFiles = state.attachments;
   element("chat-attachments").replaceChildren(...draftFiles.map((a) => {
     const row = document.createElement("li");
     const label = document.createElement("span");
@@ -1797,7 +1806,7 @@ async function restoreAttachments(sessionId) {
       return state.session.turns.slice(cursor + 1).some(turn => (turn.submitted_attachment_ids
         ?? turn.attachments?.map(row => row.resource_id) ?? []).includes(file.resource?.resource_id));
     };
-    if (Array.isArray(saved)) state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string")
+    if (!state.attachments.length) state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string")
       .filter((a) => !capturedSinceSelection(a)).map((a) => {
         const resource = catalog.choices.find((r) => a.resource && r.resource_id === a.resource.resource_id);
         return { label: resource ? resource.label : a.label, size: resource?.size_bytes ?? a.size, selectedAfter: a.selectedAfter, resource, status: resource ? "uploaded" : "failed",
@@ -1806,7 +1815,7 @@ async function restoreAttachments(sessionId) {
     saveAttachments();
   } catch (error) {
     if (state.attachmentSession === sessionId) {
-      state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string").map((a) => ({
+      if (!state.attachments.length) state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string").map((a) => ({
         label: a.label, status: "failed", error: chromeMessage("attachment.unconfirmed") }));
       showError(error);
     }
@@ -11276,8 +11285,7 @@ function renderHistory({presentationOnly = false} = {}) {
   const pending = localSubmission();
   const acceptedInputs = new Map(turns.filter((turn) => turn.revision_id && turn.preparation_task_id)
     .map((turn) => [turn.preparation_task_id, new Map((turn.attachments || []).map((a) => [a.resource_id, a.use]))]));
-  const visibleFileKeys = new Set(turns.map((turn) =>
-    JSON.stringify([state.session.session_id, turn.turn_id, turn.revision_id])));
+  const visibleFileKeys = new Set(turns.map(turn => requestedArtifactKey(state.session.session_id, turn)));
   for (const key of state.scientificFiles.keys()) {
     if (!visibleFileKeys.has(key)) state.scientificFiles.delete(key);
   }
@@ -12049,14 +12057,7 @@ function mergeTurn(turn) {
   const languageChanged = resolveLocale(language) !== resolveLocale(state.session.language);
   state.session = { ...state.session, turns, language };
   if (firstCapture && state.submission?.body.turn_id === turn.turn_id) {
-    const captured = new Set(turn.submitted_attachment_ids);
-    state.attachments = state.attachments.filter((a) => !a.resource || !captured.has(a.resource.resource_id));
     closeParameters();
-    state.selectedResults = [];
-    state.continuationRevision = null;
-    saveAttachments();
-    renderAttachments(false);
-    inputContext();
   }
   if (languageChanged) refreshSessionChrome(language);
   const progress = inlineActivity.querySelector(".execution-steps");
@@ -12086,29 +12087,43 @@ function stopPolling() {
 }
 
 // Display choice only: revisions and their active identity always come from Agent.
+function revisionIsPresentable(view, revision) {
+  const turn = view.turns?.find(turn => turn.turn_id === revision.turn_id);
+  return !turn || terminal(turn);
+}
+
+function presentedActiveRevision(view) {
+  let id = view?.active_revision_id;
+  while (id) {
+    const revision = view.revisions?.find(revision => revision.revision_id === id);
+    if (!revision || revisionIsPresentable(view, revision)) return id;
+    id = revision.parent_revision_id;
+  }
+  return null;
+}
+
 function revisionToDisplay(previous, view, viewedRevisionId) {
-  const offered = (id) => view.revisions.some((revision) => revision.revision_id === id);
+  const offered = (id) => view.revisions.some(revision => revision.revision_id === id && revisionIsPresentable(view, revision));
   const sameSession = previous && previous.session_id === view.session_id;
   const historicalPreview = sameSession && viewedRevisionId
-    && viewedRevisionId !== previous.active_revision_id && offered(viewedRevisionId);
+    && viewedRevisionId !== presentedActiveRevision(previous) && offered(viewedRevisionId);
   if (historicalPreview) return viewedRevisionId;
-  if (view.active_revision_id && offered(view.active_revision_id)) return view.active_revision_id;
+  const current = presentedActiveRevision(view);
+  if (current && offered(current)) return current;
   // No active revision is not permission to select an arbitrary historical output.
   return sameSession && offered(viewedRevisionId) ? viewedRevisionId : null;
 }
 
-function displaySession(view, preferredRevisionId = null, addRecent = false, refreshOptions = true) {
+function displaySession(view, preferredRevisionId = null, addRecent = false, refreshOptions = true, revisionRead = null) {
   const previous = state.session;
   if (previous?.session_id === view.session_id && view.history_truncated && view.turns.length) {
     const first = previous.turns.findIndex(turn => turn.turn_id === view.turns[0].turn_id);
     if (first >= 0) view = {...view, turns: [...previous.turns.slice(0, first), ...view.turns],
       history_truncated: previous.history_truncated};
   }
-  const nextRevisionId = preferredRevisionId && view.revisions.some((revision) => revision.revision_id === preferredRevisionId)
+  const nextRevisionId = preferredRevisionId && view.revisions.some(revision =>
+    revision.revision_id === preferredRevisionId && revisionIsPresentable(view, revision))
     ? preferredRevisionId : revisionToDisplay(previous, view, state.viewedRevisionId);
-  const refreshRevision = !state.revision || state.revision.revision_id !== nextRevisionId
-    || !previous || previous.session_id !== view.session_id
-    || (!state.revision.result && view.turns.some((turn) => turn.turn_id === state.revision.turn_id && turn.response));
   if (previous?.session_id !== view.session_id || previous?.generation !== view.generation) {
     state.selectedResults = [];
     state.continuationRevision = null;
@@ -12129,7 +12144,9 @@ function displaySession(view, preferredRevisionId = null, addRecent = false, ref
   if (element("turn-history-dialog").open) renderTurnRecords();
   renderRevisionHistory();
   if (nextRevisionId) {
-    if (refreshRevision) loadRevision(nextRevisionId);
+    if (state.revision?.revision_id !== nextRevisionId) {
+      loadRevision(nextRevisionId, revisionRead?.id === nextRevisionId ? revisionRead : null);
+    }
     else {
       // Immutable result content stays in place while only Session context changes.
       state.revision = { ...state.revision, is_active: nextRevisionId === view.active_revision_id,
@@ -12144,24 +12161,53 @@ function displaySession(view, preferredRevisionId = null, addRecent = false, ref
   updateControls();
 }
 
-async function refreshCurrentSession(sessionId, epoch, addRecent = false, pollEpoch = null) {
+async function refreshCurrentSession(sessionId, epoch, addRecent = false, pollEpoch = null, completedTurn = null) {
+  const current = () => epoch === state.epoch && (pollEpoch === null || pollEpoch === state.pollEpoch)
+    && sessionId === state.session?.session_id;
   const view = await api(sessionPath(sessionId));
-  if (epoch === state.epoch && (pollEpoch === null || pollEpoch === state.pollEpoch) && sessionId === state.session?.session_id) {
-    displaySession(view, null, addRecent);
+  if (!current()) return;
+  const id = revisionToDisplay(state.session, view, state.viewedRevisionId);
+  let read = null;
+  if (id && id === completedTurn?.revision_id && state.revision?.revision_id !== id) {
+    // Fetch the final projection before replacing either pane.
+    const [result, inventory] = await Promise.allSettled([
+      api(revisionPath(sessionId, id)), readRequestedArtifacts(sessionId, completedTurn),
+    ]);
+    if (!current()) return;
+    read = result.status === "fulfilled" ? {id, revision: result.value} : {id, error: result.reason};
+    if (inventory.value) state.scientificFiles.set(requestedArtifactKey(sessionId, completedTurn), inventory.value);
   }
+  if (!current()) return;
+  if (completedTurn) state.activeTurn = null;
+  displaySession(view, null, addRecent, true, read);
 }
 
 function rejectSubmission() {
-  const {body, files} = state.submission;
-  const draft = element("utterance").value;
-  if (body.utterance && draft && draft !== body.utterance) {
-    // The researcher may already have composed another message.
+  const {body, draftInputs} = state.submission;
+  const composer = element("utterance");
+  if (state.submission.draftEdited || composer.value && composer.value !== body.utterance) {
+    // Keep the rejected request with its inputs in the transcript.
     state.submission = Object.freeze({...state.submission, rejected: true});
   } else {
-    if (body.utterance && !draft) setComposerDraft(body.utterance);
+    if (body.utterance && !composer.value) setComposerDraft(body.utterance);
+    if (draftInputs?.correction) composer.correctionQuestion = draftInputs.correction;
+    if (draftInputs?.attachments.length) {
+      state.attachments.push(...draftInputs.attachments.filter(file =>
+        !state.attachments.some(a => a.resource?.resource_id === file.resource.resource_id)));
+      saveAttachments();
+      renderAttachments(false);
+    }
+    if (body.selected_results?.length) state.selectedResults = [...body.selected_results];
+    if (draftInputs?.continuation) state.continuationRevision = draftInputs.continuation;
+    if (draftInputs?.resources) {
+      const {selected, current} = draftInputs.resources;
+      state.selectedResourceIds = selected.filter(id => state.resources.some(resource => resource.resource_id === id));
+      renderResources(current, true);
+    }
+    if (body.input_set_id) element("input-choice").value = body.input_set_id;
+    inputContext();
     state.submission = null;
   }
-  if (files?.length) renderAttachments(false);
   renderHistory();
 }
 
@@ -12176,19 +12222,37 @@ function watchTurn(sessionId, turnId) {
       const turn = await api(`${turnPath(sessionId, turnId)}/status`);
       if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
       const completed = terminal(turn);
+      const durable = state.durableTurnIds.has(turnId) || turn.submitted_attachment_ids !== undefined;
+      if (completed) {
+        const submittedHere = state.submission?.body.turn_id === turnId;
+        if (submittedHere && durable) state.submission = null;
+        element("retry-turn").hidden = true;
+        showError(durable ? null : turn.error);
+        try {
+          await refreshCurrentSession(sessionId, epoch, submittedHere, pollEpoch, turn);
+        } catch (error) {
+          if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
+          state.activeTurn = null;
+          mergeTurn(turn);
+          showError(error);
+        }
+        if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
+        if (submittedHere && !durable) rejectSubmission();
+        stopPolling();
+        renderExecution();
+        saveConveniences();
+        return;
+      }
       state.activeTurn = turn;
       if (!mergeTurn(turn)) renderExecution();
       saveConveniences();
-      const durable = state.durableTurnIds.has(turnId);
       if (durable && !element("retry-turn").hidden) element("retry-turn").hidden = true;
-      showError(completed && !durable ? turn.error : null);
+      showError(null);
       const addRecent = durable && !state.session?.conversation_title;
       const answered = !answerReconciled && (turn.preparation_answers?.length || turn.preparation_action
         || state.submission?.body.clarification_choice && turn.run_id);
-      const newRevision = turn.revision_id && !state.session?.revisions.some(revision => revision.revision_id === turn.revision_id);
-      if (!completed && (answered || newRevision || addRecent)) {
-        // The Session owns current question eligibility and accepted results.
-        // Both can change while the turn still has work or a response pending.
+      if (answered || addRecent) {
+        // Reconcile question eligibility and the conversation title while work continues.
         try {
           await refreshCurrentSession(sessionId, epoch, addRecent, pollEpoch);
           answerReconciled ||= Boolean(answered);
@@ -12196,26 +12260,6 @@ function watchTurn(sessionId, turnId) {
           if (epoch === state.epoch && pollEpoch === state.pollEpoch) showError(error);
         }
         if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
-      }
-      if (completed) {
-        stopPolling();
-        const submittedHere = state.submission?.body.turn_id === turn.turn_id;
-        if (submittedHere) {
-          if (durable) state.submission = null;
-          else rejectSubmission();
-        }
-        element("retry-turn").hidden = true;
-        try {
-          await refreshCurrentSession(sessionId, epoch, submittedHere, state.pollEpoch);
-        } catch (error) {
-          if (epoch === state.epoch) showError(error);
-        }
-        if (epoch !== state.epoch || state.activeTurn !== turn) return;
-        state.activeTurn = null;
-        // The saved turn owns its response and recorded steps.
-        updateControls();
-        saveConveniences();
-        return;
       }
     } catch (error) {
       if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
@@ -12225,7 +12269,6 @@ function watchTurn(sessionId, turnId) {
         stopPolling();
         if (!state.durableTurnIds.has(turnId)) {
           state.activeTurn = null;
-          if (state.submission?.files?.length) renderAttachments(false);
           renderHistory();
           element("turn-status").textContent = uiMessage(state.session?.language, state.submission
             ? "attachment.unknownSubmission"
@@ -12304,7 +12347,6 @@ async function postSubmission(submission) {
     state.activeTurn = { session_id: submission.sessionId, turn_id: submission.body.turn_id, status: "submitting", steps: [] };
     renderHistory();
   }
-  if (submission.files?.length) renderAttachments(false);
   element("retry-turn").hidden = true;
   showError(null);
   renderExecution();
@@ -12320,8 +12362,8 @@ async function postSubmission(submission) {
       watchTurn(submission.sessionId, submission.body.turn_id);
     } else {
       state.activeTurn = null;
-      rejectSubmission();
       try { await refreshCurrentSession(submission.sessionId, epoch); } catch (_) {}
+      if (epoch === state.epoch) rejectSubmission();
     }
   } finally {
     if (epoch === state.epoch) {
@@ -13425,7 +13467,7 @@ function renderTurnRecords() {
         stepLabel(step, language), stepStatusText(step.status, wording), stepDiagnostics[index]
       ].filter(Boolean).join(" · "))));
     }
-    if (turn.revision_id) {
+    if (turn.revision_id && terminal(turn)) {
       const result = document.createElement("button");
       result.type = "button"; result.className = "secondary";
       result.textContent = resultLabel(turn.revision_id) + " · " + turn.revision_id;
@@ -13470,7 +13512,7 @@ function renderTurnRecords() {
     item.append(metadata);
     const status = document.createElement("small");
     status.textContent = [statusLabel(wording, turn.status, turn.response?.kind,
-      turn.revision_id, turn.run_id, turn.steps), turn.revision_id && resultLabel(turn.revision_id)].filter(Boolean).join(" · ");
+      turn.revision_id, turn.run_id, turn.steps), turn.revision_id && terminal(turn) && resultLabel(turn.revision_id)].filter(Boolean).join(" · ");
     item.append(status);
     return item;
   }));
@@ -14818,14 +14860,46 @@ element("parameter-form").addEventListener("submit", async (event) => {
 
 function startSubmission(body, answer = "") {
   if (element("submit-turn").disabled) return;
-  const files = state.attachments.filter(a => body.attachment_ids?.includes(a.resource?.resource_id))
-    .map(a => Object.freeze({resource_id: a.resource.resource_id, label: a.label}));
+  const composer = element("utterance");
+  const consumesText = body.utterance && composer.value === body.utterance;
+  const attached = state.attachments.filter(a => body.attachment_ids?.includes(a.resource?.resource_id));
+  const registered = selectedResourceIds().filter(id => id === body.resource_id || body.resource_ids?.includes(id));
+  const draftInputs = {
+    attachments: attached.map(({resource, label, size, status, selectedAfter}) =>
+      ({resource, label, size, status, selectedAfter})),
+    resources: registered.length ? {selected: [...state.selectedResourceIds], current: element("resource-choice").value} : null,
+    continuation: body.selected_results?.length ? state.continuationRevision : null,
+    correction: consumesText && body.clarification_choice ? composer.correctionQuestion : null,
+  };
+  const files = [
+    ...attached.map(a => ({resource_id: a.resource.resource_id, label: a.label})),
+    ...registered.map(id => ({resource_id: id, label: state.resources.find(resource => resource.resource_id === id).label})),
+    ...(body.selected_results || []).map(identity => ({
+      resource_id: JSON.stringify([identity.revision_id, identity.output_name]),
+      label: resultLabel(identity.revision_id) + " · " + identity.output_name,
+    })),
+  ];
   state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body),
-    answer, files: Object.freeze(files) });
+    answer, files, draftInputs });
   state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitting", steps: [] };
   appendLocalSubmission(state.submission);
   if (body.clarification_choice) delete element("utterance").correctionQuestion;
-  if (body.utterance && element("utterance").value === body.utterance) setComposerDraft("");
+  if (consumesText) setComposerDraft("");
+  if (attached.length) {
+    state.attachments = state.attachments.filter(a => !attached.includes(a));
+    saveAttachments();
+    renderAttachments(false);
+  }
+  if (body.selected_results?.length) {
+    state.selectedResults = [];
+    state.continuationRevision = null;
+  }
+  if (body.input_set_id) element("input-choice").value = "";
+  if (registered.length) {
+    state.selectedResourceIds = [];
+    renderResources();
+  } else if (files.length || body.input_set_id) inputContext();
+  if (draftInputs.continuation) renderHistory();
   saveConveniences();
   postSubmission(state.submission);
   const history = element("conversation-history");
@@ -14896,9 +14970,11 @@ element("cancel-turn").addEventListener("click", async () => {
   try {
     const view = await api(`${turnPath(turn.session_id, turn.turn_id)}/cancel`, "POST", {});
     if (epoch !== state.epoch) return;
-    state.activeTurn = view;
-    mergeTurn(view);
-    renderExecution();
+    if (!terminal(view)) {
+      state.activeTurn = view;
+      mergeTurn(view);
+      renderExecution();
+    }
     // Cooperative cancellation is a request; poll the persisted terminal state.
     watchTurn(turn.session_id, turn.turn_id);
   } catch (error) {
@@ -14991,6 +15067,10 @@ element("utterance").addEventListener("keydown", (event) => {
   }
 });
 element("utterance").addEventListener("input", () => {
+  const submission = localSubmission();
+  if (submission && !submission.rejected && !submission.draftEdited) {
+    state.submission = Object.freeze({...submission, draftEdited: true});
+  }
   resizeComposer();
   saveConveniences();
 });
@@ -15023,7 +15103,6 @@ async function initialize() {
     if (typeof conveniences.sessionId === "string" && conveniences.sessionId) {
       await openSession(conveniences.sessionId, typeof conveniences.polledTurnId === "string" ? conveniences.polledTurnId : "",
         typeof conveniences.viewedRevisionId === "string" ? conveniences.viewedRevisionId : null);
-      if (state.revision) renderResultSelection();
       if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
       if (state.session?.session_id === conveniences.sessionId && conveniences.workspacePanel === "results") {
         showWorkspacePanel("results");

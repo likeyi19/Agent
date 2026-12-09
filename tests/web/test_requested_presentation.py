@@ -166,7 +166,8 @@ def test_tab_conveniences_do_not_follow_another_tabs_session_or_draft():
       const storage=()=>({data:{},getItem(k){return this.data[k]||null;},setItem(k,v){this.data[k]=v;}});
       const first=storage(),second=storage();let sessionStorage=first;
       const state={session:{session_id:'macaque',active_revision_id:'new'},viewedRevisionId:'old',
-        parameterEditor:null};
+        reasoningEfforts:new Map()};
+      const presentedActiveRevision=view=>view.active_revision_id, localSubmission=()=>null;
       const dom={utterance:{value:'Continue macaque'},'research-layout':{dataset:{panel:'results'}}};
       const element=id=>dom[id]||(dom[id]={value:''});
       saveConveniences();
@@ -192,22 +193,24 @@ def test_tab_conveniences_do_not_follow_another_tabs_session_or_draft():
     assert 'sessionStorage.getItem(`agent.web.attachments.${sessionId}`)' in source
 
 
-def test_accepted_result_refreshes_missing_explanation_once_when_saved_response_arrives():
-    code = functions('function revisionToDisplay', 'async function refreshCurrentSession')
+def test_accepted_result_replaces_its_parent_once_when_saved_response_arrives():
+    code = functions('function revisionIsPresentable', 'async function refreshCurrentSession')
     result = _javascript_value('(() => {' + code + '''
-      const state={session:{session_id:'s',active_revision_id:'r'},viewedRevisionId:'r',
-        revision:{revision_id:'r',turn_id:'t',result:null},attachmentSession:'s'};
+      const state={session:{session_id:'s',active_revision_id:'parent'},viewedRevisionId:'parent',
+        revision:{revision_id:'parent'},attachmentSession:'s'};
+      const terminal=turn=>!!turn.response;
       const nodes={};const element=id=>nodes[id]||(nodes[id]={});
       const shortIdentity=x=>x,resultLabel=x=>x;
       const refreshRequestOptions=()=>{},rememberSession=()=>{},renderHistory=()=>{},renderRevisionHistory=()=>{},
         renderRevisionContext=()=>{},renderResultNavigation=()=>{},updateControls=()=>{},localizeChrome=()=>{};
       const loads=[];const clearRevisionView=()=>{};
-      const loadRevision=id=>{loads.push(id);state.revision.result={text:'Saved response'};};
-      const view={session_id:'s',active_revision_id:'r',generation:1,revisions:[{revision_id:'r'}],
+      const loadRevision=id=>{loads.push(id);state.revision={revision_id:id};state.viewedRevisionId=id;};
+      const view={session_id:'s',active_revision_id:'r',generation:1,
+        revisions:[{revision_id:'parent'},{revision_id:'r',parent_revision_id:'parent',turn_id:'t'}],
         turns:[{turn_id:'t',status:'finalizing',response:null}]};
       displaySession(view);
-      view.turns=[{turn_id:'t',status:'succeeded',response:{text:'Saved response'}}];
-      displaySession(view);displaySession(view);
+      const completed={...view,turns:[{turn_id:'t',status:'succeeded',response:{text:'Saved response'}}]};
+      displaySession(completed);displaySession(completed);
       return loads;
     })()''')
     assert result == ['r']

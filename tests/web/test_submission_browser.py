@@ -151,7 +151,8 @@ def measure_submission(browser, text):
     """, text)
 
 
-def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypatch, firefox):
+@pytest.mark.parametrize('existing', [False, True], ids=['new-upload', 'existing-file'])
+def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypatch, firefox, existing):
     backend = harness(tmp_path, blocked=True)
     app = backend.service
     app.create_session('session')
@@ -184,13 +185,21 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
     with serve(app, uploads=uploads) as port:
         base = f'http://127.0.0.1:{port}'
         open_research_session(firefox, base)
-        upload = Request(base + '/api/v1/sessions/session/uploads/matrix?input_type=h5ad&filename=matrix.h5ad',
-                         data=backend.source.read_bytes(), method='PUT', headers={'Content-Type': 'application/octet-stream'})
-        with urlopen(upload, timeout=10) as response:
-            resource_id = json.load(response)['resource_id']
-        firefox.click('#choose-uploads')
-        firefox.click('#uploaded-choices input')
-        firefox.click('#add-uploaded')
+        if existing:
+            upload = Request(base + '/api/v1/sessions/session/uploads/matrix?input_type=h5ad&filename=tiny.h5ad',
+                             data=backend.source.read_bytes(), method='PUT', headers={'Content-Type': 'application/octet-stream'})
+            with urlopen(upload, timeout=10) as response:
+                resource_id = json.load(response)['resource_id']
+            firefox.click('#choose-uploads')
+            firefox.click('#uploaded-choices input')
+            firefox.click('#add-uploaded')
+        else:
+            firefox.click('#attach-chat-files')
+            firefox.type('#chat-files', str(backend.source))
+            firefox.click('#upload-file-button')
+            eventually(lambda: browser_script(firefox, "return !!document.querySelector('#chat-attachments .attachment-uploaded');"))
+            with urlopen(base + '/api/v1/sessions/session/attachments?available_only=true', timeout=10) as response:
+                resource_id = json.load(response)['choices'][0]['resource_id']
         firefox.type('#utterance', text)
         assert browser_script(firefox, """
           window.previousTurn = document.querySelector('[data-turn-id=question]');
@@ -212,7 +221,7 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
             (tmp_path / 'submission-latency.json').write_text(json.dumps(sample))
             assert browser_script(firefox, """
               const history = document.querySelector('#conversation-history');
-              return sentFile.firstChild.textContent === 'matrix.h5ad'
+              return sentFile.firstChild.textContent === 'tiny.h5ad'
                 && document.querySelector('#chat-attachments').childElementCount === 0
                 && previousTurn === document.querySelector('[data-turn-id=question]')
                 && history.scrollHeight - history.scrollTop - history.clientHeight <= 1

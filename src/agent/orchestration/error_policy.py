@@ -45,7 +45,8 @@ _MANUAL = RecoveryDisposition.MANUAL_RECONCILIATION
 # Safe messages and static recovery classes for production boundary codes.  An
 # unknown code deliberately receives the fail-closed defaults below.
 _ERROR_POLICY_CATALOG: dict[str, ErrorPolicyEntry] = {
-    'NATIVE_EXECUTION_UNAVAILABLE': ErrorPolicyEntry('Native execution is unavailable or its cleanup could not be confirmed. The operator must check the configured memory budget and systemd/cgroup v2 environment before further execution. No automatic retry was performed.', _NO),
+    'NATIVE_EXECUTION_UNAVAILABLE': ErrorPolicyEntry('The configured native execution backend is unavailable or could not confirm cleanup. Ask the operator to inspect the execution diagnostic. No automatic retry was performed.', _NO),
+    'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE': ErrorPolicyEntry('The isolated scientific runtime is unavailable or incompatible. Ask the operator to repair it before retrying.', _NO),
     'NATIVE_EXECUTION_BUSY': ErrorPolicyEntry('The configured native execution slot is occupied. No additional task was started; ask the operator to check execution availability.', _NO),
     'NATIVE_TEMPORARY_LIMIT': ErrorPolicyEntry('The native task exceeds the operator-configured temporary-storage budget. Its scientific inputs and parameters were not changed.', _NO),
     'NATIVE_MEMORY_EXHAUSTED': ErrorPolicyEntry('The native task exhausted its configured memory resources. No scientific result was accepted and no automatic retry or data reduction was performed.', _NO),
@@ -444,6 +445,11 @@ def public_error_message(error: AgentError) -> str:
     """Only reviewed classifications may publish an owner-sanitized condition."""
     entry = ERROR_POLICY_CATALOG.get(error.code)
     diagnostic = error.details.get('public_diagnostic')
+    if error.code == 'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE' and isinstance(diagnostic, str):
+        import re
+        if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9]{0,31} [0-9]{1,4}(?:\.[0-9]{1,4}){1,3}', diagnostic):
+            from agent.locales import message
+            return message('en', 'error.nativeScientificRuntimeNamed', runtime=diagnostic)
     if (entry is not None and entry.public_diagnostic and type(diagnostic) is str
             and 0 < len(diagnostic) <= 2000 and not any(ord(c)<32 for c in diagnostic)):
         return entry.message + ' Native diagnostic: ' + diagnostic

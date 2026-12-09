@@ -1267,7 +1267,8 @@ class InteractiveAgentApplication:
                     text=saved_question or preparation.legacy_question_text(current, language),
                     label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'],
                     mode=preparation.question_mode(current))
-                question.update(preparation.field_question_presentation(current))
+                if not saved_question or saved_question == preparation.question_text(current, response.language):
+                    question.update(preparation.field_question_presentation(current))
                 if question.get('operand_message') and question['mode'] == 'confirm':
                     offered = next((c for c in preparation.choices(interaction)
                                     if c.get('requirement_id') == current['requirement_id']), None)

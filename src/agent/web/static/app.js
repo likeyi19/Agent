@@ -2344,6 +2344,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "Das angeforderte Modellprofil wird nicht angeboten oder ist nicht verfügbar.",
     "error.multiInputRoleInvalid": "Die ausgewählten Eingaben benötigen unterschiedliche, unterstützte wissenschaftliche Rollen.",
     "error.multiInputSourceMismatch": "Der Plan verwendet die ausgewählten Eingaben nicht exakt in den deklarierten wissenschaftlichen Rollen.",
+    "error.nativeExecutionBusy": "Der konfigurierte native Ausführungsplatz ist belegt. Es wurde keine weitere Aufgabe gestartet. Bitten Sie den Betrieb, die Verfügbarkeit zu prüfen.",
+    "error.nativeExecutionFailed": "Die isolierte native Aufgabe ist fehlgeschlagen. Die Betriebsdiagnose wurde gespeichert. Es gab weder eine wissenschaftliche Schlussfolgerung noch einen automatischen Neuversuch.",
+    "error.nativeExecutionTimeout": "Die native Aufgabe hat die konfigurierte Laufzeit überschritten. Ihr Prozessbaum wurde beendet. Es gab keinen automatischen Neuversuch.",
+    "error.nativeExecutionUnavailable": "Das konfigurierte native Ausführungs-Backend ist nicht verfügbar oder konnte die Bereinigung nicht bestätigen. Bitten Sie den Betrieb, die Diagnose zu prüfen. Es gab keinen automatischen Neuversuch.",
+    "error.nativeMemoryExhausted": "Die native Aufgabe hat den konfigurierten Speicher ausgeschöpft. Es wurde kein wissenschaftliches Ergebnis übernommen, kein Neuversuch gestartet und keine Datenmenge reduziert.",
+    "error.nativeScientificRuntime": "Die isolierte wissenschaftliche Laufzeitumgebung ist nicht verfügbar oder inkompatibel. Lassen Sie sie vor einem erneuten Versuch reparieren.",
+    "error.nativeScientificRuntimeNamed": "Die isolierte wissenschaftliche Laufzeitumgebung {runtime} ist nicht verfügbar oder inkompatibel. Lassen Sie sie vor einem erneuten Versuch reparieren.",
     "error.planningInterrupted": "Die Planung wurde unterbrochen, bevor ein fortsetzbarer Plan gespeichert wurde.",
     "error.pngType": "Dieses Artefakt ist keine unterstützte PNG-Abbildung.",
     "error.processing": "Dieser Gesprächsschritt wird bereits verarbeitet.",
@@ -2635,6 +2642,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "Bisherige Zellauswahl",
     "preparation.cellsAlreadySelectedByTheStudy": "Bereits in der Studie ausgewählte Zellen",
     "preparation.chooseOperand": "Welche Auswahl soll für „{label}“ in dieser Analyse verwendet werden?",
+    "preparation.chooseOperandForTask": "Welches Feld ({label}) soll für „{purpose}“ verwendet werden?",
     "preparation.chooseStep": "Welcher Analyseschritt soll die Einstellung „{label}“ verwenden?",
     "preparation.chromosomeSizesReference": "Referenz für Chromosomengrößen",
     "preparation.configuredResource": "Welche konfigurierte wissenschaftliche Ressource soll für diese Quelle verwendet werden?",
@@ -3448,6 +3456,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "The requested model profile is not offered or is unavailable.",
     "error.multiInputRoleInvalid": "The selected inputs need distinct, supported scientific roles.",
     "error.multiInputSourceMismatch": "The plan does not consume the exact selected inputs in their declared scientific roles.",
+    "error.nativeExecutionBusy": "The configured native execution slot is occupied. No additional task was started; ask the operator to check execution availability.",
+    "error.nativeExecutionFailed": "The isolated native task failed. Operator diagnostics were retained; no scientific conclusion or automatic retry was produced.",
+    "error.nativeExecutionTimeout": "The native task exceeded the configured execution time. Its owned process subtree was stopped; no automatic retry was performed.",
+    "error.nativeExecutionUnavailable": "The configured native execution backend is unavailable or could not confirm cleanup. Ask the operator to inspect the execution diagnostic. No automatic retry was performed.",
+    "error.nativeMemoryExhausted": "The native task exhausted its configured memory resources. No scientific result was accepted and no automatic retry or data reduction was performed.",
+    "error.nativeScientificRuntime": "The isolated scientific runtime is unavailable or incompatible. Ask the operator to repair it before retrying.",
+    "error.nativeScientificRuntimeNamed": "The isolated scientific runtime {runtime} is unavailable or incompatible. Ask the operator to repair it before retrying.",
     "error.planningInterrupted": "Planning was interrupted before a resumable plan was persisted.",
     "error.pngType": "This artifact is not a supported PNG figure.",
     "error.processing": "This turn is already being processed.",
@@ -3739,6 +3754,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "cell selection history",
     "preparation.cellsAlreadySelectedByTheStudy": "Cells already selected by the study",
     "preparation.chooseOperand": "Which {label} should be used for this analysis?",
+    "preparation.chooseOperandForTask": "Which {label} should be used for {purpose}?",
     "preparation.chooseStep": "Which analysis step should use this {label} setting?",
     "preparation.chromosomeSizesReference": "chromosome sizes reference",
     "preparation.configuredResource": "Which configured scientific resource should be used for this source?",
@@ -4552,6 +4568,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "El perfil de modelo solicitado no se ofrece o no está disponible.",
     "error.multiInputRoleInvalid": "Las entradas seleccionadas necesitan funciones científicas distintas y compatibles.",
     "error.multiInputSourceMismatch": "El plan no utiliza las entradas exactas seleccionadas con las funciones científicas declaradas.",
+    "error.nativeExecutionBusy": "La plaza de ejecución nativa configurada está ocupada. No se inició otra tarea. Pida al operador que compruebe la disponibilidad.",
+    "error.nativeExecutionFailed": "La tarea nativa aislada falló. Se conservaron los diagnósticos del operador. No hubo una conclusión científica ni un reintento automático.",
+    "error.nativeExecutionTimeout": "La tarea nativa superó el tiempo de ejecución configurado. Se detuvo su árbol de procesos y no hubo un reintento automático.",
+    "error.nativeExecutionUnavailable": "El motor de ejecución nativo configurado no está disponible o no pudo confirmar la limpieza. Pida al operador que consulte el diagnóstico. No hubo un reintento automático.",
+    "error.nativeMemoryExhausted": "La tarea nativa agotó la memoria configurada. No se aceptó un resultado científico ni se reintentó la tarea o se redujeron los datos automáticamente.",
+    "error.nativeScientificRuntime": "El entorno científico aislado no está disponible o es incompatible. Pida al operador que lo repare antes de volver a intentarlo.",
+    "error.nativeScientificRuntimeNamed": "El entorno científico aislado {runtime} no está disponible o es incompatible. Pida al operador que lo repare antes de volver a intentarlo.",
     "error.planningInterrupted": "La planificación se interrumpió antes de guardar un plan que pudiera reanudarse.",
     "error.pngType": "El artefacto no es una figura PNG compatible.",
     "error.processing": "Este turno ya se está procesando.",
@@ -4843,6 +4866,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "historial de selección celular",
     "preparation.cellsAlreadySelectedByTheStudy": "Células ya seleccionadas por el estudio",
     "preparation.chooseOperand": "¿Qué opción de «{label}» debe usarse en este análisis?",
+    "preparation.chooseOperandForTask": "¿Qué campo de tipo «{label}» se debe usar para «{purpose}»?",
     "preparation.chooseStep": "¿En qué paso del análisis debe aplicarse el ajuste «{label}»?",
     "preparation.chromosomeSizesReference": "referencia de tamaños cromosómicos",
     "preparation.configuredResource": "¿Qué recurso científico configurado debe usarse para esta fuente?",
@@ -5656,6 +5680,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "Le profil de modèle demandé n’est pas proposé ou est indisponible.",
     "error.multiInputRoleInvalid": "Les entrées sélectionnées doivent avoir des rôles scientifiques distincts et pris en charge.",
     "error.multiInputSourceMismatch": "Le plan n’utilise pas précisément les entrées sélectionnées dans les rôles scientifiques déclarés.",
+    "error.nativeExecutionBusy": "Le créneau d’exécution native configuré est occupé. Aucune autre tâche n’a démarré. Demandez à l’opérateur de vérifier la disponibilité.",
+    "error.nativeExecutionFailed": "La tâche native isolée a échoué. Le diagnostic opérateur a été conservé. Aucune conclusion scientifique ni nouvelle tentative automatique.",
+    "error.nativeExecutionTimeout": "La tâche native a dépassé la durée d’exécution configurée. Son arbre de processus a été arrêté. Aucune nouvelle tentative automatique.",
+    "error.nativeExecutionUnavailable": "Le moteur d’exécution natif configuré est indisponible ou n’a pas pu confirmer le nettoyage. Demandez à l’opérateur de consulter le diagnostic. Aucune nouvelle tentative automatique.",
+    "error.nativeMemoryExhausted": "La tâche native a épuisé la mémoire configurée. Aucun résultat scientifique n’a été accepté, et aucun nouvel essai ou réduction de données automatique n’a été effectué.",
+    "error.nativeScientificRuntime": "L’environnement scientifique isolé est indisponible ou incompatible. Demandez à l’opérateur de le réparer avant de réessayer.",
+    "error.nativeScientificRuntimeNamed": "L’environnement scientifique isolé {runtime} est indisponible ou incompatible. Demandez à l’opérateur de le réparer avant de réessayer.",
     "error.planningInterrupted": "La planification a été interrompue avant l’enregistrement d’un plan réutilisable.",
     "error.pngType": "Cet artefact n’est pas une figure PNG prise en charge.",
     "error.processing": "Ce tour de conversation est déjà en cours de traitement.",
@@ -5947,6 +5978,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "historique de sélection des cellules",
     "preparation.cellsAlreadySelectedByTheStudy": "Cellules déjà sélectionnées dans l’étude",
     "preparation.chooseOperand": "Quel choix utiliser pour « {label} » dans cette analyse ?",
+    "preparation.chooseOperandForTask": "Quel champ (« {label} ») utiliser pour « {purpose} » ?",
     "preparation.chooseStep": "À quelle étape de l’analyse appliquer le réglage « {label} » ?",
     "preparation.chromosomeSizesReference": "référence des tailles de chromosomes",
     "preparation.configuredResource": "Quelle ressource scientifique configurée utiliser pour cette source ?",
@@ -6760,6 +6792,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "要求したモデルプロファイルが提供されていないか、利用できません。",
     "error.multiInputRoleInvalid": "選択した入力には、それぞれ異なる、対応済みの解析上の役割が必要です。",
     "error.multiInputSourceMismatch": "計画では、選択した入力を宣言された解析上の役割どおりに使用していません。",
+    "error.nativeExecutionBusy": "設定されたネイティブ実行枠は使用中です。追加のタスクは開始されていません。管理者に空き状況の確認を依頼してください。",
+    "error.nativeExecutionFailed": "分離されたネイティブタスクが失敗しました。管理者向けの診断を保存しました。科学的な結論の生成や自動再試行は行われていません。",
+    "error.nativeExecutionTimeout": "ネイティブタスクが設定された実行時間を超えました。タスクのプロセスツリーは停止され、自動再試行は行われていません。",
+    "error.nativeExecutionUnavailable": "設定されたネイティブ実行基盤が使えないか、プロセスの後処理を確認できませんでした。管理者に実行診断の確認を依頼してください。自動再試行は行われていません。",
+    "error.nativeMemoryExhausted": "ネイティブタスクが設定されたメモリを使い切りました。科学的な結果の承認、自動再試行、データの縮小は行われていません。",
+    "error.nativeScientificRuntime": "分離された科学解析用の実行環境が使用できないか、互換性がありません。管理者に修復を依頼してから再試行してください。",
+    "error.nativeScientificRuntimeNamed": "分離された科学解析用の実行環境 {runtime} が使用できないか、互換性がありません。管理者に修復を依頼してから再試行してください。",
     "error.planningInterrupted": "再開可能な計画が保存される前に、計画の作成が中断されました。",
     "error.pngType": "この成果物は対応する PNG 図ではありません。",
     "error.processing": "このターンはすでに処理中です。",
@@ -7051,6 +7090,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "細胞選択の履歴",
     "preparation.cellsAlreadySelectedByTheStudy": "研究で選択済みの細胞",
     "preparation.chooseOperand": "この解析ではどの {label} を使用しますか？",
+    "preparation.chooseOperandForTask": "「{purpose}」にはどの{label}を使用しますか？",
     "preparation.chooseStep": "この {label} 設定をどの解析ステップに適用しますか？",
     "preparation.chromosomeSizesReference": "染色体サイズの参照データ",
     "preparation.configuredResource": "このソースに使用する設定済みの科学リソースを選択してください。",
@@ -7864,6 +7904,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "요청한 모델 프로필이 제공되지 않거나 사용할 수 없습니다.",
     "error.multiInputRoleInvalid": "선택한 입력마다 지원되는 서로 다른 분석 역할이 필요합니다.",
     "error.multiInputSourceMismatch": "계획에서 선택한 입력을 선언된 분석 역할에 맞게 사용하지 않습니다.",
+    "error.nativeExecutionBusy": "설정된 네이티브 실행 슬롯이 사용 중입니다. 추가 작업은 시작되지 않았습니다. 운영자에게 가용 여부를 확인해 달라고 요청하세요.",
+    "error.nativeExecutionFailed": "격리된 네이티브 작업이 실패했습니다. 운영자 진단이 보존되었습니다. 과학적 결론이나 자동 재시도는 생성되지 않았습니다.",
+    "error.nativeExecutionTimeout": "네이티브 작업이 설정된 실행 시간을 초과했습니다. 작업의 프로세스 트리를 중지했으며 자동 재시도는 수행되지 않았습니다.",
+    "error.nativeExecutionUnavailable": "설정된 네이티브 실행 백엔드를 사용할 수 없거나 정리 여부를 확인하지 못했습니다. 운영자에게 실행 진단을 확인해 달라고 요청하세요. 자동 재시도는 수행되지 않았습니다.",
+    "error.nativeMemoryExhausted": "네이티브 작업이 설정된 메모리 리소스를 소진했습니다. 과학적 결과의 승인, 자동 재시도 및 데이터 축소는 수행되지 않았습니다.",
+    "error.nativeScientificRuntime": "격리된 과학 런타임을 사용할 수 없거나 호환되지 않습니다. 운영자에게 복구를 요청한 후 다시 시도하세요.",
+    "error.nativeScientificRuntimeNamed": "격리된 과학 런타임 {runtime}을 사용할 수 없거나 호환되지 않습니다. 운영자에게 복구를 요청한 후 다시 시도하세요.",
     "error.planningInterrupted": "재개할 수 있는 계획이 저장되기 전에 계획 수립이 중단되었습니다.",
     "error.pngType": "이 산출물은 지원되는 PNG 그림이 아닙니다.",
     "error.processing": "이 턴은 이미 처리 중입니다.",
@@ -8155,6 +8202,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "세포 선택 이력",
     "preparation.cellsAlreadySelectedByTheStudy": "연구에서 이미 선택한 세포",
     "preparation.chooseOperand": "이 분석에서 어떤 {label} 항목을 사용할까요?",
+    "preparation.chooseOperandForTask": "「{purpose}」에 어떤 {label}을 사용할까요?",
     "preparation.chooseStep": "이 {label} 설정을 어느 분석 단계에 적용할까요?",
     "preparation.chromosomeSizesReference": "염색체 크기 참조 데이터",
     "preparation.configuredResource": "이 소스에 어떤 설정된 과학 리소스를 사용할까요?",
@@ -8968,6 +9016,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "所请求的模型配置未提供或不可用。",
     "error.multiInputRoleInvalid": "所选输入需要各自独立且受支持的科学角色。",
     "error.multiInputSourceMismatch": "计划没有按声明的科学角色使用所选输入。",
+    "error.nativeExecutionBusy": "配置的原生执行槽正在使用。系统未启动其他任务，请联系运维确认何时可用。",
+    "error.nativeExecutionFailed": "隔离的原生任务执行失败。已保留运维诊断。系统未生成科学结论或自动重试。",
+    "error.nativeExecutionTimeout": "原生任务超过配置的执行时间。该任务的进程树已停止，系统未自动重试。",
+    "error.nativeExecutionUnavailable": "配置的原生执行后端不可用，或无法确认进程已清理。请联系运维查看执行诊断。系统未自动重试。",
+    "error.nativeMemoryExhausted": "原生任务耗尽了配置的内存资源。系统未验收科学结果、自动重试或缩减数据。",
+    "error.nativeScientificRuntime": "所需的隔离科学运行环境不可用或不兼容。请联系运维修复后重试。",
+    "error.nativeScientificRuntimeNamed": "所需的隔离科学运行环境 {runtime} 不可用或不兼容。请联系运维修复后重试。",
     "error.planningInterrupted": "规划在保存可继续的计划前中断。",
     "error.pngType": "此文件不是受支持的 PNG 图像。",
     "error.processing": "此回合正在处理中。",
@@ -9259,6 +9314,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "细胞筛选历史",
     "preparation.cellsAlreadySelectedByTheStudy": "细胞已由原研究选定",
     "preparation.chooseOperand": "本次分析应使用哪个{label}？",
+    "preparation.chooseOperandForTask": "「{purpose}」应使用哪个{label}？",
     "preparation.chooseStep": "应在哪个分析步骤使用「{label}」这一设置？",
     "preparation.chromosomeSizesReference": "染色体长度参考",
     "preparation.configuredResource": "此输入应使用哪一个已配置的科学资源？",
@@ -10072,6 +10128,13 @@ const UI_CATALOG = {
     "error.modelUnavailable": "所要求的模型設定檔未列為選項或無法使用。",
     "error.multiInputRoleInvalid": "各項所選輸入須有相異且支援的科學用途。",
     "error.multiInputSourceMismatch": "此計畫未依宣告的科學用途使用確切的所選輸入。",
+    "error.nativeExecutionBusy": "設定的原生執行槽正在使用。系統未啟動其他工作，請聯絡維運確認何時可用。",
+    "error.nativeExecutionFailed": "隔離的原生工作執行失敗。已保留維運診斷。系統未產生科學結論或自動重試。",
+    "error.nativeExecutionTimeout": "原生工作超出設定的執行時間。該工作的程序樹已停止，系統未自動重試。",
+    "error.nativeExecutionUnavailable": "設定的原生執行後端無法使用，或無法確認程序已清理。請聯絡維運查閱執行診斷。系統未自動重試。",
+    "error.nativeMemoryExhausted": "原生工作耗盡了設定的記憶體資源。系統未驗收科學結果、自動重試或縮減資料。",
+    "error.nativeScientificRuntime": "所需的隔離科學執行環境無法使用或不相容。請聯絡維運修復後重試。",
+    "error.nativeScientificRuntimeNamed": "所需的隔離科學執行環境 {runtime} 無法使用或不相容。請聯絡維運修復後重試。",
     "error.planningInterrupted": "規劃在儲存可繼續的計畫前中斷。",
     "error.pngType": "此產物不是支援的 PNG 圖片。",
     "error.processing": "此回合正在處理中。",
@@ -10363,6 +10426,7 @@ const UI_CATALOG = {
     "preparation.cellSelectionHistory": "細胞篩選歷程",
     "preparation.cellsAlreadySelectedByTheStudy": "研究中已選取的細胞",
     "preparation.chooseOperand": "此分析要使用哪個「{label}」選項？",
+    "preparation.chooseOperandForTask": "「{purpose}」應使用哪個{label}？",
     "preparation.chooseStep": "哪個分析步驟應套用「{label}」設定？",
     "preparation.chromosomeSizesReference": "染色體大小參考資料",
     "preparation.configuredResource": "此來源應使用哪個已設定的科學資源？",
@@ -10831,7 +10895,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -10946,6 +11010,16 @@ function publicErrorIdentity(error) {
 function publicErrorMessage(error, language = document.documentElement.lang) {
   const id = publicErrorIdentity(error);
   if (id) return uiMessage(language, id);
+  if (error.code === "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE" && typeof error.message === "string") {
+    const named = "error.nativeScientificRuntimeNamed";
+    const [prefix, suffix] = UI_CATALOG.en[named].split("{runtime}");
+    if (error.message.startsWith(prefix) && error.message.endsWith(suffix)) {
+      const runtime = error.message.slice(prefix.length, suffix ? -suffix.length : undefined);
+      if (/^[a-zA-Z][a-zA-Z0-9]{0,31} [0-9]{1,4}(?:\.[0-9]{1,4}){1,3}$/.test(runtime)) {
+        return uiMessage(language, named, {runtime});
+      }
+    }
+  }
   if (error.code === "UPLOAD_TOO_LARGE" && typeof error.message === "string") {
     const detailed = "error.uploadTooLargeDetailed";
     const [prefix, suffix] = UI_CATALOG.en[detailed].split("{max_bytes}");
@@ -11284,7 +11358,7 @@ function renderHistory({presentationOnly = false} = {}) {
       || ((turn.response?.visualization_options?.length || options.some(option => option.action === "visualization_field"))
         && "clarification.plotField");
     const promptKey = JSON.stringify([text, savedLanguage, language, errorFallback, questionMessage,
-      question?.operand_message, question?.confirmation_value]);
+      question?.operand_message, question?.purpose_message, question?.confirmation_value]);
     const previousResponse = article.querySelector(":scope > .assistant");
     const reusePrompt = text && (question || questionMessage || turn.response?.kind === "clarify")
       && previousResponse?.promptKey === promptKey;
@@ -11307,11 +11381,14 @@ function renderHistory({presentationOnly = false} = {}) {
           if (errorFallback) node.classList.add("turn-error");
           node.removeAttribute("lang");
           bindLocaleText(node.querySelector("p") || node, language, errorFallback ? failureText
-            : locale => question?.confirmation_value != null
+            : locale => savedLanguage && resolveLocale(locale) === resolveLocale(savedLanguage)
+                && question && savedText && !archivedQuestion ? savedText
+              : question?.confirmation_value != null
               ? uiMessage(locale, "preparation.confirmOperand",
                 {label: uiMessage(locale, question.operand_message), value: question.confirmation_value})
               : uiMessage(locale, questionMessage, question?.operand_message
-                ? {label: uiMessage(locale, question.operand_message)} : {}));
+                ? {label: uiMessage(locale, question.operand_message),
+                  purpose: question.purpose_message ? uiMessage(locale, question.purpose_message) : ""} : {}));
         }
         article.append(response);
       }

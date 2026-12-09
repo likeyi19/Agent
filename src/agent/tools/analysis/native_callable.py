@@ -1,6 +1,5 @@
 """Data-only native invocation through the existing publication and process owners."""
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -78,11 +77,7 @@ def executable(package):
         path = rscript(package)
         if not path.is_file(): raise ValueError('Provision the installed ' + package + ' runtime')
         return path
-    from .sequence_prediction import library
-    override = os.environ.get('AGENT_' + package.upper() + '_PYTHON')
-    path = Path(override) if override else library().root.parent / 'runtimes' / owner.runtime / 'env/bin/python'
-    if not path.is_file(): raise ValueError('Provision the installed ' + package + ' runtime')
-    return path
+    return owner.python_executable()
 
 
 @lru_cache(maxsize=128)

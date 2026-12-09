@@ -43,6 +43,8 @@ def main():
         classification = _classify_tool_exception(exc)
         response = dict(error=dict(type=type(exc).__name__, message=str(exc),
             category=classification.category.value, code=getattr(exc, 'code', classification.code)))
+        if classification.public_diagnostic is not None and type(exc) is process.NativeExecutionError:
+            response['error']['public_diagnostic'] = classification.public_diagnostic
     finally:
         process._CONTROLLED.reset(token)
     import resource

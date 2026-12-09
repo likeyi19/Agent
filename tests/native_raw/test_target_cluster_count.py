@@ -96,6 +96,7 @@ def test_target_count_preparation_and_candidate_revision(tmp_path, monkeypatch):
     data.obsm['X_pca'] = np.repeat(np.eye(3), 30, axis=0).astype('float64')
     data.obs['celltype'] = pd.Categorical(['a', 'b', None] * 30, categories=['a', 'b', 'unused'])
     data.obs['celltype_fine'] = pd.Categorical(['a', 'b', 'c'] * 30)
+    data.obs['donor'] = pd.Categorical(['d1', 'd2'] * 45)
     path = tmp_path/'dataset.h5ad'
     data.write_h5ad(path)
 
@@ -107,8 +108,10 @@ def test_target_count_preparation_and_candidate_revision(tmp_path, monkeypatch):
         parameter_overrides=[setting('target_count_source','reference'), setting('target_max_trials', 1)])
     assert first.status == 'clarification', first.to_dict()
     choices = {choice.get('value'): choice for choice in first.clarification_choices}
-    assert 'celltype' in choices and 'celltype_fine' in choices
-    assert choices['celltype']['label'].endswith('2')
+    assert set(choices) == {'celltype', 'celltype_fine'}
+    assert {field: choice['field_presentation']['count'] for field, choice in choices.items()} == {
+        'celltype': 2, 'celltype_fine': 3}
+    assert choices['celltype']['label'] == 'obs.celltype'
     answer = app.submit_turn('target', 'reference', '', expected_generation=0,
         clarification_choice=dict(question_turn_id=first.turn_id, handle=choices['celltype']['handle']))
     assert answer.status == 'succeeded', answer.to_dict()

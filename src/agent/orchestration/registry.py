@@ -1283,6 +1283,9 @@ class ToolRegistry:
 def _classify_tool_exception(exception: Exception) -> ErrorClassification:
     from agent.tools._native_process import NativeExecutionError
     if isinstance(exception, NativeExecutionError):
+        if exception.code == 'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE':
+            return ErrorClassification(ErrorCategory.ENVIRONMENT_ERROR, exception.code,
+                                       exception.public_diagnostic)
         return ErrorClassification(
             ErrorCategory.ENVIRONMENT_ERROR if exception.code == 'NATIVE_EXECUTION_UNAVAILABLE'
             else ErrorCategory.TOOL_EXECUTION_ERROR if exception.code == 'NATIVE_EXECUTION_FAILED'

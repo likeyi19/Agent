@@ -156,7 +156,8 @@ def source_field_path(tool, argument, arguments, selected, registry=None, *, sto
     return None if value is None else value.path
 
 
-def source_field_offers(registry, interaction, preceding, tool, argument, arguments, selected, *, store=None):
+def source_field_offers(registry, interaction, preceding, tool, argument, arguments, selected, *, store=None,
+                        applicable_fields=()):
     """Project real captured fields for one exact consumer's dataset port.
 
     Text declarations and UI offers share source_field_inputs. This projection
@@ -178,6 +179,8 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
         fields = source_field_inputs(registry, binding, (role,),
             interaction.snapshot.get('dialogue', {}).get('source_fields', ())).get((tool.name, argument), ())
         for name in fields:
+            if applicable_fields and name not in applicable_fields:
+                continue
             identity = dict(tool=tool.name, argument=argument, port=port.name,
                 axis=spec.planning.observation_axis, source=role['source'], resource_id=member['resource_id'],
                 source_sha256=member['source_sha256'])
@@ -193,13 +196,15 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
             for name in observed.fields(spec.planning.observation_axis):
                 if name in overwritten:
                     continue  # A future producer may replace this ancestor's observation values.
+                if applicable_fields and name not in applicable_fields:
+                    continue
                 offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
                     label=identity['axis'] + '.' + name, argument=argument, value=name,
                     source_field=identity, component=dict(path=observed.path, sha256=observed.sha256)))
     return offers
 
 
-def _field_presentation(tool, argument, offers, store, registry):
+def _field_presentation(tool, argument, offers, store, registry, *, owner_counts=None):
     from .source_observations import observed_category_counts
 
     spec = tool.required_arguments.get(argument, tool.optional_arguments.get(argument))
@@ -212,7 +217,10 @@ def _field_presentation(tool, argument, offers, store, registry):
         return result
     source = offers[0]['source_field']
     pin = offers[0]['component']
-    result['counts'] = observed_category_counts(pin['path'], pin['sha256'], [option['value'] for option in offers])
+    fields = [option['value'] for option in offers]
+    result['counts'] = (observed_category_counts(pin['path'], pin['sha256'], fields)
+                        if not owner_counts else {field: owner_counts[field]['observed_categories']
+                                                  for field in fields if field in owner_counts})
     if result['reference'] and (binding := source.get('accepted_binding')):
         from .result_reading import observation_choices
         observed = {row['field'] for row in observation_choices(store, registry,
@@ -645,11 +653,14 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             if req.get('applicability', {}).get('observed_selection'):
                 continue
             tool = app.registry.get(operation.tool_name)
+            # Attach exact source identities without expanding the owner's choices.
             offers = source_field_offers(app.registry, current, state.interactions, tool,
-                req['argument'], operation.arguments, selected, store=app.run_store)
+                req['argument'], operation.arguments, selected, store=app.run_store,
+                applicable_fields=req.get('choices', ()) if req['kind'] == 'scalar' else ())
             if excluded := req.get('applicability', {}).get('excluded_source_fields'):
                 offers = [offer for offer in offers if offer['value'] not in excluded]
-            presentation = _field_presentation(tool, req['argument'], offers, app.run_store, app.registry)
+            presentation = _field_presentation(tool, req['argument'], offers, app.run_store, app.registry,
+                owner_counts=req.get('applicability', {}).get('target_reference_counts'))
             if presentation is not None:
                 req = requirements[index] = dict(req, applicability=dict(
                     req.get('applicability', {}), observation_field=presentation))

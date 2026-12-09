@@ -107,6 +107,48 @@ stop the foreground Web process with Ctrl-C. Use a small native analysis first
 and check its diagnostic for `backend=managed`, `cleanup=verified` and the
 observed platform limits.
 
+## Matrix runtime preflight
+
+The Agent Conda environment runs Web, the execution supervisor, and the
+configured model backends. Native matrix operations also require the
+isolated epiScanpy 0.4.0 and Scanpy 1.9.8 environment and the separate
+SnapATAC2 2.9.0 environment. From the source root, in the activated Agent
+environment, point the library root at the deployed `resources/library`.
+First provision any missing environments in their final locations.
+
+```bash
+runtime_root="$(dirname "$AGENT_SCIENTIFIC_RESOURCE_ROOT")/runtimes"
+matrix_env="$runtime_root/episcanpy-0.4.0/env"
+snap_env="$runtime_root/native-matrix-1/env"
+python -m venv "$matrix_env"
+"$matrix_env/bin/python" -m pip install -r requirements/native/episcanpy-0.4.0.txt
+"$matrix_env/bin/python" -m pip check
+python -m venv "$snap_env"
+"$snap_env/bin/python" -m pip install -r requirements/native/snapatac2-2.9.0.txt
+"$snap_env/bin/python" -m pip check
+```
+
+For existing qualified environments at other paths, set
+`AGENT_EPISCANPY_PYTHON`, `AGENT_SCANPY_PYTHON`, or
+`AGENT_SNAPATAC2_PYTHON` in the actual launch environment. Scanpy and
+epiScanpy use the same isolated environment by default. With the intended
+execution backend and positive memory budget already set, run the preflight
+from the same activated environment before starting Web.
+
+```bash
+PYTHONPATH=src python -m agent.tools.analysis.native_runtimes
+```
+
+The preflight checks the resolved executables, package versions and representative
+native callables, then builds a small neighbor graph with the normal matrix
+execution owner. For deployments that enable other capabilities, provision
+their separately qualified environments and scientific assets as described in
+their guides. [Raw scATAC](raw-scatac-processing.md) ·
+[Native research objects](native-research-objects.md) ·
+[Motif enrichment](motif-enrichment.md) ·
+[Motif accessibility](motif-accessibility.md) ·
+[MACS3](macs3-peak-calling.md) · [Model backends](backends.md)
+
 ## Operational diagnostics
 
 Output-producing calls keep private diagnostics in `.OUTPUT-execution.json`

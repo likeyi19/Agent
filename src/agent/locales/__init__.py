@@ -102,6 +102,12 @@ PUBLIC_ERROR_IDS = {
     'INVALID_ARGUMENT': ('error.scientificArgumentsInvalid',),
     'RUN_CANCELLED': ('error.runCancelled',),
     'EXECUTION_CANCELLED': ('error.stepCancelled',),
+    'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE': ('error.nativeScientificRuntime',),
+    'NATIVE_EXECUTION_UNAVAILABLE': ('error.nativeExecutionUnavailable',),
+    'NATIVE_EXECUTION_BUSY': ('error.nativeExecutionBusy',),
+    'NATIVE_EXECUTION_FAILED': ('error.nativeExecutionFailed',),
+    'NATIVE_EXECUTION_TIMEOUT': ('error.nativeExecutionTimeout',),
+    'NATIVE_MEMORY_EXHAUSTED': ('error.nativeMemoryExhausted',),
     'PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE': ('error.planningInterrupted',),
     'REFERENCE_ARTIFACT_UNAVAILABLE': ('error.referenceQualification',),
     'REFERENCE_BED_INVALID': ('error.referenceQualification',),
@@ -228,6 +234,13 @@ def localized_public_error(language, code, description):
     for identity in PUBLIC_ERROR_IDS.get(code, ()):
         if message('en', identity) == description:
             return message(language, identity)
+    if code == 'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE' and isinstance(description, str):
+        identity = 'error.nativeScientificRuntimeNamed'
+        prefix, suffix = _catalog('en')[identity].split('{runtime}')
+        match = re.fullmatch(re.escape(prefix) + r'([a-zA-Z][a-zA-Z0-9]{0,31} [0-9]{1,4}(?:\.[0-9]{1,4}){1,3})'
+                             + re.escape(suffix), description)
+        if match:
+            return message(language, identity, runtime=match[1])
     if code == 'UPLOAD_TOO_LARGE' and isinstance(description, str):
         identity = 'error.uploadTooLargeDetailed'
         prefix, suffix = _catalog('en')[identity].split('{max_bytes}')

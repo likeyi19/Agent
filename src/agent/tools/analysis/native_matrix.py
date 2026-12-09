@@ -5,6 +5,7 @@ adaptation, invocation, exact axes and the existing native publication lifecycle
 """
 import json
 import csv
+import errno
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -737,13 +738,12 @@ class MatrixPackage:
         """Inspect the same installed runtime used by native dispatch; run no science."""
         if function not in self.FUNCTIONS or self.package == 'Signac':
             return {}
-        override = os.environ.get('AGENT_' + self.package.upper() + '_PYTHON')
         try:
-            executable = Path(override) if override else library().root.parent / 'runtimes' / self.runtime / 'env/bin/python'
+            executable = self.python_executable()
         except NativeExecutionError:
             executable=None
         metadata=(_installed_parameter_metadata(str(executable), self.package, function)
-                  if executable is not None and executable.is_file() else {})
+                  if executable is not None else {})
         if self.package=='snapatac2':
             from .snapatac_raw import parameter_metadata
             metadata=parameter_metadata(function,metadata)
@@ -752,26 +752,41 @@ class MatrixPackage:
         return {name:({**item,'value_from_planned_input':dict(port='dataset',property='grouping_key')}
             if name in ('groupby','groups') and item.get('required') else item) for name,item in metadata.items()}
 
+    def runtime_error(self, detail):
+        runtime = f'{self.package} {self.version}'
+        return NativeExecutionError('NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE',
+                                    f'Isolated {runtime} runtime: {detail}', public_diagnostic=runtime)
+
+    def python_executable(self):
+        variable = 'AGENT_' + self.package.upper() + '_PYTHON'
+        override = os.environ.get(variable)
+        executable = Path(override) if override else library().root.parent / 'runtimes' / self.runtime / 'env/bin/python'
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise self.runtime_error(f'{executable} must be an executable regular file ({variable}).')
+        return executable.absolute()
+
     def native(self, args, stage, matrix, *, operations=(), projection=None, direct_input=None, raw_input=None, fragment_rows=None):
         is_r = self.package == 'Signac'
-        override = os.environ.get('AGENT_' + self.package.upper() + ('_RSCRIPT' if is_r else '_PYTHON'))
-        executable = Path(override) if override else library().root.parent / 'runtimes' / self.runtime / 'env/bin' / ('Rscript' if is_r else 'python')
         if is_r:
             from .native_runtimes import rscript
             executable = rscript(self.package)
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise self.runtime_error(f'{executable} must be an executable regular file (AGENT_SIGNAC_RSCRIPT).')
+        else:
+            executable = self.python_executable()
         from . import snapatac_raw as raw
         raw_call = self.package == 'snapatac2' and args['function_name'] in raw.FUNCTIONS
         script = Path(__file__).parent / ('snapatac_raw_worker.py' if raw_call else 'r/signac_functions_v1.R' if is_r else 'native_matrix_worker.py')
-        if not executable.is_file():
-            raise NativeExecutionError('NATIVE_EXECUTION_UNAVAILABLE',
-                f'Provision the isolated {self.package} {self.version} scientific runtime')
         implementation_paths = [executable.resolve(), script]
         if raw_call:
             implementation_paths.append(script.with_name('native_matrix_worker.py'))
             if raw_input is not None:
                 implementation_paths.append(Path(raw.__file__))
         if not is_r:
-            implementation_paths.append(executable.parent.parent / 'pyvenv.cfg')
+            config = executable.parent.parent / 'pyvenv.cfg'
+            if not config.is_file():
+                raise self.runtime_error(f'Isolated Python environment configuration is missing: {config}')
+            implementation_paths.append(config)
             if (args.get('grouping_path') is not None or
                     (self.package, args['function_name']) in {('snapatac2', 'pp.make_gene_matrix'), ('episcanpy', 'tl.geneactivity')}):
                 implementation_paths.append(script.with_name('native_gene_activity.py'))
@@ -872,11 +887,18 @@ class MatrixPackage:
             mmwrite(stage / 'input.mtx', sparse.csc_matrix(matrix.X.T))
             matrix.obs.to_csv(stage / 'cells.tsv', sep='\t', columns=[], index_label='cell_id', quoting=csv.QUOTE_NONE)
             matrix.var.to_csv(stage / 'features.tsv', sep='\t', columns=[], index_label='feature_id', quoting=csv.QUOTE_NONE)
-        code = run([str(executable), '--vanilla' if is_r else '-I', str(script), str(stage / 'request.json')],
-            stage / 'native.log', environment=r_environment())
+        try:
+            code = run([str(executable), '--vanilla' if is_r else '-I', str(script), str(stage / 'request.json')],
+                stage / 'native.log', environment=r_environment())
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.EACCES, errno.ENOEXEC):
+                raise
+            raise self.runtime_error(f'Could not launch {executable}: {exc}') from exc
         if code:
             shutil.copyfile(stage / 'native.log', stage.parent / 'native-failure.log')
             error = read(stage / 'native-error.json') if (stage / 'native-error.json').is_file() else {}
+            if error.get('type') in ('ScientificRuntimeMismatch', 'ImportError', 'ModuleNotFoundError'):
+                raise self.runtime_error(f'{executable}: {error["message"]}')
             message = error.get('message', '')[:2000]
             if not message or peak_h5ad._PATH.search(message) or any(ord(c) < 32 for c in message):
                 message = 'Native function failed; consult the retained private diagnostic'

@@ -1,5 +1,6 @@
 """Firefox renders one public failure explanation and retains the exact diagnostics."""
 from agent.application.interactive_schemas import ClientError, PresentedResponse, SessionView, StepView, TurnView
+from agent.locales import message
 from helpers import harness
 from test_annotation_tissue_browser import serve
 from test_parameter_editor_browser import eventually, firefox
@@ -12,6 +13,8 @@ def test_firefox_unsuccessful_turns_keep_diagnostics_in_execution_details(tmp_pa
     interrupted = ClientError('INTERACTIVE_PROCESSING_INTERRUPTED', 'Processing stopped before the response was saved. Existing scientific results are preserved. Reopening or retrying does not repeat execution.')
     additional = ClientError('POST_RUN_CHECK_FAILED', 'A separate verification record is unavailable.')
     explanation = '请为这次比较选择两个不同的字段。'
+    dependency = ClientError('NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE',
+        message('en', 'error.nativeScientificRuntimeNamed', runtime='episcanpy 0.4.0'))
     session_id = 'failure-presentation'
     app.create_session(session_id)
 
@@ -34,6 +37,7 @@ def test_firefox_unsuccessful_turns_keep_diagnostics_in_execution_details(tmp_pa
              steps=(StepView('interrupted-step', 'run_scanpy', 'RUNNING', 1, function_name='tl.umap'),)),
         turn('unavailable', 'unavailable', ClientError('RESPONSE_UNAVAILABLE', 'Response unavailable: RESPONSE_UNAVAILABLE'),
              'RESPONSE_UNAVAILABLE; INTERACTIVE_PRESENTATION_UNAVAILABLE'),
+        turn('runtime', 'failed', dependency),
     )
     original = app.reopen_session
     monkeypatch.setattr(app, 'reopen_session', lambda session, **kwargs:
@@ -63,6 +67,8 @@ def test_firefox_unsuccessful_turns_keep_diagnostics_in_execution_details(tmp_pa
         assert interrupted.code not in visible(article('interrupted'))
         assert visible(article('unavailable')).count('结果暂不可用') == 1
         assert 'RESPONSE_UNAVAILABLE' not in visible(article('unavailable'))
+        assert '隔离科学运行环境 episcanpy 0.4.0' in visible(article('runtime'))
+        assert 'systemd' not in visible(article('runtime'))
         firefox.screenshot(tmp_path / 'failures-automatic-zh.png')
 
         firefox.click('#language-toggle')
@@ -71,6 +77,7 @@ def test_firefox_unsuccessful_turns_keep_diagnostics_in_execution_details(tmp_pa
         assert visible(article('explained') + ' .assistant .message-text') == explanation
         assert visible(article('cancelled')).count(cancelled.message) == 1
         assert visible(article('interrupted')).count(interrupted.message) == 1
+        assert dependency.message in visible(article('runtime'))
         assert not visible('#client-error')
 
         for identity, operations in (('failed', ['pp.neighbors', 'tl.leiden']),

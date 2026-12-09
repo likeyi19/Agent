@@ -61,12 +61,11 @@ def main(request_path):
         import snapatac2 as snap
         import anndata as ad
         import hdf5plugin  # Decode the native H5AD Zstandard storage, without changing it.
-        if importlib.metadata.version('snapatac2') != req['version']:
-            raise ValueError('Installed package version differs from recorded dispatch')
         sys.path.insert(0, str(Path(__file__).parent))
-        from native_callable_worker import functions as installed_functions
-        functions = installed_functions('snapatac2')
-        name = req['function_name']; fn = functions[name]; kw = req['kwargs']; inputs = req['raw_inputs']
+        from native_matrix_worker import installed_functions
+        name = req['function_name']
+        _, functions = installed_functions('snapatac2', req['version'], (name,))
+        fn = functions[name]; kw = req['kwargs']; inputs = req['raw_inputs']
         implementation_paths = [Path(inspect.getsourcefile(fn)), Path(snap._snapatac2.__file__)]
         def implementation():
             return [dict(path=str(path.resolve()), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), size_bytes=path.stat().st_size)

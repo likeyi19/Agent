@@ -7,7 +7,7 @@ files, today's Registry or native science. Live reanalysis owns those checks.
 from collections.abc import Mapping
 from dataclasses import replace
 
-from agent.locales import message
+from agent.locales import message, task_message_id
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.semantic_compiler import candidate_record, candidate_from_record, candidate_identity
 from .session_state import SessionError, SessionConflictError, digest
@@ -223,11 +223,16 @@ def field_operand_message(requirement):
 
 
 def field_question_presentation(requirement):
+    if requirement['argument'] == 'target_reference_field':
+        return dict(question_message='clustering.referenceQuestion')
     if operand := field_operand_message(requirement):
+        if (requirement['kind'] == 'resource' and question_mode(requirement) == 'select'
+                and requirement['applicability']['observation_field']['reference']
+                and (purpose := task_message_id(requirement['tool_name']))):
+            return dict(operand_message=operand, question_message='preparation.chooseOperandForTask',
+                        purpose_message=purpose)
         return dict(operand_message=operand, question_message='preparation.chooseOperand'
                     if requirement['kind'] == 'resource' else 'preparation.scalarQuestion')
-    if 'target_reference_counts' in requirement.get('applicability', {}):
-        return dict(question_message='clustering.referenceQuestion')
     return {}
 
 
@@ -449,7 +454,7 @@ def question_text(requirement, language=None):
         lines.append(message(language, 'preparation.tissueHelp'))
         return '\n\n'.join(lines)
     if name == 'target_reference_field':
-        return message(language, 'clustering.referenceQuestion')
+        return message(language, field_question_presentation(requirement)['question_message'])
     if question_mode(requirement) == 'confirm':
         if requirement.get('choices'):
             value, = requirement['choices']
@@ -475,6 +480,10 @@ def question_text(requirement, language=None):
     if requirement['kind'] == 'input_resource':
         return message(language, 'preparation.configuredResource')
     if requirement['kind'] in ('resource', 'external_input', 'input_role'):
+        presentation = field_question_presentation(requirement)
+        if purpose := presentation.get('purpose_message'):
+            return message(language, presentation['question_message'], label=label,
+                           purpose=message(language, purpose))
         return message(language, 'preparation.chooseOperand', label=label)
     if requirement['kind'] == 'scope':
         return message(language, 'preparation.chooseStep', label=label)

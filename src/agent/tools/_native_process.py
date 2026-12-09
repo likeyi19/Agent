@@ -62,8 +62,9 @@ MAX_RESPONSE_BYTES = 64 * 1024**2
 
 
 class NativeExecutionError(RuntimeError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, public_diagnostic=None):
         self.code = code
+        self.public_diagnostic = public_diagnostic
         super().__init__(message)
 
 
@@ -312,7 +313,8 @@ def _read_response(work, record):
     if error['type'] == 'TimeoutError':
         raise NativeExecutionError('NATIVE_EXECUTION_TIMEOUT', 'The native subprocess exceeded its configured execution time.')
     if error['type'] == 'NativeExecutionError':
-        raise NativeExecutionError(error['code'], error['message'])
+        raise NativeExecutionError(error['code'], error['message'],
+                                   public_diagnostic=error.get('public_diagnostic'))
     if error['type'] == 'CalledProcessError':
         raise NativeExecutionError('NATIVE_EXECUTION_FAILED', 'The native subprocess failed; its diagnostic is retained.')
     if error['type'] == 'AuthorityError':

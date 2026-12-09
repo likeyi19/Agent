@@ -13,6 +13,29 @@ import time
 from datetime import datetime, timezone
 
 
+class ScientificRuntimeMismatch(RuntimeError):
+    pass
+
+
+def checked_version(package, expected):
+    actual = importlib.metadata.version(package)
+    if actual != expected:
+        raise ScientificRuntimeMismatch(f'{package} {actual} is installed, expected {expected}.')
+    return actual
+
+
+def installed_functions(package, expected, names):
+    from native_callable_worker import functions
+    version = checked_version(package, expected)
+    if package == 'episcanpy':
+        checked_version('scanpy', '1.9.8')
+    selected = functions(package)
+    missing = [name for name in names if name not in selected]
+    if missing:
+        raise ScientificRuntimeMismatch(f'{package} does not expose {", ".join(missing)}.')
+    return version, selected
+
+
 def operation_parameters(req, receipt, count_slot):
     kwargs = req['kwargs']
     values = dict(kwargs=kwargs, omitted_optional_arguments='native defaults',
@@ -92,15 +115,12 @@ def invoke_operation(a, req, stage, request_sha):
 
     started = time.perf_counter()
     package = req['package']; name = req['function_name']; kwargs = req['kwargs']
-    version = importlib.metadata.version(package)
-    if version != req['version']:
-        raise ValueError('Installed package version differs from qualified dispatch')
+    version, functions = installed_functions(package, req['version'], (name,))
     # Shared installed callable resolution. Registry method offers and this
     # AI publication's specialized scientific slots remain separate owners.
-    from native_callable_worker import functions
     from native_clustering import invoke, valid_graphs, graph_record
     from cell_result import grouping_key, matrix_transform, representation_key
-    function = functions(package)[name]
+    function = functions[name]
     activity = package == 'episcanpy' and name == 'tl.geneactivity'
     correct_peak_parser = activity and version == '0.4.0'
     call_kwargs = kwargs
@@ -511,5 +531,15 @@ def parameter_metadata(package, name):
 if __name__ == '__main__':
     if sys.argv[1] == '--parameters':
         print(json.dumps(parameter_metadata(sys.argv[2], sys.argv[3])))
+    elif sys.argv[1] == '--runtime-check':
+        sys.path.insert(0, str(Path(__file__).parent))
+        package, version, *names = sys.argv[2:]
+        installed_functions(package, version, names)
+        if package in ('episcanpy', 'scanpy'):
+            import anndata
+            import igraph
+            import leidenalg
+            import umap
+        print(f'{package} {version} · {", ".join(names)}')
     else:
         sys.exit(main(sys.argv[1]))

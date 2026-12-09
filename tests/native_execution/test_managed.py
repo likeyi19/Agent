@@ -34,6 +34,35 @@ def diagnostic(log):
     return json.loads(log.with_suffix('.log.execution.json').read_text())
 
 
+@pytest.mark.parametrize('interpreter', ['missing', 'not_executable', 'incompatible'])
+def test_scientific_dependency_failure_keeps_verified_cleanup(tmp_path, monkeypatch, interpreter):
+    import anndata as ad
+    import numpy as np
+    from agent.locales import localized_public_error
+    from agent.orchestration import build_default_tool_registry
+    from agent.tools.analysis.native_matrix import EPISCANPY
+
+    source = tmp_path / 'input.h5ad'
+    ad.AnnData(X=np.zeros((4, 2), dtype=np.float32)).write_h5ad(source)
+    executable = tmp_path / 'isolated-python'
+    if interpreter == 'not_executable':
+        executable.touch(mode=0o600)
+    elif interpreter == 'incompatible':
+        import venv
+        venv.create(tmp_path / 'empty-runtime', with_pip=False, symlinks=True)
+        executable = tmp_path / 'empty-runtime/bin/python'
+    monkeypatch.setenv('AGENT_EPISCANPY_PYTHON', str(executable))
+    with pytest.raises(native.NativeExecutionError) as failure:
+        EPISCANPY.invoke(str(source), str(tmp_path / 'neighbors'), 'pp.neighbors', use_rep='X')
+    record = json.loads((tmp_path / '.neighbors-execution.json').read_text())
+    assert record['started'] and record['cleanup'] == 'verified' and not record['response_completed']
+    assert record['worker_error']['code'] == 'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE'
+    error = build_default_tool_registry().classify_exception('run_episcanpy', failure.value)
+    assert error.category.value == 'ENVIRONMENT_ERROR' and not error.recoverable
+    assert 'episcanpy 0.4.0' in error.message and str(executable) not in error.message
+    assert '隔离科学运行环境 episcanpy 0.4.0' in localized_public_error('zh-CN', error.code, error.message)
+
+
 def await_condition(condition, seconds=30):
     deadline = time.monotonic() + seconds
     while not condition():

@@ -127,6 +127,7 @@ function saveConveniences() {
     viewedRevisionId: state.session && state.viewedRevisionId !== state.session.active_revision_id ? state.viewedRevisionId : null,
     workspacePanel: element("research-layout").dataset.panel,
   };
+  if (localSubmission()) value.submission = state.submission;
   if (state.reasoningEfforts.size) value.reasoningEfforts = Object.fromEntries(state.reasoningEfforts);
   try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value)); } catch (_) {}
 }
@@ -1722,7 +1723,11 @@ function saveAttachments() {
 
 function renderAttachments(refreshHistory = true) {
   const language = state.session?.language;
-  element("chat-attachments").replaceChildren(...state.attachments.map((a) => {
+  const sent = localSubmission();
+  const pendingIds = sent && state.activeTurn?.turn_id === sent.body.turn_id && !terminal(state.activeTurn)
+    ? sent.body.attachment_ids : null;
+  const draftFiles = state.attachments.filter(a => !pendingIds?.includes(a.resource?.resource_id));
+  element("chat-attachments").replaceChildren(...draftFiles.map((a) => {
     const row = document.createElement("li");
     const label = document.createElement("span");
     row.className = `attachment attachment-${a.status}`;
@@ -1765,9 +1770,9 @@ function renderAttachments(refreshHistory = true) {
   const pending = state.session?.turns.find((turn) => turn.turn_id === state.session.active_preparation_turn_id) || state.session?.turns.at(-1);
   if (refreshHistory && (pending?.preparation_question?.kind === "input_role"
       || pending?.clarification_choices?.some((row) => ["input_role", "upload_source"].includes(row.action)))) renderHistory();
-  bindLocaleText(element("chat-attachment-status"), language, locale => state.attachments.some((a) => a.status !== "uploaded")
+  bindLocaleText(element("chat-attachment-status"), language, locale => draftFiles.some((a) => a.status !== "uploaded")
     ? uiMessage(locale, "attachment.waitForUploads")
-    : state.attachments.length ? uiMessage(locale, "attachment.eligibilityNotice") : "");
+    : draftFiles.length ? uiMessage(locale, "attachment.eligibilityNotice") : "");
 }
 
 async function restoreAttachments(sessionId) {
@@ -10989,6 +10994,98 @@ function preparationActionMessage(action) {
   return action === "resume" ? "conversation.resumeAnalysis" : "conversation.refreshAnalysisInputs";
 }
 
+function localSubmission() {
+  const submission = state.submission;
+  return submission && submission.sessionId === state.session?.session_id && !state.durableTurnIds.has(submission.body.turn_id)
+    ? submission : null;
+}
+
+function turnArticle(turnId, sessionId) {
+  const article = document.createElement("article");
+  article.className = "turn";
+  article.dataset.turnId = turnId;
+  article.dataset.sessionId = sessionId;
+  return article;
+}
+
+function renderResearcher(article, text, language, contentLanguage, files) {
+  let user = article.querySelector(":scope > .user");
+  let list = (user || article).querySelector(":scope > .message-attachments");
+  if (text) {
+    const label = uiMessage(language, "conversation.researcher");
+    if (user) {
+      updateProgressText(user.querySelector(".message-label").lastChild, label);
+      const content = user.querySelector(".message-text");
+      updateProgressText(content, text);
+      if (content.lang !== contentLanguage) content.lang = contentLanguage;
+    } else {
+      user = messageNode(label, text, "user", contentLanguage);
+      article.prepend(user);
+    }
+  } else if (user) {
+    user.remove();
+    user = null;
+  }
+  if (!files.length) {
+    list?.remove();
+    return;
+  }
+  if (!list) {
+    list = document.createElement("ul");
+    list.className = "message-attachments";
+  }
+  const rows = new Map(Array.from(list.children, row => [row.dataset.resourceId, row]));
+  files.forEach(({resource_id, label, caption}, index) => {
+    let row = rows.get(resource_id);
+    if (!row) {
+      row = document.createElement("li");
+      row.dataset.resourceId = resource_id;
+      const filename = document.createElement("strong"); filename.lang = "";
+      row.append(filename, document.createTextNode(""));
+    }
+    updateProgressText(row.firstChild, label);
+    updateProgressText(row.lastChild, " · " + caption);
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    rows.delete(resource_id);
+  });
+  for (const row of rows.values()) row.remove();
+  if (list.parentElement !== (user || article)) (user || article).append(list);
+}
+
+function localSubmissionArticle(submission, mounted) {
+  const article = mounted?.dataset.sessionId === submission.sessionId ? mounted
+    : turnArticle(submission.body.turn_id, submission.sessionId);
+  const language = state.session.language;
+  article.lang = displayLocale(language);
+  article.dataset.localSubmission = "";
+  const caption = uiMessage(language, "conversation.attachedToThisRequest");
+  renderResearcher(article, submission.body.utterance || submission.answer, language, "", submission.files.map(file => ({
+    ...file, caption
+  })));
+  let note = article.querySelector(":scope > .turn-status-note");
+  const inactive = state.activeTurn?.turn_id !== submission.body.turn_id || terminal(state.activeTurn);
+  if (inactive) {
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "turn-status-note";
+      article.append(note);
+    }
+    updateProgressText(note, uiMessage(language, submission.rejected ? "attachment.requestRejected" : "attachment.unknownSubmission"));
+  } else note?.remove();
+  return article;
+}
+
+function appendLocalSubmission(submission) {
+  const history = element("conversation-history");
+  const followLatest = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
+  history.querySelector(":scope > .empty-history, :scope > [data-local-submission]")?.remove();
+  const article = localSubmissionArticle(submission);
+  history.append(article);
+  if (followLatest) requestAnimationFrame(() => {
+    if (article.parentElement === history) history.scrollTop = history.scrollHeight;
+  });
+}
+
 function renderHistory({presentationOnly = false} = {}) {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
@@ -11005,7 +11102,9 @@ function renderHistory({presentationOnly = false} = {}) {
   const previousProgress = stages.querySelector(".execution-steps");
   stages.replaceChildren();
   const turns = state.session ? state.session.turns.filter((turn) => turn.utterance || turn.response || turn.rerun_revision_id
-    || turn.run_id || turn.preparation_answers?.length || turn.preparation_action || turn.preparation_question) : [];
+    || turn.run_id || turn.preparation_answers?.length || turn.preparation_action || turn.preparation_question
+    || turn.turn_id === state.submission?.body.turn_id && !terminal(turn)) : [];
+  const pending = localSubmission();
   const acceptedInputs = new Map(turns.filter((turn) => turn.revision_id && turn.preparation_task_id)
     .map((turn) => [turn.preparation_task_id, new Map((turn.attachments || []).map((a) => [a.resource_id, a.use]))]));
   const visibleFileKeys = new Set(turns.map((turn) =>
@@ -11013,7 +11112,7 @@ function renderHistory({presentationOnly = false} = {}) {
   for (const key of state.scientificFiles.keys()) {
     if (!visibleFileKeys.has(key)) state.scientificFiles.delete(key);
   }
-  if (!turns.length) {
+  if (!turns.length && !pending) {
     const empty = document.createElement("p");
     empty.className = "empty-history";
     const welcome = document.createElement("strong");
@@ -11038,46 +11137,40 @@ function renderHistory({presentationOnly = false} = {}) {
       accepted ? Array.from(accepted) : null,
       continuation ? [state.requestOptions?.results, state.selectedResults] : null,
       filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null]);
-    const mounted = previousTurns.get(turn.turn_id);
-    if (!liveHere && mounted?.renderKey === key && mounted.dataset.sessionId === state.session.session_id) return mounted;
-    const article = document.createElement("article");
-    article.className = "turn";
-    article.dataset.turnId = turn.turn_id;
-    article.dataset.sessionId = state.session.session_id;
+    const previous = previousTurns.get(turn.turn_id);
+    const mounted = previous?.dataset.sessionId === state.session.session_id ? previous : null;
+    if (!liveHere && mounted?.renderKey === key) return mounted;
+    const article = mounted || turnArticle(turn.turn_id, state.session.session_id);
+    delete article.dataset.localSubmission;
+    for (const child of Array.from(article.children)) {
+      if (child !== inlineActivity && !child.matches(".user, .message-attachments")) child.remove();
+    }
     article.renderKey = key;
     // Each historical turn keeps its recorded control context independently of the workspace.
     const wording = id => uiMessage(language, id);
     article.dataset.controlLanguage = language || "";
     article.lang = displayLocale(language);
-    if (turn.utterance) article.append(messageNode(wording("conversation.researcher"), turn.utterance, "user", turn.language_source === "authored" ? turn.language : ""));
-    else if (turn.preparation_answers?.length) article.append(messageNode(wording("conversation.researcher"), turn.preparation_answers.map((answer) =>
+    let researcherText = turn.utterance;
+    if (!researcherText && turn.preparation_answers?.length) researcherText = turn.preparation_answers.map((answer) =>
       answer.text ?? `${answer.label} · ${typeof answer.value === "string" ? answer.value
-        : typeof answer.value === "boolean" ? wording(answer.value ? "conversation.yes" : "conversation.no") : JSON.stringify(answer.value)}`).join("\n"), "user"));
-    else if (turn.preparation_action) article.append(messageNode(wording("conversation.researcher"),
-      wording(preparationActionMessage(turn.preparation_action)), "user"));
-    else if (turn.rerun_revision_id) article.append(messageNode(wording("conversation.researcher"), wording("editor.run"), "user"));
+        : typeof answer.value === "boolean" ? wording(answer.value ? "conversation.yes" : "conversation.no") : JSON.stringify(answer.value)}`).join("\n");
+    if (!researcherText && turn.preparation_action) researcherText = wording(preparationActionMessage(turn.preparation_action));
+    if (!researcherText && turn.rerun_revision_id) researcherText = wording("editor.run");
+    if (!researcherText && liveHere && state.submission?.body.turn_id === turn.turn_id) researcherText = state.submission.answer;
     const submittedAttachments = (turn.attachments || []).filter((a) =>
       turn.submitted_attachment_ids === undefined || turn.submitted_attachment_ids.includes(a.resource_id));
     let unused = false;
-    if (submittedAttachments.length) {
-      const attachments = document.createElement("ul"); attachments.className = "message-attachments";
-      for (const a of submittedAttachments) {
-        const item = document.createElement("li");
-        const finalUse = accepted?.get(a.resource_id) || (turn.revision_id ? a.use : null);
-        unused ||= finalUse === "staged";
-        let display = "conversation.attachedToThisRequest";
-        if (finalUse === "consumed") display = "conversation.usedInTheAcceptedAnalysis";
-        else if (finalUse === "staged") display = "conversation.notUsedByThisRequest";
-        else if (a.use === "offered_for_analysis") display = "conversation.selectedForAnalysis";
-        else if (!terminal(turn) || turn.status === "clarification") display = "conversation.awaitingInputSelection";
-        const filename = document.createElement("strong");
-        filename.lang = "";
-        filename.textContent = a.label;
-        item.append(filename, document.createTextNode(" · " + wording(display)));
-        attachments.append(item);
-      }
-      (article.querySelector(".user") || article).append(attachments);
-    }
+    const files = submittedAttachments.map(a => {
+      const finalUse = accepted?.get(a.resource_id) || (turn.revision_id ? a.use : null);
+      unused ||= finalUse === "staged";
+      let display = "conversation.attachedToThisRequest";
+      if (finalUse === "consumed") display = "conversation.usedInTheAcceptedAnalysis";
+      else if (finalUse === "staged") display = "conversation.notUsedByThisRequest";
+      else if (a.use === "offered_for_analysis") display = "conversation.selectedForAnalysis";
+      else if (!terminal(turn) || turn.status === "clarification") display = "conversation.awaitingInputSelection";
+      return {resource_id: a.resource_id, label: a.label, caption: wording(display)};
+    });
+    renderResearcher(article, researcherText, language, turn.language_source === "authored" ? turn.language : "", files);
     let response = null;
     const referenceUpload = currentQuestion && question.reference_upload;
     let options = turn.clarification_choices || [];
@@ -11154,7 +11247,8 @@ function renderHistory({presentationOnly = false} = {}) {
             select.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
             select.addEventListener("change", () => { confirm.disabled = select.disabled || !select.value; });
             confirm.addEventListener("click", () => {
-              if (!confirm.disabled) submitRequest("", null, {question_turn_id: turn.turn_id, handle: select.value});
+              if (!confirm.disabled) submitRequest("", null, {question_turn_id: turn.turn_id, handle: select.value},
+                null, select.selectedOptions[0].textContent);
             });
             choices.classList.add("clarification-select");
             choices.append(select, confirm);
@@ -11175,7 +11269,7 @@ function renderHistory({presentationOnly = false} = {}) {
               apply.disabled = true;
               select.addEventListener("change", () => { apply.disabled = select.disabled || !select.value; });
               apply.addEventListener("click", () => { if (select.value) submitRequest("", null,
-                {question_turn_id: turn.turn_id, handle: option.handle + ":" + select.value}); });
+                {question_turn_id: turn.turn_id, handle: option.handle + ":" + select.value}, null, files.get(select.value)); });
               label.append(select, apply); choices.append(label);
               continue;
             }
@@ -11228,7 +11322,8 @@ function renderHistory({presentationOnly = false} = {}) {
               if (option.action === "upload_source") {
                 openAttachments(null, button, turn);
               } else submitRequest("", null,
-                {question_turn_id: turn.turn_id, handle: option.handle});
+                {question_turn_id: turn.turn_id, handle: option.handle}, null,
+                option.field_presentation?.label || option.display_label || option.label);
             });
           }
           if (referenceUpload) {
@@ -11382,6 +11477,7 @@ function renderHistory({presentationOnly = false} = {}) {
     }
     return article;
   });
+  if (pending) articles.push(localSubmissionArticle(pending, previousTurns.get(pending.body.turn_id)));
   const kept = new Set(articles);
   for (const child of Array.from(history.children)) {
     if (!kept.has(child) && child !== inlineActivity) child.remove();
@@ -11390,7 +11486,7 @@ function renderHistory({presentationOnly = false} = {}) {
     const current = history.children[index];
     if (current !== article) history.insertBefore(article, current || null);
   });
-  if (followLatest && previousLast && turns.at(-2)?.turn_id === previousLast) {
+  if (!pending && followLatest && previousLast && turns.at(-2)?.turn_id === previousLast) {
     articles.at(-1).classList.add("turn-arrived");
   }
   placeActivity();
@@ -11678,19 +11774,21 @@ function stepProgress(steps, status, expanded, language) {
 function placeActivity() {
   const history = element("conversation-history");
   const live = state.activeTurn && !terminal(state.activeTurn);
-  const turn = live && Array.from(history.children).find(node => node.dataset.turnId === state.activeTurn.turn_id);
+  const latest = history.lastElementChild;
+  const turn = live && (latest?.dataset.turnId === state.activeTurn.turn_id ? latest
+    : Array.from(history.children).find(node => node.dataset.turnId === state.activeTurn.turn_id));
   const target = turn || (live || state.posting ? history : element("conversation-panel").querySelector(".conversation"));
   inlineActivity.hidden = !live && !state.posting;
-  if (inlineActivity.parentElement !== target) target.append(inlineActivity);
+  if (inlineActivity.parentElement !== target || turn && target.lastElementChild !== inlineActivity) target.append(inlineActivity);
 }
 function renderExecution() {
   const language = state.session?.language;
-  localizeChrome(language);
   placeActivity();
   const status = element("turn-status"), turn = state.activeTurn;
-  updateProgressText(status, state.posting ? uiMessage(language, "progress.submittingRequest") : turn
+  updateProgressText(status, state.posting || turn?.status === "submitting" ? uiMessage(language, "progress.submittingRequest") : turn
     ? statusLabel(id => uiMessage(language, id), turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps)
     : uiMessage(language, "progress.ready"));
+  updateProgressText(element("cancel-turn"), uiMessage(turn?.language || language, "workspace.cancelTurn"));
   status.classList.toggle("operation-running", Boolean(turn && !terminal(turn)));
   updateControls();
 }
@@ -11704,7 +11802,7 @@ function sameRunningPresentation(previous, turn) {
 
 function mergeTurn(turn) {
   if (!state.session || turn.session_id !== state.session.session_id) return;
-  // A queue receipt has no captured attachment identities and does not own a message.
+  // A queue receipt can advance the activity status. The captured turn owns the saved message.
   if (turn.submitted_attachment_ids === undefined && !state.durableTurnIds.has(turn.turn_id)) return;
   const firstCapture = !state.durableTurnIds.has(turn.turn_id);
   state.durableTurnIds.add(turn.turn_id);
@@ -11717,12 +11815,7 @@ function mergeTurn(turn) {
   const languageChanged = resolveLocale(language) !== resolveLocale(state.session.language);
   state.session = { ...state.session, turns, language };
   if (firstCapture && state.submission?.body.turn_id === turn.turn_id) {
-    const composer = element("turn-form").closest(".composer");
-    const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const before = motion ? composer.getBoundingClientRect().height : 0;
     const captured = new Set(turn.submitted_attachment_ids);
-    const submittedText = state.submission.body.utterance;
-    if (submittedText && element("utterance").value === submittedText) setComposerDraft("");
     state.attachments = state.attachments.filter((a) => !a.resource || !captured.has(a.resource.resource_id));
     closeParameters();
     state.selectedResults = [];
@@ -11730,11 +11823,6 @@ function mergeTurn(turn) {
     saveAttachments();
     renderAttachments(false);
     inputContext();
-    if (motion) {
-      const after = composer.getBoundingClientRect().height;
-      if (before !== after) composer.animate([{height: `${before}px`}, {height: `${after}px`}],
-        {duration: 175, easing: "cubic-bezier(.2,.75,.2,1)"});
-    }
   }
   if (languageChanged) refreshSessionChrome(language);
   const progress = inlineActivity.querySelector(".execution-steps");
@@ -11822,6 +11910,20 @@ async function refreshCurrentSession(sessionId, epoch, addRecent = false, pollEp
   }
 }
 
+function rejectSubmission() {
+  const {body, files} = state.submission;
+  const draft = element("utterance").value;
+  if (body.utterance && draft && draft !== body.utterance) {
+    // The researcher may already have composed another message.
+    state.submission = Object.freeze({...state.submission, rejected: true});
+  } else {
+    if (body.utterance && !draft) setComposerDraft(body.utterance);
+    state.submission = null;
+  }
+  if (files?.length) renderAttachments(false);
+  renderHistory();
+}
+
 function watchTurn(sessionId, turnId) {
   stopPolling();
   const pollEpoch = state.pollEpoch;
@@ -11836,8 +11938,10 @@ function watchTurn(sessionId, turnId) {
       state.activeTurn = turn;
       if (!mergeTurn(turn)) renderExecution();
       saveConveniences();
-      showError(completed && !state.durableTurnIds.has(turnId) ? turn.error : null);
-      const addRecent = state.durableTurnIds.has(turnId) && !state.session?.conversation_title;
+      const durable = state.durableTurnIds.has(turnId);
+      if (durable && !element("retry-turn").hidden) element("retry-turn").hidden = true;
+      showError(completed && !durable ? turn.error : null);
+      const addRecent = durable && !state.session?.conversation_title;
       const answered = !answerReconciled && (turn.preparation_answers?.length || turn.preparation_action
         || state.submission?.body.clarification_choice && turn.run_id);
       const newRevision = turn.revision_id && !state.session?.revisions.some(revision => revision.revision_id === turn.revision_id);
@@ -11855,7 +11959,10 @@ function watchTurn(sessionId, turnId) {
       if (completed) {
         stopPolling();
         const submittedHere = state.submission?.body.turn_id === turn.turn_id;
-        state.submission = null;
+        if (submittedHere) {
+          if (durable) state.submission = null;
+          else rejectSubmission();
+        }
         element("retry-turn").hidden = true;
         try {
           await refreshCurrentSession(sessionId, epoch, submittedHere, state.pollEpoch);
@@ -11877,10 +11984,8 @@ function watchTurn(sessionId, turnId) {
         stopPolling();
         if (!state.durableTurnIds.has(turnId)) {
           state.activeTurn = null;
-          if (state.session) {
-            state.session = { ...state.session, turns: state.session.turns.filter((turn) => turn.turn_id !== turnId) };
-            renderHistory();
-          }
+          if (state.submission?.files?.length) renderAttachments(false);
+          renderHistory();
           element("turn-status").textContent = uiMessage(state.session?.language, state.submission
             ? "attachment.unknownSubmission"
             : "attachment.missingSubmission");
@@ -11911,13 +12016,18 @@ async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = n
     state.attachmentSession = null;
     state.revision = null;
     state.scientificFiles.clear();
-    state.submission = null;
+    const saved = state.submission?.sessionId === sessionId ? state.submission : readConveniences().submission;
+    state.submission = saved?.sessionId === sessionId && typeof saved.body?.turn_id === "string"
+      && typeof saved.body.utterance === "string" && Array.isArray(saved.files)
+      && !view.turns.some(turn => turn.turn_id === saved.body.turn_id)
+      ? Object.freeze({...saved, body: Object.freeze(saved.body)}) : null;
     element("retry-turn").hidden = true;
     state.activeTurn = view.turns.findLast(turn => !terminal(turn) &&
       (turn.profile_id || turn.utterance || turn.rerun_revision_id || turn.preparation_task_id)) || null;
     // A locally submitted receipt may still be waiting for durable capture.
-    if (!state.activeTurn && resumeTurnId && !view.turns.some(turn => turn.turn_id === resumeTurnId)) {
-      state.activeTurn = { session_id: sessionId, turn_id: resumeTurnId, status: "submitted", steps: [] };
+    const pendingId = !state.submission?.rejected && (state.submission?.body.turn_id || resumeTurnId);
+    if (!state.activeTurn && pendingId && !view.turns.some(turn => turn.turn_id === pendingId)) {
+      state.activeTurn = { session_id: sessionId, turn_id: pendingId, status: "submitting", steps: [] };
     }
     displaySession(view, preferredRevisionId, addRecent);
     if (state.activeTurn) {
@@ -11949,6 +12059,11 @@ function newTurnId() {
 async function postSubmission(submission) {
   const epoch = state.epoch;
   state.posting = true;
+  if (!state.activeTurn) {
+    state.activeTurn = { session_id: submission.sessionId, turn_id: submission.body.turn_id, status: "submitting", steps: [] };
+    renderHistory();
+  }
+  if (submission.files?.length) renderAttachments(false);
   element("retry-turn").hidden = true;
   showError(null);
   renderExecution();
@@ -11963,9 +12078,8 @@ async function postSubmission(submission) {
       element("retry-turn").hidden = false;
       watchTurn(submission.sessionId, submission.body.turn_id);
     } else {
-      state.submission = null;
       state.activeTurn = null;
-      element("turn-status").textContent = uiMessage(state.session?.language, "attachment.requestRejected");
+      rejectSubmission();
       try { await refreshCurrentSession(submission.sessionId, epoch); } catch (_) {}
     }
   } finally {
@@ -14451,15 +14565,20 @@ element("parameter-form").addEventListener("submit", async (event) => {
   }
 });
 
-function startSubmission(body) {
+function startSubmission(body, answer = "") {
   if (element("submit-turn").disabled) return;
-  state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body) });
-  state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitted", steps: [] };
+  const files = state.attachments.filter(a => body.attachment_ids?.includes(a.resource?.resource_id))
+    .map(a => Object.freeze({resource_id: a.resource.resource_id, label: a.label}));
+  state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body),
+    answer, files: Object.freeze(files) });
+  state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitting", steps: [] };
+  appendLocalSubmission(state.submission);
+  if (body.utterance && element("utterance").value === body.utterance) setComposerDraft("");
   saveConveniences();
   postSubmission(state.submission);
 }
 
-function submitRequest(utterance, predecessorTurnId = null, clarificationChoice = null, candidateSelection = null) {
+function submitRequest(utterance, predecessorTurnId = null, clarificationChoice = null, candidateSelection = null, answer = "") {
   if (element("submit-turn").disabled || !state.session) return;
   if (!utterance.trim() && !clarificationChoice) return;
   const body = {
@@ -14493,7 +14612,7 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   }
   else if (element("input-choice").value && !selectedCompanion()) body.input_set_id = element("input-choice").value;
   if (document.activeElement === element("submit-turn")) element("utterance").focus({preventScroll: true});
-  startSubmission(body);
+  startSubmission(body, answer);
 }
 
 element("turn-form").addEventListener("submit", (event) => {
@@ -14502,7 +14621,7 @@ element("turn-form").addEventListener("submit", (event) => {
 });
 
 element("retry-turn").addEventListener("click", () => {
-  if (state.submission && !state.posting) postSubmission(state.submission);
+  if (localSubmission() && !state.submission.rejected && !state.posting) postSubmission(state.submission);
 });
 
 element("cancel-turn").addEventListener("click", async () => {

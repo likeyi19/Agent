@@ -266,6 +266,8 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             firefox.click(button)
             try:
                 assert attempted.wait(10)
+                assert field in browser_text('article[data-local-submission] .user .message-text')
+                assert len(app.reopen_session('session').turns) == 1
                 target = firefox.element(button)
                 assert not firefox.request('GET', target + '/enabled')
                 firefox.request('POST', target + '/click', {})

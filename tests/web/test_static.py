@@ -309,6 +309,8 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, dura
       const setTimeout = (callback, delay) => {result.delays.push(delay); return "pending-timer";};
       const showError = error => {result.errors.push(error);};
       const saveConveniences = () => {};
+      const readConveniences = () => ({});
+      const renderHistory = () => {};
       const setComposerDraft = value => {element('utterance').value = value;};
       const sessionPath = () => "/session";
       const turnPath = () => "/turn";

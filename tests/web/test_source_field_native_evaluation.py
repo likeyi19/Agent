@@ -98,7 +98,8 @@ def test_source_field_role_assertion_preserves_native_cell_axis_qualification(tm
 
 
 @pytest.mark.parametrize('single,theme,width', [
-    pytest.param(False, 'light', 1440, id='selection'),
+    pytest.param(False, 'light', 1440, id='selection-desktop-light'),
+    pytest.param(False, 'dark', 500, id='selection-mobile-dark'),
     pytest.param(True, 'light', 1440, id='confirmation-desktop-light'),
     pytest.param(True, 'dark', 1440, id='confirmation-desktop-dark'),
     pytest.param(True, 'light', 500, id='confirmation-mobile-light'),
@@ -168,16 +169,17 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
     button = article + f' button[data-handle="{selected["handle"]}"]'
     script = lambda code, *args: firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
     browser_text = lambda selector: firefox.request('GET', firefox.element(selector) + '/text')
-    attempted, reject = Event(), Event()
+    attempted, continue_submission = Event(), Event()
     submissions = []
     submit = app.submit_turn
 
     def submit_choice(session_id, turn_id, *args, **kwargs):
         submissions.append(turn_id)
-        if not single and len(submissions) == 1:
+        if len(submissions) == 1:
             attempted.set()
-            assert reject.wait(10)
-            raise InteractiveBoundaryError('INTERACTIVE_TURN_CONFLICT')
+            assert continue_submission.wait(10)
+            if not single:
+                raise InteractiveBoundaryError('INTERACTIVE_TURN_CONFLICT')
         return submit(session_id, turn_id, *args, **kwargs)
 
     monkeypatch.setattr(app, 'submit_turn', submit_choice)
@@ -193,6 +195,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
         script("document.getElementById('session-input').value = 'session'; document.getElementById('reopen-form').requestSubmit();")
         eventually(lambda: '参考注释字段' in browser_text(prompt_text))
         script("document.querySelector('.conversation-navigation').open = false;")
+        eventually(lambda: script("return getComputedStyle(document.querySelector('.recent-content')).visibility === 'hidden';"))
         if single:
             assert question.preparation_question['mode'] == 'confirm'
             assert field in script("return document.querySelector(arguments[0]).getAttribute('aria-label')", button)
@@ -200,11 +203,18 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             assert field in browser_text(button + ' + .clarification-value')
         else:
             assert browser_text(button + ' > span:first-child') == field
-            assert browser_text(button + ' .clarification-value') == '实际出现 3 个类别'
+            assert browser_text(button + ' .clarification-value') == '3 个类别'
             assert script("""const list = document.querySelector('.clarification-list');
-                const rows = [...list.querySelectorAll('button')];
-                return rows.length === 2 && rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top
-                  && rows.every(row => !row.querySelector('svg,img') && getComputedStyle(row).borderTopWidth === '0px');""")
+                const [first, divider, second] = list.children;
+                const [a, line, b] = [...list.children].map(node => node.getBoundingClientRect());
+                return list.children.length === 3 && divider.tagName === 'HR' && divider.ariaHidden === 'true'
+                  && line.height === 1 && a.bottom <= line.top && line.bottom <= b.top && line.width > 0
+                  && getComputedStyle(divider).borderRadius === '0px'
+                  && [first, second].every(row => {
+                    const style = getComputedStyle(row);
+                    return !row.querySelector('svg,img') && style.borderTopWidth === '0px' && style.boxShadow === 'none'
+                      && style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.fontWeight === '400';
+                  });""")
         firefox.screenshot(tmp_path / 'automatic-zh.png')
         firefox.click('#language-toggle')
         firefox.click('#language-menu [value="en"]')
@@ -213,8 +223,25 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             assert browser_text(button + ' > span:first-child') == 'Confirm and continue'
         else:
             assert browser_text(button + ' > span:first-child') == field
-            assert browser_text(button + ' .clarification-value') == '3 observed categories'
+            assert browser_text(button + ' .clarification-value') == 'Categories · 3'
         firefox.screenshot(tmp_path / 'manual-en.png')
+        if not single:
+            firefox.type(button, '\ue004')
+            firefox.request('POST', firefox.path + '/actions', dict(actions=[
+                dict(type='key', id='keyboard', actions=[
+                    dict(type='keyDown', value='\ue008'), dict(type='keyDown', value='\ue004'),
+                    dict(type='keyUp', value='\ue004'), dict(type='keyUp', value='\ue008'),
+                ]),
+            ]))
+            assert script("""const row = document.querySelector(arguments[0]);
+                const style = getComputedStyle(row);
+                return row === document.activeElement && row.matches(':focus-visible')
+                  && style.borderRadius === '6px' && style.outlineStyle === 'solid';""", button)
+            firefox.screenshot(tmp_path / 'focus.png')
+        script("""const row = window.choiceButton = document.querySelector(arguments[0]);
+          window.choiceStates = [];
+          new MutationObserver(records => choiceStates.push(...records.map(record => record.attributeName)))
+            .observe(row, {attributes: true, attributeFilter: ['aria-current']});""", button)
         if single:
             center = script("""const button = document.querySelector(arguments[0]);
                 const send = document.querySelector('#submit-turn');
@@ -264,19 +291,27 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
                     firefox.click(button)
         else:
             firefox.click(button)
-            try:
-                assert attempted.wait(10)
-                assert field in browser_text('article[data-local-submission] .user .message-text')
-                assert len(app.reopen_session('session').turns) == 1
-                target = firefox.element(button)
-                assert not firefox.request('GET', target + '/enabled')
-                firefox.request('POST', target + '/click', {})
-                assert len(submissions) == 1
-            finally:
-                reject.set()
+        try:
+            assert attempted.wait(10)
+            assert field in browser_text('article[data-local-submission] .user .message-text')
+            assert len(app.reopen_session('session').turns) == 1
+            assert script("""const history = document.querySelector('#conversation-history');
+              const users = history.querySelectorAll('[data-local-submission] .user');
+              window.sentUser = users[0];
+              choiceButton.click();
+              return users.length === 1 && choiceButton.closest('.clarification-choices').hidden
+                && choiceButton.getClientRects().length === 0 && choiceStates.length === 0
+                && history.scrollHeight - history.scrollTop - history.clientHeight <= 1;""")
+            assert len(submissions) == 1
+            firefox.screenshot(tmp_path / 'before-answer-capture.png')
+        finally:
+            continue_submission.set()
+        if not single:
             eventually(lambda: browser_text('#client-error'))
-            assert firefox.request('GET', firefox.element(button) + '/enabled')
+            eventually(lambda: script("""const row = document.querySelector(arguments[0]);
+              return row && !row.disabled && !row.closest('.clarification-choices').hidden && !sentUser.isConnected;""", button))
             firefox.click(button)
+            script("window.sentUser = document.querySelector('article:has(#inline-activity) .user');")
         try:
             assert started.wait(10)
             progress_bar = '#inline-activity [role="progressbar"]'
@@ -284,6 +319,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             firefox.screenshot(tmp_path / 'executing.png')
             eventually(lambda: script("return !document.querySelector(arguments[0])", button), timeout=5)
             assert field in browser_text('article:has(#inline-activity) .user .message-text')
+            assert script("return sentUser === document.querySelector('article:has(#inline-activity) .user');")
             if not single:
                 firefox.request('POST', firefox.path + '/refresh', {})
                 eventually(lambda: 'Analysis in progress' == browser_text('#turn-status'), timeout=5)

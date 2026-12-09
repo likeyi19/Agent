@@ -169,7 +169,7 @@
   "clustering.matched": "Exact match",
   "clustering.maxTrials": "Maximum search trials",
   "clustering.nativeDefaults": "Native defaults",
-  "clustering.observedCategories": "{count} observed categories",
+  "clustering.observedCategories": "Categories · {count}",
   "clustering.recordedValue": "Recorded value {value}",
   "clustering.referenceCount": "Count observed reference categories",
   "clustering.referenceField": "Reference label field",

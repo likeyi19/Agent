@@ -2161,7 +2161,7 @@ const UI_CATALOG = {
     "clustering.matched": "Exakte Übereinstimmung",
     "clustering.maxTrials": "Maximale Zahl der Versuche",
     "clustering.nativeDefaults": "Native Standardwerte",
-    "clustering.observedCategories": "{count} beobachtete Kategorien",
+    "clustering.observedCategories": "Kategorien · {count}",
     "clustering.recordedValue": "Erfasster Wert {value}",
     "clustering.referenceCount": "Beobachtete Referenzkategorien zählen",
     "clustering.referenceField": "Referenzlabel-Feld",
@@ -3256,7 +3256,7 @@ const UI_CATALOG = {
     "clustering.matched": "Exact match",
     "clustering.maxTrials": "Maximum search trials",
     "clustering.nativeDefaults": "Native defaults",
-    "clustering.observedCategories": "{count} observed categories",
+    "clustering.observedCategories": "Categories · {count}",
     "clustering.recordedValue": "Recorded value {value}",
     "clustering.referenceCount": "Count observed reference categories",
     "clustering.referenceField": "Reference label field",
@@ -4351,7 +4351,7 @@ const UI_CATALOG = {
     "clustering.matched": "Coincidencia exacta",
     "clustering.maxTrials": "Máximo de intentos",
     "clustering.nativeDefaults": "Valores nativos predeterminados",
-    "clustering.observedCategories": "{count} categorías observadas",
+    "clustering.observedCategories": "Categorías · {count}",
     "clustering.recordedValue": "Valor registrado {value}",
     "clustering.referenceCount": "Contar las categorías de referencia observadas",
     "clustering.referenceField": "Campo de etiquetas de referencia",
@@ -5446,7 +5446,7 @@ const UI_CATALOG = {
     "clustering.matched": "Correspondance exacte",
     "clustering.maxTrials": "Nombre maximal d’essais",
     "clustering.nativeDefaults": "Valeurs natives par défaut",
-    "clustering.observedCategories": "{count} catégories observées",
+    "clustering.observedCategories": "Catégories · {count}",
     "clustering.recordedValue": "Valeur enregistrée {value}",
     "clustering.referenceCount": "Compter les catégories de référence observées",
     "clustering.referenceField": "Champ des étiquettes de référence",
@@ -6541,7 +6541,7 @@ const UI_CATALOG = {
     "clustering.matched": "完全一致",
     "clustering.maxTrials": "最大試行回数",
     "clustering.nativeDefaults": "ネイティブの既定値",
-    "clustering.observedCategories": "観測されたカテゴリ数 {count}",
+    "clustering.observedCategories": "カテゴリ数 {count}",
     "clustering.recordedValue": "記録値 {value}",
     "clustering.referenceCount": "観測された参照カテゴリを数える",
     "clustering.referenceField": "参照ラベルのフィールド",
@@ -7636,7 +7636,7 @@ const UI_CATALOG = {
     "clustering.matched": "정확히 일치",
     "clustering.maxTrials": "최대 시도 횟수",
     "clustering.nativeDefaults": "네이티브 기본값",
-    "clustering.observedCategories": "관찰된 범주 {count}개",
+    "clustering.observedCategories": "범주 {count}개",
     "clustering.recordedValue": "기록된 값 {value}",
     "clustering.referenceCount": "관찰된 참조 범주 수 계산",
     "clustering.referenceField": "참조 레이블 필드",
@@ -8731,7 +8731,7 @@ const UI_CATALOG = {
     "clustering.matched": "精确匹配",
     "clustering.maxTrials": "最大试验次数",
     "clustering.nativeDefaults": "原生默认值",
-    "clustering.observedCategories": "实际出现 {count} 个类别",
+    "clustering.observedCategories": "{count} 个类别",
     "clustering.recordedValue": "已记录的值 {value}",
     "clustering.referenceCount": "统计参考标签的实际类别",
     "clustering.referenceField": "参考标签字段",
@@ -9826,7 +9826,7 @@ const UI_CATALOG = {
     "clustering.matched": "精確相符",
     "clustering.maxTrials": "最多試驗次數",
     "clustering.nativeDefaults": "原生預設值",
-    "clustering.observedCategories": "實際出現 {count} 個類別",
+    "clustering.observedCategories": "{count} 個類別",
     "clustering.recordedValue": "已記錄的值 {value}",
     "clustering.referenceCount": "統計參考標籤的實際類別",
     "clustering.referenceField": "參考標籤欄位",
@@ -11077,13 +11077,18 @@ function localSubmissionArticle(submission, mounted) {
 
 function appendLocalSubmission(submission) {
   const history = element("conversation-history");
-  const followLatest = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
   history.querySelector(":scope > .empty-history, :scope > [data-local-submission]")?.remove();
-  const article = localSubmissionArticle(submission);
-  history.append(article);
-  if (followLatest) requestAnimationFrame(() => {
-    if (article.parentElement === history) history.scrollTop = history.scrollHeight;
-  });
+  history.append(localSubmissionArticle(submission));
+}
+
+function followingConversation(history) {
+  return history.scrollHeight - history.scrollTop - history.clientHeight < 80;
+}
+
+function submittedClarification(turnId) {
+  const submission = state.submission;
+  return submission?.sessionId === state.session?.session_id && !submission?.rejected
+    && submission?.body.clarification_choice?.question_turn_id === turnId;
 }
 
 function renderHistory({presentationOnly = false} = {}) {
@@ -11095,7 +11100,7 @@ function renderHistory({presentationOnly = false} = {}) {
   const focusedControl = history.contains(document.activeElement) ? document.activeElement : null;
   const previousQuestions = new Map(Array.from(history.querySelectorAll(".clarification-choices"), choices =>
     [choices.closest(".turn").dataset.turnId, choices]));
-  const followLatest = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
+  const followLatest = followingConversation(history);
   const scrollTop = history.scrollTop;
   const previousLast = history.lastElementChild?.dataset.turnId;
   const stages = inlineActivity.querySelector(".activity-stages");
@@ -11230,9 +11235,14 @@ function renderHistory({presentationOnly = false} = {}) {
           response.append(previous);
         } else if (!presentationOnly) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
-          const simple = !referenceUpload && !needsSourceUpload && !question?.single_selection
+          const oneClick = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
-          if (simple && !confirming) choices.classList.add("clarification-list");
+          const list = oneClick && !confirming;
+          if (oneClick) {
+            choices.dataset.oneClick = "";
+            choices.hidden = submittedClarification(turn.turn_id);
+          }
+          if (list) choices.classList.add("clarification-list");
           if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
@@ -11282,8 +11292,13 @@ function renderHistory({presentationOnly = false} = {}) {
               continue;
             }
             const button = document.createElement("button"); button.type = "button";
+            if (list && choices.childElementCount) {
+              const divider = document.createElement("hr");
+              divider.setAttribute("aria-hidden", "true");
+              choices.append(divider);
+            }
             choices.append(button);
-            if (!confirming && option.action !== "execute_preparation") button.className = "secondary";
+            if (!list && !confirming && option.action !== "execute_preparation") button.className = "secondary";
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
@@ -11511,12 +11526,16 @@ function updateControls() {
         choice.candidate_id === button.closest(".guidance-candidate").dataset.candidateId) button.setAttribute("aria-current", "true");
     else button.removeAttribute("aria-current");
   });
-  document.querySelectorAll(".clarification-choices button[data-handle]").forEach((button) => {
-    if (!button.classList.contains("preparation-upload")) button.disabled = cannotSubmit;
-    const choice = pending?.clarification_choice;
-    if (choice && choice.question_turn_id === button.closest(".turn").dataset.turnId &&
-        choice.handle === button.dataset.handle) button.setAttribute("aria-current", "true");
-    else button.removeAttribute("aria-current");
+  const history = element("conversation-history");
+  history.querySelectorAll(".clarification-choices[data-one-click]").forEach(choices => {
+    const hide = submittedClarification(choices.closest(".turn").dataset.turnId);
+    if (choices.hidden !== hide) {
+      if (hide && choices.contains(document.activeElement)) history.focus({preventScroll: true});
+      choices.hidden = hide;
+    }
+  });
+  history.querySelectorAll(".clarification-choices button[data-handle]").forEach(button => {
+    if (!button.classList.contains("preparation-upload")) button.disabled = cannotSubmit || button.parentElement.hidden;
   });
   document.querySelectorAll('[data-action-key="resume-preparation"]').forEach(button => { button.disabled = cannotSubmit; });
   document.querySelectorAll(".clarification-choices fieldset").forEach((fields) => { fields.disabled = cannotSubmit; });
@@ -11830,7 +11849,14 @@ function mergeTurn(turn) {
       && (!turn.steps?.length || progress?.isConnected
         && progress.dataset.interaction === JSON.stringify([turn.session_id, turn.turn_id]));
   if (progressOnly) {
-    if (turn.steps?.length) progress.updateSteps(turn.steps, turn.status, turn.language || language);
+    if (turn.steps?.length) {
+      const history = element("conversation-history");
+      const followLatest = followingConversation(history);
+      progress.updateSteps(turn.steps, turn.status, turn.language || language);
+      if (followLatest && history.scrollHeight - history.scrollTop - history.clientHeight > 1) {
+        history.scrollTop = history.scrollHeight;
+      }
+    }
   } else {
     renderHistory();
   }
@@ -14576,6 +14602,8 @@ function startSubmission(body, answer = "") {
   if (body.utterance && element("utterance").value === body.utterance) setComposerDraft("");
   saveConveniences();
   postSubmission(state.submission);
+  const history = element("conversation-history");
+  history.scrollTop = history.scrollHeight;
 }
 
 function submitRequest(utterance, predecessorTurnId = null, clarificationChoice = null, candidateSelection = null, answer = "") {

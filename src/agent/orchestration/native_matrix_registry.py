@@ -60,7 +60,7 @@ def tool_spec(owner):
         optional['parameter_selection'] = arg((str,),
             'AI Research uses ASW for eligible omitted parameters. Set target_count only for a requested cluster count '
             'or explicit reference matching. Use target_cluster_count for an integer and target_count_source=reference '
-            'for observed reference categories. Capture target_reference_field only when explicitly named. '
+            'for observed reference categories. Supply target_reference_field when the researcher identifies the intended field. '
             'Use native_defaults only if requested. Preserve conflicting declarations for scoped resolution. '
             'Never plan individual search trials.',
             choices=('asw', 'native_defaults', 'target_count'), scientific_parameter=True, conversational_choice=True)
@@ -69,7 +69,7 @@ def tool_spec(owner):
                 scientific_parameter=True, minimum=1),
             target_count_source=arg((str,), 'Use reference for requested matching of observed categories, or explicit for an integer.',
                 choices=('explicit', 'reference'), scientific_parameter=True, conversational_choice=True),
-            target_reference_field=arg((str,), 'Exact explicitly named reference obs field. Omit when the annotation field has not been identified.',
+            target_reference_field=arg((str,), 'Existing reference obs field whose observed categories determine the requested cluster count. Omit when the intended field is unresolved.',
                 scientific_parameter=True, conversational_exact_string=True, observation_source='dataset',
                 provenance=PlanningProvenanceRole.REFERENCE),
             target_resolution_min=arg((int, float), 'Explicitly requested nonnegative lower resolution bound; omission uses 0.',

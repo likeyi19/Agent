@@ -67,7 +67,8 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
     backend = harness(tmp_path, blocked=True)
     app = backend.service
     app.create_session('session')
-    older = app.submit_turn('session', 'question', 'Clarify the source.', expected_generation=0)
+    older = app.submit_turn('session', 'question', 'Clarify the source. ' + 'Earlier conversation context. ' * 100,
+                            expected_generation=0)
     assert older.status == 'clarification'
     root = app._application.workspace_root / 'uploads'
     root.mkdir()
@@ -103,7 +104,12 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
         firefox.click('#uploaded-choices input')
         firefox.click('#add-uploaded')
         firefox.type('#utterance', text)
-        browser_script(firefox, "window.previousTurn = document.querySelector('[data-turn-id=question]');")
+        assert browser_script(firefox, """
+          window.previousTurn = document.querySelector('[data-turn-id=question]');
+          const history = document.querySelector('#conversation-history');
+          history.scrollTop = 0;
+          return history.scrollHeight - history.clientHeight > 80;
+        """)
         measure_submission(firefox, text)
         firefox.click('#submit-turn')
         try:
@@ -117,9 +123,11 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
             assert sample['historyRenders'] == sample['composerMeasurements'] == 0
             (tmp_path / 'submission-latency.json').write_text(json.dumps(sample))
             assert browser_script(firefox, """
+              const history = document.querySelector('#conversation-history');
               return sentFile.firstChild.textContent === 'matrix.h5ad'
                 && document.querySelector('#chat-attachments').childElementCount === 0
                 && previousTurn === document.querySelector('[data-turn-id=question]')
+                && history.scrollHeight - history.scrollTop - history.clientHeight <= 1
                 && document.querySelector('#submit-turn').disabled;
             """)
             assert len(app.reopen_session('session').turns) == 1
@@ -142,11 +150,22 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
             """, article))
             assert browser_script(firefox, """
               const row = document.querySelector(arguments[0]);
+              const history = document.querySelector('#conversation-history');
               return row.querySelector('.user') === sentUser && row.contains(sentFile)
+                && history.scrollHeight - history.scrollTop - history.clientHeight <= 1
                 && document.querySelector('#utterance').value === 'Next draft';
             """, article)
             assert app.status('session', turn_id).submitted_attachment_ids == (resource_id,)
             firefox.screenshot(tmp_path / 'accepted-capture.png')
+            browser_script(firefox, """
+              document.querySelector('#conversation-history').scrollTop = 30;
+              window.readingSince = performance.now();
+            """)
+            eventually(lambda: browser_script(firefox, """
+              return performance.getEntriesByType('resource').some(entry =>
+                entry.name.endsWith('/status') && entry.startTime >= readingSince);
+            """), timeout=8)
+            assert browser_script(firefox, "return document.querySelector('#conversation-history').scrollTop === 30;")
         finally:
             release_post.set()
             release_worker.set()
@@ -156,7 +175,8 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
         assert backend.science_calls == ['inspect_scATAC']
         assert browser_script(firefox, """
           return document.querySelectorAll(arguments[0]).length === 1
-             && document.querySelector(arguments[0] + ' .user') === sentUser;
+             && document.querySelector(arguments[0] + ' .user') === sentUser
+             && document.querySelector('#conversation-history').scrollTop === 30;
         """, article)
 
 

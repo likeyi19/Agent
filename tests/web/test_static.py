@@ -126,12 +126,14 @@ def test_theme_restores_only_the_independent_light_or_dark_preference():
 
 def test_terminal_poll_stops_and_transient_failure_remains_visible():
     code = (STATIC / 'app.js').read_text()
-    assert 'if (terminal(turn))' in code
     polling = code[code.index('function watchTurn'):code.index('async function openSession')]
-    assert 'showError(null)' in polling and 'showError(error)' in polling
-    assert 'showError(turn.error' not in polling
-    assert 'if (!state.durableTurnIds.has(turnId))' in code
-    assert 'No durable turn was found. Reopen the session to continue.' in code
+    assert 'if (!state.durableTurnIds.has(turnId))' in polling
+    error = dict(code='INTERACTIVE_TURN_CONFLICT', message='The submission was rejected.')
+    turn = dict(session_id='session', turn_id='turn', status='failed', response=None, steps=[], error=error)
+    result = _javascript_poll(turn, durable=False)
+    assert result['errors'] == [error]
+    assert result['delays'] == [] and result['state']['activeTurn'] is None
+    assert result['dom']['submit-turn']['disabled'] is False
 
 
 def test_browser_uses_application_status_without_reconstructing_presentation_lifecycle():
@@ -272,7 +274,7 @@ def test_result_chrome_tracks_language_and_keeps_other_language_fallback():
     ]
 
 
-def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
+def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False, durable=True):
     """Run the production poll/control functions with a bounded DOM/HTTP transport.
 
     JavaScriptCore drains the async Promise jobs after evaluation. setTimeout is
@@ -289,7 +291,7 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     polling += code[code.index('async function refreshCurrentSession'):code.index('async function openSession')]
     if reopen:
         polling += code[code.index('async function openSession'):code.index('function newTurnId')]
-    session = dict(session_id='session', generation=1, turns=[turn], active_revision_id=turn.get('revision_id'),
+    session = dict(session_id='session', generation=1, turns=[turn], conversation_title='Analysis', active_revision_id=turn.get('revision_id'),
                    revisions=[dict(revision_id=turn['revision_id'])] if turn.get('revision_id') else [])
     setup = '''
       const result = {calls: [], errors: [], delays: [], displayed: [], merged: []};
@@ -318,11 +320,11 @@ def _javascript_poll(turn, *, offered=(), refresh_error=None, reopen=False):
     setup += '\nconst refreshed = ' + json.dumps(session) + ';'
     setup += '\nconst refreshError = ' + json.dumps(refresh_error) + ';'
     setup += '\nconst state = ' + json.dumps(dict(
-        session=dict(session_id='session', turns=[], revisions=[dict(revision_id=value) for value in offered]),
+        session=dict(session_id='session', conversation_title='Analysis', turns=[], revisions=[dict(revision_id=value) for value in offered]),
         models=[{}], activeTurn=None, submission=dict(body=dict(turn_id='turn')), epoch=1, pollEpoch=0, posting=False,
         attachments=[], resources=[], fastqMembers=[], epizooResources=[])) + ';'
+    setup += 'state.durableTurnIds = new Set(' + json.dumps(['turn'] if durable else []) + ');\n'
     setup += '''
-      state.durableTurnIds = new Set(["turn"]);
       state.scientificFiles = new Map();
       const api = async path => {
         result.calls.push(path);
@@ -870,7 +872,11 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
       const metadataOnly={active:state.activeTurn,watched:[...watched],history:state.session.turns};
       view={...view,turns:[{turn_id:'question',utterance:'Analyze these cells',status:'running'},metadata,continuation]};
       await openSession('session');
-      return {metadataOnly,active:state.activeTurn.turn_id,watched};
+      const authored = state.activeTurn.turn_id;
+      const answer = {turn_id:'answer',utterance:'',profile_id:'model',status:'running',run_id:'running-run'};
+      view={...view,turns:[metadata,continuation,answer]};
+      await openSession('session', 'continued');
+      return {metadataOnly,authored,active:state.activeTurn.turn_id,watched};
     })().then(value=>Object.assign(result,value)).catch(error=>{result.error=String(error);});
     return result;
     '''
@@ -879,7 +885,8 @@ def test_reopen_polls_conversation_without_blocking_on_metadata_only_runs():
     assert result['metadataOnly']['active'] is None
     assert result['metadataOnly']['watched'] == []
     assert result['metadataOnly']['history'][-1]['revision_id'] == 'accepted'
-    assert result['active'] == 'question' and result['watched'] == ['question']
+    assert result['authored'] == 'question' and result['active'] == 'answer'
+    assert result['watched'] == ['question', 'answer']
 
 
 def test_marker_activity_viewer_does_not_require_categorical_sources():

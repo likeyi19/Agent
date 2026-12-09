@@ -24,12 +24,12 @@ from test_preparation_owner_contracts import Model
 
 
 @contextmanager
-def serve(service, port=0):
+def serve(service, port=0, **options):
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(('127.0.0.1', port))
     port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(service), log_level='warning'))
+    server = uvicorn.Server(uvicorn.Config(create_app(service, **options), log_level='warning'))
     thread = Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
     thread.start()
     try:

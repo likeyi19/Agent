@@ -4,6 +4,9 @@ The data and semantic client are simulated. Registration, HTTP worker, role
 binding, compiler, Leiden/evaluation and verification use production code.
 """
 import json
+from dataclasses import replace
+from datetime import datetime, timezone
+from threading import Event
 
 import anndata as ad
 from fastapi.testclient import TestClient
@@ -12,9 +15,11 @@ import pytest
 
 pytestmark = pytest.mark.usefixtures("native_research_subprocess")
 
-from agent.application import InteractiveAgentApplication
+from agent.application import InteractiveAgentApplication, InteractiveBoundaryError
 from agent.application.uploads import H5ADUploadAdmission
+from agent.orchestration import ToolRegistry, build_default_tool_registry
 from agent.providers import PlanningModelFactoryRegistry
+from agent.tools import training_progress
 from agent.web.app import create_app
 from test_annotation_tissue_browser import serve
 from test_parameter_editor_browser import eventually, firefox
@@ -99,7 +104,7 @@ def test_source_field_role_assertion_preserves_native_cell_axis_qualification(tm
     pytest.param(True, 'light', 500, id='confirmation-mobile-light'),
     pytest.param(True, 'dark', 500, id='confirmation-mobile-dark'),
 ])
-def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox, single, theme, width):
+def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, firefox, monkeypatch, single, theme, width):
     field = 'obs.细胞类型 Δ (reference)!'
     predicted_field = 'External clustering (α)'
     path = tmp_path / 'clustered.h5ad'
@@ -126,8 +131,28 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
                 dict(step_id='score', tool='evaluate_cell_clustering', sources=sources, control_dependencies=[])])))
 
+    started, release, advance = Event(), Event(), Event()
+    registry = build_default_tool_registry()
+    evaluation = registry.get('evaluate_cell_clustering')
+
+    def evaluate(**kwargs):
+        started.set()
+        assert release.wait(45)
+        return evaluation.function(**kwargs)
+
+    # Expose a bounded observation through the same StepView field as EpiAgent.
+    def progress(run, step):
+        if run.lifecycle_status.value == 'RUNNING' and step.status.value == 'RUNNING':
+            elapsed = int((datetime.now(timezone.utc) - datetime.fromisoformat(step.started_at)).total_seconds())
+            return dict(inference_progress=dict(phase='inference', elapsed_seconds=19 + elapsed,
+                                                completed=2 if advance.is_set() else 1, total=4))
+        return {}
+
+    monkeypatch.setattr(training_progress, 'step_fields', progress)
     app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(PROFILE,),
         default_profile_id=PROFILE.profile_id, approved_source_roots=(tmp_path,),
+        registry=ToolRegistry(tuple(replace(evaluation, function=evaluate) if name == evaluation.name
+                                   else registry.get(name) for name in registry.names())),
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: BrowserModel()}))
     app.create_session('session')
     question = app.submit_turn('session', 'question', '请比较聚类和参考注释。',
@@ -143,6 +168,19 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
     button = article + f' button[data-handle="{selected["handle"]}"]'
     script = lambda code, *args: firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
     browser_text = lambda selector: firefox.request('GET', firefox.element(selector) + '/text')
+    attempted, reject = Event(), Event()
+    submissions = []
+    submit = app.submit_turn
+
+    def submit_choice(session_id, turn_id, *args, **kwargs):
+        submissions.append(turn_id)
+        if not single and len(submissions) == 1:
+            attempted.set()
+            assert reject.wait(10)
+            raise InteractiveBoundaryError('INTERACTIVE_TURN_CONFLICT')
+        return submit(session_id, turn_id, *args, **kwargs)
+
+    monkeypatch.setattr(app, 'submit_turn', submit_choice)
     with serve(app) as port:
         firefox.request('POST', firefox.path + '/window/rect', dict(width=width, height=900))
         firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
@@ -226,6 +264,42 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
                     firefox.click(button)
         else:
             firefox.click(button)
+            try:
+                assert attempted.wait(10)
+                target = firefox.element(button)
+                assert not firefox.request('GET', target + '/enabled')
+                firefox.request('POST', target + '/click', {})
+                assert len(submissions) == 1
+            finally:
+                reject.set()
+            eventually(lambda: browser_text('#client-error'))
+            assert firefox.request('GET', firefox.element(button) + '/enabled')
+            firefox.click(button)
+        try:
+            assert started.wait(10)
+            progress_bar = '#inline-activity [role="progressbar"]'
+            eventually(lambda: script("return document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", progress_bar) == '25')
+            firefox.screenshot(tmp_path / 'executing.png')
+            eventually(lambda: script("return !document.querySelector(arguments[0])", button), timeout=5)
+            assert field in browser_text('article:has(#inline-activity) .user .message-text')
+            if not single:
+                firefox.request('POST', firefox.path + '/refresh', {})
+                eventually(lambda: 'Analysis in progress' == browser_text('#turn-status'), timeout=5)
+                firefox.screenshot(tmp_path / 'reloaded.png')
+                assert script("return document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", progress_bar) == '25'
+                assert firefox.request('GET', firefox.element('#cancel-turn') + '/enabled')
+                assert script("return parseInt(document.querySelector('.execution-duration').textContent)") >= 19
+                firefox.click('#new-session')
+                eventually(lambda: script("return document.getElementById('session-input').value") != 'session')
+                firefox.click('#recent-toggle')
+                firefox.click('#recent-sessions [value="session"]')
+                eventually(lambda: script("return document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", progress_bar) == '25')
+                advance.set()
+                eventually(lambda: script("return document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", progress_bar) == '50')
+                firefox.screenshot(tmp_path / 'reopened.png')
+        finally:
+            release.set()
+        assert len(submissions) == (1 if single else 2)
         sessions = app._application.sessions
         state = eventually(lambda: (state if (state := sessions.load('session')).turns else None))
         run = eventually(lambda: app._application.run_store.load(state.turns[-1].run_id))

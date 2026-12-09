@@ -11815,45 +11815,54 @@ function displaySession(view, preferredRevisionId = null, addRecent = false, ref
   updateControls();
 }
 
-async function refreshCurrentSession(sessionId, epoch, addRecent = false) {
+async function refreshCurrentSession(sessionId, epoch, addRecent = false, pollEpoch = null) {
   const view = await api(sessionPath(sessionId));
-  if (epoch === state.epoch && state.session && sessionId === state.session.session_id) displaySession(view, null, addRecent);
+  if (epoch === state.epoch && (pollEpoch === null || pollEpoch === state.pollEpoch) && sessionId === state.session?.session_id) {
+    displaySession(view, null, addRecent);
+  }
 }
 
 function watchTurn(sessionId, turnId) {
   stopPolling();
   const pollEpoch = state.pollEpoch;
   const epoch = state.epoch;
+  let answerReconciled = false;
   const tick = async () => {
     if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
     try {
       const turn = await api(`${turnPath(sessionId, turnId)}/status`);
       if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
+      const completed = terminal(turn);
       state.activeTurn = turn;
       if (!mergeTurn(turn)) renderExecution();
       saveConveniences();
-      showError(null);
-      if (!terminal(turn) && turn.revision_id && state.session && !state.session.revisions.some((revision) => revision.revision_id === turn.revision_id)) {
-        // Scientific acceptance can precede the immutable response. Refresh its
-        // authoritative result view without publishing pending delivery bytes.
+      showError(completed && !state.durableTurnIds.has(turnId) ? turn.error : null);
+      const addRecent = state.durableTurnIds.has(turnId) && !state.session?.conversation_title;
+      const answered = !answerReconciled && (turn.preparation_answers?.length || turn.preparation_action
+        || state.submission?.body.clarification_choice && turn.run_id);
+      const newRevision = turn.revision_id && !state.session?.revisions.some(revision => revision.revision_id === turn.revision_id);
+      if (!completed && (answered || newRevision || addRecent)) {
+        // The Session owns current question eligibility and accepted results.
+        // Both can change while the turn still has work or a response pending.
         try {
-          await refreshCurrentSession(sessionId, epoch);
+          await refreshCurrentSession(sessionId, epoch, addRecent, pollEpoch);
+          answerReconciled ||= Boolean(answered);
         } catch (error) {
-          if (epoch === state.epoch) showError(error);
+          if (epoch === state.epoch && pollEpoch === state.pollEpoch) showError(error);
         }
         if (epoch !== state.epoch || pollEpoch !== state.pollEpoch) return;
       }
-      if (terminal(turn)) {
+      if (completed) {
         stopPolling();
         const submittedHere = state.submission?.body.turn_id === turn.turn_id;
         state.submission = null;
         element("retry-turn").hidden = true;
         try {
-          await refreshCurrentSession(sessionId, epoch, submittedHere);
+          await refreshCurrentSession(sessionId, epoch, submittedHere, state.pollEpoch);
         } catch (error) {
           if (epoch === state.epoch) showError(error);
         }
-        if (epoch !== state.epoch) return;
+        if (epoch !== state.epoch || state.activeTurn !== turn) return;
         state.activeTurn = null;
         // The saved turn owns its response and recorded steps.
         updateControls();
@@ -11903,19 +11912,17 @@ async function openSession(sessionId, resumeTurnId = "", preferredRevisionId = n
     state.revision = null;
     state.scientificFiles.clear();
     state.submission = null;
-    state.activeTurn = null;
     element("retry-turn").hidden = true;
-    const current = [...view.turns].reverse().find((turn) => (turn.utterance || turn.response || turn.rerun_revision_id) && !terminal(turn));
-    const requested = resumeTurnId && view.turns.find((turn) => turn.turn_id === resumeTurnId);
-    const requestedConversation = requested && (requested.utterance || requested.response);
-    const pendingId = requestedConversation && !terminal(requested) ? requested.turn_id : current ? current.turn_id : resumeTurnId && !requested ? resumeTurnId : "";
-    if (pendingId) {
-      state.activeTurn = requested || current || { session_id: sessionId, turn_id: pendingId, status: "submitted", steps: [] };
+    state.activeTurn = view.turns.findLast(turn => !terminal(turn) &&
+      (turn.profile_id || turn.utterance || turn.rerun_revision_id || turn.preparation_task_id)) || null;
+    // A locally submitted receipt may still be waiting for durable capture.
+    if (!state.activeTurn && resumeTurnId && !view.turns.some(turn => turn.turn_id === resumeTurnId)) {
+      state.activeTurn = { session_id: sessionId, turn_id: resumeTurnId, status: "submitted", steps: [] };
     }
     displaySession(view, preferredRevisionId, addRecent);
-    if (pendingId) {
+    if (state.activeTurn) {
       renderExecution();
-      watchTurn(sessionId, pendingId);
+      watchTurn(sessionId, state.activeTurn.turn_id);
     }
     saveConveniences();
   } catch (error) {
@@ -14445,6 +14452,7 @@ element("parameter-form").addEventListener("submit", async (event) => {
 });
 
 function startSubmission(body) {
+  if (element("submit-turn").disabled) return;
   state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body) });
   state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitted", steps: [] };
   saveConveniences();

@@ -1,0 +1,170 @@
+"""Firefox exercises the busy state against a tiny editable Scanpy result."""
+import json
+from pathlib import Path
+from threading import Event
+
+import anndata as ad
+import pytest
+from scipy import sparse
+
+from agent.application import InteractiveAgentApplication
+from agent.application.uploads import H5ADUploadAdmission
+from agent.orchestration import PlanningModelProfile
+from agent.providers import PlanningModelFactoryRegistry
+from agent.tools import _native_process
+from agent.tools.analysis.native_matrix import SCANPY
+from test_annotation_tissue_browser import serve
+from test_parameter_editor_browser import eventually, firefox
+
+
+def editable_result(tmp_path, monkeypatch, before_native):
+    runtime = Path('/home/likeyi/program/agent-data/resources/runtimes/episcanpy-0.4.0/env/bin/python')
+    if not runtime.is_file():
+        pytest.skip('Optional Scanpy runtime unavailable')
+    monkeypatch.setenv('AGENT_SCANPY_PYTHON', str(runtime))
+    monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+    native = SCANPY.native
+    calls = []
+
+    def execute(args, *rest, **kwargs):
+        calls.append(args['function_name'])
+        before_native()
+        return native(args, *rest, **kwargs)
+
+    monkeypatch.setattr(SCANPY, 'native', execute)
+
+    class Model:
+        model_id = 'scripted-scale'
+
+        def complete(self, *, prompt, response_schema):
+            payload = json.loads(prompt)
+            if 'turn_schema_version' in payload:
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy')))
+            if 'output_selection_schema_version' in payload:
+                return json.dumps(dict(outputs=[dict(name='scaled', step_id='scale', output_key='matrix_path')]))
+            if payload.get('focus') == 'outcome':
+                return json.dumps(dict(language='en', support='supported', paragraphs=[dict(
+                    text='The operation did not complete.', kind='limitation', citations=[], comparisons=[])]))
+            if 'dialogue_schema_version' in payload:
+                count = next(claim for claim in payload['evidence']['claims'] if claim['field'] == 'n_cells')
+                return json.dumps(dict(language='en', support='supported', paragraphs=[dict(
+                    text=f"The scaled matrix contains {count['value']} cells.", kind='finding',
+                    citations=[count['claim_id']], comparisons=[])]))
+            sources = [dict(target='dataset', source=dict(kind='input', input='input_path')),
+                       dict(target='function_name', source=dict(kind='registered_choice', choice='pp.scale'))]
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                dict(step_id='scale', tool='run_scanpy', sources=sources, control_dependencies=[])])))
+
+    profile = PlanningModelProfile('scale', 'scripted', Model.model_id)
+    upload_root = tmp_path / 'workspace' / 'uploads'
+    upload_root.mkdir(parents=True)
+    app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(profile,), default_profile_id=profile.profile_id,
+        approved_source_roots=(upload_root,),
+        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: Model()}))
+    source = tmp_path / 'counts.h5ad'
+    ad.AnnData(sparse.eye(8, format='csr')).write_h5ad(source)
+    app.create_session('session')
+    result = app.submit_turn('session', 'first', 'Scale this matrix with Scanpy.',
+        expected_generation=0, execution_inputs={'input_path': str(source)})
+    assert result.status == 'succeeded', result.to_dict()
+    return app, H5ADUploadAdmission(app.resources, upload_root), calls, result
+
+
+@pytest.mark.parametrize('outcome', ['succeeded', 'failed', 'cancelled'])
+def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monkeypatch, firefox, outcome):
+    block, started, release = Event(), Event(), Event()
+
+    def before_native():
+        if block.is_set():
+            started.set()
+            assert release.wait(45)
+            if outcome == 'failed':
+                raise ValueError('Fixture failure during the native call.')
+
+    app, uploads, calls, first = editable_result(tmp_path, monkeypatch, before_native)
+    assert set(first.result_actions) == {'details', 'continue', 'adjust'}
+    calls.clear()
+    block.set()
+    body = dict(turn_id='edit', utterance='', expected_generation=1, rerun_revision_id=first.revision_id,
+        parameter_overrides=[dict(tool='run_scanpy', native_function='pp.scale', step_id='scale',
+                                  argument='kwargs', value={'max_value': 3})])
+    history = 'article[data-turn-id="first"]'
+    disabled = ['#submit-turn', '#attach-chat-files', '#choose-uploads',
+                history + ' [data-action-key="continue-result"]', history + ' [data-action-key="adjust-parameters"]']
+
+    def script(code, *args):
+        return firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
+
+    def enabled(selector):
+        return firefox.request('GET', firefox.element(selector) + '/enabled')
+
+    def verify_busy(draft):
+        eventually(lambda: enabled('#cancel-turn') and script(
+            "return document.querySelector('#inline-activity .execution-operation')?.textContent") == 'pp.scale')
+        for selector in disabled:
+            assert not enabled(selector)
+        assert script("""return arguments[0].every(selector => {
+            const style = getComputedStyle(document.querySelector(selector));
+            return style.opacity === '0.58' && style.cursor === 'default';
+        });""", disabled)
+        assert enabled('#utterance')
+        firefox.type('#utterance', draft)
+        firefox.type('#utterance', '\ue007')
+        for selector in disabled:
+            firefox.request('POST', firefox.element(selector) + '/click', {})
+        script("document.getElementById('turn-form').requestSubmit();")
+        assert script("return document.getElementById('utterance').value") == draft
+        assert script("return !document.querySelector('dialog[open]')")
+        firefox.click(history + ' .view-result')
+        evidence = '#evidence-download'
+        eventually(lambda: first.revision_id in script("return document.querySelector(arguments[0]).href", evidence))
+        download = firefox.request('POST', firefox.path + '/execute/async', dict(args=[evidence], script="""
+          const [selector, done] = arguments;
+          fetch(document.querySelector(selector).href).then(response =>
+            done([response.ok, response.headers.get('content-disposition')]), () => done(null));
+        """))
+        assert download[0] and 'attachment' in download[1]
+        assert len(app._application.sessions.load('session').interactions) == 2
+
+    with serve(app, uploads=uploads) as port:
+        base = f'http://127.0.0.1:{port}'
+        firefox.request('POST', firefox.path + '/url', dict(url=base + '/'))
+        eventually(lambda: enabled('#submit-turn'))
+        firefox.click('#recent-toggle')
+        firefox.click('#recent-by-id summary')
+        script("document.getElementById('session-input').value = 'session'; document.getElementById('reopen-form').requestSubmit();")
+        eventually(lambda: enabled(history + ' .view-result'))
+        # Execute an exact result-scoped edit through the ordinary Web worker.
+        assert firefox.request('POST', firefox.path + '/execute/async', dict(args=[body], script="""
+          const [body, done] = arguments;
+          fetch('/api/v1/sessions/session/turns', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+            .then(response => done(response.status), () => done(null));
+        """)) == 202
+        try:
+            assert started.wait(10)
+            firefox.request('POST', firefox.path + '/refresh', {})
+            verify_busy('Draft after reload')
+            firefox.screenshot(tmp_path / 'active-after-reload.png')
+            # A new browser window shares Recent conversations and has fresh tab storage.
+            window = firefox.request('POST', firefox.path + '/window/new', dict(type='window'))
+            firefox.request('POST', firefox.path + '/window', dict(handle=window['handle']))
+            firefox.request('POST', firefox.path + '/url', dict(url=base + '/'))
+            eventually(lambda: enabled('#submit-turn'))
+            firefox.click('#recent-toggle')
+            firefox.click('#recent-sessions [value="session"]')
+            verify_busy('Draft after reopening')
+            firefox.screenshot(tmp_path / 'active-from-recent.png')
+            if outcome == 'cancelled':
+                firefox.click('#cancel-turn')
+                eventually(lambda: app._application.run_store.load_cancellation(app.status('session', 'edit').run_id))
+        finally:
+            release.set()
+        eventually(lambda: all(enabled(selector) for selector in disabled))
+        assert script("return document.getElementById('cancel-turn').hidden")
+        assert script("return document.getElementById('utterance').value") == 'Draft after reopening'
+        assert app.status('session', 'edit').status == outcome
+        assert calls == ['pp.scale']
+        steps = history + ' .execution-steps details'
+        assert script("return document.querySelector(arguments[0]).open", steps) is False
+        firefox.click(steps + ' summary')
+        assert script("return document.querySelector(arguments[0] + ' li').textContent", steps) == 'scanpy.pp.scale'

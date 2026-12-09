@@ -68,6 +68,69 @@ def test_firefox_continuation_artifact_clears_and_survives_rejection(tmp_path, m
               && document.querySelector('.continuation-outputs input').checked;""")
 
 
+def test_firefox_submitted_artifact_stays_with_its_message(tmp_path, monkeypatch, firefox):
+    entered, release = Event(), Event()
+    block = Event()
+
+    def before_native():
+        if block.is_set() and not release.is_set():
+            entered.set()
+            assert release.wait(20)
+
+    app, uploads, calls, first = editable_result(tmp_path, monkeypatch, before_native)
+    block.set()
+    with serve(app, uploads=uploads) as port:
+        open_research_session(firefox, f'http://127.0.0.1:{port}')
+        script = lambda code, *args: browser_script(firefox, code, *args)
+        firefox.click('[data-action-key="continue-result"]')
+        firefox.click('.continuation-outputs input')
+        request = 'Scale the selected result with Scanpy.'
+        firefox.type('#utterance', request)
+        firefox.click('#submit-turn')
+        try:
+            assert entered.wait(12)
+            assert script("""return !document.querySelector('#utterance').value
+                && document.querySelector('#selected-result-inputs').hidden;""")
+            submitted = app.reopen_session('session').turns[-1]
+            article = f'[data-turn-id="{submitted.turn_id}"]:not([data-local-submission])'
+            row = article + ' .user .message-attachments li'
+            def reference():
+                return script("""const row = document.querySelector(arguments[0]);
+                  return row && [row.querySelector('strong').textContent, row.lastChild.textContent, row.title];""", row)
+            expected = ['result.h5ad', ' · Result 1', first.revision_id]
+            eventually(lambda: script('return !!document.querySelector(arguments[0]);', article))
+            firefox.screenshot(tmp_path / 'artifact-captured.png')
+            assert reference() == expected
+        finally:
+            release.set()
+        eventually(lambda: script("return !document.querySelector('#submit-turn').disabled"))
+        completed = app.reopen_session('session')
+        assert completed.turns[-1].status == 'succeeded'
+        assert completed.active_revision_id != first.revision_id
+        assert reference() == expected
+        firefox.screenshot(tmp_path / 'artifact-completed.png')
+        # The next analysis consumes Current Focus without an explicit selection.
+        firefox.type('#utterance', 'Scale the current matrix again with Scanpy.')
+        firefox.click('#submit-turn')
+        eventually(lambda: len(calls) == 3 and script("return !document.querySelector('#submit-turn').disabled"))
+        later = app.reopen_session('session')
+        assert later.turns[-1].status == 'succeeded'
+        assert not later.turns[-1].submitted_references
+        assert reference() == expected
+        assert not script("""return !!document.querySelector(
+           `[data-turn-id="${arguments[0]}"] .message-attachments`);""", later.turns[-1].turn_id)
+        firefox.request('POST', firefox.path + '/refresh', {})
+        eventually(lambda: reference() == expected)
+        firefox.click('#new-session')
+        eventually(lambda: script("return document.querySelector('#session-input').value !== 'session'"))
+        assert reference() is None
+        firefox.click('#recent-toggle')
+        firefox.click('#recent-sessions [value="session"]')
+        eventually(lambda: reference() == expected)
+        assert calls == ['pp.scale'] * 3
+        firefox.screenshot(tmp_path / 'artifact-reopened.png')
+
+
 @pytest.mark.parametrize('failure', [False, True], ids=['response', 'provider-timeout'])
 def test_firefox_accepted_figure_and_response_arrive_together(tmp_path, monkeypatch, firefox, failure):
     runtime = Path('/home/likeyi/program/agent-data/resources/runtimes/episcanpy-0.4.0/env/bin/python')

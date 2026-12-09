@@ -277,6 +277,41 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
         """, article)
 
 
+def test_firefox_registered_file_stays_with_its_message(tmp_path, firefox):
+    backend = harness(tmp_path)
+    app = backend.service
+    app.create_session('session')
+    root = app._application.workspace_root / 'uploads'
+    root.mkdir()
+    app.resources = LocalResourceAdmission(app._application._workspace, approved_source_roots=(root,),
+                                           registry=app._application.registry)
+    with serve(app, uploads=H5ADUploadAdmission(app.resources, root)) as port:
+        base = f'http://127.0.0.1:{port}'
+        upload = Request(base + '/api/v1/uploads/registered?input_type=h5ad&filename=registered.h5ad',
+                         data=backend.source.read_bytes(), method='PUT', headers={'Content-Type': 'application/octet-stream'})
+        with urlopen(upload, timeout=10) as response:
+            resource_id = json.load(response)['resource_id']
+        open_research_session(firefox, base)
+        eventually(lambda: browser_script(firefox, """const choice = document.querySelector('#resource-choice');
+            if (!Array.from(choice.options).some(option => option.value === arguments[0])) return false;
+            choice.value = arguments[0]; choice.dispatchEvent(new Event('change')); return true;""", resource_id))
+        firefox.type('#utterance', 'Inspect the registered file.')
+        firefox.click('#submit-turn')
+        assert browser_script(firefox, """return !document.querySelector('#utterance').value
+            && document.querySelector('#selected-scientific-inputs').hidden;""")
+        eventually(lambda: browser_script(firefox, "return !document.querySelector('#submit-turn').disabled"))
+        turn, = app.reopen_session('session').turns
+        assert turn.status == 'succeeded'
+        assert not turn.submitted_attachment_ids
+        assert turn.to_dict()['submitted_references'] == [dict(resource_id=resource_id, label='registered.h5ad')]
+        selector = f'[data-turn-id="{turn.turn_id}"] .message-attachments strong'
+        filename = lambda: browser_script(firefox, 'return document.querySelector(arguments[0])?.textContent;', selector)
+        assert filename() == 'registered.h5ad'
+        firefox.request('POST', firefox.path + '/refresh', {})
+        eventually(lambda: filename() == 'registered.h5ad')
+        firefox.screenshot(tmp_path / 'registered-file-reloaded.png')
+
+
 @pytest.mark.parametrize('failure,new_draft', [('reject', False), ('reject', True), ('retry', True)])
 def test_firefox_unconfirmed_submission_has_recovery(tmp_path, monkeypatch, firefox, failure, new_draft):
     app = harness(tmp_path).service

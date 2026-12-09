@@ -11171,6 +11171,13 @@ function turnArticle(turnId, sessionId) {
   return article;
 }
 
+function submittedReferenceRow(reference, language) {
+  const {revision_id, revision_number, output_name, label} = reference;
+  if (!revision_id) return {...reference, caption: uiMessage(language, "conversation.attachedToThisRequest")};
+  const caption = revision_number ? `${uiMessage(language, "results.item")} ${revision_number}` : shortIdentity(revision_id);
+  return {resource_id: JSON.stringify([revision_id, output_name]), label, caption, revision_id};
+}
+
 function renderResearcher(article, text, language, contentLanguage, files) {
   let user = article.querySelector(":scope > .user");
   let list = (user || article).querySelector(":scope > .message-attachments");
@@ -11198,7 +11205,7 @@ function renderResearcher(article, text, language, contentLanguage, files) {
     list.className = "message-attachments";
   }
   const rows = new Map(Array.from(list.children, row => [row.dataset.resourceId, row]));
-  files.forEach(({resource_id, label, caption}, index) => {
+  files.forEach(({resource_id, label, caption, revision_id}, index) => {
     let row = rows.get(resource_id);
     if (!row) {
       row = document.createElement("li");
@@ -11208,6 +11215,7 @@ function renderResearcher(article, text, language, contentLanguage, files) {
     }
     updateProgressText(row.firstChild, label);
     updateProgressText(row.lastChild, " · " + caption);
+    if (revision_id) row.title = revision_id;
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
     rows.delete(resource_id);
   });
@@ -11221,10 +11229,8 @@ function localSubmissionArticle(submission, mounted) {
   const language = state.session.language;
   article.lang = displayLocale(language);
   article.dataset.localSubmission = "";
-  const caption = uiMessage(language, "conversation.attachedToThisRequest");
-  renderResearcher(article, submission.body.utterance || submission.answer, language, "", submission.files.map(file => ({
-    ...file, caption
-  })));
+  renderResearcher(article, submission.body.utterance || submission.answer, language, "",
+    submission.files.map(file => submittedReferenceRow(file, language)));
   let note = article.querySelector(":scope > .turn-status-note");
   const inactive = state.activeTurn?.turn_id !== submission.body.turn_id || terminal(state.activeTurn);
   if (inactive) {
@@ -11342,6 +11348,7 @@ function renderHistory({presentationOnly = false} = {}) {
       else if (!terminal(turn) || turn.status === "clarification") display = "conversation.awaitingInputSelection";
       return {resource_id: a.resource_id, label: a.label, caption: wording(display)};
     });
+    files.push(...(turn.submitted_references || []).map(reference => submittedReferenceRow(reference, language)));
     renderResearcher(article, researcherText, language, turn.language_source === "authored" ? turn.language : "", files);
     let response = null;
     const referenceUpload = currentQuestion && question.reference_upload;
@@ -14875,8 +14882,8 @@ function startSubmission(body, answer = "") {
     ...attached.map(a => ({resource_id: a.resource.resource_id, label: a.label})),
     ...registered.map(id => ({resource_id: id, label: state.resources.find(resource => resource.resource_id === id).label})),
     ...(body.selected_results || []).map(identity => ({
-      resource_id: JSON.stringify([identity.revision_id, identity.output_name]),
-      label: resultLabel(identity.revision_id) + " · " + identity.output_name,
+      revision_id: identity.revision_id, output_name: identity.output_name, label: identity.output_name,
+      revision_number: state.session.revisions.find(revision => revision.revision_id === identity.revision_id)?.number,
     })),
   ];
   state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body),

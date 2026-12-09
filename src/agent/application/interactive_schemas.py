@@ -418,8 +418,24 @@ class TurnView(_JsonModel):
     reasoning_effort: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     result_actions: object = dataclass_field(default=None, metadata={'omit_none': True})
     request_steps: tuple[StepView, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
+    submitted_references: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
+        if self.submitted_references is not None:
+            if type(self.submitted_references) is not tuple or len(self.submitted_references) > 56:
+                raise ValueError('Invalid submitted references.')
+            for reference in self.submitted_references:
+                if 'resource_id' in reference:
+                    _shape(reference, ('resource_id', 'label'), 'submitted file')
+                    _identifier(reference['resource_id'], 'submitted file resource')
+                else:
+                    _shape(reference, ('revision_id', 'revision_number', 'output_name', 'label'), 'submitted result')
+                    _identifier(reference['revision_id'], 'submitted result revision')
+                    _natural(reference['revision_number'], 'submitted result number')
+                    _identifier(reference['output_name'], 'submitted result output')
+                _text(reference['label'], 'submitted reference label', MAX_IDENTIFIER_LENGTH)
+            object.__setattr__(self, 'submitted_references', tuple(
+                freeze_json_mapping(reference, 'submitted reference') for reference in self.submitted_references))
         if self.result_actions is not None:
             if set(self.result_actions) - {'details', 'continue', 'adjust'}:
                 raise ValueError('Invalid result actions.')

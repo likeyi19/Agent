@@ -1114,6 +1114,56 @@ class InteractiveAgentApplication:
         except (SessionError, ValueError, RuntimeError, OSError) as exc:
             raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
 
+    def _submitted_references(self, state, submission, attachment_ids):
+        """Project explicit bindings as labels for the historical user message."""
+        references = []
+        registered = submission.get('registered_input') or {}
+        if 'collection_sha256' in registered:
+            # The submission carries the exact collection identity and member
+            # pins. Its original catalog label is not part of the binding.
+            references.append(dict(resource_id=registered['collection_sha256'], label='FASTQ'))
+        elif not registered.get('attachment_candidates'):
+            members = ((registered,) if 'resource_id' in registered else registered.get('members', ()))
+            for member in members:
+                resource_id = member['resource_id']
+                if resource_id in attachment_ids:
+                    continue
+                label = member.get('label')
+                if label is None:
+                    try:
+                        record = self.resources.load(resource_id)
+                        if record.record_sha256 == member['record_sha256']:
+                            label = record.label
+                    except ResourceAdmissionError:
+                        pass
+                references.append(dict(resource_id=resource_id, label=label or resource_id))
+        selections = submission.get('selected_results', ())
+        if not selections:
+            return tuple(references)
+        revisions = {r.revision_id: (number, r) for number, r in enumerate(state.revisions, 1)}
+        from .turn_context import stored_step
+        for selection in selections:
+            revision_id = selection['revision_id']
+            if not isinstance(revision_id, str) or revision_id not in revisions:
+                continue
+            number, revision = revisions[revision_id]
+            locator = next((o for o in revision.outputs if o.name == selection['output_name']
+                            and o.accepted_step_sha256 == selection['accepted_step_sha256']), None)
+            if locator is None:
+                continue
+            label = locator.name
+            if locator.output_key.endswith('_path'):
+                try:
+                    value = stored_step(self._application.sessions, locator).result[locator.output_key]
+                    filename = Path(value).name if isinstance(value, str) else ''
+                    if 0 < len(filename) <= 160 and filename.isprintable() and '\\' not in filename:
+                        label = filename
+                except (RuntimeError, ValueError, OSError):
+                    pass
+            references.append(dict(revision_id=revision_id, revision_number=number,
+                                   output_name=locator.name, label=label))
+        return tuple(references)
+
     def _view(self, state, turn_id):
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
         turn = next((t for t in state.turns if t.turn_id == turn_id), None)
@@ -1206,8 +1256,8 @@ class InteractiveAgentApplication:
         accepted_use = (turn is not None and turn.status in {'activated', 'stale'}
                         and run is not None and run.lifecycle_status.value == 'SUCCEEDED')
         attachments = []
-        captured_attachments = (() if interaction is None or interaction.submission is None
-                                else interaction.submission.get('attachments', ()))
+        submission = {} if interaction is None else interaction.submission or {}
+        captured_attachments = submission.get('attachments', ())
         submitted_attachment_ids = tuple(a['resource_id'] for a in captured_attachments)
         metadata = {} if interaction is None else ((interaction.admitted or {}).get('registered_input') or {})
         raw = {} if interaction is None else (interaction.admitted or {})
@@ -1230,6 +1280,10 @@ class InteractiveAgentApplication:
             if accepted_use and attachment['use'] == 'offered_for_analysis':
                 attachment['use'] = 'consumed'
             attachments.append(attachment)
+        submitted_references = self._submitted_references(state, submission, submitted_attachment_ids)
+        projected_ids = {a['resource_id'] for a in attachments}
+        submitted_references += tuple(dict(resource_id=a['resource_id'], label=a['label'])
+            for a in submission.get('attachments', ()) if a['resource_id'] not in projected_ids)
         from .resource_continuation import pending_choices
         choices = (pending_choices(interaction.prerequisite, state.interactions)
             if interaction is not None and interaction.prerequisite is not None
@@ -1321,6 +1375,7 @@ class InteractiveAgentApplication:
             run_id=run_id, revision_id=None if turn is None else turn.revision_id,
             status=status, response=response, error=error, steps=steps, state_revision=state_revision,
             attachments=tuple(attachments), submitted_attachment_ids=submitted_attachment_ids,
+            submitted_references=submitted_references or None,
             export_requested=True if admitted.get('export') else None,
             rerun_revision_id=None if interaction is None else (interaction.submission or {}).get('rerun_revision_id'),
             preparation_recheck=recheck,

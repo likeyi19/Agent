@@ -39,9 +39,15 @@ def editable_result(tmp_path, monkeypatch, before_native):
         def complete(self, *, prompt, response_schema):
             payload = json.loads(prompt)
             if 'turn_schema_version' in payload:
-                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy')))
+                decision = dict(kind='execute_plan', target='run_scanpy')
+                if 'current matrix' in payload['utterance'].lower():
+                    decision['context'] = 'current'
+                return json.dumps(dict(turn_schema_version=1, decision=decision))
             if 'output_selection_schema_version' in payload:
-                return json.dumps(dict(outputs=[dict(name='scaled', step_id='scale', output_key='matrix_path')]))
+                selected = dict(outputs=[dict(name='scaled', step_id='scale', output_key='matrix_path')])
+                if payload['output_selection_schema_version'] == 2:
+                    selected['retain'] = []
+                return json.dumps(selected)
             if payload.get('focus') == 'outcome':
                 return json.dumps(dict(language='en', support='supported', paragraphs=[dict(
                     text='The operation did not complete.', kind='limitation', citations=[], comparisons=[])]))
@@ -50,7 +56,9 @@ def editable_result(tmp_path, monkeypatch, before_native):
                 return json.dumps(dict(language='en', support='supported', paragraphs=[dict(
                     text=f"The scaled matrix contains {count['value']} cells.", kind='finding',
                     citations=[count['claim_id']], comparisons=[])]))
-            sources = [dict(target='dataset', source=dict(kind='input', input='input_path')),
+            active = payload.get('active_outputs', [])
+            dataset = dict(kind='context', handle=active[0]['handle']) if active else dict(kind='input', input='input_path')
+            sources = [dict(target='dataset', source=dataset),
                        dict(target='function_name', source=dict(kind='registered_choice', choice='pp.scale'))]
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
                 dict(step_id='scale', tool='run_scanpy', sources=sources, control_dependencies=[])])))

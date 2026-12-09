@@ -1018,7 +1018,10 @@ class AgentRuntime:
             if old.status is StepStatus.RUNNING:
                 if recovered is not None or spec.durable_hooks is None:
                     raise ValueError('Ambiguous in-flight recovery.')
-                value = spec.durable_hooks.recover(args, execution_identity(state.run_id, state.plan, step, spec))
+                from agent.tools._native_process import require_recoverable_execution
+                identity = execution_identity(state.run_id, state.plan, step, spec)
+                require_recoverable_execution(args.get('output_dir'), identity)
+                value = spec.durable_hooks.recover(args, identity)
                 if spec.annotation_children:
                     from .annotation_runs import verify_recovered_completion
                     verify_recovered_completion(self, state, step)

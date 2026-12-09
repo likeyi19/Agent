@@ -308,7 +308,7 @@ def _execute(args, identity):
     targets = {population['id']: population for population, _ in planned}
     software = dict(bedtools=ccre_annotations.bedtools_version(), numpy=np.__version__, statsmodels=statsmodels.__version__)
     with ExitStack() as stack:
-        stage = Path(stack.enter_context(TemporaryDirectory(dir=root)))
+        stage = Path(stack.enter_context(TemporaryDirectory(prefix='.gwas-enrichment-', dir=root)))
         members = writer(root, stack, 'gwas-members.tsv.gz',
                          ('population_id', 'role', 'species', 'assembly', 'contig', 'start', 'end',
                           'interval_id', 'original_id', 'joint_token'))

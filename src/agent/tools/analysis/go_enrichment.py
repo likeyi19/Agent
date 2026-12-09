@@ -304,7 +304,7 @@ def _execute(args, identity):
     if macro is not None:
         go_inputs.macro_rows(macro, groups, pins)
     parsed, indices, native, summaries, all_terms = {}, {}, {}, [], {}
-    with TemporaryDirectory(dir=root) as staging, (root / 'native.log').open('x') as log, redirect_stdout(log), ExitStack() as stack:
+    with TemporaryDirectory(prefix='.go-enrichment-', dir=root) as staging, (root / 'native.log').open('x') as log, redirect_stdout(log), ExitStack() as stack:
         dag = ontology(entries['ontology']['resource'], Path(staging))
         writers = (
             _writer(root, stack, 'go-enrichment.tsv.gz', TERM_FIELDS),

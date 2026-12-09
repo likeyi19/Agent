@@ -1,4 +1,4 @@
-"""Private systemd worker bootstrap. No caller-supplied Python or shell code."""
+"""Private native worker bootstrap. No caller-supplied Python or shell code."""
 import json
 import os
 from pathlib import Path
@@ -9,20 +9,20 @@ import traceback
 def main():
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
-    # Verify the kernel boundary before importing scientific packages or data.
-    group = Path('/sys/fs/cgroup') / Path('/proc/self/cgroup').read_text().strip().split('::', 1)[1].lstrip('/')
-    effective = {key: (group/key).read_text().strip() for key in
-                 ('memory.max', 'memory.swap.max', 'memory.oom.group')}
-    if (group.name != job['unit'] or effective != {
-            'memory.max': str(job['memory_bytes']), 'memory.swap.max': '0', 'memory.oom.group': '1'}
-            or str(os.getpid()) not in (group/'cgroup.procs').read_text().split()):
-        raise RuntimeError('Kernel native execution boundary is not effective')
-    (job_path.parent/'membership.json').write_text(json.dumps(dict(
-        pid=os.getpid(), cgroup=str(group), effective=effective,
-        cpu_max=(group/'cpu.max').read_text().strip() if (group/'cpu.max').is_file() else None)))
+    # Verify the selected mechanism before importing scientific packages or data.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    if job['backend'] == 'systemd' and len(sys.argv) == 2:
+        from agent.tools._native_systemd import worker_boundary
+        membership = worker_boundary(job)
+    elif job['backend'] == 'managed' and len(sys.argv) == 3:
+        from agent.tools._native_managed import worker_boundary
+        membership = worker_boundary(int(sys.argv[2]))
+        job_path.unlink()  # No descendant needs the private bootstrap after this point.
+    else:
+        raise RuntimeError('Invalid native worker bootstrap mechanism')
+    (job_path.parent/'membership.json').write_text(json.dumps(membership))
     os.environ.clear()
     os.environ.update(job['environment'])  # Activated operator runtime, never printed.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from agent.tools import _native_process as process
     from agent.tools._cancellation import cancellation_scope
     from agent.tools.data.authority_context import authority_operation, restore_worker_context, snapshot_worker_context
@@ -55,6 +55,8 @@ def main():
     temporary = job_path.parent/'response.tmp'
     temporary.write_text(json.dumps(response, allow_nan=False))
     temporary.replace(job_path.parent/'response.json')
+    if 'result' in response:
+        (job_path.parent/'response-complete').touch()
 
 
 def dispatch(operation, args):

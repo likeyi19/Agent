@@ -200,7 +200,14 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             assert question.preparation_question['mode'] == 'confirm'
             assert field in script("return document.querySelector(arguments[0]).getAttribute('aria-label')", button)
             assert browser_text(button + ' > span:first-child') == '确认并继续'
-            assert field in browser_text(button + ' + .clarification-value')
+            assert field in browser_text(prompt_text)
+            assert script("""const actions = document.querySelector('.clarification-actions');
+              const [confirm, correct] = actions.children;
+              const a = confirm.getBoundingClientRect(), b = correct.getBoundingClientRect();
+              actions.style.width = Math.ceil(Math.max(a.width, b.width)) + 'px';
+              const wrapped = correct.getBoundingClientRect().top >= confirm.getBoundingClientRect().bottom;
+              actions.style.removeProperty('width');
+              return a.top === b.top && a.height === b.height && a.right < b.left && wrapped;""")
         else:
             assert browser_text(button + ' > span:first-child') == field
             assert browser_text(button + ' .clarification-value') == '3 个类别'
@@ -293,7 +300,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             firefox.click(button)
         try:
             assert attempted.wait(10)
-            assert field in browser_text('article[data-local-submission] .user .message-text')
+            assert field == browser_text('article[data-local-submission] .user .message-text')
             assert len(app.reopen_session('session').turns) == 1
             assert script("""const history = document.querySelector('#conversation-history');
               const users = history.querySelectorAll('[data-local-submission] .user');
@@ -318,7 +325,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             eventually(lambda: script("return document.querySelector(arguments[0])?.getAttribute('aria-valuenow')", progress_bar) == '25')
             firefox.screenshot(tmp_path / 'executing.png')
             eventually(lambda: script("return !document.querySelector(arguments[0])", button), timeout=5)
-            assert field in browser_text('article:has(#inline-activity) .user .message-text')
+            assert field == browser_text('article:has(#inline-activity) .user .message-text')
             assert script("return sentUser === document.querySelector('article:has(#inline-activity) .user');")
             if not single:
                 firefox.request('POST', firefox.path + '/refresh', {})

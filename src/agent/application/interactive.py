@@ -1258,10 +1258,14 @@ class InteractiveAgentApplication:
                     text=saved_question or preparation.legacy_question_text(current, language),
                     label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'],
                     mode=preparation.question_mode(current))
-                if is_head:
-                    question.update(preparation.field_question_presentation(current))
-                    if question['mode'] == 'confirm':
-                        question['correction_handle'] = 'spp.' + result['question_version'] + '.correct'
+                question.update(preparation.field_question_presentation(current))
+                if question.get('operand_message') and question['mode'] == 'confirm':
+                    offered = next((c for c in preparation.choices(interaction)
+                                    if c.get('requirement_id') == current['requirement_id']), None)
+                    if offered and (field := preparation.field_choice_presentation(current, offered)):
+                        question['confirmation_value'] = field['label']
+                if is_head and question['mode'] == 'confirm':
+                    question['correction_handle'] = 'spp.' + result['question_version'] + '.correct'
                 if preparation.is_annotation_tissue(current):
                     question['single_selection'] = True
                 if is_head:

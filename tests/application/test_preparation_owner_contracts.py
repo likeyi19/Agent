@@ -218,7 +218,7 @@ def test_selected_genome_retains_finite_motif_choices_and_taxonomy_conflict(tmp_
         tool.preparation_owner(dict(args,taxonomy_id=10090),context)
 
 
-def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, monkeypatch):
+def representation_confirmation(tmp_path, monkeypatch, language='en'):
     from agent.tools.analysis import cell_representation as representation
 
     class TrainingModel(Model):
@@ -240,7 +240,7 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
                         arguments.append(dict(tool=self.tool, argument=name, literal=literal,
                                               native_function=None, start=start, end=start + 1))
                     decision = dict(kind='execute_plan', target=self.tool, arguments=arguments)
-                return json.dumps(dict(turn_schema_version=1, decision=decision))
+                return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
             if 'semantic_prompt_version' in public:
                 self.calls.append(public)
                 sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
@@ -266,6 +266,11 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
     assert initial.status == 'clarification', initial.to_dict()
     assert [option.get('value') for option in initial.clarification_choices
             if option['argument'] == 'species'] == ['human']
+    return app, executor, model, matrix, initial
+
+
+def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, monkeypatch):
+    app, executor, model, matrix, initial = representation_confirmation(tmp_path, monkeypatch)
     corrected = app.submit_turn('session', 'correction', 'Actually, these cells are 小鼠.',
         expected_generation=0, clarification_choice=dict(question_turn_id='original',
             handle=initial.preparation_question['correction_handle']))

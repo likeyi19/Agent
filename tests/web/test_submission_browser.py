@@ -11,6 +11,7 @@ from agent.application.uploads import H5ADUploadAdmission
 from helpers import harness
 from test_annotation_tissue_browser import serve
 from test_parameter_editor_browser import eventually, firefox
+from test_preparation_owner_contracts import representation_confirmation
 
 
 def browser_script(browser, code, *args):
@@ -26,6 +27,93 @@ def open_research_session(browser, base):
     eventually(lambda: browser_script(browser, """
       return document.querySelector('#session-input').value === 'session' && !document.querySelector('#submit-turn').disabled;
     """))
+
+
+@pytest.mark.parametrize('correct,language', [(False, 'zh'), (True, 'en')])
+def test_firefox_training_confirmations_keep_their_question_and_answer(tmp_path, monkeypatch, firefox, correct, language):
+    app, executor, _, _, initial = representation_confirmation(tmp_path, monkeypatch, language)
+    assert initial.preparation_question['mode'] == 'confirm'
+    attempted, release = Event(), Event()
+    submit = app.submit_turn
+
+    def wait_for_submission(*args, **kwargs):
+        attempted.set()
+        assert release.wait(15)
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(app, 'submit_turn', wait_for_submission)
+    with serve(app) as port:
+        base = f'http://127.0.0.1:{port}'
+        if correct:
+            firefox.request('POST', firefox.path + '/window/rect', dict(width=500, height=900))
+        open_research_session(firefox, base)
+        if correct:
+            firefox.click('#appearance')
+        original = '[data-turn-id="original"]'
+        script = lambda code, *args: browser_script(firefox, code, *args)
+        assert script("""const turn = document.querySelector(arguments[0]);
+          window.prompt = turn.querySelector('.assistant .message-text');
+          window.promptText = prompt.textContent;
+          return Boolean(promptText) && !turn.querySelector('.question-heading');""", original)
+        original_text = script("return promptText")
+        firefox.screenshot(tmp_path / 'species-question.png')
+
+        if correct:
+            firefox.click(original + ' [data-action-key="correct-clarification"]')
+            assert script("return document.activeElement.id") == 'utterance'
+            first_answer = 'Actually, these cells are 小鼠.'
+            firefox.type('#utterance', first_answer)
+            firefox.click('#submit-turn')
+        else:
+            first_answer = '人类'
+            firefox.click(original + ' .clarification-confirm:not(.secondary)')
+        try:
+            assert attempted.wait(10)
+            assert script("""const pending = document.querySelector('[data-local-submission]');
+              window.echo = pending.querySelector('.user .message-text');
+              window.sentId = pending.dataset.turnId;
+              return echo.textContent === arguments[1]
+                && document.querySelector(arguments[0] + ' .clarification-choices').hidden;""", original, first_answer)
+            assert not executor.plans
+            firefox.screenshot(tmp_path / 'species-submitted.png')
+        finally:
+            release.set()
+        active_choice = '.turn .clarification-confirm:not(.secondary)'
+        def next_choice(value):
+            return script("""const button = document.querySelector(arguments[0]);
+              return button && !button.disabled && button.getAttribute('aria-label').includes(arguments[1]);""",
+                          active_choice, value)
+        assembly = 'mm10' if correct else 'hg38'
+        eventually(lambda: next_choice('epizoo' if correct else assembly))
+        assert script("""const turn = document.querySelector(arguments[0]);
+          return turn.querySelector('.assistant .message-text') === prompt && prompt.textContent === promptText
+            && !turn.querySelector('.clarification-choices, .question-heading')
+            && document.querySelector(`[data-turn-id="${sentId}"] .user .message-text`) === echo
+            && echo.textContent === arguments[1];""", original, first_answer)
+        if correct:
+            firefox.click(active_choice)
+            eventually(lambda: next_choice(assembly))
+        firefox.click(active_choice)
+        eventually(lambda: len(executor.plans) == 1)
+        eventually(lambda: script("""return !document.querySelector('[data-local-submission], .clarification-actions')
+          && !document.querySelector('#submit-turn').disabled;"""))
+
+        def transcript():
+            return script("""return Array.from(document.querySelectorAll('#conversation-history .user .message-text'), node => node.textContent);""")
+
+        answers = transcript()
+        assert answers[1] == first_answer and answers[-1] == assembly
+        assert not script("return Boolean(document.querySelector('#conversation-history .question-heading, .turn-arrived'))")
+        firefox.screenshot(tmp_path / 'accepted-answers.png')
+        firefox.request('POST', firefox.path + '/refresh', {})
+        eventually(lambda: transcript() == answers)
+        firefox.click('#new-session')
+        eventually(lambda: script("return document.querySelector('#session-input').value") != 'session')
+        firefox.click('#recent-toggle')
+        firefox.click('#recent-sessions [value="session"]')
+        eventually(lambda: transcript() == answers)
+        assert script("return document.querySelector(arguments[0] + ' .assistant .message-text').textContent", original) == original_text
+        firefox.screenshot(tmp_path / 'reopened-answers.png')
 
 
 def measure_submission(browser, text):

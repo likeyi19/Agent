@@ -381,6 +381,26 @@ def test_shared_summary_localizes_semantic_facts_and_preserves_native_identifier
                       zh, [512, 'pretrained', 'ordered_cCRE_matrix', 'EpiAgent']]
 
 
+def test_training_metrics_use_the_shared_localized_labels():
+    result = run_render("""
+      const facts = [
+        {key:'executed_iterations', value:50},
+        {key:'optimizer_updates', value:50},
+        {key:'amp_skipped_updates', value:0},
+        {key:'checkpoint_optimizer_updates', value:50}];
+      return ['zh-CN', 'en', 'ja'].map(language => facts.map(f => [
+        summaryFactLabel(f, language), summaryFactValue(f, language), f.value]));
+    """)
+    assert result == [
+        [['训练迭代次数', '50', 50], ['成功更新次数', '50', 50], ['AMP 跳过次数', '0', 0],
+         ['检查点训练成功更新次数', '50', 50]],
+        [['Executed training iterations', '50', 50], ['Successful optimizer updates', '50', 50],
+         ['Updates skipped by AMP', '0', 0], ['Successful optimizer updates during checkpoint training', '50', 50]],
+        [['実行した学習反復回数', '50', 50], ['オプティマイザーの更新成功回数', '50', 50],
+         ['AMP による更新スキップ回数', '0', 0], ['チェックポイント学習時のオプティマイザー更新成功回数', '50', 50]],
+    ]
+
+
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
     values = functions('function evidenceValueNode', 'function captureConversationUi')
     result = run_render(values + '''

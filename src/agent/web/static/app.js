@@ -2142,8 +2142,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Referenz hochgeladen. Die ausgewählte wissenschaftliche Ressource wird geprüft…",
     "attachment.waitForUploads": "Warten Sie vor dem Senden auf den Abschluss der Uploads. Entfernen Sie fehlgeschlagene Dateien oder laden Sie sie erneut hoch.",
     "attachment.waitingToUpload": "Warten auf Upload",
-    "clarification.chooseOption": "Auswahl treffen",
-    "clarification.confirmDetails": "Bestätigung",
     "clarification.continue": "Bestätigen und fortfahren",
     "clarification.correct": "Angaben korrigieren",
     "clarification.pending": "Rückfrage",
@@ -2193,7 +2191,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "Gewebeumfang auswählen",
     "conversation.chooseFile": "Datei auswählen",
     "conversation.continueFromThisResult": "Mit diesem Ergebnis fortfahren",
-    "conversation.earlierClarification": "Frühere Rückfrage",
     "conversation.emptyHistory": "Noch keine Dialogschritte.",
     "conversation.exactCitations": "Genaue Quellenverweise",
     "conversation.explanation": "Erläuterung",
@@ -2973,12 +2970,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "Gespeicherter Fortschritt muss wiederhergestellt werden",
     "status.unavailable": "Nicht verfügbar",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "Von AMP übersprungene Updates",
     "summary.field.assignmentRate": "Zuordnungsrate",
     "summary.field.averageMethod": "Mittelungsverfahren",
     "summary.field.cellOrderPreserved": "Zellreihenfolge beibehalten",
+    "summary.field.checkpointOptimizerUpdates": "Erfolgreiche Optimierer-Updates beim Training des Checkpoints",
+    "summary.field.classifierAmpSkippedUpdates": "Von AMP übersprungene Klassifikator-Updates",
+    "summary.field.classifierOptimizerUpdates": "Erfolgreiche Optimierer-Updates des Klassifikators",
     "summary.field.completeness": "Vollständigkeit",
     "summary.field.density": "Dichte",
     "summary.field.embeddingDim": "Einbettungsdimensionen",
+    "summary.field.executedIterations": "Ausgeführte Trainingsiterationen",
     "summary.field.homogeneity": "Homogenität",
     "summary.field.mappedFraction": "Anteil zugeordneter Merkmale",
     "summary.field.measurement": "Wissenschaftliche Messung",
@@ -3000,8 +3002,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "Gültige Tests",
     "summary.field.nnz": "Einträge ungleich null",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "Erfolgreiche Optimierer-Updates",
     "summary.field.preparation": "Aufbereitung der Modelleingabe",
     "summary.field.referenceCategoryCount": "Beobachtete Referenzkategorien",
+    "summary.field.requestedIterations": "Angeforderte Trainingsiterationen",
     "summary.field.species": "Spezies",
     "summary.field.targetMatched": "Ziel erreicht",
     "summary.field.vMeasure": "V-measure",
@@ -3242,8 +3246,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Reference uploaded. Verifying the selected scientific resource…",
     "attachment.waitForUploads": "Wait for uploads to finish, or retry/remove failed files before sending.",
     "attachment.waitingToUpload": "Waiting to upload",
-    "clarification.chooseOption": "Make a selection",
-    "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirm and continue",
     "clarification.correct": "Correct information",
     "clarification.pending": "Clarification needed",
@@ -3293,7 +3295,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "Choose a tissue scope",
     "conversation.chooseFile": "Choose file",
     "conversation.continueFromThisResult": "Continue from this result",
-    "conversation.earlierClarification": "Earlier clarification",
     "conversation.emptyHistory": "No turns yet.",
     "conversation.exactCitations": "Exact citations",
     "conversation.explanation": "Explanation",
@@ -4073,12 +4074,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "Saved progress requires recovery",
     "status.unavailable": "Unavailable",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "Updates skipped by AMP",
     "summary.field.assignmentRate": "Assignment rate",
     "summary.field.averageMethod": "Metric averaging",
     "summary.field.cellOrderPreserved": "Cell order preserved",
+    "summary.field.checkpointOptimizerUpdates": "Successful optimizer updates during checkpoint training",
+    "summary.field.classifierAmpSkippedUpdates": "Classifier updates skipped by AMP",
+    "summary.field.classifierOptimizerUpdates": "Successful classifier optimizer updates",
     "summary.field.completeness": "Completeness",
     "summary.field.density": "Density",
     "summary.field.embeddingDim": "Embedding dimensions",
+    "summary.field.executedIterations": "Executed training iterations",
     "summary.field.homogeneity": "Homogeneity",
     "summary.field.mappedFraction": "Mapped fraction",
     "summary.field.measurement": "Scientific measurement",
@@ -4100,8 +4106,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "Valid tests",
     "summary.field.nnz": "Nonzero entries",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "Successful optimizer updates",
     "summary.field.preparation": "Model input preparation",
     "summary.field.referenceCategoryCount": "Observed reference categories",
+    "summary.field.requestedIterations": "Requested training iterations",
     "summary.field.species": "Species",
     "summary.field.targetMatched": "Target reached",
     "summary.field.vMeasure": "V-measure",
@@ -4342,8 +4350,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Referencia cargada. Verificando el recurso científico seleccionado…",
     "attachment.waitForUploads": "Antes de enviar, espere a que finalicen las cargas o reintente o quite los archivos que hayan fallado.",
     "attachment.waitingToUpload": "En espera de carga",
-    "clarification.chooseOption": "Elige una opción",
-    "clarification.confirmDetails": "Confirmación",
     "clarification.continue": "Confirmar y continuar",
     "clarification.correct": "Corregir información",
     "clarification.pending": "Se necesita una aclaración",
@@ -4393,7 +4399,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "Elegir ámbito de tejidos",
     "conversation.chooseFile": "Elegir archivo",
     "conversation.continueFromThisResult": "Continuar desde este resultado",
-    "conversation.earlierClarification": "Aclaración anterior",
     "conversation.emptyHistory": "Todavía no hay turnos.",
     "conversation.exactCitations": "Citas exactas",
     "conversation.explanation": "Explicación",
@@ -5173,12 +5178,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "Es necesario recuperar el progreso guardado",
     "status.unavailable": "No disponible",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "Actualizaciones omitidas por AMP",
     "summary.field.assignmentRate": "Tasa de asignación",
     "summary.field.averageMethod": "Promedio de las métricas",
     "summary.field.cellOrderPreserved": "Orden de las células conservado",
+    "summary.field.checkpointOptimizerUpdates": "Actualizaciones exitosas del optimizador durante el entrenamiento del punto de control",
+    "summary.field.classifierAmpSkippedUpdates": "Actualizaciones del clasificador omitidas por AMP",
+    "summary.field.classifierOptimizerUpdates": "Actualizaciones exitosas del optimizador del clasificador",
     "summary.field.completeness": "Completitud",
     "summary.field.density": "Densidad",
     "summary.field.embeddingDim": "Dimensiones de la representación",
+    "summary.field.executedIterations": "Iteraciones de entrenamiento ejecutadas",
     "summary.field.homogeneity": "Homogeneidad",
     "summary.field.mappedFraction": "Fracción mapeada",
     "summary.field.measurement": "Medición científica",
@@ -5200,8 +5210,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "Pruebas válidas",
     "summary.field.nnz": "Entradas no nulas",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "Actualizaciones exitosas del optimizador",
     "summary.field.preparation": "Preparación de la entrada del modelo",
     "summary.field.referenceCategoryCount": "Categorías de referencia observadas",
+    "summary.field.requestedIterations": "Iteraciones de entrenamiento solicitadas",
     "summary.field.species": "Especie",
     "summary.field.targetMatched": "Objetivo alcanzado",
     "summary.field.vMeasure": "V-measure",
@@ -5442,8 +5454,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "Référence téléversée. Vérification de la ressource scientifique sélectionnée…",
     "attachment.waitForUploads": "Avant l’envoi, attendez la fin des téléversements et réessayez ou retirez les fichiers en échec.",
     "attachment.waitingToUpload": "En attente de téléversement",
-    "clarification.chooseOption": "Choisissez une option",
-    "clarification.confirmDetails": "Confirmation",
     "clarification.continue": "Confirmer et continuer",
     "clarification.correct": "Corriger les informations",
     "clarification.pending": "Précision nécessaire",
@@ -5493,7 +5503,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "Choisir les tissus à prendre en compte",
     "conversation.chooseFile": "Choisir un fichier",
     "conversation.continueFromThisResult": "Continuer à partir de ce résultat",
-    "conversation.earlierClarification": "Précision antérieure",
     "conversation.emptyHistory": "Aucun échange pour le moment.",
     "conversation.exactCitations": "Citations exactes",
     "conversation.explanation": "Explication",
@@ -6273,12 +6282,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "L’avancement enregistré doit être récupéré",
     "status.unavailable": "Indisponible",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "Mises à jour ignorées par AMP",
     "summary.field.assignmentRate": "Taux d’affectation",
     "summary.field.averageMethod": "Calcul de la moyenne",
     "summary.field.cellOrderPreserved": "Ordre des cellules préservé",
+    "summary.field.checkpointOptimizerUpdates": "Mises à jour réussies de l’optimiseur pendant l’entraînement du point de contrôle",
+    "summary.field.classifierAmpSkippedUpdates": "Mises à jour du classifieur ignorées par AMP",
+    "summary.field.classifierOptimizerUpdates": "Mises à jour réussies de l’optimiseur du classifieur",
     "summary.field.completeness": "Exhaustivité",
     "summary.field.density": "Densité",
     "summary.field.embeddingDim": "Dimensions de la représentation",
+    "summary.field.executedIterations": "Itérations d’entraînement effectuées",
     "summary.field.homogeneity": "Homogénéité",
     "summary.field.mappedFraction": "Fraction mise en correspondance",
     "summary.field.measurement": "Mesure scientifique",
@@ -6300,8 +6314,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "Tests valides",
     "summary.field.nnz": "Entrées non nulles",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "Mises à jour réussies de l’optimiseur",
     "summary.field.preparation": "Préparation de l’entrée du modèle",
     "summary.field.referenceCategoryCount": "Catégories de référence observées",
+    "summary.field.requestedIterations": "Itérations d’entraînement demandées",
     "summary.field.species": "Espèce",
     "summary.field.targetMatched": "Objectif atteint",
     "summary.field.vMeasure": "V-measure",
@@ -6542,8 +6558,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "参照データをアップロードしました。選択した科学リソースを検証しています…",
     "attachment.waitForUploads": "アップロードが完了するまでお待ちください。失敗したファイルは送信前に再試行するか、削除してください。",
     "attachment.waitingToUpload": "アップロード待ち",
-    "clarification.chooseOption": "選択してください",
-    "clarification.confirmDetails": "確認",
     "clarification.continue": "確認して続行",
     "clarification.correct": "情報を訂正",
     "clarification.pending": "追加の確認が必要です",
@@ -6593,7 +6607,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "組織の範囲を選択",
     "conversation.chooseFile": "ファイルを選択",
     "conversation.continueFromThisResult": "この結果から続ける",
-    "conversation.earlierClarification": "以前の確認事項",
     "conversation.emptyHistory": "まだ履歴はありません。",
     "conversation.exactCitations": "正確な引用元",
     "conversation.explanation": "説明",
@@ -7373,12 +7386,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "保存された進捗の復旧が必要です",
     "status.unavailable": "利用不可",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "AMP による更新スキップ回数",
     "summary.field.assignmentRate": "割り当て率",
     "summary.field.averageMethod": "指標の平均方法",
     "summary.field.cellOrderPreserved": "細胞順序を保持",
+    "summary.field.checkpointOptimizerUpdates": "チェックポイント学習時のオプティマイザー更新成功回数",
+    "summary.field.classifierAmpSkippedUpdates": "AMP による分類器の更新スキップ回数",
+    "summary.field.classifierOptimizerUpdates": "分類器のオプティマイザー更新成功回数",
     "summary.field.completeness": "完全性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "埋め込み次元数",
+    "summary.field.executedIterations": "実行した学習反復回数",
     "summary.field.homogeneity": "均質性",
     "summary.field.mappedFraction": "マッピング割合",
     "summary.field.measurement": "科学的測定",
@@ -7400,8 +7418,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "有効な検定数",
     "summary.field.nnz": "非ゼロ要素数",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "オプティマイザーの更新成功回数",
     "summary.field.preparation": "モデル入力の準備",
     "summary.field.referenceCategoryCount": "観測された参照カテゴリ数",
+    "summary.field.requestedIterations": "要求された学習反復回数",
     "summary.field.species": "種",
     "summary.field.targetMatched": "目標を達成",
     "summary.field.vMeasure": "V-measure",
@@ -7642,8 +7662,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "참조 데이터를 업로드했습니다. 선택한 과학 리소스를 검증하는 중…",
     "attachment.waitForUploads": "업로드가 끝날 때까지 기다리세요. 실패한 파일은 보내기 전에 다시 시도하거나 제거하세요.",
     "attachment.waitingToUpload": "업로드 대기 중",
-    "clarification.chooseOption": "옵션 선택",
-    "clarification.confirmDetails": "확인",
     "clarification.continue": "확인하고 계속",
     "clarification.correct": "정보 수정",
     "clarification.pending": "추가 확인 필요",
@@ -7693,7 +7711,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "조직 범위 선택",
     "conversation.chooseFile": "파일 선택",
     "conversation.continueFromThisResult": "이 결과에서 계속",
-    "conversation.earlierClarification": "이전 확인 사항",
     "conversation.emptyHistory": "아직 턴 기록이 없습니다.",
     "conversation.exactCitations": "정확한 인용 출처",
     "conversation.explanation": "설명",
@@ -8473,12 +8490,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "저장된 진행 상태를 복구해야 합니다",
     "status.unavailable": "이용 불가",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "AMP가 건너뛴 업데이트 횟수",
     "summary.field.assignmentRate": "할당률",
     "summary.field.averageMethod": "지표 평균 방식",
     "summary.field.cellOrderPreserved": "세포 순서 유지",
+    "summary.field.checkpointOptimizerUpdates": "체크포인트 학습 중 옵티마이저 업데이트 성공 횟수",
+    "summary.field.classifierAmpSkippedUpdates": "AMP가 건너뛴 분류기 업데이트 횟수",
+    "summary.field.classifierOptimizerUpdates": "분류기 옵티마이저 업데이트 성공 횟수",
     "summary.field.completeness": "완전성",
     "summary.field.density": "밀도",
     "summary.field.embeddingDim": "임베딩 차원 수",
+    "summary.field.executedIterations": "실행한 학습 반복 횟수",
     "summary.field.homogeneity": "동질성",
     "summary.field.mappedFraction": "매핑 비율",
     "summary.field.measurement": "과학적 측정",
@@ -8500,8 +8522,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "유효한 검정 수",
     "summary.field.nnz": "0이 아닌 항목 수",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "옵티마이저 업데이트 성공 횟수",
     "summary.field.preparation": "모델 입력 준비",
     "summary.field.referenceCategoryCount": "관측된 참조 범주 수",
+    "summary.field.requestedIterations": "요청한 학습 반복 횟수",
     "summary.field.species": "종",
     "summary.field.targetMatched": "목표 달성",
     "summary.field.vMeasure": "V-measure",
@@ -8742,8 +8766,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "参考资源已上传。正在验证所选科学资源…",
     "attachment.waitForUploads": "请等待文件上传完成。若上传失败，请重试或移除该文件后再发送。",
     "attachment.waitingToUpload": "等待上传",
-    "clarification.chooseOption": "请选择",
-    "clarification.confirmDetails": "请确认",
     "clarification.continue": "确认并继续",
     "clarification.correct": "更正信息",
     "clarification.pending": "需要补充信息",
@@ -8793,7 +8815,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "选择组织范围",
     "conversation.chooseFile": "选择文件",
     "conversation.continueFromThisResult": "从此结果继续",
-    "conversation.earlierClarification": "之前的澄清问题",
     "conversation.emptyHistory": "暂无回合。",
     "conversation.exactCitations": "确切引用",
     "conversation.explanation": "说明",
@@ -9573,12 +9594,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "需要恢复已保存的进度",
     "status.unavailable": "不可用",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "AMP 跳过次数",
     "summary.field.assignmentRate": "分配率",
     "summary.field.averageMethod": "指标平均方式",
     "summary.field.cellOrderPreserved": "细胞顺序一致",
+    "summary.field.checkpointOptimizerUpdates": "检查点训练成功更新次数",
+    "summary.field.classifierAmpSkippedUpdates": "分类器 AMP 跳过次数",
+    "summary.field.classifierOptimizerUpdates": "分类器成功更新次数",
     "summary.field.completeness": "完整性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入维度",
+    "summary.field.executedIterations": "训练迭代次数",
     "summary.field.homogeneity": "同质性",
     "summary.field.mappedFraction": "映射比例",
     "summary.field.measurement": "科研测量",
@@ -9600,8 +9626,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "有效检验数",
     "summary.field.nnz": "非零项数",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "成功更新次数",
     "summary.field.preparation": "模型输入准备",
     "summary.field.referenceCategoryCount": "观察到的参考类别数",
+    "summary.field.requestedIterations": "请求的训练迭代次数",
     "summary.field.species": "物种",
     "summary.field.targetMatched": "达到目标",
     "summary.field.vMeasure": "V-measure",
@@ -9842,8 +9870,6 @@ const UI_CATALOG = {
     "attachment.verifyReference": "參考資料已上傳。正在驗證所選科學資源…",
     "attachment.waitForUploads": "請等候上傳完成，或重試、移除上傳失敗的檔案，再傳送訊息。",
     "attachment.waitingToUpload": "等待上傳",
-    "clarification.chooseOption": "請選擇",
-    "clarification.confirmDetails": "請確認",
     "clarification.continue": "確認並繼續",
     "clarification.correct": "更正資訊",
     "clarification.pending": "需要補充說明",
@@ -9893,7 +9919,6 @@ const UI_CATALOG = {
     "conversation.chooseATissueScope": "選擇組織範圍",
     "conversation.chooseFile": "選擇檔案",
     "conversation.continueFromThisResult": "從此結果繼續",
-    "conversation.earlierClarification": "先前的補充說明",
     "conversation.emptyHistory": "尚無回合。",
     "conversation.exactCitations": "確切引文",
     "conversation.explanation": "說明",
@@ -10673,12 +10698,17 @@ const UI_CATALOG = {
     "status.savedProgressRequiresRecovery": "需要還原已儲存的進度",
     "status.unavailable": "無法使用",
     "summary.field.adjustedRandIndex": "ARI",
+    "summary.field.ampSkippedUpdates": "AMP 略過次數",
     "summary.field.assignmentRate": "分配率",
     "summary.field.averageMethod": "指標平均方式",
     "summary.field.cellOrderPreserved": "細胞順序一致",
+    "summary.field.checkpointOptimizerUpdates": "檢查點訓練成功更新次數",
+    "summary.field.classifierAmpSkippedUpdates": "分類器 AMP 略過次數",
+    "summary.field.classifierOptimizerUpdates": "分類器成功更新次數",
     "summary.field.completeness": "完整性",
     "summary.field.density": "密度",
     "summary.field.embeddingDim": "嵌入維度",
+    "summary.field.executedIterations": "訓練迭代次數",
     "summary.field.homogeneity": "同質性",
     "summary.field.mappedFraction": "映射比例",
     "summary.field.measurement": "科學測量",
@@ -10700,8 +10730,10 @@ const UI_CATALOG = {
     "summary.field.nValidTests": "有效檢定數",
     "summary.field.nnz": "非零項數",
     "summary.field.normalizedMutualInformation": "NMI",
+    "summary.field.optimizerUpdates": "成功更新次數",
     "summary.field.preparation": "模型輸入準備",
     "summary.field.referenceCategoryCount": "觀察到的參考類別數",
+    "summary.field.requestedIterations": "要求的訓練迭代次數",
     "summary.field.species": "物種",
     "summary.field.targetMatched": "達到目標",
     "summary.field.vMeasure": "V-measure",
@@ -11139,6 +11171,16 @@ function submittedClarification(turnId) {
     && submission?.body.clarification_choice?.question_turn_id === turnId;
 }
 
+function clarificationAnswerText(answers, wording) {
+  return answers.map(({text, label, value}) => {
+    if (text != null) return text;
+    const scalar = ["string", "number", "boolean"].includes(typeof value);
+    const rendered = typeof value === "boolean" ? wording(value ? "conversation.yes" : "conversation.no")
+      : typeof value === "string" ? value : JSON.stringify(value);
+    return answers.length === 1 && scalar ? rendered : `${label} · ${rendered}`;
+  }).join("\n");
+}
+
 function renderHistory({presentationOnly = false} = {}) {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
@@ -11195,18 +11237,13 @@ function renderHistory({presentationOnly = false} = {}) {
     if (!liveHere && mounted?.renderKey === key) return mounted;
     const article = mounted || turnArticle(turn.turn_id, state.session.session_id);
     delete article.dataset.localSubmission;
-    for (const child of Array.from(article.children)) {
-      if (child !== inlineActivity && !child.matches(".user, .message-attachments")) child.remove();
-    }
     article.renderKey = key;
     // Each historical turn keeps its recorded control context independently of the workspace.
     const wording = id => uiMessage(language, id);
     article.dataset.controlLanguage = language || "";
     article.lang = displayLocale(language);
     let researcherText = turn.utterance;
-    if (!researcherText && turn.preparation_answers?.length) researcherText = turn.preparation_answers.map((answer) =>
-      answer.text ?? `${answer.label} · ${typeof answer.value === "string" ? answer.value
-        : typeof answer.value === "boolean" ? wording(answer.value ? "conversation.yes" : "conversation.no") : JSON.stringify(answer.value)}`).join("\n");
+    if (!researcherText && turn.preparation_answers?.length) researcherText = clarificationAnswerText(turn.preparation_answers, wording);
     if (!researcherText && turn.preparation_action) researcherText = wording(preparationActionMessage(turn.preparation_action));
     if (!researcherText && turn.rerun_revision_id) researcherText = wording("editor.run");
     if (!researcherText && liveHere && state.submission?.body.turn_id === turn.turn_id) researcherText = state.submission.answer;
@@ -11243,29 +11280,45 @@ function renderHistory({presentationOnly = false} = {}) {
     const needsSourceUpload = currentQuestion && question.kind === "input_role" && turn.preparation_recheck;
     const stagedSource = question && (needsSourceUpload || options.some((o) => o.action === "upload_source"))
       && state.attachments.some((a) => a.status === "uploaded") && state.attachments.every((a) => a.status === "uploaded");
+    const questionMessage = question?.question_message
+      || ((turn.response?.visualization_options?.length || options.some(option => option.action === "visualization_field"))
+        && "clarification.plotField");
+    const promptKey = JSON.stringify([text, savedLanguage, language, errorFallback, questionMessage,
+      question?.operand_message, question?.confirmation_value]);
+    const previousResponse = article.querySelector(":scope > .assistant");
+    const reusePrompt = text && (question || questionMessage || turn.response?.kind === "clarify")
+      && previousResponse?.promptKey === promptKey;
+    for (const child of Array.from(article.children)) {
+      if (child !== inlineActivity && !child.matches(".user, .message-attachments")
+          && !(reusePrompt && child === previousResponse)) child.remove();
+    }
     if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
-      response = messageNode("Agent", text, "assistant", text === savedText ? savedLanguage : question ? "" : displayLocale(language));
-      if (!text) response.querySelector(".message-text").remove();
-      const questionMessage = (currentQuestion && question.question_message)
-        || (options.some(option => option.action === "visualization_field") && "clarification.plotField");
-      if (text && (errorFallback || questionMessage)) {
-        const node = response.querySelector(".message-text");
-        if (errorFallback) node.classList.add("turn-error");
-        node.removeAttribute("lang");
-        bindLocaleText(node.querySelector("p") || node, language, errorFallback ? failureText
-          : locale => question?.operand_message && confirming
-            ? uiMessage(locale, "preparation.confirmOperand",
-              {label: uiMessage(locale, question.operand_message), value: options[0].field_presentation?.label ?? options[0].label})
-            : uiMessage(locale, questionMessage, question?.operand_message
-              ? {label: uiMessage(locale, question.operand_message)} : {}));
+      if (reusePrompt) {
+        response = previousResponse;
+        for (const child of Array.from(response.children)) {
+          if (!child.matches(".message-label, .message-text")) child.remove();
+        }
+      } else {
+        response = messageNode("Agent", text, "assistant", text === savedText ? savedLanguage : question ? "" : displayLocale(language));
+        response.promptKey = promptKey;
+        if (!text) response.querySelector(".message-text").remove();
+        if (text && (errorFallback || questionMessage)) {
+          const node = response.querySelector(".message-text");
+          if (errorFallback) node.classList.add("turn-error");
+          node.removeAttribute("lang");
+          bindLocaleText(node.querySelector("p") || node, language, errorFallback ? failureText
+            : locale => question?.confirmation_value != null
+              ? uiMessage(locale, "preparation.confirmOperand",
+                {label: uiMessage(locale, question.operand_message), value: question.confirmation_value})
+              : uiMessage(locale, questionMessage, question?.operand_message
+                ? {label: uiMessage(locale, question.operand_message)} : {}));
+        }
+        article.append(response);
       }
-      article.append(response);
-      if (question || turn.response?.kind === "clarify") {
+      if (currentQuestion && question.mode === "provide") {
         const heading = document.createElement("h3");
         heading.className = "question-heading";
-        const pendingQuestion = question ? currentQuestion : options.length || turn === turns.at(-1);
-        const modeHeading = {confirm: "clarification.confirmDetails", select: "clarification.chooseOption", provide: "clarification.provideDetails"};
-        heading.textContent = wording(pendingQuestion ? modeHeading[question?.mode] || "clarification.pending" : "conversation.earlierClarification");
+        heading.textContent = wording("clarification.provideDetails");
         response.querySelector(".message-label").after(heading);
       }
       if (archivedQuestion && savedText) {
@@ -11286,11 +11339,13 @@ function renderHistory({presentationOnly = false} = {}) {
           const oneClick = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
           const list = oneClick && !confirming;
-          if (oneClick) {
-            choices.dataset.oneClick = "";
-            choices.hidden = submittedClarification(turn.turn_id);
-          }
+          choices.hidden = submittedClarification(turn.turn_id);
           if (list) choices.classList.add("clarification-list");
+          const actions = confirming ? document.createElement("div") : choices;
+          if (confirming) {
+            actions.className = "clarification-actions";
+            choices.append(actions);
+          }
           if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
@@ -11345,27 +11400,30 @@ function renderHistory({presentationOnly = false} = {}) {
               divider.setAttribute("aria-hidden", "true");
               choices.append(divider);
             }
-            choices.append(button);
+            actions.append(button);
             if (!list && !confirming && option.action !== "execute_preparation") button.className = "secondary";
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
               : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
+            const field = option.field_presentation;
             if (confirming) {
               button.classList.add("clarification-confirm");
               const label = button.textContent;
               button.replaceChildren(bindMessage(document.createElement("span"), "clarification.continue", language));
               bindMessageLabel(button, "clarification.continue", language, {}, " · " + label);
-              if (label && !text.includes(label)) {
+              if (label && question.confirmation_value == null && !text.includes(label)) {
                 const value = document.createElement("span");
                 value.className = "clarification-value";
                 value.textContent = label;
                 choices.append(value);
               }
-            } else if (option.field_presentation) {
-              const field = option.field_presentation;
+            } else if (field) {
               const name = document.createElement("span");
               name.textContent = field.label;
               button.replaceChildren(name);
+            } else if (option.display_label) button.lang = resolveLocale(language);
+            else if (!option.action || option.description) button.lang = "";
+            if (field && (!confirming || question.confirmation_value != null)) {
               const metadata = document.createElement("span");
               metadata.className = "clarification-value";
               if (field.count != null) {
@@ -11375,18 +11433,20 @@ function renderHistory({presentationOnly = false} = {}) {
               if (field.previous_reference) {
                 bindMessage(metadata.appendChild(document.createElement("span")), "clarification.previousReference", language);
               }
-              if (metadata.hasChildNodes()) button.append(metadata);
-            } else if (option.display_label) button.lang = resolveLocale(language);
-            else if (!option.action || option.description) button.lang = "";
+              if (metadata.hasChildNodes()) (confirming ? choices : button).append(metadata);
+            }
             button.dataset.actionKey = `clarification-choice:${option.handle}`;
             button.dataset.handle = option.handle;
             button.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
             button.addEventListener("click", () => {
               if (option.action === "upload_source") {
                 openAttachments(null, button, turn);
-              } else submitRequest("", null,
-                {question_turn_id: turn.turn_id, handle: option.handle}, null,
-                option.field_presentation?.label || option.display_label || option.label);
+              } else {
+                const value = option.field_presentation?.label ?? option.display_label ?? option.label;
+                const answer = option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis")
+                  : clarificationAnswerText([{value}], wording);
+                submitRequest("", null, {question_turn_id: turn.turn_id, handle: option.handle}, null, answer);
+              }
             });
           }
           if (confirming && question.correction_handle) {
@@ -11404,7 +11464,7 @@ function renderHistory({presentationOnly = false} = {}) {
               };
               composer.focus();
             });
-            choices.append(correct);
+            actions.append(correct);
           }
           if (referenceUpload) {
             const upload = document.createElement("button");
@@ -11566,7 +11626,9 @@ function renderHistory({presentationOnly = false} = {}) {
     const current = history.children[index];
     if (current !== article) history.insertBefore(article, current || null);
   });
-  if (!pending && followLatest && previousLast && turns.at(-2)?.turn_id === previousLast) {
+  if (!pending && followLatest && previousLast && turns.at(-2)?.turn_id === previousLast
+      && turns.at(-2).response?.kind !== "clarify" && !turns.at(-2).preparation_question
+      && !turns.at(-1).preparation_question && !turns.at(-1).preparation_answers?.length) {
     articles.at(-1).classList.add("turn-arrived");
   }
   placeActivity();
@@ -11592,7 +11654,7 @@ function updateControls() {
     else button.removeAttribute("aria-current");
   });
   const history = element("conversation-history");
-  history.querySelectorAll(".clarification-choices[data-one-click]").forEach(choices => {
+  history.querySelectorAll(".clarification-choices").forEach(choices => {
     const hide = submittedClarification(choices.closest(".turn").dataset.turnId);
     if (choices.hidden !== hide) {
       if (hide && choices.contains(document.activeElement)) history.focus({preventScroll: true});
@@ -11600,7 +11662,7 @@ function updateControls() {
     }
   });
   history.querySelectorAll(".clarification-choices button[data-handle]").forEach(button => {
-    if (!button.classList.contains("preparation-upload")) button.disabled = cannotSubmit || button.parentElement.hidden;
+    if (!button.classList.contains("preparation-upload")) button.disabled = cannotSubmit || button.closest(".clarification-choices").hidden;
   });
   document.querySelectorAll('[data-action-key="resume-preparation"]').forEach(button => { button.disabled = cannotSubmit; });
   document.querySelectorAll(".clarification-choices fieldset").forEach((fields) => { fields.disabled = cannotSubmit; });
@@ -14065,7 +14127,8 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
         if (step.native_function) override.native_function = step.native_function;
         if (step.port) { override.port = step.port; override.source = step.source; }
         startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
-          ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]});
+          ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]},
+          clarificationAnswerText([{value}], wording));
       } catch (failure) {
         validation.show(failure.message);
       }

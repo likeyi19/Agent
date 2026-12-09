@@ -416,7 +416,7 @@ summary::-webkit-details-marker { display: none; }
 @media (max-width: 620px), (any-pointer: coarse) {
   .composer-field { padding-block: 5px; }
   .composer-footer { margin-top: 4px; }
-  .composer-footer button, .clarification-choices > .clarification-confirm { min-height: 44px; }
+  .composer-footer button, .clarification-actions > button { min-height: 44px; }
 }
 #retry-turn { align-self: flex-start; margin-top: 8px; }
 #selected-input-context { overflow-wrap: anywhere; }
@@ -685,6 +685,7 @@ summary::-webkit-details-marker { display: none; }
   .workflow-summary dt { font-size: 11.5px; }
 }
 .clarification-choices { display: grid; gap: 6px; margin: 10px 0; }
+.clarification-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .clarification-list { width: min(100%, 28rem); gap: 0; }
 .clarification-list > button {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;

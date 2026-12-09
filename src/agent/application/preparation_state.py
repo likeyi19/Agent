@@ -542,7 +542,7 @@ def displayed_answers(interaction, preceding, language=None):
                 labels = {row['value']: row['label'] for row in options}
                 selected = [labels[item] for item in value]
                 if not _unsafe_fact_value(selected):
-                    rows.append(dict(label=caption, value=', '.join(selected)))
+                    rows.append(dict(text=f"{caption} · {', '.join(selected)}"))
                 continue
         if isinstance(value, Mapping) and applicability.get('selection_mapping'):
             title = message(language, 'preparation.selectedControls')
@@ -555,6 +555,10 @@ def displayed_answers(interaction, preceding, language=None):
             if not _unsafe_fact_value(pairs):
                 rows.append(dict(text='\n'.join([title, *pairs])))
             continue
+        if applicability.get('observation_field') or applicability.get('target_reference_counts'):
+            selected = next((option for option in choices(origin) if option['handle'] == selected_handle), None)
+            if selected and (field := field_choice_presentation(requirement, selected)):
+                value = field['label']
         if value is not None and not _unsafe_fact_value(value):
             rows.append(dict(label=caption, value=_serialize(value)))
     return tuple(rows)

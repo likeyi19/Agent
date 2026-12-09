@@ -85,8 +85,9 @@ def test_composer_scroll_focus_indicators_and_results_hierarchy():
 def test_result_selection_can_close_reopen_and_remove_the_exact_output():
     source = (STATIC / 'app.js').read_text()
     code = source[source.index('function closeContinuation'):source.index('async function openResultParameters')]
+    labels = source[source.index('function referenceSuffix'):source.index('function renderResearcher')]
     chips = source[source.index('function renderSelectedResults'):source.index('function inputContext')]
-    result = _javascript_value('(()=>{' + code + chips + '''
+    result = _javascript_value('(()=>{' + code + labels + chips + '''
       const nodes={};
       function node(){return {children:[],dataset:{},append(...n){this.children.push(...n)},
         replaceChildren(...n){this.children=n},get childElementCount(){return this.children.length},
@@ -96,12 +97,13 @@ def test_result_selection_can_close_reopen_and_remove_the_exact_output():
       const selected={revision_id:'earlier',output_name:'counts',accepted_step_sha256:'accepted-hash'};
       const other={revision_id:'another',output_name:'counts',accepted_step_sha256:'other-hash'};
       const state={session:{session_id:'s',active_revision_id:'latest',generation:2},selectedResults:[selected,other]};
-      const results=[selected,other].map(identity=>({identity}));
+      const results=[selected,other].map(identity=>({identity,reference:{label:'counts.h5ad'}}));
+      state.requestOptions={results};
       let activation;
       const sessionPath=id=>id,newTurnId=()=>'new',api=async(_,method,body)=>{
         activation=body;return {...state.session,active_revision_id:body.revision_id}};
       const displaySession=view=>{state.session=view},refreshRequestOptions=async()=>({results,generation:2});
-      const bindMessage=()=>{},bindMessageLabel=()=>{},resultLabel=v=>v,renderHistory=()=>{},saveConveniences=()=>{},
+      const bindMessage=()=>{},bindMessageLabel=()=>{},renderHistory=()=>{},saveConveniences=()=>{},
         showWorkspacePanel=()=>{},inputContext=renderSelectedResults;
       const observed={};
       (async()=>{

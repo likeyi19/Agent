@@ -1,6 +1,7 @@
 """HTTP selection and parameter transport share ordinary immutable submissions."""
 from pathlib import Path
 import json
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -49,12 +50,34 @@ def test_exact_accepted_result_identity_reaches_existing_input_results(tmp_path,
         # execution; admission still must retain the exact selected operand.
         client.post('/api/v1/sessions/session/turns', json=follow)
         result = wait_turn(client, 'reuse')
+        assert result['submitted_references'] == [selected['reference']]
         state = backend.service._application.sessions.load('session')
         assert state.interactions[-1].admitted['input_results']
         handle = state.interactions[-1].admitted['input_results'][0]
         rows = state.interactions[-1].snapshot['dialogue']['results']
         assert any(row['handle'] == handle for row in rows)
         assert state.revisions[0].revision_id == selected['identity']['revision_id']
+
+
+def test_model_reference_uses_the_published_filename_and_selected_revision(tmp_path, monkeypatch):
+    from agent.application import turn_context
+
+    digest = 'a' * 64
+    locator = SimpleNamespace(name='trained_model', accepted_step_sha256=digest, output_key='manifest_path')
+    port = SimpleNamespace(publication_output_field='model_path', members=[SimpleNamespace(field_name='manifest_path')])
+    registry = {'train': SimpleNamespace(semantic_planning=SimpleNamespace(producer_ports=[port]))}
+    sessions = SimpleNamespace(_application=SimpleNamespace(registry=registry))
+    step = SimpleNamespace(tool_name='train',
+                           result={'manifest_path': str(tmp_path / 'manifest.json'), 'model_path': str(tmp_path / 'model.pth')})
+    monkeypatch.setattr(turn_context, 'stored_step', lambda sessions, selected: step)
+    state = SimpleNamespace(active_revision_id='newest', revisions=[
+        SimpleNamespace(revision_id='original', turn_id='train', outputs=[locator]),
+        SimpleNamespace(revision_id='newest', turn_id='followup', outputs=[locator]),
+    ], interactions=[SimpleNamespace(turn_id='train', language_source='authored', language='zh-CN'),
+                     SimpleNamespace(turn_id='followup', language_source='authored', language='en')])
+    identity = dict(revision_id='original', output_name='trained_model', accepted_step_sha256=digest)
+    assert turn_context.result_reference(sessions, state, identity) == dict(
+        revision_id='original', revision_number=1, output_name='trained_model', label='model.pth', language='zh-CN')
 
 
 def test_parameter_payload_validates_before_any_model_call(tmp_path):
@@ -177,7 +200,8 @@ def test_new_file_answers_captured_role_without_interpreter(tmp_path, monkeypatc
 def test_catalog_refresh_preserves_checked_result_identity():
     from test_static import _javascript_value, STATIC
     code = (STATIC/'app.js').read_text()
-    function = code[code.index('async function refreshRequestOptions'):code.index('\n}', code.index('async function refreshRequestOptions')) + 2]
+    compare = code[code.index('function sameSelectedResult'):code.index('function selectedResultReference')]
+    function = compare + code[code.index('async function refreshRequestOptions'):code.index('\n}', code.index('async function refreshRequestOptions')) + 2]
     identity = dict(revision_id='rev', output_name='counts', accepted_step_sha256='a'*64)
     script = """(() => {
       const selector = {value:"", options:[], querySelectorAll:()=>[]};

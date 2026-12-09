@@ -2194,8 +2194,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "Höhe des Nachrichtenfelds anpassen",
     "conversation.acceptedContinuation": "Ergebnis der Fortsetzung akzeptiert. Frühere Unterbrechungshinweise beziehen sich auf vorherige Versuche.",
     "conversation.attachAFile": "Datei anhängen",
-    "conversation.attachedToThisRequest": "Dieser Anfrage beigefügt",
-    "conversation.awaitingInputSelection": "Warten auf Eingabeauswahl",
     "conversation.checkpoint": "Erfasste Basisrevision: {revision} · Generation: {generation}",
     "conversation.chooseATissueScope": "Gewebeumfang auswählen",
     "conversation.chooseFile": "Datei auswählen",
@@ -2207,7 +2205,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "Das für diesen Gesprächsschritt erfasste Profil identifiziert das Modell.",
     "conversation.no": "Nein",
     "conversation.noneSpecified": "Keine Angabe",
-    "conversation.notUsedByThisRequest": "Für diese Anfrage nicht verwendet",
     "conversation.openingWorkspace": "Arbeitsbereich wird geöffnet…",
     "conversation.output": "Ausgabe",
     "conversation.readyToRun": "Die Analyse ist vorbereitet. Starten Sie sie, sobald Sie fortfahren möchten.",
@@ -2220,7 +2217,6 @@ const UI_CATALOG = {
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Vorbereitete Analyse starten",
     "conversation.savedResponse": "Gespeicherte Antwort",
-    "conversation.selectedForAnalysis": "Für die Analyse ausgewählt",
     "conversation.startWithYourDataOrAQuestion": "Beginnen Sie mit Ihren Daten oder einer Frage.",
     "conversation.subject": "Gegenstand",
     "conversation.title": "Gespräch",
@@ -2230,7 +2226,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "Einige Anhänge wurden für diese Anfrage nicht verwendet",
     "conversation.useThisFile": "Diese Datei verwenden",
     "conversation.useUploadedFiles": "Hochgeladene Dateien verwenden",
-    "conversation.usedInTheAcceptedAnalysis": "In der akzeptierten Analyse verwendet",
     "conversation.viewResultDetails": "Ergebnisdetails anzeigen",
     "conversation.welcomeHelp": "Hängen Sie Dateien an oder beschreiben Sie, was Sie herausfinden möchten.",
     "conversation.yes": "Ja",
@@ -3306,8 +3301,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "Resize message height",
     "conversation.acceptedContinuation": "Accepted continuation result. Earlier interruption notices describe prior attempts.",
     "conversation.attachAFile": "Attach a file",
-    "conversation.attachedToThisRequest": "Attached to this request",
-    "conversation.awaitingInputSelection": "Awaiting input selection",
     "conversation.checkpoint": "Captured base revision: {revision} · Generation: {generation}",
     "conversation.chooseATissueScope": "Choose a tissue scope",
     "conversation.chooseFile": "Choose file",
@@ -3319,7 +3312,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "Model identity is the captured turn profile.",
     "conversation.no": "No",
     "conversation.noneSpecified": "None specified",
-    "conversation.notUsedByThisRequest": "Not used by this request",
     "conversation.openingWorkspace": "Opening workspace…",
     "conversation.output": "Output",
     "conversation.readyToRun": "The analysis is ready. Start it when you’re ready to proceed.",
@@ -3332,7 +3324,6 @@ const UI_CATALOG = {
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Run prepared analysis",
     "conversation.savedResponse": "Saved response",
-    "conversation.selectedForAnalysis": "Selected for analysis",
     "conversation.startWithYourDataOrAQuestion": "Start with your data or a question.",
     "conversation.subject": "Subject",
     "conversation.title": "Conversation",
@@ -3342,7 +3333,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "Some attachments were not used by this request",
     "conversation.useThisFile": "Use this file",
     "conversation.useUploadedFiles": "Use uploaded files",
-    "conversation.usedInTheAcceptedAnalysis": "Used in the accepted analysis",
     "conversation.viewResultDetails": "View result details",
     "conversation.welcomeHelp": "Attach files or describe what you want to learn.",
     "conversation.yes": "Yes",
@@ -4418,8 +4408,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "Ajustar la altura del campo del mensaje",
     "conversation.acceptedContinuation": "Resultado de la continuación aceptado. Los avisos de interrupción anteriores corresponden a intentos previos.",
     "conversation.attachAFile": "Adjuntar un archivo",
-    "conversation.attachedToThisRequest": "Adjunto a esta solicitud",
-    "conversation.awaitingInputSelection": "En espera de la selección de entradas",
     "conversation.checkpoint": "Revisión base registrada: {revision} · Generación: {generation}",
     "conversation.chooseATissueScope": "Elegir ámbito de tejidos",
     "conversation.chooseFile": "Elegir archivo",
@@ -4431,7 +4419,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "La identidad del modelo corresponde al perfil registrado en el turno.",
     "conversation.no": "No",
     "conversation.noneSpecified": "Sin especificar",
-    "conversation.notUsedByThisRequest": "Esta solicitud no lo utiliza",
     "conversation.openingWorkspace": "Abriendo el espacio de trabajo…",
     "conversation.output": "Salida",
     "conversation.readyToRun": "El análisis está preparado. Inícielo cuando quiera continuar.",
@@ -4444,7 +4431,6 @@ const UI_CATALOG = {
     "conversation.revision": "Revisión",
     "conversation.runPreparedAnalysis": "Ejecutar el análisis preparado",
     "conversation.savedResponse": "Respuesta guardada",
-    "conversation.selectedForAnalysis": "Seleccionado para el análisis",
     "conversation.startWithYourDataOrAQuestion": "Empiece con sus datos o con una pregunta.",
     "conversation.subject": "Asunto",
     "conversation.title": "Conversación",
@@ -4454,7 +4440,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "Algunos adjuntos no se utilizaron en esta solicitud",
     "conversation.useThisFile": "Usar este archivo",
     "conversation.useUploadedFiles": "Usar archivos cargados",
-    "conversation.usedInTheAcceptedAnalysis": "Utilizado en el análisis aceptado",
     "conversation.viewResultDetails": "Ver detalles del resultado",
     "conversation.welcomeHelp": "Adjunte archivos o describa qué quiere averiguar.",
     "conversation.yes": "Sí",
@@ -5530,8 +5515,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "Ajuster la hauteur du champ de message",
     "conversation.acceptedContinuation": "Résultat de la reprise accepté. Les avis d’interruption antérieurs concernent les tentatives précédentes.",
     "conversation.attachAFile": "Joindre un fichier",
-    "conversation.attachedToThisRequest": "Joint à cette demande",
-    "conversation.awaitingInputSelection": "En attente de la sélection des entrées",
     "conversation.checkpoint": "Révision de base enregistrée : {revision} · Génération : {generation}",
     "conversation.chooseATissueScope": "Choisir les tissus à prendre en compte",
     "conversation.chooseFile": "Choisir un fichier",
@@ -5543,7 +5526,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "Le profil enregistré pour ce tour identifie le modèle.",
     "conversation.no": "Non",
     "conversation.noneSpecified": "Aucun élément précisé",
-    "conversation.notUsedByThisRequest": "Non utilisé pour cette demande",
     "conversation.openingWorkspace": "Ouverture de l’espace de travail…",
     "conversation.output": "Sortie",
     "conversation.readyToRun": "L’analyse est prête. Lancez-la lorsque vous souhaitez continuer.",
@@ -5556,7 +5538,6 @@ const UI_CATALOG = {
     "conversation.revision": "Révision",
     "conversation.runPreparedAnalysis": "Lancer l’analyse préparée",
     "conversation.savedResponse": "Réponse enregistrée",
-    "conversation.selectedForAnalysis": "Sélectionné pour l’analyse",
     "conversation.startWithYourDataOrAQuestion": "Commencez par vos données ou une question.",
     "conversation.subject": "Sujet",
     "conversation.title": "Conversation",
@@ -5566,7 +5547,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "Certaines pièces jointes n’ont pas été utilisées pour cette demande",
     "conversation.useThisFile": "Utiliser ce fichier",
     "conversation.useUploadedFiles": "Utiliser les fichiers téléversés",
-    "conversation.usedInTheAcceptedAnalysis": "Utilisé dans l’analyse acceptée",
     "conversation.viewResultDetails": "Afficher les détails du résultat",
     "conversation.welcomeHelp": "Joignez des fichiers ou indiquez ce que vous souhaitez savoir.",
     "conversation.yes": "Oui",
@@ -6642,8 +6622,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "メッセージ入力欄の高さを調整",
     "conversation.acceptedContinuation": "継続後の結果を受理しました。以前の中断通知は過去の試行に関するものです。",
     "conversation.attachAFile": "ファイルを添付",
-    "conversation.attachedToThisRequest": "この要求に添付",
-    "conversation.awaitingInputSelection": "入力の選択待ち",
     "conversation.checkpoint": "記録された基準リビジョン：{revision} · 世代：{generation}",
     "conversation.chooseATissueScope": "組織の範囲を選択",
     "conversation.chooseFile": "ファイルを選択",
@@ -6655,7 +6633,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "モデルは、このターンに記録されたプロファイルで特定されます。",
     "conversation.no": "いいえ",
     "conversation.noneSpecified": "指定なし",
-    "conversation.notUsedByThisRequest": "この要求では未使用",
     "conversation.openingWorkspace": "ワークスペースを開いています…",
     "conversation.output": "出力",
     "conversation.readyToRun": "解析の準備ができました。続行するには解析を開始してください。",
@@ -6668,7 +6645,6 @@ const UI_CATALOG = {
     "conversation.revision": "リビジョン",
     "conversation.runPreparedAnalysis": "準備済みの解析を実行",
     "conversation.savedResponse": "保存された応答",
-    "conversation.selectedForAnalysis": "解析対象に選択済み",
     "conversation.startWithYourDataOrAQuestion": "データや質問から始めましょう。",
     "conversation.subject": "対象",
     "conversation.title": "会話",
@@ -6678,7 +6654,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "この要求で使用しなかった添付ファイルがあります",
     "conversation.useThisFile": "このファイルを使用",
     "conversation.useUploadedFiles": "アップロード済みファイルを使用",
-    "conversation.usedInTheAcceptedAnalysis": "受理された解析で使用",
     "conversation.viewResultDetails": "結果の詳細を表示",
     "conversation.welcomeHelp": "ファイルを添付するか、調べたいことを記述してください。",
     "conversation.yes": "はい",
@@ -7754,8 +7729,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "메시지 입력란 높이 조절",
     "conversation.acceptedContinuation": "이어서 진행한 결과가 승인되었습니다. 이전 중단 알림은 앞선 시도에 관한 것입니다.",
     "conversation.attachAFile": "파일 첨부",
-    "conversation.attachedToThisRequest": "이 요청에 첨부됨",
-    "conversation.awaitingInputSelection": "입력 선택 대기 중",
     "conversation.checkpoint": "기록된 기준 리비전: {revision} · 세대: {generation}",
     "conversation.chooseATissueScope": "조직 범위 선택",
     "conversation.chooseFile": "파일 선택",
@@ -7767,7 +7740,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "모델은 이 턴에 기록된 프로필로 식별합니다.",
     "conversation.no": "아니요",
     "conversation.noneSpecified": "지정된 항목 없음",
-    "conversation.notUsedByThisRequest": "이 요청에서 사용하지 않음",
     "conversation.openingWorkspace": "작업 공간 여는 중…",
     "conversation.output": "출력",
     "conversation.readyToRun": "분석 준비가 끝났습니다. 진행할 준비가 되면 시작하세요.",
@@ -7780,7 +7752,6 @@ const UI_CATALOG = {
     "conversation.revision": "리비전",
     "conversation.runPreparedAnalysis": "준비된 분석 실행",
     "conversation.savedResponse": "저장된 응답",
-    "conversation.selectedForAnalysis": "분석용으로 선택됨",
     "conversation.startWithYourDataOrAQuestion": "데이터나 질문으로 시작하세요.",
     "conversation.subject": "대상",
     "conversation.title": "대화",
@@ -7790,7 +7761,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "이 요청에서 사용하지 않은 첨부 파일이 있습니다",
     "conversation.useThisFile": "이 파일 사용",
     "conversation.useUploadedFiles": "업로드한 파일 사용",
-    "conversation.usedInTheAcceptedAnalysis": "승인된 분석에 사용됨",
     "conversation.viewResultDetails": "결과 세부 정보 보기",
     "conversation.welcomeHelp": "파일을 첨부하거나 알아보고 싶은 내용을 작성하세요.",
     "conversation.yes": "예",
@@ -8866,8 +8836,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "调整消息输入框高度",
     "conversation.acceptedContinuation": "续接结果已验收。之前的中断提示对应先前的尝试。",
     "conversation.attachAFile": "添加文件",
-    "conversation.attachedToThisRequest": "已随本次请求提交",
-    "conversation.awaitingInputSelection": "等待确定输入用途",
     "conversation.checkpoint": "记录时的基础版本：{revision} · 代次：{generation}",
     "conversation.chooseATissueScope": "选择组织范围",
     "conversation.chooseFile": "选择文件",
@@ -8879,7 +8847,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "模型以该回合记录的配置为准。",
     "conversation.no": "否",
     "conversation.noneSpecified": "未指定",
-    "conversation.notUsedByThisRequest": "本次分析未使用",
     "conversation.openingWorkspace": "正在打开工作台…",
     "conversation.output": "输出",
     "conversation.readyToRun": "分析已准备就绪，可以开始运行。",
@@ -8892,7 +8859,6 @@ const UI_CATALOG = {
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "运行已准备的分析",
     "conversation.savedResponse": "已保存的回复",
-    "conversation.selectedForAnalysis": "已选为分析输入",
     "conversation.startWithYourDataOrAQuestion": "可以先上传数据或提出问题。",
     "conversation.subject": "对象",
     "conversation.title": "对话",
@@ -8902,7 +8868,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "本次分析有部分附件未使用",
     "conversation.useThisFile": "使用此文件",
     "conversation.useUploadedFiles": "使用已上传的文件",
-    "conversation.usedInTheAcceptedAnalysis": "已用于验收通过的分析",
     "conversation.viewResultDetails": "查看结果详情",
     "conversation.welcomeHelp": "添加文件或描述你想了解的问题。",
     "conversation.yes": "是",
@@ -9978,8 +9943,6 @@ const UI_CATALOG = {
     "composer.resizeHeight": "調整訊息輸入框高度",
     "conversation.acceptedContinuation": "已接納接續執行的結果。先前的中斷通知屬於較早的嘗試。",
     "conversation.attachAFile": "附加檔案",
-    "conversation.attachedToThisRequest": "已附加至此要求",
-    "conversation.awaitingInputSelection": "等待選取輸入",
     "conversation.checkpoint": "記錄的基礎版本：{revision} · 世代：{generation}",
     "conversation.chooseATissueScope": "選擇組織範圍",
     "conversation.chooseFile": "選擇檔案",
@@ -9991,7 +9954,6 @@ const UI_CATALOG = {
     "conversation.modelProfile": "模型身分以此回合記錄的設定檔為準。",
     "conversation.no": "否",
     "conversation.noneSpecified": "未指定",
-    "conversation.notUsedByThisRequest": "此要求未使用",
     "conversation.openingWorkspace": "正在開啟工作區…",
     "conversation.output": "輸出",
     "conversation.readyToRun": "分析已準備就緒。準備好繼續時即可啟動。",
@@ -10004,7 +9966,6 @@ const UI_CATALOG = {
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "執行已備妥的分析",
     "conversation.savedResponse": "已儲存的回應",
-    "conversation.selectedForAnalysis": "已選取供分析使用",
     "conversation.startWithYourDataOrAQuestion": "從您的資料或問題開始。",
     "conversation.subject": "主題",
     "conversation.title": "對話",
@@ -10014,7 +9975,6 @@ const UI_CATALOG = {
     "conversation.unusedAttachments": "此要求未使用部分附件",
     "conversation.useThisFile": "使用此檔案",
     "conversation.useUploadedFiles": "使用已上傳的檔案",
-    "conversation.usedInTheAcceptedAnalysis": "已用於獲接納的分析",
     "conversation.viewResultDetails": "檢視結果詳細資料",
     "conversation.welcomeHelp": "請附加檔案，或說明您想瞭解的問題。",
     "conversation.yes": "是",
@@ -11171,11 +11131,23 @@ function turnArticle(turnId, sessionId) {
   return article;
 }
 
-function submittedReferenceRow(reference, language) {
-  const {revision_id, revision_number, output_name, label} = reference;
-  if (!revision_id) return {...reference, caption: uiMessage(language, "conversation.attachedToThisRequest")};
-  const caption = revision_number ? `${uiMessage(language, "results.item")} ${revision_number}` : shortIdentity(revision_id);
-  return {resource_id: JSON.stringify([revision_id, output_name]), label, caption, revision_id};
+function referenceSuffix({revision_id, revision_number, language}) {
+  if (!revision_id) return "";
+  return " · " + (revision_number ? `${uiMessage(language, "results.item")} ${revision_number}` : shortIdentity(revision_id));
+}
+
+function referenceLabel(reference) {
+  return reference.label + referenceSuffix(reference);
+}
+
+function sameSelectedResult(left, right) {
+  return left.revision_id === right.revision_id && left.output_name === right.output_name
+    && left.accepted_step_sha256 === right.accepted_step_sha256;
+}
+
+function selectedResultReference(selection) {
+  return state.requestOptions?.results.find(({identity}) => sameSelectedResult(identity, selection))?.reference
+    || {...selection, label: selection.output_name};
 }
 
 function renderResearcher(article, text, language, contentLanguage, files) {
@@ -11205,7 +11177,9 @@ function renderResearcher(article, text, language, contentLanguage, files) {
     list.className = "message-attachments";
   }
   const rows = new Map(Array.from(list.children, row => [row.dataset.resourceId, row]));
-  files.forEach(({resource_id, label, caption, revision_id}, index) => {
+  files.forEach((reference, index) => {
+    const {label, revision_id, output_name} = reference;
+    const resource_id = revision_id ? JSON.stringify([revision_id, output_name]) : reference.resource_id;
     let row = rows.get(resource_id);
     if (!row) {
       row = document.createElement("li");
@@ -11214,7 +11188,7 @@ function renderResearcher(article, text, language, contentLanguage, files) {
       row.append(filename, document.createTextNode(""));
     }
     updateProgressText(row.firstChild, label);
-    updateProgressText(row.lastChild, " · " + caption);
+    updateProgressText(row.lastChild, referenceSuffix(reference));
     if (revision_id) row.title = revision_id;
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
     rows.delete(resource_id);
@@ -11229,8 +11203,7 @@ function localSubmissionArticle(submission, mounted) {
   const language = state.session.language;
   article.lang = displayLocale(language);
   article.dataset.localSubmission = "";
-  renderResearcher(article, submission.body.utterance || submission.answer, language, "",
-    submission.files.map(file => submittedReferenceRow(file, language)));
+  renderResearcher(article, submission.body.utterance || submission.answer, language, "", submission.files);
   let note = article.querySelector(":scope > .turn-status-note");
   const inactive = state.activeTurn?.turn_id !== submission.body.turn_id || terminal(state.activeTurn);
   if (inactive) {
@@ -11337,18 +11310,8 @@ function renderHistory({presentationOnly = false} = {}) {
     if (!researcherText && liveHere && state.submission?.body.turn_id === turn.turn_id) researcherText = state.submission.answer;
     const submittedAttachments = (turn.attachments || []).filter((a) =>
       turn.submitted_attachment_ids === undefined || turn.submitted_attachment_ids.includes(a.resource_id));
-    let unused = false;
-    const files = submittedAttachments.map(a => {
-      const finalUse = accepted?.get(a.resource_id) || (turn.revision_id ? a.use : null);
-      unused ||= finalUse === "staged";
-      let display = "conversation.attachedToThisRequest";
-      if (finalUse === "consumed") display = "conversation.usedInTheAcceptedAnalysis";
-      else if (finalUse === "staged") display = "conversation.notUsedByThisRequest";
-      else if (a.use === "offered_for_analysis") display = "conversation.selectedForAnalysis";
-      else if (!terminal(turn) || turn.status === "clarification") display = "conversation.awaitingInputSelection";
-      return {resource_id: a.resource_id, label: a.label, caption: wording(display)};
-    });
-    files.push(...(turn.submitted_references || []).map(reference => submittedReferenceRow(reference, language)));
+    const unused = submittedAttachments.some(a => (accepted?.get(a.resource_id) || (turn.revision_id ? a.use : null)) === "staged");
+    const files = [...submittedAttachments, ...(turn.submitted_references || [])];
     renderResearcher(article, researcherText, language, turn.language_source === "authored" ? turn.language : "", files);
     let response = null;
     const referenceUpload = currentQuestion && question.reference_upload;
@@ -11640,17 +11603,17 @@ function renderHistory({presentationOnly = false} = {}) {
         choices.className = "continuation-outputs";
         bindMessage(choices.appendChild(document.createElement("legend")), "workspace.selectAcceptedInputs", language);
         if (!outputs.length) bindMessage(choices.appendChild(document.createElement("p")), "evidence.missingAuthority", language);
-        for (const {identity, label} of outputs) {
+        for (const {identity, reference} of outputs) {
           const row = document.createElement("label"), input = document.createElement("input");
           input.type = "checkbox";
-          input.checked = state.selectedResults.some(result => result.revision_id === resultRevision && result.output_name === identity.output_name);
+          input.checked = state.selectedResults.some(result => sameSelectedResult(result, identity));
           input.disabled = Boolean(state.posting || state.activeTurn && !terminal(state.activeTurn));
           input.addEventListener("change", () => {
-            state.selectedResults = state.selectedResults.filter(result => result.revision_id !== resultRevision || result.output_name !== identity.output_name);
+            state.selectedResults = state.selectedResults.filter(result => !sameSelectedResult(result, identity));
             if (input.checked) state.selectedResults.push(identity);
             inputContext();
           });
-          row.append(input, document.createTextNode(label));
+          row.append(input, document.createTextNode(referenceLabel(reference)));
           choices.append(row);
         }
         const close = document.createElement("button"); close.type = "button"; close.className = "secondary continuation-close";
@@ -12385,7 +12348,7 @@ function renderSelectedResults() {
   const selected = element("selected-result-inputs");
   selected.replaceChildren(...(state.selectedResults || []).map(identity => {
     const item = document.createElement("li"), remove = document.createElement("button");
-    const name = resultLabel(identity.revision_id) + " · " + identity.output_name;
+    const name = referenceLabel(selectedResultReference(identity));
     remove.type = "button"; remove.className = "secondary";
     bindMessage(remove, "attachment.remove", state.session?.language);
     bindMessageLabel(remove, "attachment.removeSelected", state.session?.language, {name});
@@ -13622,8 +13585,7 @@ async function continueFromResult(revisionId, preserveDraft = false) {
     if (!options || state.session?.session_id !== sessionId || state.session.active_revision_id !== revisionId
         || options.generation !== state.session.generation) return false;
     state.selectedResults = previousSelections.filter(selected => options.results.some(({identity}) =>
-      identity.revision_id === selected.revision_id && identity.output_name === selected.output_name
-      && identity.accepted_step_sha256 === selected.accepted_step_sha256));
+      sameSelectedResult(identity, selected)));
     state.continuationRevision = revisionId;
     renderHistory();
   }
@@ -14803,7 +14765,8 @@ async function refreshRequestOptions(sessionId = state.session?.session_id) {
     state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("session-model-"));
     for (const model of view.trained_models || []) {
       state.inputSets.push(model);
-      const option = nativeOption(model.input_set_id, model.display_label);
+      const option = bindLocaleText(nativeOption(model.input_set_id, ""), model.reference.language,
+        () => referenceLabel(model.reference));
       option.dataset.trainedModel = "true";
       selector.append(option);
     }
@@ -14811,8 +14774,7 @@ async function refreshRequestOptions(sessionId = state.session?.session_id) {
     selector.disabled = selector.options.length <= 1;
     if (state.selectedResults?.length) {
       state.selectedResults = state.selectedResults.filter(selected => view.results.some(({identity}) =>
-        identity.revision_id === selected.revision_id && identity.output_name === selected.output_name
-        && identity.accepted_step_sha256 === selected.accepted_step_sha256));
+        sameSelectedResult(identity, selected)));
     }
     state.requestOptions = view;
     state.requestOptionsKey = key;
@@ -14878,14 +14840,14 @@ function startSubmission(body, answer = "") {
     continuation: body.selected_results?.length ? state.continuationRevision : null,
     correction: consumesText && body.clarification_choice ? composer.correctionQuestion : null,
   };
+  const selections = body.selected_results || [];
+  const trainedModel = state.inputSets.find(({input_set_id, identity}) => identity && input_set_id === body.input_set_id);
   const files = [
     ...attached.map(a => ({resource_id: a.resource.resource_id, label: a.label})),
     ...registered.map(id => ({resource_id: id, label: state.resources.find(resource => resource.resource_id === id).label})),
-    ...(body.selected_results || []).map(identity => ({
-      revision_id: identity.revision_id, output_name: identity.output_name, label: identity.output_name,
-      revision_number: state.session.revisions.find(revision => revision.revision_id === identity.revision_id)?.number,
-    })),
+    ...selections.map(selectedResultReference),
   ];
+  if (trainedModel && !selections.some(identity => sameSelectedResult(identity, trainedModel.identity))) files.push(trainedModel.reference);
   state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body),
     answer, files, draftInputs });
   state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitting", steps: [] };

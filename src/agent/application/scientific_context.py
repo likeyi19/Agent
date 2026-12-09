@@ -91,10 +91,11 @@ def accepted_objects(sessions, revisions):
 
 def model_choices(sessions, state):
     """Project accepted model selections for the existing result control."""
+    from .turn_context import result_reference
     app = sessions._application
     publications = accepted_objects(sessions, state.revisions)
     choices = {}
-    for number, revision in reversed(tuple(enumerate(state.revisions,1))):
+    for revision in reversed(state.revisions):
         for locator in sorted(revision.outputs, key=lambda o: (o.name, o.output_key)):
             binding, _ = publications[locator]
             if binding is None or role_for(binding, app.registry) != 'model':
@@ -103,10 +104,11 @@ def model_choices(sessions, state):
             canonical = min((o for o in revision.outputs if o.run_id == locator.run_id
                 and o.step_id == locator.step_id and o.accepted_step_sha256 == locator.accepted_step_sha256),
                 key=lambda o: (o.name, o.output_key))
-            choices.setdefault(handle, (dict(input_set_id=handle,
-                display_label=f'{locator.name} · {binding.tool_name} · {number}'),
-                dict(revision_id=revision.revision_id, output_name=canonical.name,
-                     accepted_step_sha256=canonical.accepted_step_sha256)))
+            identity = dict(revision_id=revision.revision_id, output_name=canonical.name,
+                            accepted_step_sha256=canonical.accepted_step_sha256)
+            if handle not in choices:
+                choices[handle] = (dict(input_set_id=handle, identity=identity,
+                    reference=result_reference(sessions, state, identity)), identity)
     return choices
 
 

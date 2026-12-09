@@ -428,7 +428,7 @@ summary::-webkit-details-marker { display: none; }
 #resource-choice { text-overflow: ellipsis; }
 .selected-scientific-inputs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; padding: 0; list-style: none; counter-reset: selected-input; }
 .selected-scientific-inputs li { display: flex; align-items: baseline; gap: 8px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); font: 13px/1.5 var(--mono); overflow-wrap: anywhere; min-width: 0; max-width: 100%; counter-increment: selected-input; }
-.selected-scientific-inputs li::before { content: counter(selected-input) "."; color: var(--muted); }
+#selected-scientific-inputs li::before { content: counter(selected-input) "."; color: var(--muted); }
 .selected-scientific-inputs span { min-width: 0; }
 .selected-scientific-inputs button { min-height: 28px; padding: 2px 6px; font-size: 12px; }
 .attachment-upload { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }

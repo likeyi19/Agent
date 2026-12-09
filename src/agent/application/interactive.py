@@ -1137,31 +1137,11 @@ class InteractiveAgentApplication:
                     except ResourceAdmissionError:
                         pass
                 references.append(dict(resource_id=resource_id, label=label or resource_id))
-        selections = submission.get('selected_results', ())
-        if not selections:
-            return tuple(references)
-        revisions = {r.revision_id: (number, r) for number, r in enumerate(state.revisions, 1)}
-        from .turn_context import stored_step
-        for selection in selections:
-            revision_id = selection['revision_id']
-            if not isinstance(revision_id, str) or revision_id not in revisions:
-                continue
-            number, revision = revisions[revision_id]
-            locator = next((o for o in revision.outputs if o.name == selection['output_name']
-                            and o.accepted_step_sha256 == selection['accepted_step_sha256']), None)
-            if locator is None:
-                continue
-            label = locator.name
-            if locator.output_key.endswith('_path'):
-                try:
-                    value = stored_step(self._application.sessions, locator).result[locator.output_key]
-                    filename = Path(value).name if isinstance(value, str) else ''
-                    if 0 < len(filename) <= 160 and filename.isprintable() and '\\' not in filename:
-                        label = filename
-                except (RuntimeError, ValueError, OSError):
-                    pass
-            references.append(dict(revision_id=revision_id, revision_number=number,
-                                   output_name=locator.name, label=label))
+        from .turn_context import result_reference
+        for selection in submission.get('selected_results', ()):
+            reference = result_reference(self._application.sessions, state, selection)
+            if reference is not None:
+                references.append(reference)
         return tuple(references)
 
     def _view(self, state, turn_id):

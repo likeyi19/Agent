@@ -50,7 +50,7 @@ def test_firefox_continuation_artifact_clears_and_survives_rejection(tmp_path, m
             firefox.screenshot(tmp_path / 'artifact-submitted.png')
             assert script("""return !document.querySelector('#utterance').value
               && document.querySelector('#selected-result-inputs').hidden
-              && document.querySelector('[data-local-submission] .message-attachments').textContent.includes('scaled');""")
+              && document.querySelector('[data-local-submission] .message-attachments').textContent.includes('result.h5ad');""")
             assert captured == [[selected]]
             if newer_draft:
                 firefox.type('#utterance', 'A newer draft')
@@ -61,15 +61,17 @@ def test_firefox_continuation_artifact_clears_and_survives_rejection(tmp_path, m
         if newer_draft:
             assert script("""return document.querySelector('#utterance').value === 'A newer draft'
               && document.querySelector('#selected-result-inputs').hidden
-              && document.querySelector('[data-local-submission] .message-attachments').textContent.includes('scaled');""")
+              && document.querySelector('[data-local-submission] .message-attachments').textContent.includes('result.h5ad');""")
         else:
             assert script("""return document.querySelector('#utterance').value === 'Inspect the selected artifact.'
               && !document.querySelector('#selected-result-inputs').hidden
               && document.querySelector('.continuation-outputs input').checked;""")
 
 
-def test_firefox_submitted_artifact_stays_with_its_message(tmp_path, monkeypatch, firefox):
+@pytest.mark.parametrize('locale, result_label', [('en', 'Result 1'), ('zh-CN', '结果 1')])
+def test_firefox_artifact_label_stays_with_its_message(tmp_path, monkeypatch, firefox, locale, result_label):
     entered, release = Event(), Event()
+    posting, accept = Event(), Event()
     block = Event()
 
     def before_native():
@@ -78,30 +80,53 @@ def test_firefox_submitted_artifact_stays_with_its_message(tmp_path, monkeypatch
             assert release.wait(20)
 
     app, uploads, calls, first = editable_result(tmp_path, monkeypatch, before_native)
+    validate = app.validate_submission
+
+    def before_capture(*args, **kwargs):
+        posting.set()
+        assert accept.wait(20)
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(app, 'validate_submission', before_capture)
     block.set()
     with serve(app, uploads=uploads) as port:
         open_research_session(firefox, f'http://127.0.0.1:{port}')
         script = lambda code, *args: browser_script(firefox, code, *args)
+        firefox.click('#language-toggle')
+        firefox.click(f'#language-menu [value="{locale}"]')
         firefox.click('[data-action-key="continue-result"]')
+        picker = script("return document.querySelector('.continuation-outputs label')?.textContent;")
         firefox.click('.continuation-outputs input')
+        chip = script("return document.querySelector('#selected-result-inputs li').firstChild.textContent;")
+        marker = script("return getComputedStyle(document.querySelector('#selected-result-inputs li'), '::before').content;")
+        firefox.screenshot(tmp_path / 'artifact-selection.png')
         request = 'Scale the selected result with Scanpy.'
         firefox.type('#utterance', request)
         firefox.click('#submit-turn')
         try:
-            assert entered.wait(12)
+            assert posting.wait(10)
             assert script("""return !document.querySelector('#utterance').value
                 && document.querySelector('#selected-result-inputs').hidden;""")
+            optimistic = script("""return document.querySelector('[data-local-submission] .message-attachments li').textContent;""")
+            firefox.screenshot(tmp_path / 'artifact-optimistic.png')
+            accept.set()
+            assert entered.wait(12)
             submitted = app.reopen_session('session').turns[-1]
             article = f'[data-turn-id="{submitted.turn_id}"]:not([data-local-submission])'
             row = article + ' .user .message-attachments li'
             def reference():
                 return script("""const row = document.querySelector(arguments[0]);
-                  return row && [row.querySelector('strong').textContent, row.lastChild.textContent, row.title];""", row)
-            expected = ['result.h5ad', ' · Result 1', first.revision_id]
+                  return row && [row.textContent, row.title];""", row)
+            expected = [f'result.h5ad · {result_label}', first.revision_id]
             eventually(lambda: script('return !!document.querySelector(arguments[0]);', article))
             firefox.screenshot(tmp_path / 'artifact-captured.png')
+            labels = [picker, chip, optimistic, reference()[0]]
+            (tmp_path / 'artifact-labels.json').write_text(json.dumps(labels, ensure_ascii=False))
+            assert labels == [expected[0]] * 4
+            assert marker in ('none', 'normal')
             assert reference() == expected
         finally:
+            accept.set()
             release.set()
         eventually(lambda: script("return !document.querySelector('#submit-turn').disabled"))
         completed = app.reopen_session('session')

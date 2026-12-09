@@ -221,7 +221,7 @@ def test_firefox_researcher_echo_precedes_receipt_and_capture(tmp_path, monkeypa
             (tmp_path / 'submission-latency.json').write_text(json.dumps(sample))
             assert browser_script(firefox, """
               const history = document.querySelector('#conversation-history');
-              return sentFile.firstChild.textContent === 'tiny.h5ad'
+              return sentFile.textContent === 'tiny.h5ad'
                 && document.querySelector('#chat-attachments').childElementCount === 0
                 && previousTurn === document.querySelector('[data-turn-id=question]')
                 && history.scrollHeight - history.scrollTop - history.clientHeight <= 1
@@ -304,7 +304,7 @@ def test_firefox_registered_file_stays_with_its_message(tmp_path, firefox):
         assert turn.status == 'succeeded'
         assert not turn.submitted_attachment_ids
         assert turn.to_dict()['submitted_references'] == [dict(resource_id=resource_id, label='registered.h5ad')]
-        selector = f'[data-turn-id="{turn.turn_id}"] .message-attachments strong'
+        selector = f'[data-turn-id="{turn.turn_id}"] .message-attachments li'
         filename = lambda: browser_script(firefox, 'return document.querySelector(arguments[0])?.textContent;', selector)
         assert filename() == 'registered.h5ad'
         firefox.request('POST', firefox.path + '/refresh', {})

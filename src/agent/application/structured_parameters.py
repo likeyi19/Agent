@@ -523,14 +523,14 @@ def validate_scope(interaction, preceding):
 
 def interaction_options(sessions, state):
     """Offer exact existing result/source identities for an ordinary request."""
-    from .turn_context import snapshot, result_groups
+    from .turn_context import snapshot, result_groups, result_reference
     from .scientific_dialogue import capture
     captured = snapshot(sessions, state)
     captured['dialogue'] = capture(sessions, state, captured, None)
     results = []
     for group in result_groups(captured, state):
         identity = {k: group['canonical'][k] for k in ('revision_id', 'output_name', 'accepted_step_sha256')}
-        results.append(dict(identity=identity, label=group['canonical']['output_name'],
+        results.append(dict(identity=identity, reference=result_reference(sessions, state, identity),
             tool=group['canonical']['tool'], current=identity['revision_id'] == state.active_revision_id))
     return dict(generation=state.generation, results=results)
 

@@ -1,6 +1,7 @@
 """Metadata-only turn snapshots. Executable trust is checked later by M15.3."""
 from dataclasses import asdict
 from collections.abc import Mapping
+from pathlib import Path
 import re
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputLocator
@@ -48,6 +49,44 @@ def stored_step(sessions, locator):
     sessions._validate_locator(locator)
     state = sessions._application.run_store.load(locator.run_id)
     return next(s for s in state.steps if s.step_id == locator.step_id)
+
+
+def result_reference(sessions, state, identity):
+    """Read a display label from the exact selected Revision and publication."""
+    revision_id = identity['revision_id']
+    for number, revision in enumerate(state.revisions, 1):
+        if revision.revision_id == revision_id:
+            break
+    else:
+        return None
+    locator = next((o for o in revision.outputs if o.name == identity['output_name']
+                    and o.accepted_step_sha256 == identity['accepted_step_sha256']), None)
+    if locator is None:
+        return None
+    label = locator.name
+    try:
+        step = stored_step(sessions, locator)
+        semantic = sessions._application.registry.get(step.tool_name).semantic_planning
+        fields = set()
+        for port in semantic.producer_ports if semantic else ():
+            members = {member.field_name for member in port.members}
+            if locator.output_key in members or locator.output_key == port.publication_output_field:
+                fields.update({port.publication_output_field} if port.publication_output_field else
+                              {key for key in members if key.endswith('_path')})
+        if not fields and not locator.output_key.endswith('_path'):
+            fields = {o.output_key for o in revision.outputs
+                      if (o.run_id, o.step_id, o.accepted_step_sha256)
+                      == (locator.run_id, locator.step_id, locator.accepted_step_sha256) and o.output_key.endswith('_path')}
+        field = next(iter(fields)) if len(fields) == 1 else locator.output_key
+        value = step.result.get(field) if field.endswith('_path') else None
+        filename = Path(value).name if isinstance(value, str) else ''
+        if 0 < len(filename) <= 255 and filename.isprintable() and '\\' not in filename:
+            label = filename
+    except (RuntimeError, ValueError, LookupError, OSError):
+        pass
+    from .responses import conversation_language
+    return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,
+                language=conversation_language(state.interactions, through_turn=revision.turn_id, historical_controls=True))
 
 
 def result_groups(captured, state):

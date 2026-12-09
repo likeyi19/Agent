@@ -429,10 +429,11 @@ class TurnView(_JsonModel):
                     _shape(reference, ('resource_id', 'label'), 'submitted file')
                     _identifier(reference['resource_id'], 'submitted file resource')
                 else:
-                    _shape(reference, ('revision_id', 'revision_number', 'output_name', 'label'), 'submitted result')
+                    _shape(reference, ('revision_id', 'revision_number', 'output_name', 'label', 'language'), 'submitted result')
                     _identifier(reference['revision_id'], 'submitted result revision')
                     _natural(reference['revision_number'], 'submitted result number')
                     _identifier(reference['output_name'], 'submitted result output')
+                    _optional_identifier(reference['language'], 'submitted result language')
                 _text(reference['label'], 'submitted reference label', MAX_IDENTIFIER_LENGTH)
             object.__setattr__(self, 'submitted_references', tuple(
                 freeze_json_mapping(reference, 'submitted reference') for reference in self.submitted_references))

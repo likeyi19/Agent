@@ -13123,6 +13123,8 @@ function stepProgress(steps, status, expanded, language) {
       ? steps.findLast(step => step.executing ?? step.status === "RUNNING") : null;
     const observation = operation?.inference_progress || operation?.training_progress;
     const annotation = operation?.annotation_progress && annotationProgressText(operation.annotation_progress, language);
+    const workflow = status === "running" && steps.length > 1
+      ? {completed: steps.filter(step => step.status === "SUCCEEDED").length, total: steps.length} : null;
     let progress = null;
     if (operation) {
       const [name] = labels[steps.indexOf(operation)];
@@ -13130,11 +13132,11 @@ function stepProgress(steps, status, expanded, language) {
       const implementation = operation.model_name || ({scanpy: "Scanpy", snapatac2: "SnapATAC2", episcanpy: "epiScanpy"})[pkg] || pkg;
       const key = JSON.stringify([operation.step_id, operation.attempts]);
       const details = observation ? scientificProgress(observation, language, operation, key) : {
-        elapsed: operation.elapsed_seconds, key, phase: annotation?.phase,
-        completed: steps.length > 1 ? steps.filter(step => step.status === "SUCCEEDED").length : null,
-        total: steps.length
+        ...workflow, elapsed: operation.elapsed_seconds, key, phase: annotation?.phase
       };
       progress = {...details, name: [name, implementation].filter(Boolean).join(" · ")};
+    } else if (workflow) {
+      progress = {...workflow, key: "workflow", name: wording("progress.stepProgress")};
     }
     panel.updateProgress(progress, language);
     if (progress && panel.parentElement !== section) section.prepend(panel);

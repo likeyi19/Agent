@@ -1,4 +1,5 @@
 """Firefox exercises the busy state against a tiny editable Scanpy result."""
+from dataclasses import replace
 import json
 from pathlib import Path
 from threading import Event
@@ -8,7 +9,9 @@ import pytest
 from scipy import sparse
 
 from agent.application import InteractiveAgentApplication
+from agent.application.interactive_schemas import StepView, TurnView
 from agent.application.uploads import H5ADUploadAdmission
+from agent.locales import message
 from agent.orchestration import PlanningModelProfile
 from agent.providers import PlanningModelFactoryRegistry
 from agent.tools import _native_process
@@ -109,6 +112,7 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
     def verify_busy(draft):
         eventually(lambda: enabled('#cancel-turn') and script(
             "return document.querySelector('#inline-activity .execution-operation')?.textContent") == 'Feature scaling · Scanpy')
+        assert not script("return !!document.querySelector('#inline-activity [role=progressbar]')?.getClientRects().length")
         for selector in disabled:
             assert not enabled(selector)
         assert script("""return arguments[0].every(selector => {
@@ -169,6 +173,7 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
             release.set()
         eventually(lambda: all(enabled(selector) for selector in disabled))
         assert script("return document.getElementById('cancel-turn').hidden")
+        assert not script("return !!document.querySelector('#inline-activity .execution-progress')")
         assert script("return document.getElementById('utterance').value") == 'Draft after reopening'
         assert app.status('session', 'edit').status == outcome
         assert calls == ['pp.scale']
@@ -177,3 +182,112 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
         firefox.click(steps + ' summary')
         assert script("""return Array.from(document.querySelector(arguments[0] + ' li').querySelectorAll('span'),
             node => node.textContent)""", steps) == ['Feature scaling', 'scanpy.pp.scale']
+
+
+@pytest.mark.parametrize('language,dark', [('en', False), ('zh-CN', True)])
+def test_firefox_measured_progress_survives_operation_handoffs(tmp_path, monkeypatch, firefox, language, dark):
+    profile = PlanningModelProfile('progress', 'scripted', 'fixture')
+    app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(profile,),
+        default_profile_id=profile.profile_id,
+        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: object()}))
+    session = app.create_session('workflow')
+    steps = tuple(StepView(name, 'run_scanpy', 'PENDING', 0, function_name=function, package_name='scanpy')
+                  for name, function in [('input', 'pp.normalize_total'), ('neighbors', 'pp.neighbors'),
+                                         ('layout', 'tl.umap')])
+    current = TurnView('workflow', 'turn', 'Measure workflow progress', 0, run_id='fixture-run',
+                       status='running', steps=steps, submitted_attachment_ids=(), language=language)
+    delivered = None
+    reopen = app.reopen_session
+
+    def fixture_session(session_id, **options):
+        if session_id != session.session_id:
+            return reopen(session_id, **options)
+        return replace(session, turns=(current,), conversation_title='Workflow progress', language=language)
+
+    def fixture_status(session_id, turn_id):
+        nonlocal delivered
+        assert (session_id, turn_id) == ('workflow', 'turn')
+        delivered = current
+        return delivered
+
+    monkeypatch.setattr(app, 'reopen_session', fixture_session)
+    monkeypatch.setattr(app, 'status', fixture_status)
+
+    def script(code, *args):
+        return firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
+
+    with serve(app) as port:
+        if dark:
+            firefox.request('POST', firefox.path + '/window/rect', dict(width=460, height=860))
+        firefox.request('POST', firefox.path + '/url', dict(url=f'http://127.0.0.1:{port}/'))
+        eventually(lambda: script("return !document.querySelector('#submit-turn').disabled"))
+        firefox.click('#language-toggle')
+        firefox.click(f'#language-menu [value="{language}"]')
+        if dark:
+            firefox.click('#appearance')
+
+        path = f'http://127.0.0.1:{port}/api/v1/sessions/workflow/turns/turn/status'
+        firefox.click('#recent-toggle')
+        firefox.click('#recent-by-id summary')
+        script("document.getElementById('session-input').value = 'workflow'; document.getElementById('reopen-form').requestSubmit();")
+        def count_polls():
+            return script('return performance.getEntriesByName(arguments[0]).length', path)
+
+        eventually(count_polls)
+
+        # A fused checkpoint owner can be RUNNING with executing=false before
+        # the worker reports a member and again while the unit is published.
+        outcome = []
+        succeeded = dict(status='SUCCEEDED', attempts=1)
+        fused = dict(status='RUNNING', attempts=1, executing=False)
+        for index, (name, status, patches, completed, label, elapsed) in enumerate([
+            ('initial-gap', 'running', ({}, {}, {}), 0, None, None),
+            ('ordinary', 'running', (dict(status='RUNNING', attempts=1, elapsed_seconds=2), {}, {}),
+             0, 'task.normalizeCounts', '2s'),
+            ('between-units', 'running', (succeeded, {}, {}), 1, None, None),
+            ('fused-start', 'running', (succeeded, {}, fused), 1, None, None),
+            ('fused-observed', 'running', (succeeded, dict(executing=True), fused), 1, 'task.buildNeighborGraph', None),
+            ('fused-publishing', 'running', (succeeded, {}, fused), 1, None, None),
+            ('steps-complete', 'running', (succeeded, succeeded, succeeded), 3, None, None),
+            ('terminal', 'succeeded', (succeeded, succeeded, succeeded), None, None, None),
+        ]):
+            if index:
+                polls = count_polls()
+                snapshot = tuple(replace(step, **patch) for step, patch in zip(steps, patches, strict=True))
+                current = replace(current, status=status, steps=snapshot, state_revision=index,
+                                  request_steps=snapshot if status == 'succeeded' else None)
+                eventually(lambda: delivered is current and count_polls() > polls)
+            if status == 'succeeded':
+                eventually(lambda: script("return document.querySelector('#cancel-turn').hidden"))
+            view = script("""
+                const panel = document.querySelector('#inline-activity .execution-progress');
+                const bar = panel?.querySelector('[role="progressbar"]');
+                if (panel && !window.fixtureProgressPanel) window.fixtureProgressPanel = panel;
+                return {current:panel?.querySelector('.execution-operation').textContent ?? null,
+                    count: panel?.querySelector('.progress-quantity').textContent ?? null,
+                    percent: bar?.getAttribute('aria-valuenow') ?? null,
+                    displayedPercent: panel?.querySelector('.execution-percentage').textContent ?? null,
+                    visible: !!bar?.getClientRects().length,
+                    same: panel === window.fixtureProgressPanel,
+                    elapsed: panel?.querySelector('.execution-duration').textContent || null};
+            """)
+            if name in {'ordinary', 'between-units', 'fused-observed', 'terminal'}:
+                firefox.request('POST', firefox.path + '/execute/async', dict(args=[], script="""
+                    const track = document.querySelector('#inline-activity .execution-progress-track');
+                    Promise.allSettled((track?.getAnimations({subtree:true}) ?? []).map(a => a.finished))
+                        .then(arguments[0]);
+                """))
+                firefox.screenshot(tmp_path / f'{name}.png')
+            expected_label = message(language, label) + ' · Scanpy' if label else message(language, 'progress.stepProgress')
+            outcome.append((name, view, completed, expected_label, elapsed))
+
+        (tmp_path / 'progress-frames.json').write_text(json.dumps(outcome, ensure_ascii=False, indent=2))
+        for name, view, completed, expected_label, elapsed in outcome:
+            if completed is None:
+                assert view['current'] is None and not view['visible'], (name, view)
+                continue
+            assert view['same'] and view['visible'], (name, view)
+            assert view['current'] == expected_label and view['count'] == f'{completed}/3', (name, view)
+            assert float(view['percent']) == pytest.approx(completed / 3 * 100), (name, view)
+            assert view['displayedPercent'] == {0: '0.0%', 1: '33.3%', 3: '100.0%'}[completed], (name, view)
+            assert view['elapsed'] == elapsed, (name, view)

@@ -132,6 +132,10 @@ def graph_record(a, package, name, kwargs):
                       representation=key, representation_slot='obsm.'+key if uses_obsm else 'X',
                       dimensions=dims, metric=kwargs.get('metric', 'euclidean'),
                       metric_kwds=dict(kwargs.get('metric_kwds', {})))
+        effective = a.uns[neighbors].get('params', {})
+        record['n_neighbors'] = int(effective['n_neighbors'])
+        record['random_state'] = kwargs.get('random_state', 0)
+        record['method'] = effective.get('method', kwargs.get('method', 'umap'))
         distance_slot=a.uns[neighbors]['distances_key']
         record.update(distance_slot=distance_slot,distance_sha256=array_sha(a.obsp[distance_slot]))
     else:
@@ -141,6 +145,51 @@ def graph_record(a, package, name, kwargs):
                   representation_sha256=array_sha(representation(a, record)))
     return record
 
+
+def representative_root(adata, neighbors, field, group):
+    """Select the first observation at minimum distance from the group centroid."""
+    import numpy as np
+    from scipy import sparse
+    from scanpy import settings
+    from scanpy.tools._utils import _choose_representation
+
+    metadata = adata.uns[neighbors or 'neighbors']
+    if 'params' not in metadata:
+        raise ValueError('The graph has no recorded analytical representation. Supply an exact starting observation.')
+    params = metadata['params']
+    rep = params.get('use_rep')
+    n_pcs = params.get('n_pcs')
+    if rep is None and n_pcs != 0 and adata.n_vars > settings.N_PCS and 'X_pca' not in adata.obsm:
+        raise ValueError('The graph’s analytical representation is unavailable. Supply an exact starting observation.')
+    values = _choose_representation(adata, use_rep=rep, n_pcs=n_pcs, silent=True)
+    if values is None:
+        raise ValueError('The graph’s analytical representation is unavailable. Supply an exact starting observation.')
+    if rep is None:
+        rep = 'X' if values is adata.X else 'X_pca'
+    positions = np.flatnonzero(adata.obs[field].astype('string').eq(group).fillna(False).to_numpy(dtype=bool))
+    if not len(positions) or not adata.obs_names.is_unique:
+        raise ValueError('Select an observed population on a uniquely named cell axis.')
+    selected = values[positions]
+    centroid = np.asarray(selected.astype(np.float64).mean(axis=0)).ravel()
+    selected = selected.toarray() if sparse.issparse(selected) else selected
+    distances = np.linalg.norm(np.asarray(selected, dtype=np.float64) - centroid, axis=1)
+    if not np.isfinite(distances).all():
+        raise ValueError('The trajectory graph representation has non-finite values in the starting population.')
+    closest = int(distances.argmin())
+    return dict(method='nearest_euclidean_to_arithmetic_centroid', population=group, grouping_field=field,
+        representation=rep, n_dimensions=int(selected.shape[1]), population_size=int(len(positions)),
+        observation_id=str(adata.obs_names[positions[closest]]), distance=float(distances[closest]),
+        neighbors_key=neighbors or 'neighbors', tie_break='first in source cell order')
+
+
+def diffusion_graph(a, neighbors_key):
+    from scanpy._utils import NeighborsView
+    from scipy import sparse
+
+    view = NeighborsView(a, neighbors_key)
+    graph = view['connectivities']
+    return dict(neighbors_key=neighbors_key or 'neighbors', cells_sha256=cells_sha(a),
+                connectivities_sha256=array_sha(graph.tocsr() if sparse.issparse(graph) else graph))
 
 def valid_graphs(a, records, *, require_representation=True):
     retained = []

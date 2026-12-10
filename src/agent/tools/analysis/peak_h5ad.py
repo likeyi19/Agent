@@ -251,6 +251,14 @@ def scientific_properties(path, names, *, graph_inputs=()):
     with h5py.File(path,'r') as handle:
         n_cells,n_features=(_axis_size(handle,axis) for axis in ('obs','var'))
         if 'n_obs' in names and n_cells is not None:properties['n_obs']=n_cells
+        if 'representations' in names:
+            obsm = metadata_item(handle, 'obsm')
+            properties['representations'] = tuple(
+                key for key in obsm
+                if key not in ('fragment_paired', 'fragment_single', 'base_values')
+                and (shape := _numeric_shape(metadata_item(handle, 'obsm/' + key))) is not None
+                and shape[0] == n_cells and shape[1] > 0
+            ) if isinstance(obsm, h5py.Group) else ()
         def adjacency(key):
             return bool(isinstance(key,str) and key and '/' not in key and
                 _numeric_shape(metadata_item(handle,'obsp/'+key))==(n_cells,n_cells))
@@ -333,16 +341,17 @@ def scientific_properties(path, names, *, graph_inputs=()):
         if paired or single or values:
             properties['storage_kind']='paired_fragments' if paired else 'single_end_insertions' if single else 'native_base_values'
         if 'x' in names:properties['x']=_numeric_shape(metadata_item(handle,'X'))==(n_cells,n_features)
-        if 'scanpy_x_rep' in names:
-            named=metadata_item(handle,'obsm/X')
-            shape=_numeric_shape(named)
-            properties['scanpy_x_rep']=(shape is not None and shape[0]==n_cells if named is not None else
-                                        _numeric_shape(metadata_item(handle,'X'))==(n_cells,n_features))
-        if 'scanpy_auto_rep' in names:
-            matrix=_numeric_shape(metadata_item(handle,'X'))==(n_cells,n_features)
-            pca=_numeric_shape(metadata_item(handle,'obsm/X_pca'))
-            properties['scanpy_auto_rep']=matrix or (n_features is not None and n_features>50
-                                                    and pca is not None and pca[0]==n_cells)
+        if 'scanpy_x_rep' in names or 'scanpy_auto_rep' in names:
+            matrix = bool(n_features and _numeric_shape(metadata_item(handle,'X')) == (n_cells,n_features))
+            if 'scanpy_x_rep' in names:
+                named = metadata_item(handle,'obsm/X')
+                shape = _numeric_shape(named)
+                properties['scanpy_x_rep'] = (
+                    bool(shape and shape[0] == n_cells and shape[1]) if named is not None else matrix)
+            if 'scanpy_auto_rep' in names:
+                pca = _numeric_shape(metadata_item(handle,'obsm/X_pca'))
+                properties['scanpy_auto_rep'] = matrix or bool(
+                    n_features and n_features > 50 and pca and pca[0] == n_cells and pca[1])
     return {name:properties[name] for name in names if name in properties}
 
 

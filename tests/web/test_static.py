@@ -713,7 +713,8 @@ def test_failure_without_run_does_not_claim_science_failed():
 def _execution_progress_javascript(body):
     code = (STATIC / 'app.js').read_text()
     functions = code[code.index('function stepLabel'):code.index('function placeActivity')]
-    labels = code[code.index('function readableLabel'):code.index('function statusLabel')]
+    labels = (code[code.index('function summaryLocaleKey'):code.index('function summaryFactLabel')]
+              + code[code.index('function toolTitle'):code.index('function statusLabel')])
     script = """(() => {
       let now = 1000;
       const performance = {now: () => now};
@@ -773,7 +774,7 @@ def test_elapsed_clock_keeps_second_boundaries_through_quantized_polling():
 @pytest.mark.parametrize('status,phase,expected_name,percent,elapsed', [
     ('running', 'inference', 'Cell embedding extraction', '57.1%', '2s'),
     ('running', 'training', 'Cell embedding extraction', '57.1%', '5s'),
-    ('running', 'saving_result', 'Saving result', None, '5s'),
+    ('running', 'saving_result', 'Cell embedding extraction', None, '5s'),
     ('running', None, 'Cell embedding extraction', None, '5s'),
     ('activated', None, None, None, None),
     ('failed', None, None, None, None),
@@ -791,13 +792,15 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
         json.dumps(status) + """, true, "en");
         const details = section.children.at(-1);
         const progress = section.children.find(node => node.className === "execution-progress");
-        const row = progress?.children[0], measure = progress?.children[1];
+        const row = progress?.children[0], phase = progress?.children[1], measure = progress?.children[2];
         return {label: row?.children[0].textContent ?? null, elapsed: row?.children[2].textContent ?? null,
+          phase: phase && !phase.hidden ? phase.textContent : null,
           percent: measure && !measure.hidden ? measure.children[1].textContent : null,
-          operations: details.children[1].children.map(row => row.textContent),
+          operations: details.children[1].children.map(row => row.children[0].children[0].textContent),
           errors: section.children.at(-2).children.map(note => note.textContent)};
     """)
     assert value == dict(label=expected_name, elapsed=elapsed, percent=percent,
+                         phase={'saving_result': 'Saving result', 'training': 'Training'}.get(phase),
                          operations=['Cell embedding extraction'],
                          errors=[])
 
@@ -808,13 +811,74 @@ def test_workflow_percentage_counts_only_finished_operations_and_completion_keep
         status, function_name: ["pp.import_fragments","pp.select_features","tl.umap"][i], elapsed_seconds: 18}));
       const active = stepProgress(steps, "running", true, "en");
       const final = stepProgress(steps.map(s => ({...s,status:"SUCCEEDED"})), "succeeded", true, "en");
-      const [row, measure] = active.children[0].children;
+      const [row, , measure] = active.children[0].children;
       return {name:row.children[0].textContent, percent: measure.children[1].textContent,
          finalProgress:final.children.some(node => node.className === "execution-progress"),
-         names:final.children.at(-1).children[1].children.map(item => item.textContent)};
+         names:final.children.at(-1).children[1].children.map(item => item.children[0].children[0].textContent)};
     """)
-    assert value == dict(name='pp.select_features', percent='33.3%', finalProgress=False,
-                         names=['pp.import_fragments', 'pp.select_features', 'tl.umap'])
+    assert value == dict(name='Feature selection', percent='33.3%', finalProgress=False,
+                         names=['Fragment import', 'Feature selection', 'UMAP embedding'])
+
+
+def test_execution_titles_preserve_native_identity_across_all_catalogs():
+    assert _execution_progress_javascript("""
+      const scanpy = {tool_name:"run_scanpy", package_name:"scanpy", function_name:"pp.neighbors"};
+      const snap = {tool_name:"run_snapatac2", package_name:"snapatac2", function_name:"snapatac2.pp.knn"};
+      return Object.keys(UI_CATALOG).every(language =>
+        stepLabel(scanpy, language) === uiMessage(language, "task.buildNeighborGraph") &&
+        stepLabel(snap, language) === stepLabel(scanpy, language)
+      ) && stepImplementation(scanpy) === "scanpy.pp.neighbors" &&
+        stepImplementation(snap) === "snapatac2.pp.knn" &&
+        stepLabel({function_name:"pp.future_function"}, "zh-CN") === "pp.future_function";
+    """) is True
+
+
+def test_registered_execution_operations_have_localized_scientific_labels():
+    from agent.orchestration.registry import build_default_tool_registry
+
+    registry = build_default_tool_registry()
+    steps = []
+    for tool in registry.names():
+        spec = registry.get(tool)
+        if spec.native_functions is None:
+            steps.append(dict(tool_name=tool))
+        else:
+            steps.extend(dict(tool_name=tool, package_name=spec.native_functions.package, function_name=name)
+                         for name, _ in spec.native_functions.functions)
+    assert _execution_progress_javascript('const steps = ' + json.dumps(steps) + """;
+      return steps.flatMap(step => Object.keys(UI_CATALOG).filter(language => {
+        const name = stepLabel(step, language);
+        return !name || name === step.function_name || name.endsWith(" · " + step.tool_name);
+      }).map(language => [language, step.tool_name, step.function_name]));
+    """) == []
+
+
+def test_execution_list_hides_receipts_and_retains_explicit_plotting():
+    assert _execution_progress_javascript("""
+      const steps = [
+        {tool_name:"subset_cells", package_name:"AnnData"},
+        {tool_name:"run_scanpy", package_name:"scanpy", function_name:"pl.paga"},
+        {tool_name:"deliver_scientific_figures", presentation_turn_id:"compute"},
+        {tool_name:"visualize_scientific_results", presentation_turn_id:"recolor"},
+      ];
+      const section = stepProgress(steps, "activated", true, "zh-CN");
+      return section.children.at(-1).children[1].children.map(item =>
+        item.children[0].children.map(child => child.textContent));
+    """) == [['细胞子集筛选', 'AnnData'], ['PAGA 骨架图绘制', 'scanpy.pl.paga'], ['科学结果可视化']]
+
+
+def test_annotation_progress_uses_recorded_activity_and_child_counts():
+    assert _execution_progress_javascript("""
+      const progress = {level:2, completed_children:8, pending_branches:3,
+        running:[{status:"RUNNING", function_name:"pp.knn"}],
+        children:[{status:"SUCCEEDED", function_name:"pp.make_gene_matrix"}],
+        current_function_name:"pp.knn", last_completed_function_name:"pp.make_gene_matrix"};
+      return [annotationProgressText(progress, "zh-CN"),
+        annotationProgressText({...progress,current_function_name:null}, "zh-CN")];
+    """) == [
+        dict(phase='第 2 层 · 正在运行：构建邻居图', counts='已完成 8 个子步骤 · 待处理 3 个分支'),
+        dict(phase='第 2 层 · 最近完成：基因活性计算', counts='已完成 8 个子步骤 · 待处理 3 个分支'),
+    ]
 
 
 def test_workflow_overview_uses_the_accepted_summary_projection():

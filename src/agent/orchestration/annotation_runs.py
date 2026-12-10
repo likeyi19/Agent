@@ -540,6 +540,7 @@ def progress_view(store, state, step_id):
         return None
     context = {}
     children = {}
+    worker_finished = set()
     outcomes = {row['child_run_id']: row for row in events if row.get('event') == 'outcome'}
     for row in events:
         if row.get('event') == 'branch':
@@ -561,6 +562,8 @@ def progress_view(store, state, step_id):
                 try:
                     progress = read_json(operation_progress_path(row['output_dir']))
                     function = progress['function_name']
+                    if progress.get('status') == 'completed':
+                        worker_finished.add(rid)
                 except (OSError, ValueError, KeyError):
                     pass  # The worker may still be loading its exact input.
             children[rid] = dict(branch_id=row['branch_id'],operation_id=row['operation_id'],
@@ -572,6 +575,10 @@ def progress_view(store, state, step_id):
             children[rid] = dict(branch_id=row['branch_id'], operation_id=row['operation_id'],
                                  function_name=None, status=row['status'])
     rows = list(children.values())
+    current_function = next((row['function_name'] for rid, row in children.items()
+        if row['status'] == 'RUNNING' and rid not in worker_finished and row['function_name']), None)
+    completed_function = next((children[rid]['function_name'] for rid in reversed(outcomes)
+        if outcomes[rid]['status'] == 'SUCCEEDED' and children[rid]['function_name']), None)
     parent = next((s for s in state.steps if s.step_id==step_id),None)
     completed = parent is not None and parent.status is StepStatus.SUCCEEDED
     continued = next((row for row in events if row.get('event') == 'continued'), None)
@@ -579,6 +586,7 @@ def progress_view(store, state, step_id):
         context['outcome'] = parent.status.value.lower()
     return dict(context, completed_children=sum(r['status']=='SUCCEEDED' for r in rows),
         known_children=len(rows), running=[r for r in rows if r['status']=='RUNNING'],
+        current_function_name=current_function, last_completed_function_name=completed_function,
         children=rows[-50:], children_omitted=max(0,len(rows)-50), future_total_known=completed,
         **({'continued_from_run_id': continued['previous_run_id']} if continued else {}))
 

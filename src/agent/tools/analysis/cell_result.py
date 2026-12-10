@@ -10,7 +10,8 @@ NATIVE = ('run_snapatac2', 'run_scanpy', 'run_episcanpy')
 TOOLS = DEDICATED + NATIVE
 _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
                       'tl.leiden', 'tl.louvain', 'tl.kmeans', 'tl.hc', 'tl.dbscan',
-                      'tl.umap', 'tl.tsne', 'pp.pca', 'tl.pca', 'pp.neighbors'))
+                      'tl.umap', 'tl.tsne', 'pp.pca', 'tl.pca', 'pp.neighbors',
+                      'tl.diffmap', 'tl.dpt', 'tl.paga', 'pl.paga'))
 
 
 def grouping_key(package, function, kwargs):
@@ -149,13 +150,14 @@ def describe(tool, result):
     coordinate = representation_key(package, function, kwargs) if function in ('tl.umap', 'tl.tsne') else None
     coordinates = coordinate if coordinate and 'obsm.' + coordinate in slots else None
     grouping = grouping_key(package, function, kwargs)
+    same_cells = parameters.get('input_orientation') != 'features_by_cells' and parameters.get('cell_subset') is None
     return dict(path_field='matrix_path', sha_field='matrix_sha256',
         coordinates=coordinates, coordinate_method=function if coordinates else None,
         grouping=grouping if inplace and grouping and 'obs.' + grouping in slots else None,
-        preserves_counts=function in _PRESERVE and parameters.get('count_slot', 'X') == 'X',
+        preserves_counts=same_cells and function in _PRESERVE and parameters.get('count_slot', 'X') == 'X',
         preserves_cell_identity=(function in _PRESERVE or
             package=='episcanpy' and function in ('pp.tfidf','pp.lsi'))
-            and parameters.get('input_orientation')!='features_by_cells',
+            and same_cells,
         input_argument='input_path')
 
 

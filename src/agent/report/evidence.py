@@ -16,7 +16,7 @@ import numpy as np
 
 from agent.tools.analysis.sequence_optimization import RESULT_FIELDS as _DESIGN_FIELDS
 from agent.tools.analysis.sequence_generation import RESULT_FIELDS as _GENERATION_FIELDS
-from agent.tools.analysis import regulatory_motifs, sequence_attribution
+from agent.tools.analysis import cell_subsetting, regulatory_motifs, sequence_attribution
 from agent.tools.analysis import macs3 as _MACS3
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
@@ -319,7 +319,19 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, prediction_evaluation, tf_target_enrichment, variant_prioritization
 
+from agent.tools.analysis import observation_statistics
+
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    observation_statistics.TOOL: _ToolProjection(frozenset(observation_statistics.RESULT_FIELDS),
+        observation_statistics.FACT_FIELDS, observation_statistics.POLICY, (
+        _ArtifactProjection('manifest_path', 'observation_statistics_manifest', ('native_completion', 'artifact_integrity'),
+                            digest_field='manifest_sha256'),)),
+    cell_subsetting.TOOL: _ToolProjection(frozenset(cell_subsetting.RESULT_FIELDS),
+        cell_subsetting.FACT_FIELDS, cell_subsetting.POLICY, (
+        _ArtifactProjection('manifest_path', 'cell_subset_manifest', ('native_completion', 'artifact_integrity'),
+                            digest_field='manifest_sha256'),
+        _ArtifactProjection('matrix_path', 'native_matrix_h5ad', ('native_row_selection', 'ordered_input_identity'),
+                            digest_field='matrix_sha256'))),
     **{owner.TOOL: _ToolProjection(frozenset(owner.RESULT_FIELDS), owner.FACT_FIELDS, owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.KIND + '_manifest',
                             ('native_completion', 'artifact_integrity'), digest_field='manifest_sha256'),

@@ -512,9 +512,18 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
                                                                app.run_store, retained_obs=True)
                         binding = None if observed is None else observed.accepted_binding
-                        if (binding is not None and choice['field'] not in overwritten
-                                and choice in observation_choices(app.run_store, app.registry,
-                                                                   binding.run_id, binding.step_id)
+                        if binding is None:
+                            continue
+                        if 'revision_id' in choice:
+                            scoped_revision = next(r for r in state.revisions if r.revision_id == choice['revision_id'])
+                            exact = any(output.name == choice['output_name']
+                                and (output.run_id, output.step_id, output.accepted_step_sha256) ==
+                                (binding.run_id, binding.step_id, choice['accepted_step_sha256'])
+                                for output in scoped_revision.outputs)
+                        else:
+                            exact = choice in observation_choices(app.run_store, app.registry,
+                                                                 binding.run_id, binding.step_id)
+                        if (exact and choice['field'] not in overwritten
                                 and has_field(observed.path, choice['field'], axis='obs')):
                             arguments[name] = choice['field']
                     for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
@@ -698,6 +707,19 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 diagnostics=(dict(code=exc.code),))
             return dict(admitted, preparation_result=result), None, ClientError(exc.code, exc.message), None
         plan = compile_analysis(prepared, analysis, app.registry, planner_name=app.runtime.planner.name)
+        from .dialogue_execution import _check_parameter_plan
+        from .turn_decisions import IntentError
+        try:
+            _check_parameter_plan(app.registry, plan, admitted, state.interactions,
+                                  interaction=replace(current, preparation=record, admitted=admitted))
+        except IntentError as exc:
+            error = (ClientError('AMBIGUOUS_PARAMETER_SCOPE',
+                                'Please identify one unambiguous operation for the scoped scientific parameters.')
+                     if exc.reason == 'ambiguous_parameter' else ClientError('PLANNER_OUTPUT_INVALID',
+                                'The candidate does not preserve the requested scientific operation or settings.'))
+            result = records.question(record, interaction, (), status='INVALID',
+                                      diagnostics=(dict(code=error.code),))
+            return dict(admitted, preparation_result=result), None, error, None
         verification = app.runtime.executor.preflight(plan)
         if not verification.passed:
             error = verification.error or ClientError('PLAN_PREFLIGHT_FAILED', 'Scientific plan preflight failed; execution has not started.')

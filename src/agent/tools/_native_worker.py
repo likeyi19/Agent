@@ -81,6 +81,12 @@ def dispatch(operation, args):
     if operation == 'annotation_observe':
         from agent.tools.analysis.annotation_input import observe
         return observe(**args)
+    if operation == 'summarize_cell_observations':
+        from agent.tools.analysis.observation_statistics import execute
+        return execute(**args)
+    if operation == 'subset_cells':
+        from agent.tools.analysis.cell_subsetting import execute
+        return execute(**args)
     if operation == 'matrix':
         from agent.tools.analysis import native_matrix
         owner = {p.package: p for p in (native_matrix.SCANPY, native_matrix.EPISCANPY,

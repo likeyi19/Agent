@@ -155,6 +155,7 @@ class _UmapData:
     label_title: str | None = None
     category_labels: tuple[str, ...] | None = None
     coordinate_method: str = 'UMAP'
+    continuous_values: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -911,7 +912,7 @@ def _cell_overlay_projection(read_sources) -> tuple[_FigureProjection, ...]:
 
 
 def _cell_plot(value):
-    from agent.tools.analysis.categorical import _labels
+    from agent.tools.analysis.categorical import _labels, is_continuous
     xy, ids = value['coordinates'], value['cell_ids']
     method = value['sources'][0].get('coordinate_method', 'UMAP')
     kind = 'tsne' if method == 't-SNE' else 'umap'
@@ -925,6 +926,22 @@ def _cell_plot(value):
             dict(n_cells=len(ids), coordinate_shape=tuple(xy.shape), coordinate_dtype=str(xy.dtype),
                  legend_columns=1, correspondence=value['correspondence'], delivery='accepted_cell_overlay', **requested),
             _UmapData(ids, xy, (), (), (), _umap_point_size(len(ids)), coordinate_method=method))
+    if is_continuous(value['labels']):
+        values = value['labels'].to_numpy(dtype=float, na_value=np.nan)
+        finite = np.isfinite(values)
+        encoded = [float(v) if np.isfinite(v) else
+                   '+inf' if np.isposinf(v) else '-inf' if np.isneginf(v) else None for v in values]
+        digest = _umap_plot_digest(ids, xy, tuple(json.dumps(item) for item in encoded))
+        identity = _sha256_bytes(_canonical_json_bytes([digest, value['sources'], request_index]))
+        figure_id = kind + '-continuous-' + identity[:16]
+        data = _UmapData(ids, xy, (), (), (), _umap_point_size(len(ids)),
+                         value['field'].split(':', 1)[-1], coordinate_method=method, continuous_values=values)
+        return _FigureProjection(figure_id, kind + '_continuous', figure_id + '.png',
+            tuple(s['producing_step_id'] for s in value['sources'] if 'producing_step_id' in s),
+            tuple(value['sources']), digest, 8*_DPI, 6*_DPI, _DPI,
+            dict(n_cells=len(ids), continuous_field=value['field'], finite_count=int(finite.sum()),
+                 nonfinite_count=int((~finite).sum()), correspondence=value['correspondence'],
+                 coordinate_reused=True, legend_columns=1, delivery='accepted_cell_overlay', **requested), data)
     tokens, labels, ordered = _labels(value['labels'])
     missing = '{"missing":true}'
     values = tuple(missing if t is None else t for t in tokens)
@@ -1035,6 +1052,22 @@ def _renderer_contract() -> Mapping[str, JsonValue]:
 def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int, box=(0, 0, 1, 1)) -> None:
     x, y, width, height = box
     axes = figure.add_axes((x + .08*width, y + .12*height, .62*width, .78*height))
+    if data.continuous_values is not None:
+        values = data.continuous_values
+        finite = np.isfinite(values)
+        xy = data.coordinates
+        if (~finite).any():
+            axes.scatter(*xy[~finite].T, color='#aaaaaa', s=data.point_size, linewidths=0,
+                         label=f'Unavailable ({(~finite).sum():,})')
+            axes.legend(loc='best', frameon=False)
+        if finite.any():
+            plot = axes.scatter(*xy[finite].T, c=values[finite], cmap='viridis',
+                                s=data.point_size, linewidths=0)
+            scale = figure.add_axes((x + .75*width, y + .20*height, .026*width, .60*height))
+            figure.colorbar(plot, cax=scale, label=data.label_title)
+        axes.set(xlabel=data.coordinate_method + ' 1', ylabel=data.coordinate_method + ' 2',
+                 title=f'{data.coordinate_method} by {data.label_title}', xticks=(), yticks=())
+        return
     color_by_category = dict(zip(data.categories, data.palette, strict=True))
     colors = [color_by_category[label] for label in data.labels] if data.labels else "#4477AA"
     axes.scatter(

@@ -10,6 +10,7 @@ import inspect
 import json
 import math
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import Callable, Mapping
 
@@ -174,9 +175,16 @@ class ArgumentPlanningSemantics:
     conversational_exact_string: bool = False
     conversational_json_object: bool = False
     conversational_members: tuple[tuple[str, str], ...] = ()
+    conversational_member_pattern: str | None = None
     observation_source: str | None = None
     observation_axis: str = 'obs'
     clarification_terms: tuple[str, ...] = ()
+
+    @property
+    def is_direct_scientific_parameter(self) -> bool:
+        """Whether a parameter takes a supplied value rather than an artifact binding."""
+        return (self.scientific_parameter and not self.accepted_artifact_kinds
+                and self.source_eligibility is PlanningSourceEligibility.REQUEST_INPUT_ONLY)
 
     def __post_init__(self) -> None:
         if self.observation_axis not in ('obs', 'var', 'uns', 'obsm') or self.observation_source is None and self.observation_axis != 'obs':
@@ -228,6 +236,11 @@ class ArgumentPlanningSemantics:
             _planning_text(member[1], 'native member description', _MAX_PLANNING_DESCRIPTION_LENGTH)
         if len({name for name, _ in self.conversational_members}) != len(self.conversational_members):
             raise ValueError('Duplicate structured member metadata.')
+        if self.conversational_member_pattern is not None:
+            if (not isinstance(self.conversational_member_pattern, str)
+                    or not self.conversational_json_object or self.conversational_members):
+                raise ValueError('A structured member pattern requires a JSON argument with no fixed members.')
+            re.compile(self.conversational_member_pattern)
         if self.conversational_exact_string and (self.conversational_choice
                 or not self.scientific_parameter or self.accepted_artifact_kinds
                 or self.source_eligibility != PlanningSourceEligibility.REQUEST_INPUT_ONLY):
@@ -510,6 +523,9 @@ class ArgumentSpec:
             # ordinary serialized value without changing the captured argument.
             from agent.schemas.orchestration import _serialize, freeze_json_mapping
             freeze_json_mapping(value, name)
+            pattern = self.planning.conversational_member_pattern
+            if pattern is not None and any(not re.fullmatch(pattern, key) for key in value):
+                raise ToolArgumentError(f'Argument {name!r} contains an unregistered structured member.')
             value = _serialize(value)
         if isinstance(value, bool) and bool not in self.accepted_types:
             valid_type = False
@@ -776,6 +792,8 @@ class ToolSpec:
     # Reviewed, internal annotation orchestration only. No production tool opts
     # in until its coordinator/publication contract is implemented.
     annotation_children: frozenset[str] = field(default_factory=frozenset)
+    # Package used by a composed operation without a selected native callable.
+    implementation_package: str | None = None
 
     def selected_scientific_contract(self, arguments):
         from .scientific_inputs import ScientificContract
@@ -1714,6 +1732,7 @@ def _planning_argument(
     conversational_exact_string: bool = False,
     conversational_json_object: bool = False,
     conversational_members: tuple[tuple[str, str], ...] = (),
+    conversational_member_pattern: str | None = None,
     observation_source: str | None = None,
     observation_axis: str = 'obs',
     provenance: PlanningProvenanceRole | None = None,
@@ -1736,6 +1755,7 @@ def _planning_argument(
             conversational_exact_string=conversational_exact_string,
             conversational_json_object=conversational_json_object,
             conversational_members=conversational_members,
+            conversational_member_pattern=conversational_member_pattern,
             observation_source=observation_source,
             observation_axis=observation_axis,
             provenance_role=provenance,
@@ -2900,6 +2920,8 @@ def build_default_tool_registry() -> ToolRegistry:
     from .cicero_cds_registry import tool_spec as cicero_cds_tool_spec
     from .native_table_registry import tool_specs as native_table_tool_specs
     from .native_matrix_registry import tool_specs as native_matrix_tool_specs
+    from .subset_registry import tool_spec as subset_tool_spec
+    from .observation_statistics_registry import tool_spec as observation_statistics_spec
     from .chromap_registry import tool_spec as chromap_native_tool_spec
     from .chromvar_native_registry import tool_spec as chromvar_native_tool_spec
     from .sequence_registry import tool_specs as sequence_tool_specs
@@ -2927,6 +2949,8 @@ def build_default_tool_registry() -> ToolRegistry:
         motifmatchr_tool_spec(),
         chromvar_native_tool_spec(),
         *native_matrix_tool_specs(),
+        subset_tool_spec(),
+        observation_statistics_spec(),
         chromap_native_tool_spec(),
         *native_table_tool_specs(),
         cicero_cds_tool_spec(),

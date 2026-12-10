@@ -210,15 +210,67 @@ def revision_focus(sessions, state, revision):
     run = app.run_store.load(revision.run_id)
     turn = next((i for i in state.interactions if i.turn_id == revision.turn_id), None)
     changes = _serialize((None if turn is None else (turn.admitted or {}).get('scientific_selection')) or {})
-    outputs = [o for o in revision.outputs if o.run_id == revision.run_id]
-    for primary, bindings in accepted_objects(sessions, [revision]).values():
-        if primary is not None and any(o.step_id == primary.step_id and o.run_id == primary.run_id for o in outputs):
-            role = role_for(primary, app.registry, app.run_store)
-            if role in ('dataset','model','representation','grouping'):
-                refs = changes.setdefault(role, [])
-                item = accepted(primary)
-                if item not in refs:
-                    refs.append(item)
+    steps = {step.step_id: step for step in run.steps}
+    by_step = {step.step_id: step for step in run.plan.steps}
+    derivatives = {}
+    from agent.orchestration.prior_outputs import source_port
+    from agent.tools.analysis.cell_result import describe
+    preserve_dataset_focus = False
+
+    for output, (primary, bindings) in accepted_objects(sessions, [revision]).items():
+        if primary is None or output.run_id != revision.run_id:
+            continue
+        # A selected manifest and its data companion refer to the same
+        # publication. Focus follows the Registry data port, even for a
+        # revision that displays the manifest.
+        companion = next((binding for binding in bindings if
+            (binding.run_id, binding.step_id) == (primary.run_id, primary.step_id)
+            and binding.source_port == 'dataset'), None)
+        binding = companion or primary
+        role = role_for(binding, app.registry, app.run_store)
+        step = steps[binding.step_id]
+        spec = app.registry.get(step.tool_name)
+        contract = spec.selected_scientific_contract(step.resolved_arguments)
+        descriptor = describe(step.tool_name, step.result)
+        existing_focus = contract.effects.get('dataset_focus') == 'preserve'
+        preserve_dataset_focus |= existing_focus
+        if companion is not None:
+            port = source_port(app.registry, binding.tool_name, binding.source_port)
+            substantive = any(slot != 'uns.agent_native_return' for slot in step.result.get('result_slots', ()))
+            changes_axis = contract.effects.get('cell_axis') == 'subset'
+            packaging_science = any(ref.run_id == binding.run_id and ref.step_id != binding.step_id
+                and ref.source_port == 'dataset' and steps[ref.step_id].attempt_count
+                and app.registry.get(ref.tool_name).selected_scientific_contract(
+                    steps[ref.step_id].resolved_arguments).effects.get('dataset_focus') != 'preserve'
+                for ref in bindings) if existing_focus else False
+            if changes_axis or (port.lineage_from_port is not None and descriptor is not None
+                    and descriptor['preserves_cell_identity'] and substantive
+                    and (not existing_focus or packaging_science)):
+                derivatives[binding.step_id] = accepted(binding)
+        if role in ('dataset','model','representation','grouping'):
+            refs = changes.setdefault(role, [])
+            item = accepted(binding)
+            if item not in refs:
+                refs.append(item)
+    if derivatives:
+        # Prefer the maximal derivatives within the accepted operation DAG.
+        # Multiple unrelated outputs remain available for source selection.
+        ancestors = set()
+        pending = [parent for key in derivatives for parent in by_step[key].depends_on]
+        while pending:
+            key = pending.pop()
+            if key not in ancestors:
+                ancestors.add(key)
+                pending.extend(by_step[key].depends_on)
+        current_data = [value for key, value in derivatives.items() if key not in ancestors]
+        changes['dataset'] = current_data
+        for role in ('representation', 'grouping'):
+            if role in changes:
+                changes[role] = [ref for ref in changes[role] if ref in current_data]
+    elif preserve_dataset_focus:
+        # The selected operand scopes this presentation, not the working data.
+        for role in ('dataset', 'representation', 'grouping'):
+            changes.pop(role, None)
     # Matrix producers and evaluation steps often retain their source bindings
     # in planned arguments even when those objects have no display locator.
     for step in run.plan.steps:
@@ -226,7 +278,7 @@ def revision_focus(sessions, state, revision):
             continue
         tool = app.registry.get(step.tool_name)
         for port in tool.semantic_planning.consumer_ports if tool.semantic_planning else ():
-            if port.name in changes:
+            if port.name in changes or (port.name == 'dataset' and preserve_dataset_focus):
                 continue
             sources = [step.arguments.get(member.field_name) for member in port.members]
             refs = list(dict.fromkeys(source.binding for source in sources if isinstance(source, PriorOutputRef)))
@@ -346,6 +398,7 @@ class ScientificContext:
         new_ids.update(current_explicit)
         for op in operations:
             spec = registry.get(op.tool_name)
+            effects = spec.selected_scientific_contract(op.arguments).effects
             for port in spec.semantic_planning.consumer_ports if spec.semantic_planning else ():
                 for member in port.members:
                     source = op.arguments.get(member.field_name)
@@ -362,9 +415,10 @@ class ScientificContext:
                         refs.append(ref)
                     answer = resource_answers.get(op.step_id, {}).get(member.field_name, {})
                     chosen = answer.get('component', {}).get('member') if answer.get('source_input') else None
-                    if key(ref) in exact_results or (chosen is not None and ref == registration(chosen)) or (ref.get('resource_id') in new_ids
-                            and any(role['tool'] == op.tool_name and role['port'] == port.name
-                                    for role in role_selection)):
+                    exact_selection = (key(ref) in exact_results or (chosen is not None and ref == registration(chosen))
+                        or (ref.get('resource_id') in new_ids and any(role['tool'] == op.tool_name
+                            and role['port'] == port.name for role in role_selection)))
+                    if exact_selection and (port.name != 'dataset' or effects.get('dataset_focus') != 'preserve'):
                         refs = explicit_focus.setdefault(port.name, [])
                         if ref not in refs:
                             refs.append(ref)

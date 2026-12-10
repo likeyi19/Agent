@@ -777,6 +777,20 @@ class AnalysisSessions:
                 for earlier, current in zip(descriptions, live):
                     if 'observation_choices' not in earlier:
                         current.pop('observation_choices', None)
+                    elif 'observation_choices' in current:
+                        # A newly registered observation parameter was not an
+                        # offer when this interaction was captured.
+                        arguments = {(row['tool'], row['argument']) for row in earlier['observation_choices']}
+                        current['observation_choices'] = [row for row in current['observation_choices']
+                            if (row['tool'], row['argument']) in arguments]
+                    if (current.get('cell_capabilities', {}).get('coordinates_inherited')
+                            and not earlier.get('cell_capabilities', {}).get('coordinates_inherited')):
+                        current['cell_capabilities']['coordinates'] = None
+                        current['cell_capabilities'].pop('coordinate_method', None)
+                        current['cell_capabilities'].pop('coordinates_inherited', None)
+                    for key in ('coordinate_initialization', 'neighbor_graphs', 'produced_slots', 'retained_slots', 'obs_fields'):
+                        if key not in earlier.get('cell_capabilities', {}):
+                            current.get('cell_capabilities', {}).pop(key, None)
                 if live != descriptions:
                     raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
         if not bindings and not descriptions:

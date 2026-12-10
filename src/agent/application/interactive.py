@@ -18,6 +18,7 @@ from types import MappingProxyType
 from agent.locales import INTERACTIVE_ERROR_IDS, message, localized_public_error, resolve_locale
 from agent.orchestration import PlanningModelProfile, PlanningRecoveryPolicy, PlanningWireMode
 from agent.orchestration.error_policy import public_error_message
+from agent.orchestration.registry import UnknownToolError
 from agent.orchestration.run_store import RunNotFoundError
 from agent.providers import PlanningModelFactoryRegistry, build_default_planning_model_factory_registry
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
@@ -399,23 +400,53 @@ def _result_actions(sessions, state, contributors, response):
     return actions
 
 
-def _step_views(store, run, *, running=False, processing=None):
+def _step_implementation(step, registry, run):
+    """Optional display identities from the existing native catalog and model binding."""
+    fields = {'function_name': _step_function(step, run)}
+    try:
+        spec = registry.get(step.tool_name)
+    except UnknownToolError:
+        return fields
+    native = spec.native_functions
+    if native is not None:
+        return dict(fields, package_name=native.package)
+    if spec.implementation_package is not None:
+        return {'package_name': spec.implementation_package, 'function_name': None}
+
+    from agent.tools.analysis import cell_representation as representation
+    from agent.tools.analysis import species_model
+
+    if step.tool_name in species_model.MODELS:
+        return dict(fields, model_name='EpiZooX')
+    if step.tool_name in representation.KINDS:
+        arguments = step.resolved_arguments or {}
+        method = (step.result or {}).get('method') or arguments.get('method')
+        if arguments.get('model_type') == 'epizoo_cancer':
+            return dict(fields, model_name='EpiZooCancer')
+        if method == 'epiagent':
+            return dict(fields, model_name='EpiAgent')
+        if method == 'epizoo':
+            return dict(fields, model_name='EpiZoo')
+    return fields
+
+
+def _step_views(store, registry, run, *, running=False, processing=None):
     from agent.orchestration.annotation_runs import progress_view
     from agent.tools.training_progress import step_fields
     executing = _executing_unit_steps(run) if running and processing is not False else {}
     now = datetime.now(timezone.utc)
     return tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
-        function_name=_step_function(s, run),
         error_message=public_error_message(s.error) if s.error else None,
         error_code=s.error.code if s.error else None,
         annotation_progress=progress_view(store, run, s.step_id) if s.tool_name == 'annotate_scATAC_cell_types' else None,
         executing=executing.get(s.step_id),
         elapsed_seconds=max(0, int((now - datetime.fromisoformat(s.started_at)).total_seconds()))
             if running and processing is not False and s.status.value == 'RUNNING' and s.started_at else None,
+        **_step_implementation(s, registry, run),
         **(step_fields(run, s) if processing is not False else {})) for s in run.steps)
 
 
-def _request_steps(store, state, contributors, interaction, response, own_run, own_steps):
+def _request_steps(store, registry, state, contributors, interaction, response, own_run, own_steps):
     """Order exact run checkpoints and committed presentation receipts."""
     by_turn = {r.turn_id: r for r in contributors}
     final_turn = interaction.turn_id if interaction else None
@@ -424,15 +455,19 @@ def _request_steps(store, state, contributors, interaction, response, own_run, o
         revision = by_turn.get(turn_id)
         if revision is not None:
             try:
-                steps = own_steps if revision.run_id == own_run else _step_views(store, store.load(revision.run_id))
+                steps = own_steps if revision.run_id == own_run else _step_views(store, registry, store.load(revision.run_id))
             except RunNotFoundError:
                 steps = ()
             rows.extend(replace(step, run_id=revision.run_id) for step in steps)
-        saved = response if turn_id == final_turn else next(
-            (i.presentation for i in state.interactions if i.turn_id == turn_id), None)
+        presenter = interaction if turn_id == final_turn else next(
+            (i for i in state.interactions if i.turn_id == turn_id), None)
+        saved = response if turn_id == final_turn else presenter.presentation if presenter else None
         pins = (saved.artifacts if isinstance(saved, PresentedResponse) else (saved or {}).get('artifacts')) or ()
         if pins:
-            rows.append(StepView(pins[0]['figure_id'], 'deliver_scientific_figures', 'SUCCEEDED', 1,
+            admitted = (presenter.admitted or {}) if presenter is not None else {}
+            independent = revision is None and (admitted.get('visualization') or admitted.get('visualization_continuation'))
+            operation = 'visualize_scientific_results' if independent else 'deliver_scientific_figures'
+            rows.append(StepView(pins[0]['figure_id'], operation, 'SUCCEEDED', 1,
                                  presentation_turn_id=turn_id))
     return tuple(rows) or None
 
@@ -696,13 +731,22 @@ class InteractiveAgentApplication:
             summary = revision_summary(groups + dependencies, retained,
                 () if view.response is None else view.response.summary_refs or ())
             run = self._application.run_store.load(revision.run_id)
+            artifacts = self.artifact_handles(session_id, revision_id)
+            if view.response is not None and view.response.artifacts:
+                try:
+                    # Keep the saved Interaction as the byte owner while making
+                    # its verified figures visible on the result it published.
+                    artifacts += self.presentation_artifact_handles(session_id, revision.turn_id)
+                except InteractiveBoundaryError as exc:
+                    if exc.error.code != 'INTERACTIVE_ARTIFACT_UNAVAILABLE':
+                        raise
             # The accepted scientific Revision remains successful independently
             # of its originating conversation's response publication status.
             return RevisionView(revision.revision_id, revision.parent_revision_id, revision.turn_id,
                 revision.revision_id == state.active_revision_id, tuple(o.name for o in revision.outputs),
                 run_id=revision.run_id, base_generation=turn.base_generation, session_generation=state.generation,
                 status='succeeded', retained_outputs=tuple(o.name for o in turn.retained_outputs),
-                result=view.response, steps=view.steps, artifacts=self.artifact_handles(session_id, revision_id),
+                result=view.response, steps=view.steps, artifacts=artifacts,
                 evidence_outputs=tuple(o.name for o in revision.outputs),
                 scientific_artifacts=scientific_artifacts, result_groups=tuple(groups), language=language,
                 summary=tuple(summary),
@@ -1187,7 +1231,7 @@ class InteractiveAgentApplication:
                 raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
             if run is not None:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
-                steps = _step_views(self._application.run_store, run, running=status == 'running',
+                steps = _step_views(self._application.run_store, self._application.registry, run, running=status == 'running',
                                     processing=processing)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
@@ -1365,7 +1409,7 @@ class InteractiveAgentApplication:
             language_source=interaction.language_source if interaction is not None else None,
             result_actions=_result_actions(self._application.sessions, state, contributors, response)
                 if completed_request else None,
-            request_steps=_request_steps(self._application.run_store, state, contributors, interaction,
+            request_steps=_request_steps(self._application.run_store, self._application.registry, state, contributors, interaction,
                 response, run_id, steps) if completed_request else None,
             execution_errors=tuple(e for e in execution_errors if e != error) or None)
 
@@ -1451,8 +1495,15 @@ class InteractiveAgentApplication:
         This eligibility projection does not attest current payload integrity or
         privacy. Those checks are performed against a private download snapshot.
         """
-        return tuple(item.reference for item in
-                     self._scientific_artifacts(session_id, revision_id, turn_id=turn_id))
+        available = {}
+        for item in self._scientific_artifacts(session_id, revision_id, turn_id=turn_id):
+            source = item.reference.source_step or {}
+            # Multiple routes can expose the same publication member. Distinct
+            # payloads and delivery roles keep independent download identities.
+            identity = (source.get('run_id'), source.get('step_id'), item.path,
+                        item.sha256, item.contract, item.role)
+            available.setdefault(identity, item.reference)
+        return tuple(available.values())
 
     def scientific_artifacts_for_turn(self, session_id, turn_id):
         """Offer this execution's files or an exact saved Answer export recipe.
@@ -1529,6 +1580,7 @@ class InteractiveAgentApplication:
             from .statistical_delivery import TOOLS as STATISTICAL_TOOLS, accepted_statistical_result
             items = []
             represented = set()
+            revision_numbers = {row.run_id: index for index, row in enumerate(state.revisions, 1)}
             def describe_new(first, run, step):
                 plan_steps = {s.step_id: s for s in run.plan.steps} if run.plan else {}
                 ancestors = set()
@@ -1540,6 +1592,7 @@ class InteractiveAgentApplication:
                         pending.extend(plan_steps[parent].depends_on)
                 source = dict(run_id=run.run_id, step_id=step.step_id, tool_name=step.tool_name,
                     function_name=_step_function(step, run),
+                    revision_number=revision_numbers.get(run.run_id),
                     ancestors=sorted(ancestors),
                     output_names=[o.name for o in revision.outputs if o.run_id == run.run_id and o.step_id == step.step_id],
                     terminal=not any(step.step_id in s.depends_on for s in run.plan.steps) if run.plan else True)

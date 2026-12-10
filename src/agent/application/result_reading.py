@@ -10,7 +10,7 @@ from agent.orchestration.verification_authority import _accepted_step
 from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step, unresolved_grouping
 
 
-CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings')
+CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings', 'subset_cells')
 
 def _input_step(state, stored, planned, argument):
     if not stored.result.get('scientific_operations'):
@@ -125,7 +125,7 @@ def original_source(store, run_id, step_id, *, cell_axis=False):
     return None
 
 
-def handoff(store, run_id, step_id):
+def handoff(store, run_id, step_id, *, include_inherited_coordinates=False):
     """Transient accepted cell result, with produced slots and count ancestry.
 
     Each ancestor is an accepted execution. No fields are discovered to grant
@@ -152,9 +152,27 @@ def handoff(store, run_id, step_id):
                 accepted_step_sha256=accepted_step_digest(parent), field=item['grouping'],
                 **result_file(parent.tool_name, parent.result))
             break
+    coordinate_origin = None
+    if include_inherited_coordinates and descriptor['coordinates'] is None and descriptor['preserves_cell_identity']:
+        from agent.tools.analysis.peak_h5ad import scientific_properties
+        written = set(stored.result.get('result_slots', ()))
+        file = result_file(stored.tool_name, stored.result)
+        for parent_run, parent, _ in analysis_lineage(store, run_id, step_id, cell_axis=True)[1:]:
+            parent_descriptor = describe(parent.tool_name, parent.result)
+            slot = parent_descriptor.get('coordinates') if parent_descriptor else None
+            if slot:
+                key = 'obsm.' + slot
+                if key not in written and scientific_properties(file['path'], (key,)).get(key):
+                    _accepted(store, parent_run, parent.step_id)
+                    descriptor = dict(descriptor, coordinates=slot,
+                                      coordinate_method=parent_descriptor['coordinate_method'])
+                    coordinate_origin = dict(run_id=parent_run, step_id=parent.step_id)
+                    break
+            written.update(parent.result.get('result_slots', ()))
     source = original_source(store, run_id, step_id)
     return dict(**descriptor, file=result_file(stored.tool_name, stored.result), source=source, groups=grouping,
-        cell_source=original_source(store,run_id,step_id,cell_axis=True) if descriptor['coordinates'] else None)
+        cell_source=original_source(store,run_id,step_id,cell_axis=True) if descriptor['coordinates'] else None,
+        **({'coordinate_origin': coordinate_origin} if coordinate_origin else {}))
 
 
 def _files(sessions, run, step):
@@ -194,7 +212,7 @@ def _role(step, location, name, file):
     return file['role']
 
 
-def inventory(sessions, run, step, *, offset=0, limit=32, field=None):
+def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_numeric=False):
     from agent.tools.analysis.categorical import fields
     if step.tool_name not in CATEGORICAL_TOOLS:
         return dict(fields=[], complete=True)
@@ -203,7 +221,7 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None):
     for location, file in _files(sessions, run, step).items():
         # Metadata discovery is shallow. Selected reading checks the exact bytes.
         try:
-            names = fields(file['path'])
+            names = fields(file['path'], include_numeric=include_numeric)
         except (ValueError, OSError, KeyError):
             unavailable.append(location)
             continue
@@ -241,12 +259,12 @@ def _identity(sessions, run, step, location, name, file, files, *, associate):
     return identity
 
 
-def _column(sessions, run, step, selected, *, associate=False):
+def _column(sessions, run, step, selected, *, associate=False, include_numeric=False):
     from agent.tools.analysis.categorical import observations
     location, name = selected.split(':', 1)
     files = _files(sessions, run, step)
     file = files[location]
-    ids, values = observations(file['path'], file['sha256'], name)
+    ids, values = observations(file['path'], file['sha256'], name, include_numeric=include_numeric)
     identity = _identity(sessions, run, step, location, name, file, files, associate=associate)
     if location == 'source':
         # A source field must describe the exact entity axis of this result.
@@ -279,7 +297,7 @@ def _coordinate_input(sessions, coordinate, *, include_tsne=False):
     if (accepted_step_digest(cs) != coordinate['accepted_step_sha256']
             or coordinate['output_key'] not in cs.result):
         raise ValueError('Changed accepted visualization input.')
-    capability = handoff(store, cr.run_id, cs.step_id)
+    capability = handoff(store, cr.run_id, cs.step_id, include_inherited_coordinates=True)
     if (capability is None or capability['coordinates'] is None
             or not include_tsne and capability.get('coordinate_method') == 'tl.tsne'):
         raise ValueError('Select a compatible accepted coordinate result.')
@@ -287,6 +305,15 @@ def _coordinate_input(sessions, coordinate, *, include_tsne=False):
     file = files['result']
     slot = capability['coordinates']
     ids, xy = owner.coordinates(file['path'], file['sha256'], slot)
+    origin = capability.get('coordinate_origin')
+    if origin:
+        producer, _, _ = _accepted_step(store, origin['run_id'], origin['step_id'])
+        parent = result_file(producer.tool_name, producer.result)
+        original_ids, original_xy = owner.coordinates(parent['path'], parent['sha256'], slot)
+        owner.require_same_cells(ids, original_ids)
+        import numpy as np
+        if xy.dtype != original_xy.dtype or not np.array_equal(xy, original_xy):
+            raise ValueError('Retained coordinates differ from the accepted coordinate producer.')
     identity = _identity(sessions, cr, cs, 'result', slot, file, files, associate=True)
     coordinate_source = dict(producing_step_id=cs.step_id, tool_name=cs.tool_name,
         result_field=capability['path_field'], artifact_kind=('native_matrix_h5ad'
@@ -317,9 +344,9 @@ def cell_overlay(sessions, coordinate, categories, field, *, coordinate_data=Non
             raise ValueError('Changed registered visualization source.')
         name = field.split(':', 1)[1]
         from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-        if _unsafe_fact_field(name) or _unsafe_fact_value(name) or name not in owner.fields(record.source_path):
-            raise ValueError('Select an exact eligible categorical field.')
-        other_ids, labels = owner.observations(record.source_path, record.source_sha256, name)
+        if _unsafe_fact_field(name) or _unsafe_fact_value(name) or name not in owner.fields(record.source_path, include_numeric=True):
+            raise ValueError('Select an exact eligible observation field.')
+        other_ids, labels = owner.observations(record.source_path, record.source_sha256, name, include_numeric=True)
         other_identity = dict(artifact_sha256=record.source_sha256, source_sha256=record.source_sha256,
                               run_id=None, step_id=None, accepted_step_sha256=None)
         category_source = dict(role='categories', field=field, artifact_kind='categorical_observations',
@@ -331,9 +358,9 @@ def cell_overlay(sessions, coordinate, categories, field, *, coordinate_data=Non
         if (accepted_step_digest(ls) != categories['accepted_step_sha256']
                 or categories['output_key'] not in ls.result):
             raise ValueError('Changed accepted visualization input.')
-        if not inventory(sessions, lr, ls, field=field)['fields']:
-            raise ValueError('Select an exact eligible categorical field.')
-        other_ids, labels, other_identity = _column(sessions, lr, ls, field, associate=True)
+        if not inventory(sessions, lr, ls, field=field, include_numeric=True)['fields']:
+            raise ValueError('Select an exact eligible observation field.')
+        other_ids, labels, other_identity = _column(sessions, lr, ls, field, associate=True, include_numeric=True)
         artifact = _files(sessions, lr, ls)[field.split(':', 1)[0]]
         category_source = dict(producing_step_id=ls.step_id, tool_name=ls.tool_name,
             **({'result_field': describe(ls.tool_name, ls.result)['path_field']} if field.startswith('result:') else {}),
@@ -348,7 +375,7 @@ def cell_overlay(sessions, coordinate, categories, field, *, coordinate_data=Non
     basis = qualified_sources(identity, other_identity)
     owner.require_same_cells(ids, other_ids, left_source=identity['artifact_sha256'], right_source=other_identity['artifact_sha256'])
     from .dialogue_evidence import _unsafe_fact_value
-    if _unsafe_fact_value(labels.tolist()):
+    if not owner.is_continuous(labels) and _unsafe_fact_value(labels.tolist()):
         raise ValueError('Selected labels are ineligible for public figure delivery.')
     return dict(cell_ids=ids, coordinates=xy, labels=labels, field=field,
         sources=[coordinate_source, category_source],
@@ -533,7 +560,7 @@ def _ancestral_overlay(sessions, state, coordinate, field, coordinate_data):
 
 def coordinate_plot_inputs(sessions, session_id, request):
     """Resolve individual fields using the accepted overlay and observation owners."""
-    from agent.tools.analysis.categorical import _labels
+    from agent.tools.analysis.categorical import _labels, is_continuous
     state, source_turn, origin, drawing, choices = request
 
     def output(operand, purpose):
@@ -591,9 +618,11 @@ def coordinate_plot_inputs(sessions, session_id, request):
         elif len(candidates) > 1:
             options = []
             for field, plot in candidates:
-                tokens, _, _ = _labels(plot['labels'])
-                options.append(dict(field=field, label=plot['field'].split(':', 1)[1],
-                                    count=len(set(tokens) - {None})))
+                count = None
+                if not is_continuous(plot['labels']):
+                    tokens, _, _ = _labels(plot['labels'])
+                    count = len(set(tokens) - {None})
+                options.append(dict(field=field, label=plot['field'].split(':', 1)[1], count=count))
             outcomes.append(dict(index=index, status='ambiguous', fields=proposed, options=options))
         else:
             outcomes.append(dict(index=index, status='unavailable', fields=proposed))

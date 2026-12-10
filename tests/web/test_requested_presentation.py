@@ -39,6 +39,7 @@ def fixture_script():
     const readableLabel=x=>x, shortIdentity=x=>x;
     const resultLabel=x=>x;
     const artifactPath=(session,revision,handle,turn)=>`/${session}/${revision || turn}/${handle}`;
+    const scientificArtifactPath=artifactPath;
     let views=[], inventories=[], clears=0;
     const clearArtifactView=()=>{clears++;};
     const viewArtifact=(session,revision,artifact,reveal)=>views.push({session,revision,handle:artifact.handle,reveal});
@@ -94,6 +95,41 @@ def test_multiple_requested_figures_are_displayed_without_arbitrary_generic_fall
     assert result['views'] == []
     assert [a['handle'] for a in result['inventory']['artifacts']] == ['one', 'two', 'native']
     assert result['figures'] == ['/api/v1/session/latest/one', '/api/v1/session/latest/two', '/api/v1/session/r/native']
+
+
+def test_revision_displays_its_figure_using_the_turn_route_and_deduplicates_cached_registration():
+    result = run_render('''
+      const owning = state.session.turns[1];
+      owning.revision_id = 'r';
+      const plot = {...figure('latest','older-revision'), sha256:'exact'};
+      state.revision.artifacts = [plot];
+      renderResultSelection();
+      const beforeCache = inventories.at(-1).artifacts.map(a=>a.handle);
+      state.scientificFiles.set(JSON.stringify(['session','latest','r']),
+        {presentations:[plot],artifacts:[]});
+      renderResultSelection();
+      const gallery = dom['result-figures'].nodes[0];
+      return {beforeCache, downloads:inventories.at(-1).artifacts.map(a=>a.handle),
+        previews:gallery.nodes.filter(n=>n.tag==='figure').map(n=>n.nodes.find(c=>c.tag==='img').src)};
+    ''')
+    assert result == dict(beforeCache=['latest'], downloads=['latest'], previews=['/api/v1/session/latest/latest'])
+
+
+def test_native_figure_and_its_exact_scientific_file_have_one_download_row():
+    result = run_render('''
+      state.revision.run_id = 'native';
+      const source = {run_id:'native',step_id:'plot',figure_kind:'paga_connectivity'};
+      const presentation = {handle:'figure',revision_id:'r',artifact_type:'analysis_figure',sha256:'image',
+        figure:{kind:'paga_connectivity',manifest_sha256:'manifest',figure_id:'paga.png',output_names:[],
+          sources:[{role:'native_scientific_figure',output:source}]}};
+      const exported = {handle:'export',filename:'paga.png',sha256:'image',source_step:source};
+      state.revision.artifacts=[presentation];
+      state.revision.scientific_artifacts=[exported,{...exported,handle:'different-bytes',sha256:'other'}];
+      renderResultSelection();
+      const inventory=inventories.at(-1);
+      return {figures:inventory.artifacts.map(a=>a.handle), files:inventory.scientific_artifacts.map(a=>a.handle)};
+    ''')
+    assert result == dict(figures=['figure'], files=['different-bytes'])
 
 
 def test_figure_titles_use_recorded_levels_fields_and_stable_fallbacks():
@@ -293,7 +329,6 @@ def test_annotation_levels_and_inspection_share_the_locale_bound_heading():
 
 def test_pending_preview_is_scoped_to_its_gallery_and_error_advances_queue():
     result = run_render('''
-      const scientificArtifactPath = artifactPath;
       function cards(revision) {
         const files = ['one', 'two'].map(handle => ({
           handle, revision_id:revision, source_step:{figure_kind:'distribution'},
@@ -459,26 +494,9 @@ def test_methods_use_exact_steps_even_when_functions_repeat_and_outputs_are_miss
     assert 'run-id' in json.dumps(result['provenance'])
 
 
-def test_download_partition_keeps_each_exact_handle_once():
-    source = functions('function supportedScientificFile', 'const recentDownloads')
-    groups = functions('function scientificFileGroups', 'function loadRequestedArtifacts')
-    result = _javascript_value('(() => {' + source + groups + '''
-      const document={createElement:tag=>({tag,nodes:[],dataset:{},get childElementCount(){return this.nodes.length;},append(...nodes){this.nodes.push(...nodes);}})};
-      const resultFileNode=file=>({handle:file.handle});
-      const revisionPath=(s,r)=>`/sessions/${s}/revisions/${r}`;
-      const scientificArtifactPath=(s,r,h)=>`${revisionPath(s,r)}/scientific-artifacts/${h}`;
-      const files=[{handle:'main',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:true}},
-        {handle:'other',filename:'result.h5ad',artifact_type:'scientific_native_result',source_step:{terminal:false}}];
-      return scientificFileGroups('s',[...files,files[0]]);
-    })()''')
-    text = json.dumps(result)
-    assert text.count('"handle": "main"') == 1
-    assert text.count('"handle": "other"') == 1
-    assert 'Additional files' in text
-
-
 def test_shared_download_rows_show_names_sizes_and_actions_without_technical_metadata():
     renderer = (functions('function formatBytes', 'function resultLabel')
+                + functions('function referenceSuffix', 'function sameSelectedResult')
                 + functions('function scientificArtifactPath', 'async function viewArtifact'))
     result = _javascript_value('(() => {' + renderer + '''
       const newNode = tag => ({tag,nodes:[],dataset:{},textContent:'',
@@ -488,7 +506,7 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
         setAttribute(k,v){this[k]=v;},addEventListener(){}});
       const document = {createElement:newNode};
       const element = id => ({content:{cloneNode:()=>newNode(id)}});
-      const state = {session:{session_id:'s',language:'de'}};
+      const state = {session:{session_id:'s',language:'de',revisions:[{revision_id:'r',number:4}]}};
       const revisionPath=(s,r)=>`/sessions/${s}/revisions/${r}`;
       const artifactPath=(s,r,h)=>`${revisionPath(s,r)}/artifacts/${h}`;
       const data={artifact_type:'scientific_matrix',title:'Accessibility matrix (H5AD)',
@@ -505,7 +523,10 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
       const primary=list.nodes[0].nodes.map(row);
       const additional=list.nodes[1].nodes[0].nodes.slice(1).map(row);
       const download=list.nodes[0].nodes[0].nodes[2];
-      return {primary,additional,href:download.href,filename:download.download};
+      const older={...data,handle:'older',source_step:{revision_number:3}};
+      renderArtifacts({artifacts:[report],scientific_artifacts:[data,older,model,data]},list,()=> 'UMAP');
+      const duplicates=list.nodes[0].nodes.slice(0,2).map(row);
+      return {primary,additional,duplicates,href:download.href,filename:download.download};
     })()''')
     assert result == {
         'primary': [
@@ -514,6 +535,10 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
             ['agent-figure-figure.pngUMAP', 'Herunterladen · agent-figure-figure.png'],
         ],
         'additional': [['config.jsonWissenschaftliche Daten und Tabellen', 'Herunterladen · config.json']],
+        'duplicates': [
+            ['result.h5ad · Ergebnis 4Wissenschaftliche Daten und Tabellen · 1,5 MiB', 'Herunterladen · result.h5ad · Ergebnis 4'],
+            ['result.h5ad · Ergebnis 3Wissenschaftliche Daten und Tabellen · 1,5 MiB', 'Herunterladen · result.h5ad · Ergebnis 3'],
+        ],
         'href': '/api/v1/sessions/s/revisions/r/scientific-artifacts/matrix',
         'filename': 'result.h5ad',
     }

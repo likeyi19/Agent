@@ -108,7 +108,7 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
 
     def verify_busy(draft):
         eventually(lambda: enabled('#cancel-turn') and script(
-            "return document.querySelector('#inline-activity .execution-operation')?.textContent") == 'pp.scale')
+            "return document.querySelector('#inline-activity .execution-operation')?.textContent") == 'Feature scaling · Scanpy')
         for selector in disabled:
             assert not enabled(selector)
         assert script("""return arguments[0].every(selector => {
@@ -175,4 +175,5 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
         steps = history + ' .execution-steps details'
         assert script("return document.querySelector(arguments[0]).open", steps) is False
         firefox.click(steps + ' summary')
-        assert script("return document.querySelector(arguments[0] + ' li').textContent", steps) == 'scanpy.pp.scale'
+        assert script("""return Array.from(document.querySelector(arguments[0] + ' li').querySelectorAll('span'),
+            node => node.textContent)""", steps) == ['Feature scaling', 'scanpy.pp.scale']

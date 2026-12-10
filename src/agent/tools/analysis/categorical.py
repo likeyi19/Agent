@@ -185,7 +185,7 @@ def has_field(path, name, *, axis='obs'):
                     or axis != 'uns' and field.attrs.get('encoding-type') == 'categorical')
 
 
-def fields(path, *, axis='obs'):
+def fields(path, *, axis='obs', include_numeric=False):
     """Inspect shallow field identities, without decoding matrix or field values."""
     if axis not in ('obs', 'var', 'uns', 'obsm'):
         raise ValueError('Unknown source field axis.')
@@ -201,8 +201,9 @@ def fields(path, *, axis='obs'):
         if any(not isinstance(obs.get(key, getlink=True), h5py.HardLink) for key in names):
             raise ValueError('Indirect observation fields are unsupported.')
         return [str(key) for key in names
-                if (axis != 'obs' and isinstance(obs[key], h5py.Dataset) and obs[key].ndim <= (0 if axis == 'uns' else 2 if axis=='obsm' else 1)
+                if ((axis != 'obs' or include_numeric) and isinstance(obs[key], h5py.Dataset) and obs[key].ndim <= (0 if axis == 'uns' else 2 if axis=='obsm' else 1)
                     or obs[key].attrs.get('encoding-type') in ('categorical', 'string-array', 'nullable-string-array')
+                    or include_numeric and obs[key].attrs.get('encoding-type') in ('nullable-integer', 'nullable-boolean', 'nullable-float')
                     or 'categories' in obs[key].attrs
                     or isinstance(obs[key], h5py.Dataset) and h5py.check_string_dtype(obs[key].dtype) is not None)
                 and (axis != 'uns' or isinstance(obs[key], h5py.Dataset) and obs[key].ndim == 0)]
@@ -263,7 +264,13 @@ def selected_observations(handle, fields, *, max_logical_bytes=128 * 1024**2):
     return pd.DataFrame(values, index=axis)
 
 
-def observations(path, sha, field):
+def is_continuous(series):
+    from pandas.api.types import is_bool_dtype, is_float_dtype, is_integer_dtype
+
+    return not is_bool_dtype(series.dtype) and (is_float_dtype(series.dtype) or is_integer_dtype(series.dtype))
+
+
+def observations(path, sha, field, *, include_numeric=False):
     from agent.tools._file_identity import checked_file
     path = checked_file(path, sha)
     with h5py.File(path, 'r') as handle:
@@ -272,7 +279,8 @@ def observations(path, sha, field):
         values = frame[field].reset_index(drop=True)
     if len(values) != len(ids):
         raise ValueError('Observation field and entity axis differ.')
-    _labels(values)
+    if not include_numeric or not is_continuous(values):
+        _labels(values)
     return ids, values
 
 

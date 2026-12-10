@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent.tools.analysis import cell_subsetting, observation_statistics
 from agent.tools.analysis.macs3 import FACT_FIELDS as _PEAK_FACTS
 from agent.tools.analysis import regulatory_motifs, sequence_attribution
 from agent.tools.analysis import archr as _ARCHR
@@ -591,6 +592,8 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
 
     "build_scATAC_cell_by_features": _FRAGMENT_FEATURE_REPORT_FIELDS,
     "adopt_scATAC_cell_by_features": _ADOPTED_MATRIX_REPORT_FIELDS,
+    cell_subsetting.TOOL: cell_subsetting.FACT_FIELDS,
+    observation_statistics.TOOL: observation_statistics.FACT_FIELDS,
     "call_scATAC_peaks": _PEAK_FACTS,
     "run_motifmatchr": _MATCH_FACTS,
     "evaluate_cell_predictions": ("evaluation","n_cells","metrics"),
@@ -778,6 +781,8 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.RDI: "Integrated reference and RDI model",
     representation.TRAIN: "Model training checkpoint",
     **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
+    "subset_cells": "Selected cells",
+    "summarize_cell_observations": "Grouped observation statistics",
     "run_chromvar": "Native chromVAR function results",
     "compute_motif_accessibility": "Native motif-associated accessibility",
     "prepare_scatac_regulatory_sequences": "scATAC regions and exact genomic DNA",
@@ -814,6 +819,7 @@ _TOOL_TITLES: Mapping[str, str] = {
 }
 
 _FIELD_LABELS: Mapping[str, str] = {
+    **{key: key.replace("_", " ").capitalize() for key in observation_statistics.FACT_FIELDS},
     'n_lists': 'Submitted gene lists',
     'n_reported': 'Reported Metascape term-list records',
     "n_tests": "Requested comparisons",
@@ -821,6 +827,8 @@ _FIELD_LABELS: Mapping[str, str] = {
     "correction_scope": "Multiple-testing correction scope",
     "token_offset": "Embedding row offset",
     "embedding_dimensions": "Identity embedding dimensions",
+    "n_original_cells": "Cells before filtering",
+    "retained_proportion": "Retained proportion",
     "landscape_method": "Native clustering method",
     "pairing_method": "Native cosine pairing method",
     "evaluation": "Evaluation method",
@@ -1060,6 +1068,8 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("fragment_features", "Fragment-derived regulatory-feature matrix", frozenset({"build_scATAC_cell_by_features"})),
     ("primary_cell_type_annotation", "Hierarchical cell-type annotation", frozenset({"annotate_scATAC_cell_types"})),
     ("bam_fragments", "BAM Fragment Preparation", frozenset({"prepare_scATAC_bam_fragments"})),
+    ("cell_subsetting", "Cell subsetting", frozenset({cell_subsetting.TOOL})),
+    ("observation_statistics", "Grouped observation statistics", frozenset({observation_statistics.TOOL})),
     ("cell_selection", "Explicit QC selection", frozenset({"select_scATAC_cells"})),
     ("neutral_adoption", "External regulatory-feature matrix", frozenset({"adopt_scATAC_cell_by_features"})),
     ("external_cell_by_ccre", "External cell-by-cCRE adoption", frozenset({"adopt_scATAC_cell_by_ccre"})),
@@ -1110,6 +1120,8 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
     **{tool: ('method','species') for tool in representation.OWNERS},
+    "subset_cells": ("function_name", "parameters", "limitations"),
+    "summarize_cell_observations": ("parameters", "n_groups", "statistics", "limitations"),
     **{p.TOOL: ("function_name", "measurement", "limitations") for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
     "run_chromvar": ("function_name", "measurement", "limitations"),
     "run_motifmatchr": ("function_name", "measurement", "limitations"),
@@ -1627,7 +1639,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
+    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('subset_cells', 'summarize_cell_observations', 'run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1811,6 +1823,8 @@ def _render_summary(
         "adopt_scATAC_cell_by_ccre": "External canonical matrix adopted with exact conservation",
         "build_scATAC_cell_by_features": "Fragment-derived neutral matrix independently verified",
         "adopt_scATAC_cell_by_features": "Neutral matrix adopted with exact conservation",
+        cell_subsetting.TOOL: "Selected cells published with their original observations and inherited slots",
+        observation_statistics.TOOL: "Grouped numerical statistics and finite observation counts published",
         "select_scATAC_cells": "Explicit QC selection succeeded; statistical cell calling was not assessed",
         "import_scATAC_fragments": "External fragment adoption succeeded; source contents and exact conservation were independently verified",
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",

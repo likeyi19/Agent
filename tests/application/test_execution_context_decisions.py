@@ -72,6 +72,30 @@ def test_unoffered_read_references_cannot_bind_a_task(change):
         _research_intent(SimpleNamespace(snapshot=dict(dialogue=dict(results=[]))), decision)
 
 
+@pytest.mark.parametrize('selected', [[], ['g1']])
+def test_retaining_an_offered_historical_field_does_not_select_its_dataset(selected):
+    from types import SimpleNamespace
+    from agent.application.dialogue_execution import _research_intent
+
+    observation = dict(argument='groupby', field='cohort', role=None,
+                       run_id='older-run', step_id='summary', tool='summarize_cell_observations')
+    group = dict(handle='g1', relations=['parent'], observation_choices=[observation])
+    interaction = SimpleNamespace(utterance='Use the established grouping.',
+                                  snapshot=dict(dialogue=dict(results=[group])))
+    decision = parse_decision(wire(dict(kind='execute_plan', target='run_chromvar', context='current',
+        input_results=selected, retain_parameters=[dict(result='g1', argument='groupby',
+            consumer_tool='run_chromvar', consumer_argument='group_key')])))
+
+    intent = _research_intent(interaction, decision)
+    assert intent.get('input_results', []) == selected
+    assert intent['retained_parameters'] == [dict(result='g1', argument='groupby', tool='run_chromvar',
+                                                  observation_argument='group_key', observation=observation)]
+    for choices in ([], [observation, dict(observation, field='condition')]):
+        group['observation_choices'] = choices
+        with pytest.raises(IntentError, match='unavailable_context'):
+            _research_intent(interaction, decision)
+
+
 def test_prerequisite_task_rebinds_group_handles_by_exact_captured_source():
     from types import SimpleNamespace
     from agent.application.dialogue_execution import planning_task

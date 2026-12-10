@@ -317,3 +317,40 @@ def test_current_source_remains_available_beyond_interpreter_offer_limit(lab, tm
     assert not requirements
     assert len(interaction.submission['scientific_source_inventory']) == 18
     assert executed[-1]['args']['input_path'] == source.source_path
+
+
+@pytest.mark.parametrize(('ancestor_run', 'ancestor_function', 'advance'), [
+    ('current', 'tl.paga', True),
+    ('current', 'pl.paga', False),
+    ('historical', 'tl.paga', False),
+])
+def test_plot_focus_only_advances_with_new_science_in_the_same_run(monkeypatch, ancestor_run,
+                                                                  ancestor_function, advance):
+    from types import SimpleNamespace as View
+    from agent.application import scientific_context
+    from agent.orchestration.registry import build_default_tool_registry
+
+    def binding(run, step, port):
+        return View(run_id=run, step_id=step, source_port=port, tool_name='run_scanpy',
+                    to_dict=lambda: dict(run_id=run, step_id=step, source_port=port))
+
+    dataset, manifest = (binding('current', 'plot', port) for port in ('dataset', 'matrix'))
+    dependency = binding(ancestor_run, 'parent', 'dataset')
+    output, revision = View(run_id='current'), View(run_id='current', turn_id='turn')
+    result = dict(contract_version='native-scanpy-matrix.v1', function_name='scanpy.pl.paga',
+                  matrix_path='result.h5ad', result_slots=['uns.paga'])
+    plot = View(step_id='plot', tool_name='run_scanpy', result=result,
+                resolved_arguments={'function_name': 'pl.paga'})
+    parent = View(step_id='parent', tool_name='run_scanpy', attempt_count=1,
+                  resolved_arguments={'function_name': ancestor_function})
+    run = View(steps=[parent, plot], plan=View(steps=[
+        View(step_id='parent', depends_on=(), arguments={}, tool_name='run_scanpy'),
+        View(step_id='plot', depends_on=('parent',), arguments={}, tool_name='run_scanpy')]))
+    sessions = View(_application=View(registry=build_default_tool_registry(), run_store=View(load=lambda _: run)))
+    previous = [scientific_context.accepted(dependency)]
+    state = View(interactions=[], scientific_focus={'dataset': previous})
+    monkeypatch.setattr(scientific_context, 'accepted_objects',
+                        lambda *_: View(items=lambda: [(output, (manifest, (manifest, dataset, dependency)))]))
+    monkeypatch.setattr(scientific_context, 'role_for', lambda *_: 'dataset')
+    assert scientific_context.revision_focus(sessions, state, revision)['dataset'] == (
+        [scientific_context.accepted(dataset)] if advance else previous)

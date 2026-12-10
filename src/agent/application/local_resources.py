@@ -466,7 +466,7 @@ def source_field_choices(binding):
                 with os.fdopen(descriptor, 'rb') as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                         raise ValueError('Observation source is not a regular file.')
-                    names = fields(stream)
+                    names = fields(stream, include_numeric=True)
                 eligible = [name for name in names if type(name) is str and name.strip() and len(name) <= 80
                             and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
                 row.update(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)

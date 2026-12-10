@@ -720,7 +720,8 @@ def _analyze_candidate(
     resolve_ports=None,
 ) -> CandidateAnalysis:
     """The shared source, graph, operand and requirement passes."""
-    from .native_parameters import request_source_applies
+    from .native_parameters import parameter_matches, request_source_applies
+    from agent.schemas import PriorOutputRef
 
     if not isinstance(request, AgentRequest):
         raise TypeError("`request` must be an AgentRequest.")
@@ -1078,29 +1079,44 @@ def _analyze_candidate(
                                        'input_name': name})
 
     if bindings:
+        prepared_values = {} if context is None else {
+            (row['step_id'], row['tool'], row.get('native_function'), row['argument']): row['value']
+            for row in context.task.get('prepared_parameter_values', ())
+        }
         for step_id, values in bindings.items():
             if step_id not in states:
                 raise SemanticPlanCompileError('UNKNOWN_DEPENDENCY', 'Binding names an unknown step.')
             tool = registry.get(semantic_steps[step_id].tool_name)
+            state = states[step_id]
             for name, value in values.items():
                 argument = tool.required_arguments.get(name, tool.optional_arguments.get(name))
-                representation_method = name == 'method' and tool.name in (
-                    'extract_cell_embeddings', 'fine_tune_foundation_model')
-                if (argument is None or argument.planning is None or not argument.planning.scientific_parameter
-                        or argument.planning.accepted_artifact_kinds
-                        or name in tool.application_inputs and name not in ('kwargs', 'species', 'assembly')
-                        and not representation_method
-                        or name == 'function_name' and name in states[step_id].arguments):
+                fields = dict(step_id=step_id, tool_name=tool.name, argument_name=name)
+                if (argument is None or argument.planning is None
+                        or not argument.planning.is_direct_scientific_parameter
+                        or isinstance(value, (StepOutputRef, PriorOutputRef))
+                        or name == 'function_name' and name in state.arguments):
                     raise SemanticPlanCompileError('INVALID_REQUEST_BINDING',
-                        'Answer overlay cannot replace source identity or a selected method.')
+                        'Answer overlay cannot replace source identity or a selected method.', diagnostic_fields=fields)
+                # Preparation ownership permits normalization. The exact captured
+                # question, projected with its value and scope, authorizes the answer.
+                key = (step_id, tool.name, state.arguments.get('function_name'), name)
+                if name in tool.application_inputs or prepared_values:
+                    if key not in prepared_values or _serialize(value) != _serialize(prepared_values[key]):
+                        raise SemanticPlanCompileError('INVALID_REQUEST_BINDING',
+                            'Answer does not match the captured parameter and operation.', diagnostic_fields=fields)
+                if name != 'function_name' and not parameter_matches(
+                        (AnalyzedOperation(step_id, tool.name, state.arguments, ()),),
+                        dict(tool=tool.name, argument=name), registry, {}):
+                    raise SemanticPlanCompileError('INVALID_REQUEST_BINDING',
+                        'Answer parameter does not apply to the selected operation.', diagnostic_fields=fields)
                 try:
                     argument.validate(name, value)
                 except ValueError as exc:
                     raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Invalid typed requirement answer.',
-                        diagnostic_fields=dict(step_id=step_id, tool_name=tool.name, argument_name=name)) from exc
+                        diagnostic_fields=fields) from exc
                 if name == 'kwargs':
-                    value = {**states[step_id].arguments.get(name, {}), **value}
-                states[step_id].arguments[name] = value
+                    value = {**state.arguments.get(name, {}), **value}
+                state.arguments[name] = value
 
     # Structured values override planner values, but the selected scoped request
     # ports still identify the native function on this particular operation.

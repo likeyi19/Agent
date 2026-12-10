@@ -6,6 +6,7 @@ import pytest
 
 from agent.schemas import AgentRequest, RunMode
 from agent.orchestration import LLMPlanner, build_default_tool_registry
+from agent.orchestration.active_context import ActivePlanningContext, planning_context
 from agent.orchestration.semantic_compiler import (
     AnalysisDisposition as D, SemanticPlanCandidate as Candidate, SemanticPlanStep as Step,
     SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
@@ -114,6 +115,73 @@ def test_native_function_cannot_borrow_another_functions_port(registry):
         Step('peaks', 'call_scATAC_peaks', (Output('dataset','extract','dataset'),))))
     outcome = analyze_candidate(request(), candidate, registry)
     assert outcome.disposition is D.INVALID and outcome.error.code == 'WRONG_SOURCE_PORT'
+
+
+def analyze_answer(registry, candidate, answer, *, recorded=None, scope=None, owner=None):
+    step, = candidate.steps
+    native = next((source.choice for source in step.sources if isinstance(source, Choice)
+                   and source.target_port == 'function_name'), None)
+    rows = [dict(step_id=step.step_id, tool=step.tool_name, native_function=native, argument=name,
+                 value=value) | (scope or {}) for name, value in (recorded or {}).items()]
+    context = ActivePlanningContext('session', None, 0, (), task={'prepared_parameter_values': rows})
+    with planning_context(context):
+        return analyze_candidate(request(), candidate, registry, bindings={step.step_id: answer},
+                                 prepare_inputs=owner)
+
+
+@pytest.mark.parametrize(('tool', 'function', 'name', 'value'), [
+    ('run_scanpy', 'tl.dpt', 'root_group', 'observed_population'),
+    ('run_scanpy', 'pp.log1p', 'kwargs', {'base': 2}),
+    ('extract_cell_embeddings', None, 'matrix_semantics', 'peak_counts'),
+    ('extract_cell_embeddings', None, 'method', 'epiagent'),
+    ('extract_cell_embeddings', None, 'species', 'human'),
+    ('extract_cell_embeddings', None, 'assembly', 'hg38'),
+])
+def test_exact_preparation_answer_supplies_scientific_parameter(registry, tool, function, name, value):
+    sources = (Input('dataset', 'input_path'),)
+    if function:
+        sources += (Choice('function_name', function),)
+    candidate = Candidate((Step('operation', tool, sources),))
+    assert name in registry.get(tool).application_inputs
+    seen = []
+
+    def owner(spec, arguments, selected, *, step_id):
+        seen.append((spec.name, step_id, arguments.get('function_name'),
+                     arguments['input_path'], arguments[name]))
+        return arguments
+
+    answer = {name: value}
+    outcome = analyze_answer(registry, candidate, answer, recorded=answer, owner=owner)
+    assert outcome.error is None
+    assert outcome.candidate_id == analyze_candidate(request(), candidate, registry).candidate_id
+    assert seen == [(tool, 'operation', function, '/test/source.h5ad', value)]
+
+
+@pytest.mark.parametrize(('function', 'answer', 'recorded', 'scope'), [
+    ('tl.dpt', {'root_group': 'A'}, None, None),
+    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'B'}, None),
+    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'A'}, {'native_function': 'pp.pca'}),
+    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'A'}, {'step_id': 'other'}),
+    ('tl.dpt', {'root_cell': 'cell.1'}, {'root_cell': 'cell.1'}, {'step_id': 'other'}),
+    ('pp.pca', {'root_group': 'A'}, {'root_group': 'A'}, None),
+    ('tl.dpt', {'root_group': 7}, {'root_group': 7}, None),
+    ('tl.dpt', {'input_path': '/other.h5ad'}, {'input_path': '/other.h5ad'}, None),
+    ('tl.dpt', {'function_name': 'pp.pca'}, {'function_name': 'pp.pca'}, None),
+])
+def test_answer_overlay_rejects_wrong_value_scope_or_source(registry, function, answer, recorded, scope):
+    candidate = Candidate((Step('operation', 'run_scanpy',
+                                (Input('dataset', 'input_path'), Choice('function_name', function))),))
+    outcome = analyze_answer(registry, candidate, answer, recorded=recorded, scope=scope)
+    assert outcome.disposition is D.INVALID
+    assert outcome.error.code == 'INVALID_REQUEST_BINDING'
+    assert outcome.error.diagnostic_fields['argument_name'] == next(iter(answer))
+
+
+def test_resource_identifier_cannot_be_supplied_without_a_captured_answer(registry):
+    candidate = Candidate((Step('operation', 'extract_cell_embeddings', (Input('dataset', 'input_path'),)),))
+    outcome = analyze_answer(registry, candidate, {'model_resource_id': 'unoffered'})
+    assert outcome.disposition is D.INVALID
+    assert outcome.error.code == 'INVALID_REQUEST_BINDING'
 
 
 def test_provider_returns_incomplete_candidate_without_repair(registry):

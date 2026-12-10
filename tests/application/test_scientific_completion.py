@@ -420,9 +420,9 @@ def test_new_labels_on_exact_old_coordinates_use_normal_conversation_and_preserv
     for p,sha in before.items():
         if not p.startswith('sessions/'): assert files(app)[p]==sha
     revision=facade.revision('session',view.revision_id)
-    assert not [a for a in revision.artifacts if a.figure]
     figures=app.sessions.presentation_figure_inventory('session','recolor')
     if failure:
+        assert not [a for a in revision.artifacts if a.figure]
         assert not figures and 'Output unavailable: visualization' in view.response.text
         assert not deliveries  # No duplicate evidence/prose assembly for a UI status.
         assert view.response.version==2 and view.response.artifacts is None
@@ -447,6 +447,7 @@ def test_new_labels_on_exact_old_coordinates_use_normal_conversation_and_preserv
         assert str(tmp_path) not in json.dumps(revision.to_dict())
         handle=facade.presentation_artifact_handles('session','recolor')[0]
         assert handle.revision_id is None and handle.figure['publisher']['turn_id']=='recolor'
+        assert [a for a in revision.artifacts if a.figure] == [handle]
         assert facade.presentation_artifact_content('session','recolor',handle.handle).data.startswith(b'\x89PNG')
         # Explicit completion without a live model never adopts or regenerates
         # an existing Interaction bundle as a new delivered presentation.

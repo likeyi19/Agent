@@ -248,6 +248,8 @@ def scientific_parameters(registry):
                 item['json_object'] = True
                 if spec.planning.conversational_members:
                     item['members'] = dict(spec.planning.conversational_members)
+                if spec.planning.conversational_member_pattern is not None:
+                    item['member_pattern'] = spec.planning.conversational_member_pattern
             elif is_exact_string_argument(spec):
                 item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
                 if spec.planning.observation_source is not None:
@@ -353,8 +355,14 @@ def _research_intent(interaction, decision):
         if reference.consumer_tool is not None:
             observed = [] if row is None else [p for p in row.get('observation_choices', ())
                                                if p['argument'] == reference.argument]
-            if len(observed) != 1 or not (
-                    reference.result in input_results or 'current' in row['relations']):
+            if row is not None and reference.argument.startswith('obs.'):
+                field = reference.argument.removeprefix('obs.')
+                if field in row.get('cell_capabilities', {}).get('obs_fields', ()):
+                    offered = next(item for item in interaction.snapshot['dialogue']['outputs']
+                                   if item['handle'] == row['canonical_output'])
+                    observed = [dict(field=field, role=None, **{key: offered[key] for key in
+                        ('revision_id', 'output_name', 'accepted_step_sha256')})]
+            if len(observed) != 1:
                 raise IntentError('unavailable_context')
             if any((tool, argument) == (reference.consumer_tool, reference.consumer_argument)
                    for tool, argument, _ in explicit):
@@ -1162,15 +1170,36 @@ def parameter_scope_choices(admitted, interactions, *, interaction=None):
     return tuple(sorted(tool + '.' + name for tool, name in _parameter_identities(admitted, interactions,interaction=interaction)))
 
 
+def _requested_implementation(registry, admitted, utterance):
+    evidence = admitted.get('implementation_evidence')
+    if evidence is None:
+        return None
+    tool = registry.get(admitted['tool'])
+    names = {tool.name.casefold()}
+    if tool.native_functions is not None:
+        names.add(tool.native_functions.package.casefold())
+    if (evidence.casefold() not in names
+            or not re.search(r'(?<![A-Za-z0-9_])' + re.escape(evidence) + r'(?![A-Za-z0-9_])', utterance)):
+        raise IntentError('ungrounded_operand')
+    return tool.name
+
+
 def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction=None):
     """Assert shared exact parameter projection at final scientific admission."""
-    from agent.orchestration.native_parameters import parameter_matches,declaration_input
+    from agent.orchestration.native_parameters import parameter_matches, declaration_input, function_choices
     from .structured_parameters import (parameter_projection,preparation_parameter_values,
         assert_parameter_projection,prepared_resource_values)
     if 'result_edit' in admitted:
         from .structured_parameters import check_plan
         check_plan(plan,admitted['arguments'],admitted['inputs'],registry,admitted)
         return {(r['step_id'],r['argument']) for r in admitted['arguments']}
+    implementation = None
+    if interaction is not None:
+        origin = _received_origin(interaction, interactions)
+        implementation = _requested_implementation(registry,
+            admitted if origin.turn_id == interaction.turn_id else origin.admitted or {}, origin.utterance)
+    if implementation is not None and all(step.tool_name != implementation for step in plan.steps):
+        raise IntentError('planning_failed')
     rows=parameter_projection(admitted,interactions,registry,interaction=interaction)
     prepared=preparation_parameter_values(interaction,interactions,registry)
     authorized=assert_parameter_projection(plan,rows,registry,admitted,prepared_values=prepared)
@@ -1181,11 +1210,22 @@ def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction
         for declaration in _scientific_arguments(_serialize(record.get('arguments',()))):
             if declaration.argument!='function_name':continue
             row=_serialize(vars(declaration))
-            selected=parameter_matches(plan.steps,row,registry,admitted)
             name,_=_parameter_input(registry,declaration.tool,declaration.argument)
             key=declaration_input(registry,declaration,name)
             expected=admitted['inputs'][key]
-            selected=[step for step in selected if step.arguments.get('function_name')==expected]
+            # A bare method name can bind a registered function of that name
+            # in another package. Exact API names and scoped requests keep
+            # their original consumer, even with other prerequisite tools.
+            method = expected.rsplit('.', 1)[-1]
+            if (implementation is None and isinstance(declaration, ScalarChoiceArgument)
+                    and declaration.literal.casefold() == method.casefold()
+                    and not any(row.get(field) for field in ('step_id', 'port', 'source'))):
+                selected = [step for step in plan.steps
+                            if (function := step.arguments.get('function_name')) in function_choices(registry.get(step.tool_name))
+                            and function.rsplit('.', 1)[-1] == method]
+            else:
+                selected = [step for step in parameter_matches(plan.steps, row, registry, admitted)
+                            if step.arguments.get('function_name') == expected]
             if not selected:raise IntentError('planning_failed')
             authorized.update((step.step_id,'function_name') for step in selected)
     for step in plan.steps:
@@ -1808,6 +1848,13 @@ def admit(sessions, interaction, decision, inputs):
                 request_id='turn-' + digest(dict(session=sessions._interaction_session_id, turn=interaction.turn_id)),
                 inputs=values)
     admitted.update(intent)
+    if decision.implementation_evidence is not None:
+        admitted['implementation_evidence'] = decision.implementation_evidence
+        _requested_implementation(sessions._application.registry, admitted, interaction.utterance)
+    if decision.embedding_evidence is not None:
+        if decision.embedding_evidence not in interaction.utterance:
+            raise IntentError('ungrounded_operand')
+        admitted['embedding_evidence'] = decision.embedding_evidence
     if decision.missing_parameters:
         admitted['requested_parameters'] = _serialize(decision.missing_parameters)
     grouped = (interaction.submission is not None
@@ -1976,7 +2023,11 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 'Never invent or repair step identities, output keys, scientific products or output relationships. '
                 'Each name is a nonblank string label and must be unique across all selections for the new revision, '
                 'including when different steps expose the same output_key. Names need not equal output keys; '
-                'use meaningful labels that distinguish the selected results. Do not infer or append scientific steps.'))
+                'write concise, natural scientific result titles in the language of the researcher’s request. '
+                'Name the analysis, measurement, or biological result and retain distinctions such as population, '
+                'grouping, initialization, or coloring when they help identify it. Leave internal manifests, matrices, '
+                'file formats, and delivery mechanisms out of the title unless the researcher requested that form. '
+                'Do not infer or append scientific steps.'))
         if purposes:
             selection_prompt['visualization'] = _serialize(drawing)
             selection_prompt['comparison'] = _serialize(comparison)
@@ -2057,24 +2108,17 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         nonlocal resource_failure
         if type(reserve) is not bool:
             raise TypeError("Plan reservation policy must be boolean.")
-        if admitted['tool'] not in {s.tool_name for s in plan.steps}:
-            raise IntentError('planning_failed')
-        try:
-            scope = plan
-            if 'cluster_followup' in admitted:
-                from agent.schemas.run_state import _decode_plan
-                saved = _decode_plan(admitted['cluster_followup']['original_plan'])
-                paired = next(step for step in saved.steps if step.step_id == admitted['cluster_followup']['step_id'])
-                scope = replace(plan, steps=(*plan.steps, paired))
-            _check_parameter_plan(app.registry, scope, admitted, sessions.load(sid).interactions,interaction=interaction)
-        except IntentError as exc:
-            if exc.reason == 'ambiguous_parameter':
-                from agent.orchestration.planner import PlannerError
-                from agent.schemas import ErrorCategory
-                raise PlannerError('AMBIGUOUS_PARAMETER_SCOPE',
-                    'Please identify one unambiguous operation for the scoped scientific parameters.',
-                    category=ErrorCategory.USER_INPUT_ERROR) from exc
-            raise
+        if prepared_plan is None:
+            try:
+                _check_parameter_plan(app.registry, plan, admitted, sessions.load(sid).interactions, interaction=interaction)
+            except IntentError as exc:
+                if exc.reason == 'ambiguous_parameter':
+                    from agent.orchestration.planner import PlannerError
+                    from agent.schemas import ErrorCategory
+                    raise PlannerError('AMBIGUOUS_PARAMETER_SCOPE',
+                        'Please identify one unambiguous operation for the scoped scientific parameters.',
+                        category=ErrorCategory.USER_INPUT_ERROR) from exc
+                raise
         if reserve:
             selections, retained = select_outputs(plan)
         if selected:

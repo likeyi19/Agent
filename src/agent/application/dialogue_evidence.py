@@ -1596,6 +1596,11 @@ def figure_metadata(record, *, manifest_sha256, run_id=None, revision=None, publ
         public['coordinate_reused'] = True
         public['correspondence'] = {k:record['presentation']['correspondence'][k]
             for k in ('basis', 'n_cells', 'cell_order_sha256')}
+    presentation = record.get('presentation', {})
+    numeric = [panel for panel in presentation.get('panels', (presentation,)) if 'continuous_field' in panel]
+    if numeric:
+        public['continuous_colorings'] = [{key: panel[key] for key in ('continuous_field', 'finite_count', 'nonfinite_count')}
+                                         for panel in numeric]
     if record['figure_kind'] == 'marker_activity_umap':
         public['activity'] = {k:record['presentation'][k] for k in
             ('measurement', 'transformation', 'normalization', 'genes', 'marker_selection', 'dependent_evidence', 'n_cells')}

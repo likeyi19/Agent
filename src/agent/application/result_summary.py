@@ -16,6 +16,8 @@ _OUTCOMES = {
     'embedding_dim': 6,
     'embedding_dimensions': 6,
     'model_state': 7,
+    'n_original_cells': 7,
+    'retained_proportion': 8,
     'n_cells': 8,
     'n_features': 9,
     'parameter_selection.target_count': 0,
@@ -25,7 +27,7 @@ _OUTCOMES = {
 }
 _STRUCTURED = ('metrics', 'evaluation', 'evaluation_metrics', 'study_metrics',
                'grouping_summary', 'parameters')
-_PROPORTIONS = {'assignment_rate', 'mapped_fraction'}
+_PROPORTIONS = {'assignment_rate', 'mapped_fraction', 'retained_proportion'}
 
 
 def candidates(evidence):

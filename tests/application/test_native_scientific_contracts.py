@@ -452,6 +452,7 @@ def test_layer_promotion_preserves_observed_measurement(tmp_path):
 
 
 def test_scanpy_neighborhood_defaults_and_named_x_are_distinct(tmp_path):
+    import scanpy
     from agent.tools.analysis.native_clustering import array_sha, graph_record
     path=tmp_path/'compact'
     data=ad.AnnData(shape=(8,55))
@@ -460,14 +461,35 @@ def test_scanpy_neighborhood_defaults_and_named_x_are_distinct(tmp_path):
     ctx=context(tool='run_scanpy')
     validate_input_properties(args,ctx)
     validate_input_properties(dict(args,kwargs={'use_rep':'X'}),ctx)
-    data.obsp['connectivities']=np.eye(8);data.obsp['distances']=np.eye(8)
-    data.uns['neighbors']={'connectivities_key':'connectivities','distances_key':'distances'}
-    record=graph_record(data,'scanpy','pp.neighbors',{'use_rep':'X'})
-    assert record['representation_slot']=='obsm.X'
-    assert record['representation_sha256']==array_sha(data.obsm['X'])
+    for kwargs, slot in (({}, 'X_pca'), ({'use_rep': 'X'}, 'X')):
+        scanpy.pp.neighbors(data, n_neighbors=3, **kwargs)
+        record=graph_record(data,'scanpy','pp.neighbors',kwargs)
+        assert record['representation_slot']=='obsm.'+slot
+        assert record['representation_sha256']==array_sha(data.obsm[slot])
+        assert record['n_neighbors']==data.uns['neighbors']['params']['n_neighbors']==3
     compact=context({'embed':('extract_cell_embeddings',{'method':'epizoo'})},'run_scanpy',observe=False)
     with pytest.raises(ScientificDiagnostic,match='scanpy_auto_rep'):
         validate_input_properties(dict(args,input_path=StepOutputRef('embed','analysis_path')),compact)
+
+
+def test_population_bound_slots_require_a_current_producer_after_subsetting(tmp_path):
+    selected = {
+        'subset': ('subset_cells', dict(input_path=str(tmp_path / 'old.h5ad'))),
+        'graph': ('run_scanpy', dict(function_name='pp.neighbors', input_path=StepOutputRef('subset', 'matrix_path'))),
+        'paga': ('run_scanpy', dict(function_name='tl.paga', input_path=StepOutputRef('graph', 'matrix_path'))),
+    }
+    for step, valid in [('graph', False), ('paga', True)]:
+        scope = context(selected, tool='run_scanpy', observe=False)
+        source = StepOutputRef(step, 'matrix_path')
+        props = scope.properties(source, ('uns.paga', 'graph.scanpy_distances.neighbors'))
+        assert props['uns.paga'] is valid
+        assert props['graph.scanpy_distances.neighbors']
+        for args in (dict(function_name='pl.paga'), dict(function_name='tl.umap', init_pos='paga')):
+            if valid:
+                validate_input_properties(dict(args, input_path=source), scope)
+            else:
+                with pytest.raises(ScientificDiagnostic, match='uns.paga'):
+                    validate_input_properties(dict(args, input_path=source), scope)
 
 
 @pytest.mark.parametrize('function,kwargs', [('pp.log1p',{'obsm':'X_epizoo'}),('pp.scale',{'obsm':'X_epizoo'}),
@@ -528,3 +550,84 @@ def test_explicit_scalar_counting_strategy_is_the_actual_native_measurement():
     graph=selected();graph['peak'][1]['counting_strategy']='fragment'
     props=context(graph,observe=False).planned(StepOutputRef('peak','matrix_path'))
     assert props['counting_strategy']=='fragment' and props['measurement']=='fragment_counts'
+
+
+@pytest.mark.parametrize('tool', ['run_scanpy', 'run_episcanpy'])
+@pytest.mark.parametrize('empty_x', [None, np.empty((8, 0))])
+def test_neighbor_preparation_binds_the_only_observed_embedding(tmp_path, tool, empty_x):
+    data = ad.AnnData(X=empty_x, shape=(8, 0) if empty_x is None else None)
+    data.obsm['custom_latent'] = np.arange(24.).reshape(8, 3)
+    data.obsm['empty'] = np.empty((8, 0))
+    path = tmp_path/'embedding.h5ad'
+    data.write_h5ad(path)
+    args = dict(input_path=str(path), function_name='pp.neighbors', kwargs={'n_neighbors': 3})
+    ctx = context(tool=tool)
+    with pytest.raises(ScientificDiagnostic, match='scanpy_auto_rep'):
+        validate_input_properties(args, ctx)
+    prepared = ctx.tool.preparation_owner(args, ctx)
+    assert prepared == dict(args, kwargs={'n_neighbors': 3, 'use_rep': 'custom_latent'})
+    validate_input_properties(prepared, ctx)
+
+    native = replace(ctx, admitted={'arguments': [
+        dict(tool=tool, argument='function_name', native_function='pp.neighbors')]})
+    assert ctx.tool.preparation_owner(args, native) == prepared
+    for kwargs in ({'n_pcs': 0}, {'use_rep': None}, {'use_rep': 'missing'}):
+        selected = dict(args, kwargs=kwargs)
+        assert ctx.tool.preparation_owner(selected, ctx) == selected
+        with pytest.raises(ScientificDiagnostic, match='requires'):
+            validate_input_properties(selected, ctx)
+
+
+def test_neighbor_preparation_preserves_native_default_and_questions_ambiguous_embeddings(tmp_path):
+    data = ad.AnnData(shape=(8, 0))
+    data.obsm['latent_a'] = np.ones((8, 3))
+    data.obsm['latent_b'] = np.ones((8, 2))
+    path = tmp_path/'embedding.h5ad'
+    data.write_h5ad(path)
+    ctx = context(tool='run_scanpy')
+    args = dict(input_path=str(path), function_name='pp.neighbors')
+    with pytest.raises(ScientificInputRequired) as outcome:
+        ctx.tool.preparation_owner(args, ctx)
+    required, = outcome.value.requirements
+    assert (required.argument, required.member, required.choices) == (
+        'kwargs', 'use_rep', ('latent_a', 'latent_b'))
+    data = ad.AnnData(np.eye(8), obsm=dict(data.obsm))
+    data.write_h5ad(path)
+    assert ctx.tool.preparation_owner(args, ctx) == args
+    validate_input_properties(args, ctx)
+
+
+@pytest.mark.parametrize(('tool', 'function'), [
+    ('run_scanpy', 'tl.tsne'), ('run_episcanpy', 'pp.neighbors'), ('run_episcanpy', 'tl.tsne'),
+    ('run_snapatac2', 'pp.knn'), ('run_snapatac2', 'tl.umap'),
+    ('run_snapatac2', 'tl.dbscan'), ('run_snapatac2', 'pp.mnc_correct'),
+])
+def test_embedding_binding_follows_native_representation_selectors(tmp_path, tool, function):
+    path = tmp_path/'mixed.h5ad'
+    data = ad.AnnData(np.eye(8), obs=pd.DataFrame({'batch': pd.Categorical(['a', 'b'] * 4)}))
+    data.obsm['custom_latent'] = np.arange(24.).reshape(8, 3)
+    data.obsm['X_umap'] = np.ones((8, 2))
+    data.obsm['spatial'] = np.ones((8, 2))
+    data.write_h5ad(path)
+    ctx = replace(context(tool=tool), admitted={'embedding_evidence': 'based on the existing embedding'})
+    args = dict(input_path=str(path), function_name=function)
+    if function == 'pp.mnc_correct':
+        args['kwargs'] = {'batch': 'batch'}
+    prepared = ctx.tool.preparation_owner(args, ctx)
+    assert prepared['kwargs']['use_rep'] == 'custom_latent'
+    validate_input_properties(prepared, ctx)
+    selected = dict(args, kwargs={**args.get('kwargs', {}), 'use_rep': 'X_umap'})
+    assert ctx.tool.preparation_owner(selected, ctx) == selected
+    validate_input_properties(selected, ctx)
+
+
+def test_graph_consumers_keep_their_graph_contract_when_embedding_is_requested(tmp_path):
+    path = tmp_path/'embedding.h5ad'
+    data = ad.AnnData(shape=(8, 0))
+    data.obsm['custom_latent'] = np.ones((8, 3))
+    data.write_h5ad(path)
+    ctx = replace(context(tool='run_scanpy'), admitted={'embedding_evidence': 'existing embedding'})
+    args = dict(input_path=str(path), function_name='tl.umap')
+    assert ctx.tool.preparation_owner(args, ctx) == args
+    with pytest.raises(ScientificDiagnostic, match='graph.scanpy_connectivities'):
+        validate_input_properties(args, ctx)

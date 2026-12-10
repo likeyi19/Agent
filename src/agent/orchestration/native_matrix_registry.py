@@ -96,8 +96,16 @@ def tool_spec(owner):
             conversational_choice=True, planner_choice=True)
     if owner.package in ('scanpy','episcanpy'):
         optional['root_cell'] = arg((str,), 'Explicit exact observation ID for DPT; adapted only on the task-local AnnData. Omission retains a valid source uns.iroot. Never infer a root.', scientific_parameter=True, conversational_exact_string=True)
+    if owner.package in ('scanpy', 'episcanpy'):
+        optional['root_group'] = arg((str,), 'Exact observed starting population explicitly requested for DPT, or an exact answer to the starting population question.', scientific_parameter=True, conversational_exact_string=True)
+        optional['root_group_field'] = arg((str,), 'Exact categorical obs field for the DPT starting population.', scientific_parameter=True, conversational_exact_string=True, observation_source='dataset')
     raw_fields = set()
     if owner.package == 'scanpy':
+        optional['groups'] = arg((str,), 'Exact existing categorical obs field supplied to native PAGA groups.',
+            scientific_parameter=True, conversational_exact_string=True, observation_source='dataset')
+        optional['init_pos'] = arg((str,), 'Choose PAGA initialization only for an explicit PAGA-initialized Scanpy UMAP request.',
+                                   choices=('paga',), scientific_parameter=True, planner_choice=True,
+                                   conversational_choice=True)
         optional['group_column'] = arg((str,), 'Explicit researcher-supplied obs column for grouping projection in tl.rank_genes_groups.', scientific_parameter=True)
         optional['grouping_path'] = arg((str, Path),
             'Accepted grouping for tl.rank_genes_groups on reused Gene Activity; exact common source ancestry required.',
@@ -155,8 +163,9 @@ def tool_spec(owner):
     def scalar(key, **kw):
         if not {**required, **optional}[key].planning.scientific_parameter:
             return base_scalar(key, **kw)
-        functions={'root_cell':('tl.dpt',),'qc_population':('pp.import_fragments','pp.filter_cells'),
-                   'qc_thresholds':('pp.import_fragments','pp.filter_cells')}.get(key,tuple(owner.FUNCTIONS))
+        functions={**dict.fromkeys(('root_cell','root_group','root_group_field'), ('tl.dpt',)),'qc_population':('pp.import_fragments','pp.filter_cells'),
+                   'qc_thresholds':('pp.import_fragments','pp.filter_cells'), 'init_pos':('tl.umap',),
+                   'groups':('tl.paga',)}.get(key,tuple(owner.FUNCTIONS))
         if key in TARGET_FIELDS or key in ('target_count_conflict', 'target_candidate_trial'):
             functions = tuple(function for package, function in TARGET_PARAMETERS if package == owner.package)
             if key.startswith('target_resolution_') or key == 'target_max_trials' or key == 'target_candidate_trial':
@@ -248,10 +257,12 @@ def tool_spec(owner):
     from agent.application.native_raw_handoff import prepare_operation
     return ToolSpec(source_encodings={p.name:((('h5ad','bam','fragments') if owner.package=='snapatac2' else ('h5ad',)) if p.name in ('dataset','second') else {'chrom_sizes':('fai','chromosome_sizes_tsv'),'gene_anno':('gtf','gff'),'peaks':('bed',),'whitelist':('barcode_whitelist',)}[p.name]) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, source_input_types={p.name: (('h5ad','bam','external_fragments') if owner.package=='snapatac2' and p.name=='dataset' else ('h5ad',) if p.name in ('dataset','second') else ('attachment','scientific_reference')) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, preparation_owner=prepare_operation, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items()), parameter_metadata=owner.parameter_metadata, output_available=owner.output_available),scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
         application_inputs=frozenset({*raw_fields, 'kwargs',
+            *({'root_group', 'root_group_field'} if owner.package in ('scanpy', 'episcanpy') else set()),
             *({*CANDIDATE_SOURCE, 'target_candidate_trial'} if owner.package != 'Signac' else set()),
             *({'species','assembly'} if owner.package in ('snapatac2','episcanpy') else set()),
             *({'qc_selection','tissue_context'} if owner.package=='snapatac2' else set())}),
-        scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('result.h5ad',)),
+        scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('result.h5ad',),
+            figures=(('paga.png', 'paga_connectivity'),) if owner.package == 'scanpy' else ()),
         result_contract=ResultContract('NativeMatrixResult', owner.RESULT_FIELDS, planning_fields={
             k: _planning_result('Exact native publication/file; null outputs are unavailable for this function.', bindable=True, artifact=A.RAW_SCATAC)
             for k in ('manifest_path', 'manifest_sha256', 'matrix_path', 'matrix_sha256',
@@ -267,7 +278,11 @@ def tool_spec(owner):
             'Preserve source bytes, ordered axes and distinct result semantics. '
             'Select native methods by scientific capabilities and researcher intent, with no package priority.',
             'Use the exact representation key for compatible consumers, including X_epizoo. '
-            'Never substitute incompatible package graphs or invent a DPT root.',
+            'Use compatible accepted prerequisite graphs when available. Do not add pp.neighbors when the selected input already carries a compatible graph and no graph change was requested.',
+            *(('DPT uses native diffusion fallback. Use the researcher-grounded root_group for a named starting population or omit an unknown root so Preparation can ask.',
+               'For a PAGA figure select pl.paga on existing or newly computed tl.paga connectivity. Change the figure with pl.paga on accepted connectivity.',
+               'For a requested PAGA-initialized UMAP choose registered init_pos=paga on Scanpy tl.umap. This selectable source is available even when no native kwargs were declared. Native PAGA plotting supplies missing positions. Prefer an input carrying both PAGA and the requested color field.')
+              if owner.package == 'scanpy' else ()),
             'Use only the documented automatic strategy for that operation. Do not plan candidate scans or invent numeric values.', *notes),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports), producer_ports=(
             Producer('matrix', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),

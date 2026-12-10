@@ -1,6 +1,7 @@
 """Canonical UI choices and active answers share the grounded response evidence."""
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 
 from agent.application import preparation_state as records
 from agent.application.scientific_dialogue import _preparation_outcome, explain_outcome
@@ -123,6 +124,18 @@ def test_exact_scope_selection_is_visible_without_answer_tokens():
         choices=('left','right')).to_dict()
     origin=replace(origin,preparation=record,status='clarification',
         admitted=dict(preparation_result=records.question(record,origin,[req])))
+    language=OutcomeModel(text='Which operation should be adjusted?')
+    state=SimpleNamespace(interactions=(origin,),turns=())
+    sessions=SimpleNamespace(load=lambda _: state)
+    outcome=explain_outcome(sessions,'s',origin,
+        TurnOutcome('clarify','clarification',Clarify('missing_parameter_value',(),True)),language)
+    assert outcome.text==language.text
+    prompt,=language.calls
+    public,=prompt['evidence']['outcome']['preparation']['requirements']
+    assert public['on_screen_choices']
+    assert [choice['label'] for choice in public['offered_choices']]==['left','right']
+    assert any('clarification with on-screen choices' in text and 'recommendation' in text
+               for text in prompt['instructions'])
     choice=records.choices(origin)[1]
     turn=Interaction('selected','',None,0,{},submission=dict(
         clarification_choice=dict(question_turn_id='origin',handle=choice['handle'])))

@@ -46,6 +46,73 @@ def setup(tmp_path, model, registry=None):
     return app,executor
 
 
+@pytest.mark.parametrize('package,function,steps,expected', [
+    (None, 'tl.umap', [('run_scanpy', 'pp.neighbors'), ('run_scanpy', 'tl.umap')], 'TEST_SCIENCE_WITHHELD'),
+    (None, 'tl.umap', [('run_snapatac2', 'tl.umap')], 'TEST_SCIENCE_WITHHELD'),
+    ('SnapATAC2', 'tl.umap', [('run_scanpy', 'pp.neighbors'), ('run_scanpy', 'tl.umap')], 'PLANNER_OUTPUT_INVALID'),
+    ('Scanpy', 'tl.umap', [('run_episcanpy', 'pp.neighbors'), ('run_scanpy', 'tl.umap')], 'TEST_SCIENCE_WITHHELD'),
+    ('Scanpy', 'tl.umap', [('run_episcanpy', 'pp.neighbors'), ('run_scanpy', 'tl.tsne')], 'PLANNER_OUTPUT_INVALID'),
+    (None, 'tl.umap', [('run_scanpy', 'pp.neighbors'), ('run_scanpy', 'tl.tsne')], 'PLANNER_OUTPUT_INVALID'),
+    (None, 'pp.normalize_total', [('run_scanpy', 'pp.normalize_total')], 'TEST_SCIENCE_WITHHELD'),
+    (None, 'pp.pca', [('run_episcanpy', 'tl.pca')], 'TEST_SCIENCE_WITHHELD'),
+])
+def test_registered_plan_preserves_explicit_requirements_without_binding_the_tool_hint(
+        tmp_path, package, function, steps, expected):
+    target = {'pp.normalize_total': 'run_episcanpy', 'pp.pca': 'run_scanpy'}.get(
+        function, 'run_scanpy' if package == 'Scanpy' else 'run_snapatac2')
+    literal = {'tl.umap': 'UMAP', 'pp.pca': 'PCA'}.get(function, function.rsplit('.', 1)[-1])
+    prompt = f'Use {package} for {literal}.' if package else f'Compute {literal}.'
+    start = prompt.index(literal)
+
+    class Candidate(Model):
+        def complete(self, *, prompt, response_schema):
+            value = json.loads(prompt)
+            self.calls.append(value)
+            if 'turn_schema_version' in value:
+                decision = dict(kind='execute_plan', target=target,
+                    arguments=[dict(tool=target, argument='function_name', native_function=function,
+                        value=function, literal=literal, start=start, end=start + len(literal))])
+                offered = response_schema['$defs'].get('requested_implementation_name')
+                if package:
+                    assert offered['enum'] == [package]
+                    decision['implementation_evidence'] = package
+                else:
+                    assert offered is None
+                return json.dumps(dict(turn_schema_version=1, decision=decision))
+            if 'semantic_prompt_version' in value:
+                from agent.orchestration.native_parameters import input_name
+                planned = []
+                for index, (tool, name) in enumerate(steps):
+                    dataset = (dict(kind='step_port', step='step0', source_port='dataset') if index
+                               else dict(kind='input', input='input_path'))
+                    selector = (dict(kind='input', input=input_name(tool, name, 'function_name'))
+                                if (tool, name) == (target, function)
+                                else dict(kind='registered_choice', choice=name))
+                    planned.append(dict(step_id=f'step{index}', tool=tool, control_dependencies=[], sources=[
+                        dict(target='dataset', source=dataset),
+                        dict(target='function_name', source=selector)]))
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned)))
+            if 'output_selection_schema_version' in value:
+                return json.dumps(dict(outputs=[dict(name='result', step_id=f'step{len(steps) - 1}', output_key='matrix_path')]))
+            return OutcomeModel('Analysis has not started.').complete(prompt=prompt, response_schema=response_schema)
+
+    model = Candidate()
+    app, executor = setup(tmp_path, model)
+    source = tmp_path/'cells.h5ad'
+    ad.AnnData(np.arange(40, dtype='float32').reshape(10, 4), obsm={'X_spectral': np.ones((10, 3))}).write_h5ad(source)
+    result = app.submit_turn('session', 'task', prompt, expected_generation=0,
+                             execution_inputs={'input_path': str(source)})
+    assert result.error.code == expected, result.to_dict()
+    state = app._application.sessions.load('session')
+    ready = expected == 'TEST_SCIENCE_WITHHELD'
+    assert state.interactions[-1].admitted['preparation_result']['status'] == ('READY' if ready else 'INVALID')
+    assert len(executor.plans) == ready
+    assert len(state.turns) == ready
+    if ready:
+        assert [(s.tool_name, s.arguments['function_name']) for s in executor.plans[0].steps] == steps
+    assert sum('semantic_prompt_version' in call for call in model.calls) == 1
+
+
 @pytest.mark.parametrize('supplied',[False,True])
 def test_missing_macs_control_has_file_control_and_exact_candidate_continuation(tmp_path,supplied):
     model=Model(); app,executor=setup(tmp_path,model)

@@ -140,6 +140,21 @@ def test_legacy_turn_view_has_explicit_unavailable_display_without_invented_utte
     assert turn.to_dict()['error']['code'] == 'PRESENTATION_UNAVAILABLE'
 
 
+def test_revision_offers_its_saved_turn_figure_without_changing_the_artifact_owner():
+    from dataclasses import replace
+
+    pin = dict(artifact_id='a'*64, figure_id='figure', manifest_sha256='b'*64, png_sha256='c'*64)
+    response = PresentedResponse('execute', 'activated', 'Finished.', version=3, artifacts=(pin,))
+    figure = ArtifactHandle(pin['artifact_id'], 'analysis_figure', pin['png_sha256'], None, 'turn')
+    revision = RevisionView('revision', None, 'turn', True, result=response, artifacts=(figure,))
+    assert revision.to_dict()['artifacts'][0]['revision_id'] is None
+    for mismatched in (replace(figure, turn_id='other'), replace(figure, sha256='d'*64)):
+        with pytest.raises(ValueError, match='different revision'):
+            replace(revision, artifacts=(mismatched,))
+    with pytest.raises(ValueError, match='different revision'):
+        replace(revision, result=None)
+
+
 @pytest.mark.parametrize('build', [
     lambda: ModelChoice('p', 'Display', 1),
     lambda: ModelChoice('p\ninternal', 'Display', False),

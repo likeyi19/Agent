@@ -143,8 +143,14 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
         current = current_requirement(observation(interaction))
         if current is not None:
             locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
-            return replace(outcome, text=question_text(current, locale), language=locale,
-                           clarification=replace(outcome.clarification, choices=(current['argument'],)))
+            question = replace(outcome, text=question_text(current, locale), language=locale,
+                               clarification=replace(outcome.clarification, choices=(current['argument'],)))
+            applicability = current.get('applicability', {})
+            if applicability.get('starting_population') and any(applicability['cell_names'].values()) and model is not None:
+                explanation = dialogue.explain_outcome(sessions, session_id, interaction, question, model)
+                if explanation.error is None and explanation.text:
+                    return explanation
+            return question
     if interaction is not None and (interaction.submission or {}).get('resume_task_id'):
         return replace(outcome, text='')
     if interaction is not None and any((interaction.submission or {}).get(k) for k in (

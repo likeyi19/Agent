@@ -31,7 +31,7 @@ from .sequence_reference import metadata_declarations
 
 from .target_cluster_count import TARGET_FIELDS, CANDIDATE_SOURCE, active as target_active, requested_policy
 
-HANDOFF_ARGUMENTS = frozenset({'function_name', 'kwargs', 'parameter_selection', 'parameter_origin', 'require_asw', 'use_rep'})
+HANDOFF_ARGUMENTS = frozenset({'function_name', 'kwargs', 'parameter_selection', 'parameter_origin', 'require_asw', 'use_rep', 'groups'})
 
 
 def operation_progress_path(root):
@@ -40,7 +40,11 @@ def operation_progress_path(root):
 
 
 def _files(value):
-    return ('local-evidence.h5ad', 'metadata.json', 'native-receipt.json') if value['arguments'].get('local_peaks') else tuple(DELIVERY_FILES)
+    args = value['arguments']
+    if args.get('local_peaks'):
+        return ('local-evidence.h5ad', 'metadata.json', 'native-receipt.json')
+    files = ('result.h5ad', 'metadata.json', 'native-receipt.json')
+    return (*files, 'paga.png') if args.get('function_name') == 'pl.paga' else files
 
 
 def _outputs(value):
@@ -86,6 +90,7 @@ DELIVERY_FILES = {
     'metadata.json': ('Native arguments, source measurement and output interpretation', 'application/json'),
     'native-receipt.json': ('Installed native function completion and versions', 'application/json'),
 }
+PAGA_FIGURE = {'paga.png': ('PAGA inferred group connectivity', 'image/png')}
 LIMITATIONS = ('Independent native invocation, not a completed analysis workflow or biological validation. '
     'Source annotations are supplied metadata. Matrix transformations, feature masks and embeddings have distinct meanings. '
     'Native feature names such as genes do not establish biological feature identity. No inferred filtering, genome conversion or upstream rerun. Omitted native arguments retain installed defaults; '
@@ -163,6 +168,12 @@ def prepare_input(args, stage, *, source=None):
     if subset and not backed_subset:
         matrix, membership = subset_input(matrix, args, source or file_closure([args['input_path']])[0])
         effective['_cell_subset'] = membership
+    if args.get('root_group') is not None and args.get('root_cell') is None:
+        from .native_clustering import representative_root
+        details = representative_root(matrix, args.get('kwargs', {}).get('neighbors_key'),
+                                      args['root_group_field'], args['root_group'])
+        effective['_root_selection'] = details
+        args = dict(args, root_cell=details['observation_id'])
     if args.get('function_name')=='tl.dpt' and args.get('root_cell') is None:
         root=matrix.uns.get('iroot')
         if (args.get('cell_subset') is not None or orientation=='features_by_cells'
@@ -211,7 +222,15 @@ def subset_input(matrix, args, source):
         membership['provenance'] = 'exact source obs membership; group labels retain their source meaning'
         membership['complete_group_membership'] = set(positions) == set(group_positions)
     selected = matrix[positions, :]
-    return (selected.to_memory() if matrix.isbacked else selected.copy()), membership
+    subset = selected.to_memory() if matrix.isbacked else selected.copy()
+    if 'iroot' in subset.uns:
+        # AnnData copies uns on row selection. A DPT root is a position on
+        # the old axis, so retain it only when its exact observation survives.
+        old_root = subset.uns.pop('iroot')
+        if args.get('input_orientation') != 'features_by_cells' and isinstance(old_root, (int, np.integer)):
+            if not isinstance(old_root, (bool, np.bool_)) and positions.count(old_root) == 1:
+                subset.uns['iroot'] = positions.index(old_root)
+    return subset, membership
 
 
 @lru_cache(maxsize=128)
@@ -274,8 +293,6 @@ class MatrixPackage:
         checked_file(observed.path,observed.sha256)
         with h5py.File(observed.path,'r') as handle:
             from .peak_h5ad import metadata_item
-            representations=metadata_item(handle,'obsm')
-            reps=tuple(representations) if isinstance(representations,h5py.Group) else ()
             graphs=[]
             uns=metadata_item(handle,'uns')
             if isinstance(uns,h5py.Group):
@@ -293,12 +310,14 @@ class MatrixPackage:
             valid_root=isinstance(root,h5py.Dataset) and root.shape==() and root.dtype.kind in 'iu' and 0<=int(root[()])<len(handle['obs'][handle['obs'].attrs['_index']])
             if metadata_item(handle,'obsp/distances') is not None:
                 graphs.append('snapatac2:distances')
-        if arguments.get('cell_subset') is not None or arguments.get('input_orientation')=='features_by_cells':
+        if (arguments.get('cell_subset') is not None or arguments.get('input_orientation')=='features_by_cells'
+                or 'inherited_graphs' in observed.publication_parameters):
             valid_root=False
             graphs=[]
-        contents=peak_h5ad.scientific_properties(observed.path, ('x','fragment_storage','paired_fragments','native_values','storage_kind'))
+        contents=peak_h5ad.scientific_properties(observed.path,
+            ('x','fragment_storage','paired_fragments','native_values','storage_kind','representations'))
         checked_file(observed.path,observed.sha256)
-        return dict(contents,representations=reps,graphs=tuple(graphs),root=valid_root,observed=True)
+        return dict(contents,graphs=tuple(graphs),root=valid_root,observed=True)
 
     def scientific_contract(self, arguments):
         from dataclasses import replace
@@ -339,7 +358,7 @@ class MatrixPackage:
             if isinstance(features,str):dataset['var.'+features]='boolean'
         representation=kwargs.get('use_rep',arguments.get('use_rep'))
         if self.package=='episcanpy' and function in ('tl.kmeans','tl.hc'):representation='X_pca'
-        if self.package=='snapatac2' and function in ('pp.knn','tl.umap','tl.dbscan') and representation is None:
+        if snap_obsm and representation is None:
             representation='X_spectral'
             parameters['use_rep']={'default':representation,'string_axis':'obsm'}
         if isinstance(representation,str) and (representation!='X' or snap_obsm):dataset['obsm.'+representation]=True
@@ -353,11 +372,23 @@ class MatrixPackage:
                 dataset['graph.scanpy_'+role+'.'+(kwargs.get('neighbors_key') or 'neighbors')]=True
             if 'obsp' in self.FUNCTIONS[function]:parameters['adjacency']={'alternatives':('obsp[kwargs.obsp]','graph[kwargs.neighbors_key]')}
         if self.package=='snapatac2' and function=='tl.leiden':dataset['graph.snapatac2_distances']=True
-        changed_cells=arguments.get('cell_subset') is not None or arguments.get('input_orientation')=='features_by_cells'
-        if changed_cells:
-            invalidated=tuple(name for name in dataset if name.startswith(('graph.','obsp.')) or
-                arguments.get('input_orientation')=='features_by_cells' and name.startswith('obsm.'))
-            if invalidated:parameters['invalidated_input_properties']={'dataset':invalidated}
+        if function == 'pl.paga':
+            effects['dataset_focus'] = 'preserve'
+        if function == 'pl.paga' or function == 'tl.umap' and kwargs.get('init_pos', arguments.get('init_pos')) == 'paga':
+            dataset['uns.paga'] = True
+        transpose = arguments.get('input_orientation') == 'features_by_cells'
+        if arguments.get('cell_subset') is not None or transpose:
+            from agent.orchestration.scientific_inputs import population_dependent
+            invalidated = tuple(name for name in dataset if population_dependent(name)
+                                or transpose and name.startswith('obsm.'))
+            if invalidated:
+                parameters['invalidated_input_properties'] = {'dataset': invalidated}
+        if function == 'tl.paga' and not kwargs.get('copy', False):
+            output['uns.paga'] = True
+        if function == 'tl.diffmap' and not kwargs.get('copy', False):
+            output.update({'obsm.X_diffmap': True, 'uns.diffmap_evals': True})
+        if function == 'tl.dpt':
+            output['obs.dpt_pseudotime'] = True
         if function=='tl.dpt':parameters['root']={'alternatives':('root_cell','uns.iroot'),'diffmap':'native_if_missing'}
         if self.package=='episcanpy' and function=='pp.lsi':
             layer=kwargs.get('tf_idf_layer','tf-idf')
@@ -430,8 +461,9 @@ class MatrixPackage:
         function=arguments.get('function_name');kwargs=arguments.get('kwargs',{})
         from .cell_result import grouping_key, matrix_transform, planned_count_preservation, representation_key
         from .snapatac_raw import FUNCTIONS as RAW_FUNCTIONS
+        from agent.orchestration.scientific_inputs import population_dependent
         source=arguments.get('input_path')
-        requested=tuple(name for name in names if '.' in name or name in ('scanpy_auto_rep','scanpy_x_rep'))
+        requested=tuple(name for name in names if '.' in name or name in ('scanpy_auto_rep','scanpy_x_rep','representation_slots'))
         if self.package=='snapatac2' and function in RAW_FUNCTIONS:
             inherited=(self.input_properties(arguments,context,seen=seen)
                 if function not in ('pp.make_fragment_file','pp.import_fragments') else
@@ -444,8 +476,9 @@ class MatrixPackage:
                     if not kwargs.get('inplace',function=='pp.add_tile_matrix'):
                         requested=tuple(key for key in requested if key.startswith('obs.'))
                 if kwargs.get('inplace',True) and function in ('pp.filter_cells','pp.call_cells'):
-                    requested=tuple(key for key in requested if not key.startswith(('graph.','graph_slot.')))
-                    props={key:value for key,value in props.items() if not key.startswith(('graph.','graph_slot.'))}
+                    invalidated = {name: False for name in requested if population_dependent(name)}
+                    requested = tuple(name for name in requested if name not in invalidated)
+                    props.update(invalidated)
                 if requested:props.update(context.properties(source,requested,seen=seen))
             if function in ('pp.add_tile_matrix','pp.make_peak_matrix','pp.make_gene_matrix'):
                 from .snapatac_raw_worker import peak_measurement
@@ -473,6 +506,8 @@ class MatrixPackage:
             and function in self.FUNCTIONS and arguments.get('cell_subset') is None
             and arguments.get('input_orientation','cells_by_features')=='cells_by_features')
         props=dict(inherited) if retains_slots else {}
+        if arguments.get('cell_subset') is not None or arguments.get('input_orientation') == 'features_by_cells':
+            props.update({name: False for name in requested if population_dependent(name)})
         # read_native presents an explicitly selected layer as native X. This
         # is a source selection, not an inferred or reconstructed measurement.
         if function=='tl.geneactivity':
@@ -516,6 +551,8 @@ class MatrixPackage:
             if rep:
                 reps.add(rep)
                 props['produced_representation']=rep
+                role = 'visualization' if function in ('tl.umap', 'tl.tsne') else 'analytical'
+                props['representation_slots'] = dict(props.get('representation_slots', {}), **{rep: role})
             group=grouping_key(self.package,function,kwargs)
             if group:props.update(grouping_key=group,grouping_step=context.step_id)
             graphs=set(props.get('graphs',()))
@@ -526,6 +563,47 @@ class MatrixPackage:
         props['representations']=tuple(sorted(reps))
         return props
 
+    def _prepare_representation(self, arguments, context):
+        from agent.orchestration.scientific_inputs import (
+            ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement,
+        )
+
+        function = arguments['function_name']
+        kwargs = arguments.get('kwargs', {})
+        if ('use_rep' not in self.FUNCTIONS[function] or 'use_rep' in kwargs or 'use_rep' in arguments
+                or kwargs.get('n_pcs') == 0 or arguments.get('count_slot', 'X') != 'X'
+                or arguments.get('input_orientation', 'cells_by_features') != 'cells_by_features'):
+            return arguments
+        requested = bool(context.admitted.get('embedding_evidence'))
+        contract = self.scientific_contract(arguments)
+        default = contract.parameters.get('use_rep', {}).get('default')
+        default_property = 'obsm.' + default if default else 'scanpy_auto_rep'
+        source = arguments['input_path']
+        properties = context.properties(source, (default_property, 'representations', 'representation_slots'))
+        if not requested and properties.get(default_property) is not False:
+            return arguments
+
+        roles = properties.get('representation_slots', {})
+        candidates = tuple(
+            key for key in properties.get('representations', ())
+            if roles.get(key) == 'analytical' or (key not in ('X_umap', 'X_tsne', 'spatial')
+                and not key.startswith('X_draw_graph_') and roles.get(key) != 'visualization')
+        )
+        documented = tuple(key for key in candidates if roles.get(key) == 'analytical')
+        candidates = documented or candidates
+        if len(candidates) == 1:
+            if default == candidates[0] and properties.get(default_property):
+                return arguments
+            return dict(arguments, kwargs=dict(kwargs, use_rep=candidates[0]))
+        if candidates:
+            raise ScientificInputRequired(ScientificInputRequirement('kwargs', 'kwargs', 'scalar',
+                member='use_rep', choices=candidates, dependencies=('source:bytes',),
+                applicability=dict(observed_selection=True)))
+        if requested and 'representations' in properties:
+            raise ScientificDiagnostic('NATIVE_EXISTING_EMBEDDING_REQUIRED',
+                'The selected source has no available analytical cell embedding. Select an input with an embedding.')
+        return arguments
+
     def prepare_operation(self, arguments, context):
         """Preparable presence checks; native numerical/graph validation still runs."""
         from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, parameter_requirements
@@ -533,7 +611,7 @@ class MatrixPackage:
         if function is not None and not self.parameter_selection_applicable(arguments):
             raise ScientificDiagnostic('NATIVE_PARAMETER_SELECTION_NOT_APPLICABLE',
                 'Parameter selection applies only to adapted native clustering functions.')
-        if arguments.get('root_cell') is not None and function!='tl.dpt':
+        if any(arguments.get(k) is not None for k in ('root_cell', 'root_group', 'root_group_field')) and function!='tl.dpt':
             raise ScientificDiagnostic('NATIVE_ROOT_NOT_APPLICABLE','root_cell applies only to DPT.')
         if function is None or 'input_path' not in arguments:
             return arguments
@@ -543,6 +621,45 @@ class MatrixPackage:
         if self.package=='snapatac2' and function in RAW_FUNCTIONS:
             from .snapatac_raw import prepare_operation
             return prepare_operation(arguments,context)
+        if function in self.FUNCTIONS:
+            arguments = self._prepare_representation(arguments, context)
+            kwargs = arguments.get('kwargs', {})
+        if self.package == 'scanpy' and function == 'tl.umap' and context.interaction is not None:
+            if 'init_pos' not in kwargs and arguments.get('init_pos') is not None:
+                kwargs = dict(kwargs, init_pos=arguments['init_pos'])
+                arguments = dict(arguments, kwargs=kwargs)
+            init = kwargs.get('init_pos')
+            if (isinstance(init, str) and init != 'paga' and init.casefold() == 'paga'
+                    and not context.properties(arguments['input_path'], ('obsm.' + init,)).get('obsm.' + init)):
+                kwargs = dict(kwargs, init_pos='paga')
+                arguments = dict(arguments, kwargs=kwargs)
+        if (self.package in ('scanpy', 'episcanpy')
+                and function in ('tl.leiden', 'tl.louvain', 'tl.umap', 'tl.paga', 'tl.diffmap', 'tl.dpt')
+                and context.interaction is not None
+                and kwargs.get('neighbors_key') is None and kwargs.get('obsp') is None):
+            source = arguments['input_path']
+            observed = context.existing(source)
+            role = 'distances' if function == 'tl.paga' and kwargs.get('model', 'v1.2') == 'v1.2' else 'connectivities'
+            if observed is not None:
+                prefix = 'graph.scanpy_' + role + '.'
+                default = prefix + 'neighbors'
+                candidates = tuple(dict.fromkeys(record['neighbors_key'] for record in observed.graph_inputs
+                    if record.get('neighbors_key') not in (None, 'neighbors')))
+                props = context.properties(source, (default, *(prefix + key for key in candidates)))
+                usable = tuple(key for key in candidates if props.get(prefix + key))
+                if not props.get(default) and len(usable) == 1:
+                    kwargs = dict(kwargs, neighbors_key=usable[0])
+                    arguments = dict(arguments, kwargs=kwargs)
+                elif not props.get(default) and len(usable) > 1:
+                    from agent.orchestration.scientific_inputs import ScientificInputRequirement
+                    raise ScientificInputRequired(ScientificInputRequirement('kwargs', 'kwargs', 'scalar',
+                        member='neighbors_key', choices=usable, dependencies=('source:bytes',),
+                        applicability=dict(observed_selection=True)), bindings=arguments)
+        if function == 'tl.paga' and context.interaction is not None:
+            from agent.application.observation_preparation import prepare_grouping_field
+            if kwargs.get('groups', arguments.get('groups')) is not None or 'groups' not in kwargs:
+                arguments = prepare_grouping_field(arguments, context, member='groups', field_argument='groups')
+            kwargs = arguments.get('kwargs', {})
         from .native_clustering import TARGET_PARAMETERS
         from .target_cluster_count import prepare as prepare_target_count
         arguments = prepare_target_count(self.package, function, arguments, context,
@@ -592,12 +709,19 @@ class MatrixPackage:
                     ids=selected_root_axis(observed.path,arguments)
                     if ids.count(arguments['root_cell'])!=1:
                         raise ScientificDiagnostic('NATIVE_ROOT_INVALID','DPT root_cell must identify one observation in the selected input population.')
-            elif not self.input_properties(arguments,context).get('root'):
+            elif arguments.get('root_group') is not None or not self.input_properties(arguments,context).get('root'):
+                if context.interaction is not None:
+                    from agent.application.observation_preparation import prepare_grouping_field
+                    arguments = prepare_grouping_field(arguments, context, field_argument='root_group_field', root=True)
+                    if arguments.get('root_group') is not None and arguments.get('root_group_field') is not None:
+                        return arguments
                 raise ScientificInputRequired(*parameter_requirements(context.tool,('root_cell',)),bindings=arguments)
         return arguments
 
     def __init__(self, package, version, runtime, functions, native_arguments, guidance):
         self.package, self.version, self.runtime = package, version, runtime
+        if package == 'scanpy':
+            self.DELIVERY_FILES = DELIVERY_FILES | PAGA_FIGURE
         if package == 'Signac':
             self.invoke = self.invoke_signac
         if package == 'episcanpy':
@@ -614,6 +738,10 @@ class MatrixPackage:
             self.DELIVERY_FILES = {**DELIVERY_FILES, **raw.RAW_FILES}
         self.FUNCTIONS, self.guidance = functions, guidance
         members = set().union(*map(set, functions.values()))
+        if package == 'scanpy':
+            documented = {key for key, _ in native_arguments}
+            native_arguments = (*native_arguments, *((key, 'Native PAGA plotting ' + key + '.')
+                for key in functions['pl.paga'] if key not in documented))
         self.NATIVE_ARGUMENTS = tuple((key, text) for key, text in native_arguments if key in members)
         self.TOOL = 'run_' + package.lower()
         self.KIND = 'native_' + package.lower() + '_matrix'
@@ -631,7 +759,7 @@ class MatrixPackage:
             self.PROFILE = digest(dict(contract=self.CONTRACT, version=version,
                 adaptation='native raw and matrix functions; lossless KD-tree f32 execution view; retained representation.v6'))
         self.publication = NativePublication(tool=self.TOOL, kind=self.KIND, contract=self.CONTRACT,
-            profile=self.PROFILE, verifier=self.VERIFIER, files=raw.files if package == 'snapatac2' else tuple(DELIVERY_FILES),
+            profile=self.PROFILE, verifier=self.VERIFIER, files=raw.files if package == 'snapatac2' else _files if package == 'scanpy' else tuple(DELIVERY_FILES),
             arguments=arguments, outputs=raw.outputs if package == 'snapatac2' else {'matrix': 'result.h5ad'})
         if package == 'snapatac2':
             self.publication.files = lambda value: _files(value) if value['arguments'].get('local_peaks') else raw.files(value)
@@ -683,6 +811,16 @@ class MatrixPackage:
         validate_policy(self.package, function, args, parameter)
         if requested_policy(args) == 'target_count' and parameter in kwargs and not args.get('target_count_conflict'):
             raise ValueError('Resolve the conflicting explicit native parameter and target cluster count before execution.')
+        if args.get('init_pos') is not None:
+            if self.package != 'scanpy' or function != 'tl.umap' or args['init_pos'] != 'paga':
+                raise ValueError('The PAGA initialization choice requires Scanpy UMAP.')
+            kwargs = dict(kwargs)
+            kwargs.setdefault('init_pos', args['init_pos'])
+        if args.get('groups') is not None:
+            if function != 'tl.paga' or 'groups' not in self.FUNCTIONS[function]:
+                raise ValueError('The selected native function does not accept PAGA groups.')
+            kwargs = dict(kwargs)
+            kwargs.setdefault('groups', args['groups'])
         if args.get('use_rep') is not None:
             if 'use_rep' not in self.FUNCTIONS[function]:
                 raise ValueError('Representation selection requires a native use_rep parameter')
@@ -829,9 +967,13 @@ class MatrixPackage:
             if context is not None:
                 context.validate_anchors()
                 from .cell_result import NATIVE, describe
+                from .cell_subsetting import KIND as SUBSET_KIND
                 lineage = {}
                 for proof in context.proofs.values():
                     result = proof.result_metadata
+                    if proof.kind == SUBSET_KIND:
+                        lineage[result['matrix_path'], result['matrix_sha256']] = (proof, None)
+                        continue
                     for tool in NATIVE:
                         if proof.kind != 'native_' + tool.removeprefix('run_') + '_matrix':
                             continue
@@ -839,6 +981,8 @@ class MatrixPackage:
                         lineage[result.get('matrix_path'), result.get('matrix_sha256')] = (proof, descriptor)
                         if result.get('matrix_path') == str(args['input_path']) and result.get('matrix_sha256') == source['sha256']:
                             request['graph_inputs'] = _serialize(result['parameters'].get('graph_inputs', []))
+                            if 'diffusion_graph' in result['parameters']:
+                                request['diffusion_graph'] = _serialize(result['parameters']['diffusion_graph'])
                 # Only this source's accepted ancestry can identify a custom
                 # UMAP slot. The most recent writer owns an overwritten field.
                 visualizations, written, visited = set(), set(), set()
@@ -851,11 +995,19 @@ class MatrixPackage:
                     if coordinate and coordinate not in written:
                         visualizations.add(coordinate)
                     written.update(slot[5:] for slot in result['result_slots'] if slot.startswith('obsm.'))
+                    parameters = result['parameters']
+                    if (proof.kind == SUBSET_KIND and result['n_original_cells'] != result['n_cells']
+                            or parameters.get('cell_subset') is not None
+                            or parameters.get('input_orientation') == 'features_by_cells'):
+                        if 'X_diffmap' not in written:
+                            request['inherited_diffusion_map'] = True
+                        break
                     original = proof.description['manifest']['arguments']['input_path']
                     location = (original, result['source_identity']['sha256'])
                 request['visualization_representations'] = sorted(visualizations)
             if args.get('cell_subset') is not None or args.get('input_orientation') == 'features_by_cells':
                 request['graph_inputs'] = []
+                request['inherited_diffusion_map'] = True
         if fragment_rows is not None:
             if self.package != 'snapatac2' or args['function_name'] != 'pp.make_peak_matrix':
                 raise ValueError('Selected fragment rows require native peak counting')
@@ -982,7 +1134,8 @@ class MatrixPackage:
         kwargs = args.get('kwargs', {})
         return (self.package != 'Signac' and function in self.FUNCTIONS
                 and not (self.package == 'snapatac2' and function in raw)
-                and function not in ('tl.geneactivity', 'tl.diff_test', 'tl.dpt')
+                and function not in ('tl.geneactivity', 'tl.diff_test', 'tl.dpt', 'pl.paga')
+                and kwargs.get('init_pos', args.get('init_pos')) != 'paga'
                 and (function != 'pp.calculate_qc_metrics' or kwargs.get('inplace') is True)
                 and not (self.package == 'episcanpy' and function in ('tl.kmeans', 'tl.hc')
                          and 'num_clusters' not in kwargs)
@@ -1240,6 +1393,16 @@ class MatrixPackage:
                     summary['parameters'][key] = receipt[key]
             if receipt.get('native_method_attribution',{}).get('conflict'):
                 summary['limitations'] += ' The installed epiScanpy wrapper replaced the requested ranking method; see native_method_attribution.'
+            if '_root_selection' in effective:
+                summary['parameters']['root_selection'] = effective['_root_selection']
+            elif args['function_name'] == 'tl.dpt':
+                summary['parameters']['root_selection'] = dict(
+                    method='explicit_observation' if args.get('root_cell') is not None else 'retained_native_root',
+                    observation_id=cells[int(output.uns['iroot'])])
+            for key in ('paga_layout', 'diffusion_map', 'diffusion_graph',
+                        'replaced_incompatible_diffusion_map'):
+                if key in receipt:
+                    summary['parameters'][key] = receipt[key]
             if '_cell_subset' in effective:
                 summary['parameters']['cell_subset'] = effective['_cell_subset']
             if '_grouping_projection' in effective:
@@ -1267,6 +1430,9 @@ class MatrixPackage:
             if positions is not None:
                 output.uns['agent_native_invocation']['source_axis_positions'] = positions
             output.write_h5ad(root / 'result.h5ad')
+            if args['function_name'] == 'pl.paga':
+                shutil.copyfile(stage / 'paga.png', root / 'paga.png')
+                summary['limitations'] += ' PAGA shows inferred group connectivity. Connectivity does not establish developmental direction.'
             if gene_activity:
                 from .native_gene_activity import publish_description
                 summary['source_identity']['references'] = [dict(role='gene_anno', sha256=annotation['sha256'])]
@@ -1293,7 +1459,7 @@ class MatrixPackage:
 
     def invoke(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None, matrix_semantics=None, use_rep=None, parameter_selection=None, root_cell=None,
                gene_activity=None, cell_subset=None, input_orientation=None, grouping_path=None, group_column=None, require_asw=None,
-               parameter_origin=None, continuous_operations=None,
+               parameter_origin=None, continuous_operations=None, root_group=None, root_group_field=None, init_pos=None, groups=None,
                target_cluster_count=None, target_count_source=None, target_reference_field=None,
                target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
                target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
@@ -1305,7 +1471,7 @@ class MatrixPackage:
     def invoke_episcanpy(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None,
                          matrix_semantics=None, use_rep=None, parameter_selection=None, root_cell=None, gene_anno_path=None,
                          gene_anno_sha256=None, species=None, assembly=None, gene_activity=None, cell_subset=None, input_orientation=None, require_asw=None,
-                         parameter_origin=None, continuous_operations=None,
+                         parameter_origin=None, continuous_operations=None, root_group=None, root_group_field=None,
                          target_cluster_count=None, target_count_source=None, target_reference_field=None,
                          target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
                          target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
@@ -1516,6 +1682,11 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     'tl.umap': ('min_dist', 'spread', 'n_components', 'maxiter', 'alpha', 'gamma', 'negative_sample_rate', 'init_pos', 'random_state', 'a', 'b', 'copy', 'method', 'neighbors_key'),
     'tl.tsne': ('n_pcs', 'use_rep', 'perplexity', 'early_exaggeration', 'learning_rate', 'random_state', 'use_fast_tsne', 'n_jobs', 'copy', 'metric'),
     'tl.paga': ('groups', 'use_rna_velocity', 'model', 'neighbors_key', 'copy'),
+    'pl.paga': ('threshold', 'color', 'layout', 'layout_kwds', 'init_pos', 'root', 'labels', 'single_component',
+        'solid_edges', 'dashed_edges', 'transitions', 'fontsize', 'fontweight', 'fontoutline', 'text_kwds',
+        'node_size_scale', 'node_size_power', 'edge_width_scale', 'min_edge_width', 'max_edge_width',
+        'arrowsize', 'title', 'left_margin', 'random_state', 'normalize_to_color', 'cmap', 'colorbar',
+        'cb_kwds', 'frameon', 'add_pos', 'use_raw'),
     'tl.rank_genes_groups': ('groupby', 'use_raw', 'groups', 'reference', 'n_genes', 'rankby_abs', 'pts', 'key_added', 'copy', 'method', 'corr_method', 'tie_correct', 'layer'),
     'tl.score_genes': ('gene_list', 'ctrl_size', 'gene_pool', 'n_bins', 'score_name', 'random_state', 'copy', 'use_raw'),
     'tl.dpt': ('n_dcs', 'n_branchings', 'min_group_size', 'allow_kendall_tau_shift', 'neighbors_key', 'copy'),

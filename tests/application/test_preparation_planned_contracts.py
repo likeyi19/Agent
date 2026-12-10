@@ -207,3 +207,31 @@ def test_root_observation_reads_only_bounded_axis_metadata(tmp_path,monkeypatch)
     with peak_h5ad.inspection_limits(8,8):
         with pytest.raises(ValueError,match='limit|budget'):
             native_matrix.selected_root_axis(path,{})
+
+
+def test_marker_aliases_require_one_biological_identity(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import sqlite3
+    from agent.tools.analysis import unified_annotation
+
+    path = tmp_path / 'reference.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE cl_terms(cl_id TEXT, cl_name TEXT);
+            CREATE TABLE cell_types(cell_type_id TEXT, cell_type_name TEXT, cl_id TEXT, cl_relation TEXT);
+            CREATE TABLE marker_evidence(original_cell_name TEXT, cell_type_id TEXT);
+            INSERT INTO cl_terms VALUES ('CL:1','monocyte'), ('CL:2','other cell'),
+                ('CL:3','same name'), ('CL:4','same name');
+            INSERT INTO cell_types VALUES ('a','Monocytes','CL:1','equivalent'),
+                ('b','Mono','CL:1','equivalent'), ('c','Other subtype','CL:2','broader'),
+                ('d','First name','CL:3','equivalent'), ('e','Second name','CL:4','equivalent');
+            INSERT INTO marker_evidence VALUES ('  Mono  ','a'), ('MONO','b'),
+                ('Straße cell','c'), ('shared','d'), ('shared','e');
+        """)
+    database = dict(path=str(path), sha256=sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(unified_annotation, 'installed', lambda _: dict(resource=dict(database=database)))
+    assert unified_annotation.observed_cell_names(None, [' MONO ', 'cl:1', 'STRASSE   CELL', 'shared', 'unknown']) == {
+        ' MONO ': dict(cell_ontology_id='CL:1', name='monocyte'),
+        'cl:1': dict(cell_ontology_id='CL:1', name='monocyte'),
+        'STRASSE   CELL': dict(cell_ontology_id=None, name='Other subtype'),
+    }

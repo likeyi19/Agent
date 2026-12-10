@@ -206,6 +206,11 @@ textarea { display: block; resize: vertical; min-height: 92px; max-height: 260px
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 3px;
 }
+input:is(:not([type]), [type="text"], [type="number"]):focus {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
 a { color: var(--accent); }
 select:enabled:hover:not([aria-invalid=true]) { border-color: var(--strong-line); }
 :root[data-focus-modality="pointer"] :is(select, #language-toggle, #recent-toggle, #model-choice, #language-menu button, #model-menu button):focus {
@@ -214,7 +219,7 @@ select:enabled:hover:not([aria-invalid=true]) { border-color: var(--strong-line)
 a:hover, summary:hover { color: var(--ink); }
 input[type="checkbox"], input[type="radio"], progress { accent-color: var(--accent); }
 :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
-:is(input, select, textarea)[aria-invalid="true"] { border-color: var(--error); box-shadow: inset 0 0 0 1px var(--error); }
+:is(input, select, textarea)[aria-invalid="true"], input[aria-invalid="true"]:focus { border-color: var(--error); box-shadow: inset 0 0 0 1px var(--error); }
 button, .response-actions > details > summary {
   min-height: 36px; padding: 6px 10px; border-radius: 6px; font: 600 13px/1.5 var(--ui);
 }
@@ -377,6 +382,10 @@ summary::-webkit-details-marker { display: none; }
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 15px; line-height: 1.78; }
 .assistant .message-text > :is(p, ul, ol) { margin: 0 0 .5em; }
 .assistant .message-text :is(ol, ul) { padding-inline-start: 1.6em; }
+.message-text .scientific-table { white-space: normal; }
+.message-text .scientific-table th { color: var(--ink); background: var(--hover); }
+.message-text .scientific-table :is(th, td)[data-align="center"] { text-align: center; }
+.message-text .scientific-table :is(th, td)[data-align="right"] { text-align: right; }
 .response-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-block-start: 8px; }
 .result-buttons { display: flex; gap: 6px; }
 .response-actions fieldset { min-width: 0; }
@@ -639,7 +648,8 @@ summary::-webkit-details-marker { display: none; }
 .execution-progress-row:first-child { display: flex; }
 .execution-operation { overflow-wrap: anywhere; }
 .execution-duration { margin-inline-start: auto; }
-.execution-duration, .execution-percentage, .progress-quantity { color: var(--muted); }
+.execution-duration, .execution-percentage, .progress-quantity, .execution-phase, .step-implementation { color: var(--muted); }
+.execution-phase { overflow-wrap: anywhere; }
 .execution-duration, .execution-percentage, .progress-quantity, .attachment-state, #upload-status {
   font-variant-numeric: tabular-nums;
 }
@@ -670,6 +680,8 @@ summary::-webkit-details-marker { display: none; }
   @keyframes conversation-appear { from { opacity: .72; } }
 }
 .step-detail-list { font-size: .85rem; padding-left: 1.5rem; max-height: 15rem; overflow: auto; overflow-wrap: anywhere; }
+.step-detail-row { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; }
+.step-implementation { max-inline-size: 55%; text-align: end; }
 @media (max-width: 700px) { .scientific-file { flex-wrap: wrap; gap: .5rem; } }
 
 .workflow-summary {
@@ -709,6 +721,13 @@ summary::-webkit-details-marker { display: none; }
 .requested-parameter { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }
 .requested-parameter label { flex: 1 1 13rem; }
 .requested-parameter label :is(input, select) { display: block; width: 100%; }
+.requested-parameter.scalar-parameter > label { margin-bottom: 0; }
+.requested-parameter.scalar-parameter :is(input, select, button[type="submit"]) {
+  block-size: 36px; min-block-size: 36px; padding-block: 6px;
+}
+@media (pointer: coarse) {
+  .requested-parameter.scalar-parameter :is(input, select, button[type="submit"]) { block-size: 44px; }
+}
 .indexed-results { width: 100%; }
 .indexed-results > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .indexed-results :is(strong, span) { grid-column: 1 / -1; }

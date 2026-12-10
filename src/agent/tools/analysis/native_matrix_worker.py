@@ -42,7 +42,7 @@ def operation_parameters(req, receipt, count_slot):
                   count_slot=count_slot, effective_native_parameters=receipt['effective_parameters'],
                   result_shapes=receipt.get('result_shapes', {}))
     for key in ('graph_inputs', 'parameter_selection', 'input_adaptation',
-                'native_method_attribution', 'grouping_summary'):
+                'native_method_attribution', 'grouping_summary', 'diffusion_graph'):
         if key in receipt:
             values[key] = receipt[key]
     selection = receipt.get('parameter_selection')
@@ -167,6 +167,42 @@ def invoke_operation(a, req, stage, request_sha):
             if hashlib.file_digest(handle, 'sha256').hexdigest() != candidate['sha256']:
                 raise ValueError('Accepted candidate H5AD bytes changed.')
         retained = (ad.read_h5ad(path), candidate['evidence'], candidate['trial'])
+    paga_layout = None
+    if package == 'scanpy' and name == 'tl.umap' and kwargs.get('init_pos') == 'paga':
+        from scanpy.pl import paga
+        if 'pos' not in a.uns.get('paga', {}):
+            paga(a, plot=False, show=False)
+            paga_layout = 'computed_with_scanpy.pl.paga'
+        else:
+            paga_layout = 'retained'
+    had_paga_positions = 'pos' in a.uns.get('paga', {})
+    if name == 'tl.paga' and had_paga_positions:
+        # Positions belong to the earlier coarse graph and category axis.
+        a.uns['paga'].pop('pos')
+    diffmap_graph = req.get('diffusion_graph')
+    diffusion_recomputed = False
+    selected_graph = None
+    if name in ('tl.dpt', 'tl.diffmap'):
+        from native_clustering import diffusion_graph
+        selected_graph = diffusion_graph(a, kwargs.get('neighbors_key'))
+        if name == 'tl.dpt' and 'X_diffmap' in a.obsm:
+            incompatible_graph = diffmap_graph is not None and any(
+                diffmap_graph.get(field) != selected_graph[field] for field in ('cells_sha256', 'connectivities_sha256'))
+            if (incompatible_graph or req.get('inherited_diffusion_map')
+                    or a.obsm['X_diffmap'].shape[1] < kwargs.get('n_dcs', 10) or 'diffmap_evals' not in a.uns):
+                del a.obsm['X_diffmap']
+                a.uns.pop('diffmap_evals', None)
+                diffusion_recomputed = True
+    had_diffmap = 'X_diffmap' in a.obsm
+    if name == 'tl.diffmap' or name == 'tl.dpt' and not had_diffmap:
+        diffmap_graph = selected_graph
+    if name == 'tl.dpt' and not had_diffmap and kwargs.get('n_dcs', 10) > 15:
+        from scanpy.tl import diffmap
+        diffmap(a, n_comps=kwargs['n_dcs'], neighbors_key=kwargs.get('neighbors_key'))
+    if name == 'pl.paga':
+        import matplotlib
+        matplotlib.use('Agg')
+        call_kwargs = dict(kwargs, show=False, save=False)
     try:
         invoking = time.perf_counter()
         native_started_at = datetime.now(timezone.utc).isoformat()
@@ -182,6 +218,13 @@ def invoke_operation(a, req, stage, request_sha):
         if restored_rep is not None:
             a.obsm[restored_rep[0]] = restored_rep[1]
     native_type = type(result).__module__ + '.' + type(result).__name__
+    if name == 'pl.paga':
+        import matplotlib.pyplot as plt
+        # Native plotting owns edges, thresholds, positions and drawing.
+        axes = result[0] if isinstance(result, list) else result
+        (axes.figure if axes is not None else plt.gcf()).savefig(stage / 'paga.png', bbox_inches='tight')
+        plt.close('all')
+        result = None
     independent = result is not None and not isinstance(result, ad.AnnData)
     if isinstance(result, ad.AnnData):
         a = result
@@ -216,14 +259,18 @@ def invoke_operation(a, req, stage, request_sha):
             key = kwargs.get('key_added') or 'neighbors'
             slots += ['uns.' + key, 'obsp.' + a.uns[key]['distances_key'], 'obsp.' + a.uns[key]['connectivities_key']]
         elif name == 'tl.diffmap': slots += ['obsm.X_diffmap', 'uns.diffmap_evals']
-        elif name == 'tl.dpt': slots += ['obs.' + k for k in a.obs if k.startswith('dpt_')]
+        elif name == 'tl.dpt':
+            slots += ['obs.' + k for k in a.obs if k.startswith('dpt_')]
+            if not had_diffmap:
+                slots += ['obsm.X_diffmap', 'uns.diffmap_evals']
         elif name == 'tl.tsne': slots += ['obsm.X_tsne', 'uns.tsne']
         elif name == 'tl.umap':
             slots += ['obsm.X_' + kwargs.get('key_added', 'umap')] if package == 'snapatac2' else ['obsm.X_umap', 'uns.umap']
         elif name in ('tl.leiden', 'tl.louvain', 'tl.kmeans', 'tl.hc', 'tl.dbscan'):
             slots += ['obs.' + grouping_key(package, name, kwargs)]
             if package != 'snapatac2' and name in ('tl.leiden', 'tl.louvain'): slots += ['uns.' + name.split('.')[1]]
-        elif name == 'tl.paga': slots += ['uns.paga']
+        elif name == 'tl.paga' or name == 'pl.paga' and kwargs.get('add_pos', True):
+            slots += ['uns.paga']
         elif name in ('tl.rank_genes_groups', 'tl.rank_features'):
             wrapper_default='rank_features_groups' if name=='tl.rank_features' else 'rank_genes_groups'
             slots += ['uns.'+(kwargs.get('key_added',wrapper_default) or 'rank_genes_groups')]
@@ -279,7 +326,18 @@ def invoke_operation(a, req, stage, request_sha):
         measurement=measurement, layer_semantics=layer_semantics)
     effective = {k: p.default for k, p in inspect.signature(function).parameters.items()
         if p.default is not inspect.Parameter.empty}
-    effective.update(kwargs)
+    effective.update(call_kwargs)
+    if paga_layout is not None:
+        receipt['paga_layout'] = paga_layout
+        if paga_layout != 'retained':
+            receipt['result_slots'] = sorted(set(receipt['result_slots']) | {'uns.paga'})
+    if name == 'tl.dpt':
+        receipt['diffusion_map'] = ('retained' if had_diffmap else 'native_diffmap_for_requested_components'
+            if kwargs.get('n_dcs', 10) > 15 else 'native_dpt_fallback')
+        if diffusion_recomputed:
+            receipt['replaced_incompatible_diffusion_map'] = True
+    if diffmap_graph is not None:
+        receipt['diffusion_graph'] = diffmap_graph
     if selection and selection.get('strategy') == 'target_count' and selection['selected_value'] is None:
         effective.pop(selection['parameter'], None)
     receipt['effective_parameters'] = effective
@@ -416,6 +474,7 @@ def main(request_path):
         loaded = time.perf_counter()
         receipts = []
         graphs = operations[0].get('graph_inputs', [])
+        diffmap_graph = operations[0].get('diffusion_graph')
         visualizations = set(operations[0].get('visualization_representations', []))
         for operation_index, operation in enumerate(operations):
             name = operation['function_name']
@@ -440,6 +499,7 @@ def main(request_path):
                 encoded = json.dumps(receipts[-1], sort_keys=True, default=_receipt_default).encode()
                 predecessor['upstream_operation'] = hashlib.sha256(encoded).hexdigest()
             a, receipt = invoke_operation(a, dict(operation, **predecessor, graph_inputs=graphs,
+                diffusion_graph=diffmap_graph,
                 visualization_representations=sorted(visualizations)), stage, request_sha)
             receipt.update(predecessor)
             receipt.update(n_cells=a.n_obs, n_features=a.n_vars)
@@ -454,6 +514,7 @@ def main(request_path):
             if receipt['layer_semantics']:
                 a.uns.setdefault('layer_semantics', {}).update(receipt['layer_semantics'])
             graphs = receipt.get('graph_inputs', [])
+            diffmap_graph = receipt.get('diffusion_graph')
             visualizations.difference_update(slot[5:] for slot in receipt['result_slots'] if slot.startswith('obsm.'))
             if name == 'tl.umap':
                 from cell_result import representation_key

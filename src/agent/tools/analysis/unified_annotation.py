@@ -566,3 +566,38 @@ def reportable_identity(annotation):
     return dict(label=final['cell_name'] if final else 'Unknown', identity=final['id'] if final else None,
         concept=final['concept'] if final else '', mapping=final['mapping'] if final else None,
         relation='observed' if final else 'unresolved', inherited=False)
+
+
+def observed_cell_names(library, labels):
+    """Find exact standard names and unambiguous source aliases for observed labels."""
+    entry = installed(library)
+    database = entry['resource']['database']
+    from agent.tools._file_identity import checked_file
+    from agent.tools.data.scatac_reference import identity_text
+
+    path = checked_file(database['path'], database['sha256'])
+    wanted = {label: identity_text(label) for label in labels}
+    with read_only(path) as db:
+        db.create_function('identity_text', 1, lambda value: identity_text(value) if value else None)
+        rows = db.execute("""
+            WITH wanted AS (SELECT value AS label FROM json_each(?)),
+            matches AS (
+              SELECT w.label, t.cl_id AS identity, t.cl_id, t.cl_name FROM wanted w JOIN cl_terms t
+                ON identity_text(t.cl_name) = w.label OR identity_text(t.cl_id) = w.label
+              UNION
+              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), t.cl_id, coalesce(t.cl_name, c.cell_type_name)
+                FROM wanted w JOIN cell_types c ON identity_text(c.cell_type_name) = w.label
+                LEFT JOIN cl_terms t ON t.cl_id = c.cl_id AND c.cl_relation = 'equivalent'
+              UNION
+              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), t.cl_id, coalesce(t.cl_name, c.cell_type_name)
+                FROM wanted w JOIN (SELECT DISTINCT original_cell_name, cell_type_id
+                                    FROM marker_evidence) m ON identity_text(m.original_cell_name) = w.label
+                JOIN cell_types c ON c.cell_type_id = m.cell_type_id
+                LEFT JOIN cl_terms t ON t.cl_id = c.cl_id AND c.cl_relation = 'equivalent'
+            )
+            SELECT label, max(cl_id), max(cl_name) FROM matches
+              GROUP BY label HAVING count(DISTINCT identity) = 1
+            """, (json.dumps(sorted(set(wanted.values()))),)).fetchall()
+    checked_file(path, database['sha256'])
+    matches = {key: dict(cell_ontology_id=cl_id, name=name) for key, cl_id, name in rows}
+    return {label: matches[key] for label, key in wanted.items() if key in matches}

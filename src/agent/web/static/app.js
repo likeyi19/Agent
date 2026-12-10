@@ -210,9 +210,56 @@ function assistantText(text, language) {
     }
     node.append(document.createTextNode(value.slice(end)));
   };
+  const lines = text.split(/\r?\n/);
+  const cells = line => {
+    const text = line.trim();
+    const pipes = [...text.matchAll(/\\[\\|]|\|/g)].filter(match => match[0] === "|");
+    if (!pipes.length) return null;
+    const values = [];
+    let start = 0;
+    for (const {index} of pipes) {
+      if (index !== 0) values.push(text.slice(start, index).trim().replace(/\\\|/g, "|"));
+      start = index + 1;
+    }
+    if (start < text.length) values.push(text.slice(start).trim().replace(/\\\|/g, "|"));
+    return values;
+  };
   let block = null;
-  for (const line of text.split(/\r?\n/)) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     if (!line.trim()) { block = null; continue; }
+    const following = lines[i + 1]?.trim() || "";
+    const divider = /^:?-+:?$/.test(following) ? [following]
+      : /^[| :\-]+$/.test(following) ? cells(following) : null;
+    const header = divider?.length ? cells(line) : null;
+    if (header?.length === divider?.length && header?.length &&
+        divider.every(value => /^:?-+:?$/.test(value))) {
+      const wrapper = document.createElement("div"); wrapper.className = "scientific-table";
+      wrapper.tabIndex = 0;
+      const table = document.createElement("table");
+      bindMessageLabel(table, "conversation.responseTable", language);
+      const alignments = divider.map(value => value.endsWith(":") ? (value.startsWith(":") ? "center" : "right") : "left");
+      const row = (section, values, tag) => {
+        const tr = section.insertRow();
+        values.forEach((value, index) => {
+          const cell = document.createElement(tag);
+          if (tag === "th") cell.scope = "col";
+          cell.dataset.align = alignments[index];
+          inline(cell, value); tr.append(cell);
+        });
+      };
+      row(table.createTHead(), header, "th");
+      const rows = table.createTBody();
+      i += 1;
+      while (i + 1 < lines.length) {
+        const values = cells(lines[i + 1]);
+        if (!values?.length || values.length > header.length) break;
+        row(rows, header.map((_, index) => values[index] ?? ""), "td"); i += 1;
+      }
+      wrapper.append(table); body.append(wrapper);
+      block = null;
+      continue;
+    }
     const marker = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
     const tag = marker ? (marker[1] ? "ul" : "ol") : "p";
     if (block?.localName !== tag) {
@@ -688,15 +735,14 @@ function artifactPath(sessionId, revisionId, handle, turnId = null) {
 function distinctFigureArtifacts(artifacts) {
   const seen = new Set();
   return artifacts.filter((artifact) => {
-    const key = artifact.figure ? `${artifact.revision_id}:${artifact.figure.manifest_sha256}:${artifact.figure.figure_id}`
+    const key = artifact.figure ? `${artifact.figure.manifest_sha256}:${artifact.figure.figure_id}:${artifact.sha256}`
       : `${artifact.revision_id}:${artifact.turn_id}:${artifact.handle}`;
     if (seen.has(key)) return false;
     seen.add(key); return true;
   });
 }
 
-// Display association uses the published source references, never captured base
-// context, filenames, prose, cell counts or the currently active revision.
+// Use the saved result and published source references for display association.
 function presentationChoices() {
   if (!state.revision || !state.session) return [];
   const revisionId = state.revision.revision_id;
@@ -704,8 +750,8 @@ function presentationChoices() {
     const entry = state.scientificFiles.get(JSON.stringify([state.session.session_id, turn.turn_id, turn.revision_id]));
     if (!entry) return [];
     const presentations = entry.presentations.filter((artifact) => artifact.turn_id === turn.turn_id
-      && artifact.revision_id === null && artifact.figure?.sources.some((source) =>
-        ["coordinates", "qc"].includes(source.role) && source.output?.revision_id === revisionId));
+      && artifact.revision_id === null && (turn.revision_id === revisionId || artifact.figure?.sources.some((source) =>
+        ["coordinates", "qc"].includes(source.role) && source.output?.revision_id === revisionId)));
     const artifacts = entry.artifacts.filter((artifact) => {
       if (artifact.artifact_type !== "scientific_composition" || artifact.turn_id !== turn.turn_id) return false;
       const contents = artifact.contents || {};
@@ -791,7 +837,9 @@ function inspectFigureButton(figureName, language, inspect) {
 }
 
 function artifactInspectButton(sessionId, artifact, title, language) {
-  const button = inspectFigureButton(title, language, () => viewArtifact(sessionId, artifact.revision_id, artifact, title));
+  const displayedRevision = state.revision?.revision_id;
+  const button = inspectFigureButton(title, language,
+    () => viewArtifact(sessionId, artifact.revision_id, artifact, title, displayedRevision));
   button.dataset.artifactHandle = artifact.handle;
   return button;
 }
@@ -1253,12 +1301,14 @@ function renderResultArtifacts(language, refresh = false) {
   const presentation = {presentations: presentations.flatMap((p) => p.presentations), artifacts: presentations.flatMap((p) => p.artifacts)};
   const artifacts = distinctFigureArtifacts([...presentation.presentations, ...state.revision.artifacts]);
   const figures = resultFigureArtifacts(null, presentation);
-  const sourceKey = (run, step, name) => JSON.stringify([run, step, name]);
-  const shown = new Map(figures.flatMap(artifact => (artifact.figure?.sources || [])
+  const sourceKey = (run, step, name, sha256) => JSON.stringify([run, step, name, sha256]);
+  const presentedFiles = new Map(figures.flatMap(artifact => (artifact.figure?.sources || [])
     .filter(source => source.role === "native_scientific_figure")
-    .map(source => [sourceKey(source.output.run_id, source.output.step_id, artifact.figure.figure_id), artifact.handle])));
+    .map(source => [sourceKey(source.output.run_id, source.output.step_id, artifact.figure.figure_id, artifact.sha256), artifact.handle])));
+  const fileKey = file => sourceKey(file.source_step?.run_id, file.source_step?.step_id, file.filename, file.sha256);
+  const shown = new Map(presentedFiles);
   for (const file of state.revision.scientific_artifacts || []) {
-    const key = sourceKey(file.source_step?.run_id, file.source_step?.step_id, file.filename);
+    const key = fileKey(file);
     if (file.source_step?.figure_kind && file.source_step.run_id === state.revision.run_id && !shown.has(key)) {
       figures.push({...file, figure: {kind: file.source_step.figure_kind}});
       shown.set(key, file.handle);
@@ -1269,7 +1319,7 @@ function renderResultArtifacts(language, refresh = false) {
     const step = artifact.source_step;
     if (step?.sequence_view?.title) return step.sequence_view.title;
     const handle = step?.figure_kind
-      ? shown.get(sourceKey(step.run_id, step.step_id, artifact.filename)) || artifact.handle : artifact.handle;
+      ? shown.get(fileKey(artifact)) || artifact.handle : artifact.handle;
     return figureTitles(namedFigures, locale).get(handle) || figureTitles([artifact], locale).get(artifact.handle) || artifact.title;
   };
   const container = element("result-figures");
@@ -1293,7 +1343,8 @@ function renderResultArtifacts(language, refresh = false) {
   }
 
   renderArtifacts({...state.revision, artifacts,
-    scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]},
+    scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]
+      .filter(file => !file.source_step?.figure_kind || !presentedFiles.has(fileKey(file)))},
     element("artifact-inventory"), figureName);
 }
 
@@ -1333,13 +1384,16 @@ function guardDownload(link, language = null) {
   });
 }
 
-function resultFileNode(artifact, purpose, language, url = null) {
+function resultFileNode(artifact, purpose, language, url = null, filename = () => artifact.filename) {
   const row = document.createElement("div");
   row.className = "scientific-file";
   const title = document.createElement("span");
   const name = document.createElement(artifact.filename ? "code" : "strong");
   name.lang = "";
-  if (artifact.filename) name.textContent = name.title = artifact.filename;
+  if (artifact.filename) {
+    bindLocaleText(name, language, filename);
+    name.title = artifact.filename;
+  }
   else bindMessage(name, "results.acceptedArtifact", language);
   const format = artifact.filename || "";
   const mark = /\.png$/.test(format) ? "image-file-mark"
@@ -1364,15 +1418,14 @@ function resultFileNode(artifact, purpose, language, url = null) {
   if (artifact.artifact_type === "analysis_report") download.id = "report-" + artifact.handle;
   download.dataset.presentationTitle = "results.download";
   download.title = uiMessage(language, "results.download");
-  bindMessageLabel(download, "results.download", language, {}, " · " + artifact.filename);
+  bindMessageLabel(download, "results.download", language, {}, locale => " · " + filename(locale));
   guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
   row.append(download);
   return row;
 }
 
-function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], language = null) {
-  const files = [...new Map(artifacts.filter(supportedScientificFile).map((a) => [a.handle, a])).values()];
+function scientificFileGroups(sessionId, files, selectedOutputs, language, fileLabels) {
   const primaryFiles = primaryScientificFiles(files, selectedOutputs);
   const primary = document.createElement("li"); primary.className = "download-group primary-downloads";
   const additional = document.createElement("details"); additional.className = "additional-downloads";
@@ -1384,7 +1437,8 @@ function scientificFileGroups(sessionId, artifacts, selectedOutputs = [], langua
   for (const file of files) {
     const purpose = purposes[file.purpose] || "results.fileData";
     const url = `/api/v1${scientificArtifactPath(sessionId, file.revision_id, file.handle, file.turn_id)}`;
-    (primaryFiles.has(file.handle) ? primary : additional).append(resultFileNode(file, locale => uiMessage(locale, purpose), language, url));
+    (primaryFiles.has(file.handle) ? primary : additional).append(
+      resultFileNode(file, locale => uiMessage(locale, purpose), language, url, locale => fileLabels(file, locale)));
   }
   const nodes = [primary];
   if (additional.childElementCount > 1) { const item = document.createElement("li"); item.append(additional); nodes.push(item); }
@@ -1453,18 +1507,45 @@ function loadRequestedArtifacts(turn) {
 function renderArtifacts(revision, target, figureName) {
   const sessionId = state.session.session_id;
   const language = state.session?.language;
-  const artifacts = revision.artifacts;
+  const artifacts = revision.artifacts.map(artifact => ({...artifact, filename: artifact.download_filename}));
   const key = JSON.stringify([sessionId, revision.revision_id, artifacts, revision.scientific_artifacts, resolveLocale(language)]);
   if (target.renderKey === key && target.childElementCount) return;
   target.renderKey = key;
-  const nodes = scientificFileGroups(sessionId, revision.scientific_artifacts || [], [], language);
+  const files = [...new Map((revision.scientific_artifacts || []).filter(supportedScientificFile)
+    .map(artifact => [artifact.handle, artifact])).values()];
+  const downloadNames = new Map();
+  for (const artifact of [...files, ...artifacts]) {
+    if (!artifact.filename) continue;
+    const peers = downloadNames.get(artifact.filename) || [];
+    peers.push(artifact);
+    downloadNames.set(artifact.filename, peers);
+  }
+  const revisionNumbers = new Map(state.session.revisions.map(row => [row.revision_id, row.number]));
+  const fileLabel = (artifact, locale) => {
+    const peers = downloadNames.get(artifact.filename);
+    if (peers.length === 1) return artifact.filename;
+    const number = file => file.source_step?.revision_number ?? revisionNumbers.get(file.revision_id);
+    const result = file => referenceLabel({label: file.filename, revision_id: file.revision_id,
+      revision_number: number(file), language: locale});
+    const role = file => file.figure ? figureName(file, locale)
+      : file.source_step?.tool_name ? stepLabel(file.source_step, locale) : file.label;
+    const title = result(artifact);
+    const sameResult = peers.filter(file => result(file) === title);
+    if (sameResult.length === 1) return title;
+    const detail = role(artifact);
+    const sameOperation = sameResult.filter(file => role(file) === detail);
+    const label = sameOperation.length > 1 && artifact.label !== detail ? artifact.label : null;
+    const repeated = sameOperation.length > 1 && (!label
+      || sameOperation.some(file => file !== artifact && file.label === label));
+    return [title, detail, label, repeated ? shortIdentity(artifact.handle) : null].filter(Boolean).join(" · ");
+  };
+  const nodes = scientificFileGroups(sessionId, files, [], language, fileLabel);
   const primary = nodes[0];
   for (const artifact of artifacts) {
-    const filename = artifact.download_filename;
     const purpose = locale => artifact.artifact_type === "analysis_report" ? uiMessage(locale, "figure.technicalReport")
       : artifact.artifact_type === "analysis_figure" ? figureName(artifact, locale) : uiMessage(locale, "results.inventoryOnly");
-    const url = filename ? `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true` : null;
-    primary.append(resultFileNode({...artifact, filename}, purpose, language, url));
+    const url = artifact.filename ? `/api/v1${artifactPath(sessionId, artifact.revision_id, artifact.handle, artifact.turn_id)}?download=true` : null;
+    primary.append(resultFileNode(artifact, purpose, language, url, locale => fileLabel(artifact, locale)));
   }
   if (!primary.childElementCount) nodes.shift();
   if (!nodes.length) {
@@ -1473,17 +1554,16 @@ function renderArtifacts(revision, target, figureName) {
   target.replaceChildren(...nodes);
 }
 
-async function viewArtifact(sessionId, revisionId, artifact, figureName) {
+async function viewArtifact(sessionId, revisionId, artifact, figureName, displayedRevision = null) {
   const epoch = state.epoch;
   if (!state.session || state.session.session_id !== sessionId) return;
   showWorkspacePanel("results");
   const coordinateRevision = artifact.figure?.sources?.find((source) => source.role === "coordinates")?.output?.revision_id;
-  if (revisionId === null && coordinateRevision && state.viewedRevisionId !== coordinateRevision) await loadRevision(coordinateRevision);
-  if (revisionId !== null && (!state.revision || state.revision.revision_id !== revisionId)) await loadRevision(revisionId);
+  const targetRevision = displayedRevision || revisionId || coordinateRevision;
+  if (targetRevision && state.revision?.revision_id !== targetRevision) await loadRevision(targetRevision);
   if (epoch !== state.epoch) return;
   if (!state.session || state.session.session_id !== sessionId
-      || (revisionId === null && coordinateRevision && state.viewedRevisionId !== coordinateRevision)
-      || (revisionId !== null && (!state.revision || state.revision.revision_id !== revisionId))) {
+      || (targetRevision && state.revision?.revision_id !== targetRevision)) {
     if (state.session && state.session.session_id === sessionId) element("scientific-details").scrollIntoView({ block: "nearest" });
     return;
   }
@@ -1536,20 +1616,65 @@ async function openFigureViewer(url, figureName, attachment = false, language = 
   }
 }
 
-function toolTitle(tool, language, fallback) {
+function toolTitle(tool, language, fallback, nativeFunction, implementationPackage) {
+  const nativeTitles = {
+    "pp.neighbors": "task.buildNeighborGraph", "pp.knn": "task.buildNeighborGraph",
+    "tl.leiden": "task.leidenClustering", "tl.louvain": "task.louvainClustering",
+    "tl.kmeans": "task.kMeansClustering", "tl.hc": "task.hierarchicalClustering",
+    "tl.dbscan": "task.dbscanClustering", "tl.umap": "task.umapEmbedding", "tl.tsne": "task.tsneEmbedding",
+    "tl.paga": "task.pagaAnalysis", "pl.paga": "task.pagaPlotting",
+    "tl.diffmap": "task.diffusionMap", "tl.dpt": "task.diffusionPseudotime",
+    "pp.pca": "task.pca", "tl.pca": "task.pca", "tl.spectral": "task.spectralEmbedding",
+    "pp.lsi": "task.lsi", RunSVD: "task.lsi", "pp.tfidf": "task.tfidf", RunTFIDF: "task.tfidf",
+    "pp.scale": "task.scaleFeatures", "pp.log1p": "task.logTransform", "pp.normalize_total": "task.normalizeCounts",
+    "pp.binarize": "task.binarizeCounts", BinarizeCounts: "task.binarizeCounts",
+    "pp.select_features": "task.selectFeatures", "pp.filter_features": "task.filterFeatures",
+    "pp.highly_variable_genes": "task.highlyVariableGenes",
+    "pp.calculate_qc_metrics": "task.computeScatacQc", "metrics.tsse": "task.tssEnrichment",
+    "metrics.frip": "task.frip", "metrics.frag_size_distr": "task.fragmentSizes",
+    "pp.make_fragment_file": "task.extractFragments", "pp.import_fragments": "task.importFragments",
+    "pp.filter_cells": "task.filterCells", "pp.call_cells": "task.cellCalling",
+    "pp.add_tile_matrix": "task.tileMatrix", "pp.make_peak_matrix": "task.peakMatrix",
+    "pp.make_gene_matrix": "task.geneActivity", "tl.geneactivity": "task.geneActivity",
+    "tl.diff_test": "task.differentialAccessibility", "tl.marker_regions": "task.markerRegions",
+    "tl.rank_genes_groups": "task.rankGenes", "tl.rank_features": "task.rankFeatures",
+    "tl.score_genes": "task.scoreGenes", "pp.mnc_correct": "task.batchCorrection",
+    "tl.macs3": "task.callScatacPeaks", callpeak: "task.callScatacPeaks",
+    matchMotifs: "task.matchMotifs", calcBinnedMotifEnrR: "task.analyzeMotifEnrichment",
+    getBackgroundPeaks: "task.selectBackgroundPeaks", getTotalFragments: "task.countFragments",
+    getSampleCorrelation: "task.sampleCorrelation", getSampleDistance: "task.sampleDistance",
+    differentialDeviations: "task.differentialMotifDeviations", differentialVariability: "task.differentialMotifVariability",
+    computeExpectations: "task.fragmentExpectations", getFragmentsPerPeak: "task.fragmentsPerPeak",
+    getFragmentsPerSample: "task.fragmentsPerSample", computeVariability: "task.motifVariability",
+    FindTopFeatures: "task.selectFeatures", Jaccard: "task.jaccardSimilarity", corSparse: "task.sparseCorrelation",
+    index: "task.indexReferenceGenome", map: "task.mapReads",
+    bdgdiff: "task.comparePeakConditions", cmbreps: "task.combineReplicateSignals",
+    pileup: "task.pileupSignal", filterdup: "task.filterDuplicateReads",
+    bdgopt: "task.transformSignal", bdgcmp: "task.compareSignals",
+    bdgpeakcall: "task.callScatacPeaks", bdgbroadcall: "task.callBroadPeaks",
+    generate_ccans: "task.identifyCoaccessibilityNetworks", find_overlapping_ccans: "task.compareCoaccessibilityNetworks",
+    make_cicero_cds: "task.prepareCoaccessibilityInput", run_cicero: "task.estimateCoaccessibility",
+    estimate_distance_parameter: "task.estimateDistanceDecay", createArrowFiles: "task.importArchrFragments",
+    ArchRProject: "task.createArchrProject", getMatrixFromProject: "task.extractFeatureMatrix",
+    getAvailableMatrices: "task.listFeatureMatrices"
+  };
+  if (Object.hasOwn(nativeTitles, nativeFunction)) return uiMessage(language, nativeTitles[nativeFunction]);
   const identity = "task." + summaryLocaleKey(tool);
   if (Object.hasOwn(UI_CATALOG.en, identity)) return uiMessage(language, identity);
   if (tool === "annotate_scATAC_cell_types") return uiMessage(language, "editor.cellTypeAnnotation");
-  const packageName = {run_scanpy: "Scanpy", run_snapatac2: "SnapATAC2", run_episcanpy: "epiScanpy",
+  if (tool === "summarize_cell_observations") return uiMessage(language, "results.groupedObservationStatistics");
+  if (nativeFunction) return nativeFunction;
+  const packageName = implementationPackage || {run_scanpy: "Scanpy", run_snapatac2: "SnapATAC2", run_episcanpy: "epiScanpy",
     run_chromvar: "chromVAR", run_motifmatchr: "motifmatchr", run_archr: "ArchR", run_monalisa: "monalisa"}[tool];
   if (packageName) return uiMessage(language, "task.nativeFunction", {package: packageName});
-  return fallback || [uiMessage(language, "task.analysis"), tool].join(" · ");
+  return fallback || [uiMessage(language, "task.analysis"), tool].filter(Boolean).join(" · ");
 }
 
 function readableLabel(value, language) {
   if (["tsne_coordinates", "tsne_categorical"].includes(value)) return "t-SNE";
   const scientificLabels = {umap_leiden: "results.umapClusters", umap_coordinates: "results.umapCoordinates",
-    umap_categorical: "results.umapCategoricalField", annotation_umap: "results.umapCellTypeAnnotation",
+    umap_categorical: "results.umapCategoricalField", umap_continuous: "results.umapContinuousField",
+    paga_connectivity: "results.pagaConnectivity", grouped_observation_statistics: "results.groupedObservationStatistics", annotation_umap: "results.umapCellTypeAnnotation",
     qc_metrics: "results.qcMeasurements", clustering_metrics: "figure.clusteringMetrics", annotation_composition: "results.cellTypeComposition",
     marker_activity_umap: "results.umapMarkerActivity", marker_activity_dot: "results.markerActivityDotPlot",
     marker_activity_heatmap: "results.markerActivityHeatmap", annotation_hierarchy: "results.annotationHierarchy",
@@ -2212,6 +2337,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "Gespeicherter Fortschritt wird wiederhergestellt…",
     "conversation.refreshAnalysisInputs": "Verfügbare Eingaben aktualisieren",
     "conversation.researcher": "Sie",
+    "conversation.responseTable": "Tabelle in der Antwort",
     "conversation.resultReference": "Ergebnisverweis",
     "conversation.resumeAnalysis": "Analyse fortsetzen",
     "conversation.revision": "Revision",
@@ -2642,6 +2768,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "Grundlage für die effektive Genomgröße",
     "preparation.binaryAccessibility": "Binäre Zugänglichkeit (0 oder 1)",
     "preparation.ccreGroups": "Wählen Sie für „{label}“ mindestens eine Option. Jede Option zeigt die Anzahl gemeinsamer und artspezifischer cCRE-Token.",
+    "preparation.cellCount": "{count} Zellen",
     "preparation.cellGroupingField": "Feld für die Zellgruppierung",
     "preparation.cellSelectionHistory": "Bisherige Zellauswahl",
     "preparation.cellsAlreadySelectedByTheStudy": "Bereits in der Studie ausgewählte Zellen",
@@ -2695,6 +2822,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "Zählwerte pro Peak",
     "preparation.poolSelectedPopulations": "Ausgewählte Populationen zusammenfassen",
     "preparation.populationAnalysis": "Populationsanalyse",
+    "preparation.populationCount": "{field} ({count} Zellen)",
     "preparation.populationQuestion": "Wie wurden die Zellbarcodes in dieser Quelle ausgewählt?",
     "preparation.predictionGenes": "Wählen Sie mindestens ein Gen für unabhängige Vorhersagen. Jede Beschriftung zeigt die Rolle des Gens beim Training.",
     "preparation.previousReferenceField": "{field} · Bereits als Referenz verwendet",
@@ -2735,8 +2863,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "Feld der Quelldaten",
     "preparation.species": "Art",
     "preparation.speciesSpecific": "Artspezifisch",
+    "preparation.startingPopulation": "Wählen Sie die Ausgangszellpopulation für die Pseudotime-Analyse.",
+    "preparation.startingPopulationLabel": "Ausgangszellpopulation",
     "preparation.stateBMatrix": "Matrix für Zustand B",
     "preparation.studyGeneIdentifierColumn": "Spalte der Studien-Genkennungen",
+    "preparation.subset.exclude": "Wählen Sie einen oder mehrere Werte aus {field}, die ausgeschlossen werden sollen.",
+    "preparation.subset.field": "Welches Beobachtungsfeld soll für den Filter verwendet werden?",
+    "preparation.subset.fieldMissing": "Es gibt kein geeignetes Feld namens {name}. Wählen Sie ein vorhandenes Feld.",
+    "preparation.subset.include": "Wählen Sie einen oder mehrere Werte aus {field}, die erhalten bleiben sollen.",
+    "preparation.subset.threshold": "Geben Sie den numerischen Schwellenwert für {field} ein.",
+    "preparation.subset.unmatched": "Die angeforderten Werte wurden nicht beobachtet: {values}.",
     "preparation.summedPeakSignal": "Summiertes Zugänglichkeitssignal überlappender Peaks",
     "preparation.tissueHelp": "Die Gewebeauswahl grenzt die Suche nach möglichen Identitäten ein. Bei unbekanntem Gewebe können Sie Markerbelege aus allen Geweben verwenden.",
     "preparation.tissueQuestion": "Wählen Sie den Gewebeumfang für die Zelltypannotation.",
@@ -2761,7 +2897,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "Nullbasiert, halboffen",
     "progress.alsoRunning": "Läuft ebenfalls: ",
     "progress.branch": "Zweig: ",
-    "progress.childSteps": "Abgeschlossene native Teilschritte: {completed_children}",
+    "progress.childSteps": "Abgeschlossene Teilschritte: {completed_children}",
     "progress.elapsed": "Vergangene Zeit: {elapsed_seconds} s",
     "progress.embeddingInference": "Extraktion von Zelleinbettungen",
     "progress.evaluatingReference": "Referenz wird ausgewertet",
@@ -2772,13 +2908,13 @@ const UI_CATALOG = {
     "progress.iterations": "Iterationen: {completed}/{total}",
     "progress.level": "Ebene {level}",
     "progress.loadingModel": "Modell wird geladen",
-    "progress.mostRecentNativeOperation": "Letzte native Operation: ",
+    "progress.mostRecentNativeOperation": "Zuletzt abgeschlossen: ",
     "progress.nativeOperationRunning": "Laufende native Operation: ",
     "progress.nativeUnitActive": "Native Einheit aktiv",
     "progress.operationId": "Operations-ID: ",
     "progress.optimizerUpdates": "Optimiererschritte: {updates}",
     "progress.pending": "Ausstehend",
-    "progress.pendingBranches": "Bekannte ausstehende Zweige: {pending_branches}",
+    "progress.pendingBranches": "Offene Zweige: {pending_branches}",
     "progress.preparingData": "Daten werden vorbereitet",
     "progress.preparingOptimalTransport": "Optimaler Transport wird vorbereitet",
     "progress.ready": "Bereit",
@@ -2832,6 +2968,7 @@ const UI_CATALOG = {
     "results.fileData": "Wissenschaftliche Daten und Tabellen",
     "results.fileIntegrated": "Originalmesswerte mit Analyse",
     "results.fileStatistics": "Statistische Ergebnisse",
+    "results.groupedObservationStatistics": "Gruppierte numerische Statistiken",
     "results.inspectField": "Wählen Sie ein akzeptiertes Feld aus, um seinen genauen Wert und seine Herkunft einzusehen.",
     "results.inventoryOnly": "Nur Bestandsliste",
     "results.item": "Ergebnis",
@@ -2846,6 +2983,7 @@ const UI_CATALOG = {
     "results.noDownloads": "Für dieses Ergebnis sind keine Downloads verfügbar.",
     "results.noParametersRecordedForThisStep": "Für diesen Schritt wurden keine Parameter erfasst.",
     "results.operations": "Operationen",
+    "results.pagaConnectivity": "PAGA-Gruppenverbindungen",
     "results.parentMethods": "Frühere Operationen sind in ihren jeweiligen Ergebnissen aufgeführt",
     "results.peaks": "Peaks",
     "results.previewUnavailable": "Vorschau nicht verfügbar",
@@ -2877,6 +3015,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · kategoriales Feld",
     "results.umapCellTypeAnnotation": "UMAP · Zelltypannotation",
     "results.umapClusters": "UMAP · Cluster",
+    "results.umapContinuousField": "UMAP nach numerischen Werten",
     "results.umapCoordinates": "UMAP-Koordinaten",
     "results.umapMarkerActivity": "UMAP · Markeraktivität",
     "results.viewRevision": "Revision {revision} anzeigen",
@@ -3004,6 +3143,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "Gruppen",
     "summary.field.nLists": "Eingereichte Listen",
     "summary.field.nNeighbors": "Nachbarn",
+    "summary.field.nOriginalCells": "Zellen vor dem Filtern",
     "summary.field.nPeaks": "Peaks",
     "summary.field.nPredictedClusters": "Vorhergesagte Cluster",
     "summary.field.nReferenceCategories": "Referenzkategorien",
@@ -3018,6 +3158,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "Aufbereitung der Modelleingabe",
     "summary.field.referenceCategoryCount": "Beobachtete Referenzkategorien",
     "summary.field.requestedIterations": "Angeforderte Trainingsiterationen",
+    "summary.field.retainedProportion": "Anteil erhaltener Zellen",
     "summary.field.species": "Spezies",
     "summary.field.targetMatched": "Ziel erreicht",
     "summary.field.vMeasure": "V-measure",
@@ -3029,29 +3170,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Fragmentüberlappungszahlen",
     "summary.value.preparation.orderedCcreMatrix": "Geordnete cCRE-Matrix",
     "summary.value.preparation.reorderedCcreMatrix": "Neu geordnete cCRE-Matrix",
+    "task.adoptScatacCellByCcre": "Zell-cCRE-Matrix registrieren",
+    "task.adoptScatacCellByFeatures": "Zell-Merkmals-Matrix registrieren",
     "task.analysis": "Wissenschaftliche Analyse",
+    "task.analyzeCcreEvolution": "Analyse der cCRE-Evolution",
+    "task.analyzeDriverGeneEnrichment": "Treibergen-Anreicherung",
     "task.analyzeGoEnrichment": "Gene Ontology: Anreicherung",
     "task.analyzeGwasEnrichment": "Anreicherung von GWAS-Assoziationsloci",
+    "task.analyzeKnockoutStateShift": "Analyse der Zellzustandsänderung nach Knockout",
     "task.analyzeMotifEnrichment": "Motivsuche und Anreicherung",
     "task.analyzeTfTargetEnrichment": "Anreicherung von Transkriptionsfaktor-Zielgenen",
+    "task.analyzeVariantPrioritization": "Variantenpriorisierung",
+    "task.annotateRegulatoryMotifs": "Annotation regulatorischer Motive",
+    "task.batchCorrection": "Chargenkorrektur",
+    "task.binarizeCounts": "Count-Binarisierung",
+    "task.buildCellStateReference": "Aufbau einer Zellzustandsreferenz",
+    "task.buildNeighborGraph": "Nachbarschaftsgraph erstellen",
     "task.buildReplicatePseudobulk": "Pseudobulk mit Replikaten",
     "task.buildScatacCellByFeatures": "Matrix regulatorischer Merkmale",
+    "task.callBroadPeaks": "Identifikation breiter Peaks",
     "task.callScatacPeaks": "Zugängliche Peaks",
+    "task.cellCalling": "Zellerkennung",
     "task.clustering": "Clustering",
     "task.clusteringUmap": "Clustering und UMAP",
+    "task.combineReplicateSignals": "Zusammenführen von Replikatsignalen",
+    "task.compareCoaccessibilityNetworks": "Überlappung von Ko-Zugänglichkeitsnetzwerken",
+    "task.compareCrossSpeciesCells": "Artenübergreifender Zellvergleich",
+    "task.comparePeakConditions": "Peakvergleich zwischen Bedingungen",
+    "task.compareSignals": "Signalvergleich",
+    "task.computeMotifAccessibility": "Analyse der Motivzugänglichkeit",
     "task.computeScatacQc": "scATAC-Qualitätskontrolle",
+    "task.countFragments": "Fragmentzählung",
+    "task.createArchrProject": "ArchR-Projekt erstellen",
+    "task.dbscanClustering": "DBSCAN-Clustering",
     "task.differentialAccessibility": "Differenzielle Zugänglichkeit",
+    "task.differentialMotifDeviations": "Vergleich der Motivabweichungen",
+    "task.differentialMotifVariability": "Vergleich der Motivvariabilität",
+    "task.diffusionMap": "Diffusionsabbildung",
+    "task.diffusionPseudotime": "Diffusionspseudotzeit",
+    "task.enrichGeneOntology": "Gene-Ontology-Anreicherung",
+    "task.enrichTranscriptionFactorTargets": "Anreicherung von Transkriptionsfaktor-Zielgenen",
+    "task.estimateCoaccessibility": "Schätzung der Ko-Zugänglichkeit",
+    "task.estimateDistanceDecay": "Schätzung der Distanzabhängigkeit",
+    "task.evaluateCcreKnockout": "Auswertung des cCRE-Knockouts",
     "task.evaluateCellClustering": "Clustering-Auswertung",
     "task.evaluateCellPredictions": "Auswertung der Zellvorhersage",
-    "task.extractCellEmbeddings": "Zelleinbettungen",
-    "task.fineTuneFoundationModel": "Modelltraining",
+    "task.evaluateRegulatoryPredictions": "Auswertung regulatorischer Vorhersagen",
+    "task.extractCcreEmbeddings": "Extraktion von cCRE-Einbettungen",
+    "task.extractCellEmbeddings": "Zelleinbettungen extrahieren",
+    "task.extractFeatureMatrix": "Extraktion der Merkmalsmatrix",
+    "task.extractFragments": "Fragmentextraktion",
+    "task.filterCells": "Zellfilterung",
+    "task.filterDuplicateReads": "Filterung doppelter Reads",
+    "task.filterFeatures": "Merkmalsfilterung",
+    "task.fineTuneFoundationModel": "Modell-Feinabstimmung",
+    "task.fragmentExpectations": "Erwartete Fragmenthäufigkeit",
+    "task.fragmentSizes": "Fragmentlängenverteilung",
+    "task.fragmentsPerPeak": "Fragmentzahl je Peak",
+    "task.fragmentsPerSample": "Fragmentzahl je Probe",
+    "task.frip": "Anteil der Reads in Peaks",
+    "task.geneActivity": "Genaktivität berechnen",
+    "task.generateRegulatorySequences": "Erzeugung regulatorischer Sequenzen",
+    "task.hierarchicalClustering": "Hierarchisches Clustering",
+    "task.highlyVariableGenes": "Hochvariable Gene ermitteln",
+    "task.identifyCoaccessibilityNetworks": "Identifikation von Ko-Zugänglichkeitsnetzwerken",
+    "task.identifyMacroCcres": "Identifikation von Makro-cCRE",
+    "task.importArchrFragments": "Fragmentimport",
+    "task.importFragments": "Fragmentimport",
     "task.imputeAccessibility": "Imputation der Zugänglichkeit",
+    "task.indexReferenceGenome": "Indexierung des Referenzgenoms",
+    "task.initializeEpizooJointModel": "Initialisierung des gemeinsamen Modells",
+    "task.initializeEpizooSpeciesModel": "Modellinitialisierung für die Zielart",
     "task.inspectScatac": "Datensatzprüfung",
     "task.inspectScatacFragments": "Fragmentprüfung",
+    "task.integrateReferenceData": "Integration von Referenzdaten",
+    "task.interpretRegulatorySequences": "Interpretation regulatorischer Sequenzen",
+    "task.invokeNativeFunction": "Nativer Funktionsaufruf",
+    "task.jaccardSimilarity": "Jaccard-Ähnlichkeit",
+    "task.kMeansClustering": "K-Means-Clustering",
+    "task.leidenClustering": "Leiden-Clustering",
+    "task.listFeatureMatrices": "Übersicht der Merkmalsmatrizen",
+    "task.logTransform": "Logarithmische Transformation",
+    "task.louvainClustering": "Louvain-Clustering",
+    "task.lsi": "Latente semantische Indexierung",
+    "task.mapQueryData": "Zuordnung von Abfragedaten zur Referenz",
+    "task.mapReads": "Zuordnung von Sequenzreads",
+    "task.markerRegions": "Markerregionen ermitteln",
+    "task.matchMotifs": "Motivabgleich",
+    "task.mergeClusters": "Zusammenführen von Clustern",
+    "task.motifVariability": "Analyse der Motivvariabilität",
     "task.nativeFunction": "{package}-Funktion",
+    "task.normalizeCounts": "Count-Normalisierung",
+    "task.optimizeRegulatorySequences": "Optimierung regulatorischer Sequenzen",
+    "task.pagaAnalysis": "PAGA-Trajektorienanalyse",
+    "task.pagaPlotting": "PAGA-Graph zeichnen",
+    "task.pca": "Hauptkomponentenanalyse",
+    "task.peakMatrix": "Peak-Matrix erstellen",
+    "task.pileupSignal": "Signal der Read-Abdeckung",
+    "task.posttrainEpizooModel": "Modellnachtraining",
     "task.predictCellTypes": "Zelltypvorhersagen",
+    "task.predictOspResponse": "Vorhersage der OSP-Antwort",
+    "task.predictPtResponse": "Vorhersage der PT-Antwort",
+    "task.predictRegulatorySequences": "Vorhersage regulatorischer Sequenzen",
+    "task.prepareCoaccessibilityInput": "Datenaufbereitung für Ko-Zugänglichkeit",
     "task.prepareScatacFragments": "Fragmentaufbereitung",
+    "task.prepareScatacRegulatorySequences": "Aufbereitung regulatorischer scATAC-Sequenzen",
+    "task.rankFeatures": "Merkmale nach Gruppe rangieren",
+    "task.rankGenes": "Gene nach Gruppe rangieren",
+    "task.runReplicateDifferentialAccessibility": "Differenzielle Zugänglichkeit mit Replikaten",
+    "task.sampleCorrelation": "Korrelation zwischen Proben",
+    "task.sampleDistance": "Distanz zwischen Proben",
+    "task.scaleFeatures": "Merkmalsskalierung",
+    "task.scoreDnaVariants": "Bewertung von DNA-Varianten",
+    "task.scoreGenes": "Gensatzbewertung",
+    "task.selectBackgroundPeaks": "Auswahl von Hintergrundpeaks",
+    "task.selectFeatures": "Merkmalsauswahl",
+    "task.simulateCcreKnockout": "Simulation eines cCRE-Knockouts",
+    "task.sparseCorrelation": "Korrelation einer dünn besetzten Matrix",
+    "task.spectralEmbedding": "Spektrale Einbettung",
+    "task.subsetCells": "Zellteilmenge auswählen",
+    "task.tfidf": "TF-IDF-Transformation",
+    "task.tileMatrix": "Fenstermatrix erstellen",
+    "task.trainCellTypeClassifier": "Training des Zelltypklassifikators",
+    "task.trainImputationModel": "Training des Modells zur Imputation der Zugänglichkeit",
+    "task.trainOspModel": "Training des OSP-Modells",
+    "task.trainPtModel": "Training des PT-Modells",
+    "task.trainRegulatorySequenceModel": "Training des Modells für regulatorische Sequenzen",
     "task.transferCellLabels": "Übertragung von Zelllabels",
+    "task.transferCrossSpeciesCellLabels": "Artenübergreifende Übertragung von Zelllabels",
+    "task.transformSignal": "Signaltransformation",
+    "task.tsneEmbedding": "t-SNE-Einbettung",
+    "task.tssEnrichment": "TSS-Anreicherung",
+    "task.umapEmbedding": "UMAP-Einbettung",
+    "task.validateScatacFeatureSpace": "Validierung des scATAC-Merkmalsraums",
+    "task.visualizeScientificResults": "Wissenschaftliche Visualisierung",
     "toolbar.automatic": "Automatisch",
     "toolbar.dark": "Zur dunklen Darstellung wechseln",
     "toolbar.language": "Sprache",
@@ -3319,6 +3571,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "Recovering saved progress…",
     "conversation.refreshAnalysisInputs": "Refresh available inputs",
     "conversation.researcher": "You",
+    "conversation.responseTable": "Table in response",
     "conversation.resultReference": "Result reference",
     "conversation.resumeAnalysis": "Resume analysis",
     "conversation.revision": "Revision",
@@ -3749,6 +4002,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "basis for the effective genome size",
     "preparation.binaryAccessibility": "Binary accessibility (0 or 1)",
     "preparation.ccreGroups": "Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.",
+    "preparation.cellCount": "{count} cells",
     "preparation.cellGroupingField": "cell grouping field",
     "preparation.cellSelectionHistory": "cell selection history",
     "preparation.cellsAlreadySelectedByTheStudy": "Cells already selected by the study",
@@ -3802,6 +4056,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "Counts per peak",
     "preparation.poolSelectedPopulations": "Pool selected populations",
     "preparation.populationAnalysis": "population analysis",
+    "preparation.populationCount": "{field} ({count} cells)",
     "preparation.populationQuestion": "How were the cell barcodes in this source selected?",
     "preparation.predictionGenes": "Select one or more genes for independent predictions. Each label shows its training role.",
     "preparation.previousReferenceField": "{field} · Previously used as reference",
@@ -3842,8 +4097,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "source field",
     "preparation.species": "species",
     "preparation.speciesSpecific": "Species-specific",
+    "preparation.startingPopulation": "Choose the starting cell population for pseudotime analysis.",
+    "preparation.startingPopulationLabel": "Starting population",
     "preparation.stateBMatrix": "State B matrix",
     "preparation.studyGeneIdentifierColumn": "study gene identifier column",
+    "preparation.subset.exclude": "Select one or more values to exclude from {field}.",
+    "preparation.subset.field": "Which observation field should be used for this filter?",
+    "preparation.subset.fieldMissing": "The dataset has no applicable field named {name}. Choose an observed field.",
+    "preparation.subset.include": "Select one or more values to retain from {field}.",
+    "preparation.subset.threshold": "Enter the numeric threshold for {field}.",
+    "preparation.subset.unmatched": "The requested values were not observed: {values}.",
     "preparation.summedPeakSignal": "Accessibility signal summed across overlapping peaks",
     "preparation.tissueHelp": "A tissue scope narrows the search for candidate identities. If the tissue is unknown, you can use marker evidence from all tissues.",
     "preparation.tissueQuestion": "Choose the tissue scope for cell-type annotation.",
@@ -3868,7 +4131,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "Zero-based, half-open",
     "progress.alsoRunning": "Also running: ",
     "progress.branch": "Branch: ",
-    "progress.childSteps": "Native child steps completed: {completed_children}",
+    "progress.childSteps": "{completed_children} child steps completed",
     "progress.elapsed": "{elapsed_seconds} s elapsed",
     "progress.embeddingInference": "Cell embedding extraction",
     "progress.evaluatingReference": "Evaluating reference",
@@ -3879,13 +4142,13 @@ const UI_CATALOG = {
     "progress.iterations": "{completed}/{total} iterations",
     "progress.level": "Level {level}",
     "progress.loadingModel": "Loading model",
-    "progress.mostRecentNativeOperation": "Most recent native operation: ",
+    "progress.mostRecentNativeOperation": "Last completed: ",
     "progress.nativeOperationRunning": "Native operation running: ",
     "progress.nativeUnitActive": "Native unit active",
     "progress.operationId": "Operation ID: ",
     "progress.optimizerUpdates": "{updates} optimizer updates",
     "progress.pending": "Pending",
-    "progress.pendingBranches": "Known pending branches: {pending_branches}",
+    "progress.pendingBranches": "Pending branches: {pending_branches}",
     "progress.preparingData": "Preparing data",
     "progress.preparingOptimalTransport": "Preparing optimal transport",
     "progress.ready": "Ready",
@@ -3939,6 +4202,7 @@ const UI_CATALOG = {
     "results.fileData": "Scientific data and tables",
     "results.fileIntegrated": "Original measurements with analysis",
     "results.fileStatistics": "Statistical results",
+    "results.groupedObservationStatistics": "Grouped numerical statistics",
     "results.inspectField": "Select an accepted field to inspect its exact value and provenance.",
     "results.inventoryOnly": "Inventory only",
     "results.item": "Result",
@@ -3953,6 +4217,7 @@ const UI_CATALOG = {
     "results.noDownloads": "No downloads are available for this result.",
     "results.noParametersRecordedForThisStep": "No parameters recorded for this step.",
     "results.operations": "Operations",
+    "results.pagaConnectivity": "PAGA group connectivity",
     "results.parentMethods": "Earlier operations remain in their own results",
     "results.peaks": "Peaks",
     "results.previewUnavailable": "Preview unavailable",
@@ -3984,6 +4249,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · categorical field",
     "results.umapCellTypeAnnotation": "UMAP · cell-type annotation",
     "results.umapClusters": "UMAP · clusters",
+    "results.umapContinuousField": "UMAP colored by numerical values",
     "results.umapCoordinates": "UMAP coordinates",
     "results.umapMarkerActivity": "UMAP · marker activity",
     "results.viewRevision": "View revision {revision}",
@@ -4111,6 +4377,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "Groups",
     "summary.field.nLists": "Submitted lists",
     "summary.field.nNeighbors": "Neighbors",
+    "summary.field.nOriginalCells": "Cells before filtering",
     "summary.field.nPeaks": "Peaks",
     "summary.field.nPredictedClusters": "Predicted clusters",
     "summary.field.nReferenceCategories": "Reference categories",
@@ -4125,6 +4392,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "Model input preparation",
     "summary.field.referenceCategoryCount": "Observed reference categories",
     "summary.field.requestedIterations": "Requested training iterations",
+    "summary.field.retainedProportion": "Retained proportion",
     "summary.field.species": "Species",
     "summary.field.targetMatched": "Target reached",
     "summary.field.vMeasure": "V-measure",
@@ -4136,29 +4404,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Fragment overlap counts",
     "summary.value.preparation.orderedCcreMatrix": "Ordered cCRE matrix",
     "summary.value.preparation.reorderedCcreMatrix": "Reordered cCRE matrix",
+    "task.adoptScatacCellByCcre": "Register a cell-by-cCRE matrix",
+    "task.adoptScatacCellByFeatures": "Register a cell-by-feature matrix",
     "task.analysis": "Scientific analysis",
+    "task.analyzeCcreEvolution": "cCRE evolution analysis",
+    "task.analyzeDriverGeneEnrichment": "Driver gene enrichment",
     "task.analyzeGoEnrichment": "Gene Ontology enrichment",
     "task.analyzeGwasEnrichment": "GWAS association-locus enrichment",
+    "task.analyzeKnockoutStateShift": "Cell-state shift analysis after knockout",
     "task.analyzeMotifEnrichment": "Motif discovery and enrichment",
     "task.analyzeTfTargetEnrichment": "Transcription factor target enrichment",
+    "task.analyzeVariantPrioritization": "Variant prioritization",
+    "task.annotateRegulatoryMotifs": "Regulatory motif annotation",
+    "task.batchCorrection": "Batch correction",
+    "task.binarizeCounts": "Count binarization",
+    "task.buildCellStateReference": "Cell-state reference construction",
+    "task.buildNeighborGraph": "Build neighbor graph",
     "task.buildReplicatePseudobulk": "Replicate-aware pseudobulk",
     "task.buildScatacCellByFeatures": "Regulatory feature matrix",
+    "task.callBroadPeaks": "Broad peak calling",
     "task.callScatacPeaks": "Accessible peaks",
+    "task.cellCalling": "Cell calling",
     "task.clustering": "Clustering",
     "task.clusteringUmap": "Clustering and UMAP",
+    "task.combineReplicateSignals": "Replicate signal combination",
+    "task.compareCoaccessibilityNetworks": "Co-accessibility network overlap",
+    "task.compareCrossSpeciesCells": "Cross-species cell comparison",
+    "task.comparePeakConditions": "Peak comparison between conditions",
+    "task.compareSignals": "Signal comparison",
+    "task.computeMotifAccessibility": "Motif accessibility analysis",
     "task.computeScatacQc": "scATAC quality control",
+    "task.countFragments": "Fragment counting",
+    "task.createArchrProject": "ArchR project creation",
+    "task.dbscanClustering": "DBSCAN clustering",
     "task.differentialAccessibility": "Differential accessibility",
+    "task.differentialMotifDeviations": "Differential motif deviation analysis",
+    "task.differentialMotifVariability": "Differential motif variability analysis",
+    "task.diffusionMap": "Diffusion map",
+    "task.diffusionPseudotime": "Diffusion pseudotime",
+    "task.enrichGeneOntology": "Gene Ontology enrichment",
+    "task.enrichTranscriptionFactorTargets": "Transcription factor target enrichment",
+    "task.estimateCoaccessibility": "Co-accessibility estimation",
+    "task.estimateDistanceDecay": "Distance decay estimation",
+    "task.evaluateCcreKnockout": "cCRE knockout evaluation",
     "task.evaluateCellClustering": "Clustering evaluation",
     "task.evaluateCellPredictions": "Cell prediction evaluation",
-    "task.extractCellEmbeddings": "Cell embeddings",
-    "task.fineTuneFoundationModel": "Model training",
+    "task.evaluateRegulatoryPredictions": "Regulatory prediction evaluation",
+    "task.extractCcreEmbeddings": "cCRE embedding extraction",
+    "task.extractCellEmbeddings": "Cell embedding extraction",
+    "task.extractFeatureMatrix": "Feature matrix extraction",
+    "task.extractFragments": "Fragment extraction",
+    "task.filterCells": "Cell filtering",
+    "task.filterDuplicateReads": "Duplicate read filtering",
+    "task.filterFeatures": "Feature filtering",
+    "task.fineTuneFoundationModel": "Model fine-tuning",
+    "task.fragmentExpectations": "Expected fragment frequency",
+    "task.fragmentSizes": "Fragment size distribution",
+    "task.fragmentsPerPeak": "Fragment counts per peak",
+    "task.fragmentsPerSample": "Fragment counts per sample",
+    "task.frip": "Fraction of reads in peaks",
+    "task.geneActivity": "Gene activity calculation",
+    "task.generateRegulatorySequences": "Regulatory sequence generation",
+    "task.hierarchicalClustering": "Hierarchical clustering",
+    "task.highlyVariableGenes": "Highly variable gene detection",
+    "task.identifyCoaccessibilityNetworks": "Co-accessibility network identification",
+    "task.identifyMacroCcres": "Macro-cCRE identification",
+    "task.importArchrFragments": "Fragment import",
+    "task.importFragments": "Fragment import",
     "task.imputeAccessibility": "Accessibility imputation",
+    "task.indexReferenceGenome": "Reference genome indexing",
+    "task.initializeEpizooJointModel": "Joint model initialization",
+    "task.initializeEpizooSpeciesModel": "Target-species model initialization",
     "task.inspectScatac": "Dataset inspection",
     "task.inspectScatacFragments": "Fragment inspection",
+    "task.integrateReferenceData": "Reference data integration",
+    "task.interpretRegulatorySequences": "Regulatory sequence interpretation",
+    "task.invokeNativeFunction": "Native function call",
+    "task.jaccardSimilarity": "Jaccard similarity",
+    "task.kMeansClustering": "K-means clustering",
+    "task.leidenClustering": "Leiden clustering",
+    "task.listFeatureMatrices": "Feature matrix inventory",
+    "task.logTransform": "Log transformation",
+    "task.louvainClustering": "Louvain clustering",
+    "task.lsi": "Latent semantic indexing",
+    "task.mapQueryData": "Query-to-reference mapping",
+    "task.mapReads": "Read mapping",
+    "task.markerRegions": "Marker region detection",
+    "task.matchMotifs": "Motif matching",
+    "task.mergeClusters": "Cluster merging",
+    "task.motifVariability": "Motif variability analysis",
     "task.nativeFunction": "{package} function",
+    "task.normalizeCounts": "Count normalization",
+    "task.optimizeRegulatorySequences": "Regulatory sequence optimization",
+    "task.pagaAnalysis": "PAGA trajectory analysis",
+    "task.pagaPlotting": "PAGA graph plotting",
+    "task.pca": "Principal component analysis",
+    "task.peakMatrix": "Build peak matrix",
+    "task.pileupSignal": "Read coverage signal",
+    "task.posttrainEpizooModel": "Model post-training",
     "task.predictCellTypes": "Cell type predictions",
+    "task.predictOspResponse": "OSP response prediction",
+    "task.predictPtResponse": "PT response prediction",
+    "task.predictRegulatorySequences": "Regulatory sequence prediction",
+    "task.prepareCoaccessibilityInput": "Co-accessibility data preparation",
     "task.prepareScatacFragments": "Fragment preparation",
+    "task.prepareScatacRegulatorySequences": "scATAC regulatory sequence preparation",
+    "task.rankFeatures": "Rank features by group",
+    "task.rankGenes": "Rank genes by group",
+    "task.runReplicateDifferentialAccessibility": "Replicate-aware differential accessibility",
+    "task.sampleCorrelation": "Sample correlation",
+    "task.sampleDistance": "Sample distance",
+    "task.scaleFeatures": "Feature scaling",
+    "task.scoreDnaVariants": "DNA variant scoring",
+    "task.scoreGenes": "Gene set scoring",
+    "task.selectBackgroundPeaks": "Background peak selection",
+    "task.selectFeatures": "Feature selection",
+    "task.simulateCcreKnockout": "cCRE knockout simulation",
+    "task.sparseCorrelation": "Sparse matrix correlation",
+    "task.spectralEmbedding": "Spectral embedding",
+    "task.subsetCells": "Cell subsetting",
+    "task.tfidf": "TF-IDF transformation",
+    "task.tileMatrix": "Build tile matrix",
+    "task.trainCellTypeClassifier": "Cell type classifier training",
+    "task.trainImputationModel": "Accessibility imputation model training",
+    "task.trainOspModel": "OSP model training",
+    "task.trainPtModel": "PT model training",
+    "task.trainRegulatorySequenceModel": "Regulatory sequence model training",
     "task.transferCellLabels": "Cell-label transfer",
+    "task.transferCrossSpeciesCellLabels": "Cross-species cell label transfer",
+    "task.transformSignal": "Signal transformation",
+    "task.tsneEmbedding": "t-SNE embedding",
+    "task.tssEnrichment": "TSS enrichment",
+    "task.umapEmbedding": "UMAP embedding",
+    "task.validateScatacFeatureSpace": "scATAC feature-space validation",
+    "task.visualizeScientificResults": "Scientific visualization",
     "toolbar.automatic": "Automatic",
     "toolbar.dark": "Switch to dark appearance",
     "toolbar.language": "Language",
@@ -4426,6 +4805,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "Recuperando el progreso guardado…",
     "conversation.refreshAnalysisInputs": "Actualizar entradas disponibles",
     "conversation.researcher": "Usted",
+    "conversation.responseTable": "Tabla de la respuesta",
     "conversation.resultReference": "Referencia al resultado",
     "conversation.resumeAnalysis": "Reanudar el análisis",
     "conversation.revision": "Revisión",
@@ -4856,6 +5236,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "criterio para el tamaño efectivo del genoma",
     "preparation.binaryAccessibility": "Accesibilidad binaria (0 o 1)",
     "preparation.ccreGroups": "Seleccione una o más opciones de {label}. Cada opción indica el número de tokens cCRE compartidos y específicos de especie.",
+    "preparation.cellCount": "{count} células",
     "preparation.cellGroupingField": "campo de agrupación celular",
     "preparation.cellSelectionHistory": "historial de selección celular",
     "preparation.cellsAlreadySelectedByTheStudy": "Células ya seleccionadas por el estudio",
@@ -4909,6 +5290,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "Recuentos por pico",
     "preparation.poolSelectedPopulations": "Combinar las poblaciones seleccionadas",
     "preparation.populationAnalysis": "análisis de poblaciones",
+    "preparation.populationCount": "{field} ({count} células)",
     "preparation.populationQuestion": "¿Cómo se seleccionaron los códigos de barras celulares de esta fuente?",
     "preparation.predictionGenes": "Seleccione uno o más genes para predicciones independientes. Cada etiqueta indica su función en el entrenamiento.",
     "preparation.previousReferenceField": "{field} · Usado antes como referencia",
@@ -4949,8 +5331,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "campo de los datos de origen",
     "preparation.species": "especie",
     "preparation.speciesSpecific": "Específico de especie",
+    "preparation.startingPopulation": "Elige la población celular inicial para el análisis de pseudotiempo.",
+    "preparation.startingPopulationLabel": "Población inicial",
     "preparation.stateBMatrix": "matriz del estado B",
     "preparation.studyGeneIdentifierColumn": "columna de identificadores de genes del estudio",
+    "preparation.subset.exclude": "Selecciona uno o más valores de {field} para excluir.",
+    "preparation.subset.field": "¿Qué campo de observación se debe usar para filtrar?",
+    "preparation.subset.fieldMissing": "No hay ningún campo aplicable llamado {name}. Selecciona un campo observado.",
+    "preparation.subset.include": "Selecciona uno o más valores de {field} para conservar.",
+    "preparation.subset.threshold": "Introduce el umbral numérico de {field}.",
+    "preparation.subset.unmatched": "No se observaron los valores solicitados: {values}.",
     "preparation.summedPeakSignal": "Suma de la señal de accesibilidad de picos solapados",
     "preparation.tissueHelp": "Especificar un tejido acota la búsqueda de identidades candidatas. Si no se conoce el tejido, puede usar evidencia de marcadores de todos los tejidos.",
     "preparation.tissueQuestion": "Elija el ámbito de tejidos para la anotación de tipos celulares.",
@@ -4975,7 +5365,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "Base cero, intervalo semiabierto",
     "progress.alsoRunning": "También en ejecución: ",
     "progress.branch": "Rama: ",
-    "progress.childSteps": "Pasos nativos secundarios completados: {completed_children}",
+    "progress.childSteps": "Subpasos completados: {completed_children}",
     "progress.elapsed": "Tiempo transcurrido: {elapsed_seconds} s",
     "progress.embeddingInference": "Extracción de representaciones celulares",
     "progress.evaluatingReference": "Evaluando la referencia",
@@ -4986,13 +5376,13 @@ const UI_CATALOG = {
     "progress.iterations": "Iteraciones: {completed}/{total}",
     "progress.level": "Nivel {level}",
     "progress.loadingModel": "Cargando el modelo",
-    "progress.mostRecentNativeOperation": "Operación nativa más reciente: ",
+    "progress.mostRecentNativeOperation": "Última operación completada: ",
     "progress.nativeOperationRunning": "Operación nativa en curso: ",
     "progress.nativeUnitActive": "Unidad nativa activa",
     "progress.operationId": "ID de operación: ",
     "progress.optimizerUpdates": "Actualizaciones del optimizador: {updates}",
     "progress.pending": "Pendiente",
-    "progress.pendingBranches": "Ramas pendientes conocidas: {pending_branches}",
+    "progress.pendingBranches": "Ramas pendientes: {pending_branches}",
     "progress.preparingData": "Preparando los datos",
     "progress.preparingOptimalTransport": "Preparando el transporte óptimo",
     "progress.ready": "Listo",
@@ -5046,6 +5436,7 @@ const UI_CATALOG = {
     "results.fileData": "Datos y tablas científicas",
     "results.fileIntegrated": "Mediciones originales con análisis",
     "results.fileStatistics": "Resultados estadísticos",
+    "results.groupedObservationStatistics": "Estadísticas numéricas por grupo",
     "results.inspectField": "Seleccione un campo aceptado para examinar su valor exacto y su procedencia.",
     "results.inventoryOnly": "Solo inventario",
     "results.item": "Resultado",
@@ -5060,6 +5451,7 @@ const UI_CATALOG = {
     "results.noDownloads": "No hay descargas disponibles para este resultado.",
     "results.noParametersRecordedForThisStep": "No se registraron parámetros para este paso.",
     "results.operations": "Operaciones",
+    "results.pagaConnectivity": "Conectividad de grupos PAGA",
     "results.parentMethods": "Las operaciones anteriores se conservan en sus respectivos resultados",
     "results.peaks": "Picos",
     "results.previewUnavailable": "Vista previa no disponible",
@@ -5091,6 +5483,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · campo categórico",
     "results.umapCellTypeAnnotation": "UMAP · anotación de tipos celulares",
     "results.umapClusters": "UMAP · clústeres",
+    "results.umapContinuousField": "UMAP coloreado por valores numéricos",
     "results.umapCoordinates": "Coordenadas UMAP",
     "results.umapMarkerActivity": "UMAP · actividad de marcadores",
     "results.viewRevision": "Ver revisión {revision}",
@@ -5218,6 +5611,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "Grupos",
     "summary.field.nLists": "Listas enviadas",
     "summary.field.nNeighbors": "Vecinos",
+    "summary.field.nOriginalCells": "Células antes del filtrado",
     "summary.field.nPeaks": "Picos",
     "summary.field.nPredictedClusters": "Grupos predichos",
     "summary.field.nReferenceCategories": "Categorías de referencia",
@@ -5232,6 +5626,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "Preparación de la entrada del modelo",
     "summary.field.referenceCategoryCount": "Categorías de referencia observadas",
     "summary.field.requestedIterations": "Iteraciones de entrenamiento solicitadas",
+    "summary.field.retainedProportion": "Proporción conservada",
     "summary.field.species": "Especie",
     "summary.field.targetMatched": "Objetivo alcanzado",
     "summary.field.vMeasure": "V-measure",
@@ -5243,29 +5638,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Recuentos de solapamiento de fragmentos",
     "summary.value.preparation.orderedCcreMatrix": "Matriz de cCRE ordenada",
     "summary.value.preparation.reorderedCcreMatrix": "Matriz de cCRE reordenada",
+    "task.adoptScatacCellByCcre": "Registrar una matriz de células por cCRE",
+    "task.adoptScatacCellByFeatures": "Registrar una matriz de células por características",
     "task.analysis": "Análisis científico",
+    "task.analyzeCcreEvolution": "Análisis de la evolución de cCRE",
+    "task.analyzeDriverGeneEnrichment": "Enriquecimiento de genes conductores",
     "task.analyzeGoEnrichment": "Enriquecimiento de Gene Ontology",
     "task.analyzeGwasEnrichment": "Enriquecimiento de loci asociados de GWAS",
+    "task.analyzeKnockoutStateShift": "Análisis del cambio de estado celular tras la inactivación",
     "task.analyzeMotifEnrichment": "Descubrimiento y enriquecimiento de motivos",
     "task.analyzeTfTargetEnrichment": "Enriquecimiento de dianas de factores de transcripción",
+    "task.analyzeVariantPrioritization": "Priorización de variantes",
+    "task.annotateRegulatoryMotifs": "Anotación de motivos reguladores",
+    "task.batchCorrection": "Corrección de lotes",
+    "task.binarizeCounts": "Binarización de recuentos",
+    "task.buildCellStateReference": "Creación de la referencia de estados celulares",
+    "task.buildNeighborGraph": "Construir grafo de vecinos",
     "task.buildReplicatePseudobulk": "Pseudobulk con réplicas",
     "task.buildScatacCellByFeatures": "Matriz de características reguladoras",
+    "task.callBroadPeaks": "Detección de picos amplios",
     "task.callScatacPeaks": "Picos accesibles",
+    "task.cellCalling": "Identificación de células",
     "task.clustering": "Agrupamiento",
     "task.clusteringUmap": "Agrupamiento y UMAP",
+    "task.combineReplicateSignals": "Combinación de señales de réplicas",
+    "task.compareCoaccessibilityNetworks": "Solapamiento de redes de coaccesibilidad",
+    "task.compareCrossSpeciesCells": "Comparación celular entre especies",
+    "task.comparePeakConditions": "Comparación de picos entre condiciones",
+    "task.compareSignals": "Comparación de señales",
+    "task.computeMotifAccessibility": "Análisis de accesibilidad de motivos",
     "task.computeScatacQc": "Control de calidad de scATAC",
+    "task.countFragments": "Recuento de fragmentos",
+    "task.createArchrProject": "Creación de un proyecto ArchR",
+    "task.dbscanClustering": "Agrupamiento DBSCAN",
     "task.differentialAccessibility": "Accesibilidad diferencial",
+    "task.differentialMotifDeviations": "Análisis diferencial de desviaciones de motivos",
+    "task.differentialMotifVariability": "Análisis diferencial de variabilidad de motivos",
+    "task.diffusionMap": "Mapa de difusión",
+    "task.diffusionPseudotime": "Pseudotiempo de difusión",
+    "task.enrichGeneOntology": "Enriquecimiento de Ontología Génica",
+    "task.enrichTranscriptionFactorTargets": "Enriquecimiento de dianas de factores de transcripción",
+    "task.estimateCoaccessibility": "Estimación de la coaccesibilidad",
+    "task.estimateDistanceDecay": "Estimación del decaimiento con la distancia",
+    "task.evaluateCcreKnockout": "Evaluación de la inactivación de cCRE",
     "task.evaluateCellClustering": "Evaluación del agrupamiento",
     "task.evaluateCellPredictions": "Evaluación de predicciones celulares",
-    "task.extractCellEmbeddings": "Representaciones celulares",
-    "task.fineTuneFoundationModel": "Entrenamiento del modelo",
+    "task.evaluateRegulatoryPredictions": "Evaluación de predicciones reguladoras",
+    "task.extractCcreEmbeddings": "Extracción de representaciones de cCRE",
+    "task.extractCellEmbeddings": "Extracción de representaciones celulares",
+    "task.extractFeatureMatrix": "Extracción de la matriz de características",
+    "task.extractFragments": "Extracción de fragmentos",
+    "task.filterCells": "Filtrado de células",
+    "task.filterDuplicateReads": "Filtrado de lecturas duplicadas",
+    "task.filterFeatures": "Filtrado de características",
+    "task.fineTuneFoundationModel": "Ajuste fino del modelo",
+    "task.fragmentExpectations": "Frecuencia esperada de fragmentos",
+    "task.fragmentSizes": "Distribución de longitud de fragmentos",
+    "task.fragmentsPerPeak": "Fragmentos por pico",
+    "task.fragmentsPerSample": "Fragmentos por muestra",
+    "task.frip": "Fracción de lecturas en picos",
+    "task.geneActivity": "Cálculo de actividad génica",
+    "task.generateRegulatorySequences": "Generación de secuencias reguladoras",
+    "task.hierarchicalClustering": "Agrupamiento jerárquico",
+    "task.highlyVariableGenes": "Detectar genes muy variables",
+    "task.identifyCoaccessibilityNetworks": "Identificación de redes de coaccesibilidad",
+    "task.identifyMacroCcres": "Identificación de macro-cCRE",
+    "task.importArchrFragments": "Importación de fragmentos",
+    "task.importFragments": "Importación de fragmentos",
     "task.imputeAccessibility": "Imputación de accesibilidad",
+    "task.indexReferenceGenome": "Indexación del genoma de referencia",
+    "task.initializeEpizooJointModel": "Inicialización del modelo conjunto",
+    "task.initializeEpizooSpeciesModel": "Inicialización del modelo para la especie objetivo",
     "task.inspectScatac": "Inspección del conjunto de datos",
     "task.inspectScatacFragments": "Inspección de fragmentos",
+    "task.integrateReferenceData": "Integración de datos de referencia",
+    "task.interpretRegulatorySequences": "Interpretación de secuencias reguladoras",
+    "task.invokeNativeFunction": "Llamada de función nativa",
+    "task.jaccardSimilarity": "Similitud de Jaccard",
+    "task.kMeansClustering": "Agrupamiento K-means",
+    "task.leidenClustering": "Agrupamiento Leiden",
+    "task.listFeatureMatrices": "Inventario de matrices de características",
+    "task.logTransform": "Transformación logarítmica",
+    "task.louvainClustering": "Agrupamiento Louvain",
+    "task.lsi": "Indexación semántica latente",
+    "task.mapQueryData": "Mapeo de datos de consulta a la referencia",
+    "task.mapReads": "Mapeo de lecturas",
+    "task.markerRegions": "Detectar regiones marcadoras",
+    "task.matchMotifs": "Búsqueda de coincidencias de motivos",
+    "task.mergeClusters": "Fusión de grupos",
+    "task.motifVariability": "Análisis de variabilidad de motivos",
     "task.nativeFunction": "Función de {package}",
+    "task.normalizeCounts": "Normalización de recuentos",
+    "task.optimizeRegulatorySequences": "Optimización de secuencias reguladoras",
+    "task.pagaAnalysis": "Análisis de trayectorias PAGA",
+    "task.pagaPlotting": "Dibujar grafo PAGA",
+    "task.pca": "Análisis de componentes principales",
+    "task.peakMatrix": "Construir matriz de picos",
+    "task.pileupSignal": "Señal de cobertura de lecturas",
+    "task.posttrainEpizooModel": "Posentrenamiento del modelo",
     "task.predictCellTypes": "Predicciones de tipos celulares",
+    "task.predictOspResponse": "Predicción de la respuesta OSP",
+    "task.predictPtResponse": "Predicción de la respuesta PT",
+    "task.predictRegulatorySequences": "Predicción de secuencias reguladoras",
+    "task.prepareCoaccessibilityInput": "Preparación de datos de coaccesibilidad",
     "task.prepareScatacFragments": "Preparación de fragmentos",
+    "task.prepareScatacRegulatorySequences": "Preparación de secuencias reguladoras de scATAC",
+    "task.rankFeatures": "Ordenar características por grupo",
+    "task.rankGenes": "Ordenar genes por grupo",
+    "task.runReplicateDifferentialAccessibility": "Accesibilidad diferencial con réplicas",
+    "task.sampleCorrelation": "Correlación entre muestras",
+    "task.sampleDistance": "Distancia entre muestras",
+    "task.scaleFeatures": "Escalado de características",
+    "task.scoreDnaVariants": "Puntuación de variantes de ADN (DNA)",
+    "task.scoreGenes": "Puntuación de conjuntos de genes",
+    "task.selectBackgroundPeaks": "Selección de picos de fondo",
+    "task.selectFeatures": "Selección de características",
+    "task.simulateCcreKnockout": "Simulación de la inactivación de cCRE",
+    "task.sparseCorrelation": "Correlación de matriz dispersa",
+    "task.spectralEmbedding": "Representación espectral",
+    "task.subsetCells": "Selección de subconjunto celular",
+    "task.tfidf": "Transformación TF-IDF",
+    "task.tileMatrix": "Construir matriz de ventanas",
+    "task.trainCellTypeClassifier": "Entrenamiento del clasificador de tipos celulares",
+    "task.trainImputationModel": "Entrenamiento del modelo de imputación de accesibilidad",
+    "task.trainOspModel": "Entrenamiento del modelo OSP",
+    "task.trainPtModel": "Entrenamiento del modelo PT",
+    "task.trainRegulatorySequenceModel": "Entrenamiento del modelo de secuencias reguladoras",
     "task.transferCellLabels": "Transferencia de etiquetas celulares",
+    "task.transferCrossSpeciesCellLabels": "Transferencia de etiquetas celulares entre especies",
+    "task.transformSignal": "Transformación de señal",
+    "task.tsneEmbedding": "Representación t-SNE",
+    "task.tssEnrichment": "Enriquecimiento de TSS",
+    "task.umapEmbedding": "Representación UMAP",
+    "task.validateScatacFeatureSpace": "Validación del espacio de características de scATAC",
+    "task.visualizeScientificResults": "Visualización científica",
     "toolbar.automatic": "Automático",
     "toolbar.dark": "Cambiar a apariencia oscura",
     "toolbar.language": "Idioma",
@@ -5533,6 +6039,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "Récupération de l’avancement enregistré…",
     "conversation.refreshAnalysisInputs": "Actualiser les entrées disponibles",
     "conversation.researcher": "Vous",
+    "conversation.responseTable": "Tableau dans la réponse",
     "conversation.resultReference": "Référence au résultat",
     "conversation.resumeAnalysis": "Reprendre l’analyse",
     "conversation.revision": "Révision",
@@ -5963,6 +6470,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "base de calcul de la taille effective du génome",
     "preparation.binaryAccessibility": "Accessibilité binaire (0 ou 1)",
     "preparation.ccreGroups": "Faites votre sélection pour « {label} » (un ou plusieurs choix). Chaque option indique le nombre de jetons cCRE partagés et spécifiques à l’espèce.",
+    "preparation.cellCount": "{count} cellules",
     "preparation.cellGroupingField": "champ de regroupement des cellules",
     "preparation.cellSelectionHistory": "historique de sélection des cellules",
     "preparation.cellsAlreadySelectedByTheStudy": "Cellules déjà sélectionnées dans l’étude",
@@ -6016,6 +6524,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "Comptages par pic",
     "preparation.poolSelectedPopulations": "Regrouper les populations sélectionnées",
     "preparation.populationAnalysis": "analyse de populations",
+    "preparation.populationCount": "{field} ({count} cellules)",
     "preparation.populationQuestion": "Comment les codes-barres cellulaires de cette source ont-ils été sélectionnés ?",
     "preparation.predictionGenes": "Sélectionnez un ou plusieurs gènes pour des prédictions indépendantes. Chaque libellé indique le rôle du gène dans l’entraînement.",
     "preparation.previousReferenceField": "{field} · Déjà utilisé comme référence",
@@ -6056,8 +6565,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "champ des données source",
     "preparation.species": "espèce",
     "preparation.speciesSpecific": "Spécifique à l’espèce",
+    "preparation.startingPopulation": "Choisissez la population cellulaire initiale pour l’analyse du pseudotemps.",
+    "preparation.startingPopulationLabel": "Population initiale",
     "preparation.stateBMatrix": "matrice de l’état B",
     "preparation.studyGeneIdentifierColumn": "colonne des identifiants de gènes de l’étude",
+    "preparation.subset.exclude": "Sélectionnez une ou plusieurs valeurs à exclure de {field}.",
+    "preparation.subset.field": "Quel champ d’observation utiliser pour ce filtre ?",
+    "preparation.subset.fieldMissing": "Aucun champ applicable ne porte le nom {name}. Sélectionnez un champ observé.",
+    "preparation.subset.include": "Sélectionnez une ou plusieurs valeurs à conserver dans {field}.",
+    "preparation.subset.threshold": "Saisissez le seuil numérique pour {field}.",
+    "preparation.subset.unmatched": "Les valeurs demandées n’ont pas été observées : {values}.",
     "preparation.summedPeakSignal": "Somme des signaux d’accessibilité des pics chevauchants",
     "preparation.tissueHelp": "Restreindre les tissus permet de cibler la recherche d’identités candidates. Si le tissu est inconnu, vous pouvez utiliser les données sur les marqueurs de tous les tissus.",
     "preparation.tissueQuestion": "Choisissez les tissus à prendre en compte pour l’annotation des types cellulaires.",
@@ -6082,7 +6599,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "Indexation à partir de 0, intervalle semi-ouvert",
     "progress.alsoRunning": "Également en cours : ",
     "progress.branch": "Branche : ",
-    "progress.childSteps": "Sous-étapes natives terminées : {completed_children}",
+    "progress.childSteps": "Sous-étapes terminées : {completed_children}",
     "progress.elapsed": "Temps écoulé : {elapsed_seconds} s",
     "progress.embeddingInference": "Extraction des représentations cellulaires",
     "progress.evaluatingReference": "Évaluation de la référence",
@@ -6093,13 +6610,13 @@ const UI_CATALOG = {
     "progress.iterations": "Itérations : {completed}/{total}",
     "progress.level": "Niveau {level}",
     "progress.loadingModel": "Chargement du modèle",
-    "progress.mostRecentNativeOperation": "Dernière opération native : ",
+    "progress.mostRecentNativeOperation": "Dernière étape terminée : ",
     "progress.nativeOperationRunning": "Opération native en cours : ",
     "progress.nativeUnitActive": "Unité native active",
     "progress.operationId": "ID de l’opération : ",
     "progress.optimizerUpdates": "Mises à jour de l’optimiseur : {updates}",
     "progress.pending": "En attente",
-    "progress.pendingBranches": "Branches en attente connues : {pending_branches}",
+    "progress.pendingBranches": "Branches en attente : {pending_branches}",
     "progress.preparingData": "Préparation des données",
     "progress.preparingOptimalTransport": "Préparation du transport optimal",
     "progress.ready": "Prêt",
@@ -6153,6 +6670,7 @@ const UI_CATALOG = {
     "results.fileData": "Données et tableaux scientifiques",
     "results.fileIntegrated": "Mesures d’origine avec analyse",
     "results.fileStatistics": "Résultats statistiques",
+    "results.groupedObservationStatistics": "Statistiques numériques par groupe",
     "results.inspectField": "Sélectionnez un champ accepté pour examiner sa valeur exacte et sa provenance.",
     "results.inventoryOnly": "Inventaire uniquement",
     "results.item": "Résultat",
@@ -6167,6 +6685,7 @@ const UI_CATALOG = {
     "results.noDownloads": "Aucun fichier à télécharger pour ce résultat.",
     "results.noParametersRecordedForThisStep": "Aucun paramètre enregistré pour cette étape.",
     "results.operations": "Opérations",
+    "results.pagaConnectivity": "Connectivité des groupes PAGA",
     "results.parentMethods": "Les opérations antérieures figurent dans leurs résultats respectifs",
     "results.peaks": "Pics",
     "results.previewUnavailable": "Aperçu indisponible",
@@ -6198,6 +6717,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · champ catégoriel",
     "results.umapCellTypeAnnotation": "UMAP · annotation des types cellulaires",
     "results.umapClusters": "UMAP · clusters",
+    "results.umapContinuousField": "UMAP coloré par valeurs numériques",
     "results.umapCoordinates": "Coordonnées UMAP",
     "results.umapMarkerActivity": "UMAP · activité des marqueurs",
     "results.viewRevision": "Afficher la révision {revision}",
@@ -6325,6 +6845,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "Groupes",
     "summary.field.nLists": "Listes soumises",
     "summary.field.nNeighbors": "Voisins",
+    "summary.field.nOriginalCells": "Cellules avant filtrage",
     "summary.field.nPeaks": "Pics",
     "summary.field.nPredictedClusters": "Groupes prédits",
     "summary.field.nReferenceCategories": "Catégories de référence",
@@ -6339,6 +6860,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "Préparation de l’entrée du modèle",
     "summary.field.referenceCategoryCount": "Catégories de référence observées",
     "summary.field.requestedIterations": "Itérations d’entraînement demandées",
+    "summary.field.retainedProportion": "Proportion conservée",
     "summary.field.species": "Espèce",
     "summary.field.targetMatched": "Objectif atteint",
     "summary.field.vMeasure": "V-measure",
@@ -6350,29 +6872,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "Comptages de chevauchements de fragments",
     "summary.value.preparation.orderedCcreMatrix": "Matrice de cCRE ordonnée",
     "summary.value.preparation.reorderedCcreMatrix": "Matrice de cCRE réordonnée",
+    "task.adoptScatacCellByCcre": "Enregistrer une matrice cellules × cCRE",
+    "task.adoptScatacCellByFeatures": "Enregistrer une matrice cellules × caractéristiques",
     "task.analysis": "Analyse scientifique",
+    "task.analyzeCcreEvolution": "Analyse de l’évolution des cCRE",
+    "task.analyzeDriverGeneEnrichment": "Enrichissement des gènes moteurs",
     "task.analyzeGoEnrichment": "Enrichissement de Gene Ontology",
     "task.analyzeGwasEnrichment": "Enrichissement des loci associés de GWAS",
+    "task.analyzeKnockoutStateShift": "Analyse du changement d’état cellulaire après inactivation",
     "task.analyzeMotifEnrichment": "Découverte et enrichissement de motifs",
     "task.analyzeTfTargetEnrichment": "Enrichissement des cibles de facteurs de transcription",
+    "task.analyzeVariantPrioritization": "Priorisation des variants",
+    "task.annotateRegulatoryMotifs": "Annotation des motifs régulateurs",
+    "task.batchCorrection": "Correction des effets de lot",
+    "task.binarizeCounts": "Binarisation des comptages",
+    "task.buildCellStateReference": "Construction d’une référence d’états cellulaires",
+    "task.buildNeighborGraph": "Construire le graphe de voisinage",
     "task.buildReplicatePseudobulk": "Pseudobulk par réplicat",
     "task.buildScatacCellByFeatures": "Matrice de caractéristiques régulatrices",
+    "task.callBroadPeaks": "Détection des pics larges",
     "task.callScatacPeaks": "Pics accessibles",
+    "task.cellCalling": "Identification des cellules",
     "task.clustering": "Clustering",
     "task.clusteringUmap": "Clustering et UMAP",
+    "task.combineReplicateSignals": "Combinaison des signaux des réplicats",
+    "task.compareCoaccessibilityNetworks": "Chevauchement des réseaux de coaccessibilité",
+    "task.compareCrossSpeciesCells": "Comparaison interespèces des cellules",
+    "task.comparePeakConditions": "Comparaison des pics entre conditions",
+    "task.compareSignals": "Comparaison des signaux",
+    "task.computeMotifAccessibility": "Analyse de l’accessibilité des motifs",
     "task.computeScatacQc": "Contrôle qualité scATAC",
+    "task.countFragments": "Décompte des fragments",
+    "task.createArchrProject": "Création d’un projet ArchR",
+    "task.dbscanClustering": "Regroupement DBSCAN",
     "task.differentialAccessibility": "Accessibilité différentielle",
+    "task.differentialMotifDeviations": "Analyse différentielle des écarts de motifs",
+    "task.differentialMotifVariability": "Analyse différentielle de la variabilité des motifs",
+    "task.diffusionMap": "Carte de diffusion",
+    "task.diffusionPseudotime": "Pseudotemps de diffusion",
+    "task.enrichGeneOntology": "Enrichissement Gene Ontology",
+    "task.enrichTranscriptionFactorTargets": "Enrichissement des cibles de facteurs de transcription",
+    "task.estimateCoaccessibility": "Estimation de la coaccessibilité",
+    "task.estimateDistanceDecay": "Estimation de la décroissance avec la distance",
+    "task.evaluateCcreKnockout": "Évaluation de l’inactivation de cCRE",
     "task.evaluateCellClustering": "Évaluation du clustering",
     "task.evaluateCellPredictions": "Évaluation des prédictions cellulaires",
-    "task.extractCellEmbeddings": "Plongements cellulaires",
-    "task.fineTuneFoundationModel": "Entraînement du modèle",
+    "task.evaluateRegulatoryPredictions": "Évaluation des prédictions régulatrices",
+    "task.extractCcreEmbeddings": "Extraction des représentations de cCRE",
+    "task.extractCellEmbeddings": "Extraction des représentations cellulaires",
+    "task.extractFeatureMatrix": "Extraction de la matrice de caractéristiques",
+    "task.extractFragments": "Extraction de fragments",
+    "task.filterCells": "Filtrage des cellules",
+    "task.filterDuplicateReads": "Filtrage des lectures dupliquées",
+    "task.filterFeatures": "Filtrage des variables",
+    "task.fineTuneFoundationModel": "Ajustement fin du modèle",
+    "task.fragmentExpectations": "Fréquence attendue des fragments",
+    "task.fragmentSizes": "Distribution des longueurs de fragments",
+    "task.fragmentsPerPeak": "Fragments par pic",
+    "task.fragmentsPerSample": "Fragments par échantillon",
+    "task.frip": "Fraction des lectures dans les pics",
+    "task.geneActivity": "Calcul de l’activité génique",
+    "task.generateRegulatorySequences": "Génération de séquences régulatrices",
+    "task.hierarchicalClustering": "Regroupement hiérarchique",
+    "task.highlyVariableGenes": "Détection des gènes très variables",
+    "task.identifyCoaccessibilityNetworks": "Identification des réseaux de coaccessibilité",
+    "task.identifyMacroCcres": "Identification des macro-cCRE",
+    "task.importArchrFragments": "Importation des fragments",
+    "task.importFragments": "Importation de fragments",
     "task.imputeAccessibility": "Imputation de l’accessibilité",
+    "task.indexReferenceGenome": "Indexation du génome de référence",
+    "task.initializeEpizooJointModel": "Initialisation du modèle conjoint",
+    "task.initializeEpizooSpeciesModel": "Initialisation du modèle pour l’espèce cible",
     "task.inspectScatac": "Inspection du jeu de données",
     "task.inspectScatacFragments": "Inspection des fragments",
+    "task.integrateReferenceData": "Intégration des données de référence",
+    "task.interpretRegulatorySequences": "Interprétation de séquences régulatrices",
+    "task.invokeNativeFunction": "Appel de fonction native",
+    "task.jaccardSimilarity": "Similarité de Jaccard",
+    "task.kMeansClustering": "Regroupement K-means",
+    "task.leidenClustering": "Regroupement Leiden",
+    "task.listFeatureMatrices": "Inventaire des matrices de caractéristiques",
+    "task.logTransform": "Transformation logarithmique",
+    "task.louvainClustering": "Regroupement Louvain",
+    "task.lsi": "Indexation sémantique latente",
+    "task.mapQueryData": "Projection des données de requête sur la référence",
+    "task.mapReads": "Alignement des lectures",
+    "task.markerRegions": "Détection des régions marqueurs",
+    "task.matchMotifs": "Recherche de correspondances de motifs",
+    "task.mergeClusters": "Fusion des groupes",
+    "task.motifVariability": "Analyse de la variabilité des motifs",
     "task.nativeFunction": "Fonction {package}",
+    "task.normalizeCounts": "Normalisation des comptages",
+    "task.optimizeRegulatorySequences": "Optimisation de séquences régulatrices",
+    "task.pagaAnalysis": "Analyse de trajectoire PAGA",
+    "task.pagaPlotting": "Tracé du graphe PAGA",
+    "task.pca": "Analyse en composantes principales",
+    "task.peakMatrix": "Construire la matrice de pics",
+    "task.pileupSignal": "Signal de couverture des lectures",
+    "task.posttrainEpizooModel": "Post-entraînement du modèle",
     "task.predictCellTypes": "Prédictions des types cellulaires",
+    "task.predictOspResponse": "Prédiction de la réponse OSP",
+    "task.predictPtResponse": "Prédiction de la réponse PT",
+    "task.predictRegulatorySequences": "Prédiction de séquences régulatrices",
+    "task.prepareCoaccessibilityInput": "Préparation des données de coaccessibilité",
     "task.prepareScatacFragments": "Préparation des fragments",
+    "task.prepareScatacRegulatorySequences": "Préparation des séquences régulatrices scATAC",
+    "task.rankFeatures": "Classer les variables par groupe",
+    "task.rankGenes": "Classer les gènes par groupe",
+    "task.runReplicateDifferentialAccessibility": "Accessibilité différentielle avec réplicats",
+    "task.sampleCorrelation": "Corrélation entre échantillons",
+    "task.sampleDistance": "Distance entre échantillons",
+    "task.scaleFeatures": "Mise à l’échelle des variables",
+    "task.scoreDnaVariants": "Calcul des scores de variants d’ADN (DNA)",
+    "task.scoreGenes": "Calcul du score de jeux de gènes",
+    "task.selectBackgroundPeaks": "Sélection des pics de fond",
+    "task.selectFeatures": "Sélection de variables",
+    "task.simulateCcreKnockout": "Simulation d’inactivation de cCRE",
+    "task.sparseCorrelation": "Corrélation de matrice creuse",
+    "task.spectralEmbedding": "Projection spectrale",
+    "task.subsetCells": "Sélection d’un sous-ensemble de cellules",
+    "task.tfidf": "Transformation TF-IDF",
+    "task.tileMatrix": "Construire la matrice par fenêtres",
+    "task.trainCellTypeClassifier": "Entraînement du classifieur de types cellulaires",
+    "task.trainImputationModel": "Entraînement du modèle d’imputation de l’accessibilité",
+    "task.trainOspModel": "Entraînement du modèle OSP",
+    "task.trainPtModel": "Entraînement du modèle PT",
+    "task.trainRegulatorySequenceModel": "Entraînement du modèle de séquences régulatrices",
     "task.transferCellLabels": "Transfert des étiquettes cellulaires",
+    "task.transferCrossSpeciesCellLabels": "Transfert interespèces des étiquettes cellulaires",
+    "task.transformSignal": "Transformation du signal",
+    "task.tsneEmbedding": "Projection t-SNE",
+    "task.tssEnrichment": "Enrichissement aux TSS",
+    "task.umapEmbedding": "Projection UMAP",
+    "task.validateScatacFeatureSpace": "Validation de l’espace de caractéristiques scATAC",
+    "task.visualizeScientificResults": "Visualisation scientifique",
     "toolbar.automatic": "Automatique",
     "toolbar.dark": "Passer à l’apparence sombre",
     "toolbar.language": "Langue",
@@ -6640,6 +7273,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "保存された進捗を復旧しています…",
     "conversation.refreshAnalysisInputs": "利用可能な入力を更新",
     "conversation.researcher": "あなた",
+    "conversation.responseTable": "回答内の表",
     "conversation.resultReference": "参照した結果",
     "conversation.resumeAnalysis": "解析を再開",
     "conversation.revision": "リビジョン",
@@ -7070,6 +7704,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "有効ゲノムサイズの根拠",
     "preparation.binaryAccessibility": "二値のアクセシビリティ（0 または 1）",
     "preparation.ccreGroups": "{label} を1つ以上選択してください。各選択肢には、共有および種特異的な cCRE トークンの数を示しています。",
+    "preparation.cellCount": "{count} 細胞",
     "preparation.cellGroupingField": "細胞グループのフィールド",
     "preparation.cellSelectionHistory": "細胞選択の履歴",
     "preparation.cellsAlreadySelectedByTheStudy": "研究で選択済みの細胞",
@@ -7123,6 +7758,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "ピークごとのカウント",
     "preparation.poolSelectedPopulations": "選択した集団をまとめる",
     "preparation.populationAnalysis": "集団の解析",
+    "preparation.populationCount": "{field}（{count} 細胞）",
     "preparation.populationQuestion": "このソースの細胞バーコードはどのように選択しましたか？",
     "preparation.predictionGenes": "独立した予測に使用する遺伝子を1つ以上選択してください。各ラベルに学習での役割を示しています。",
     "preparation.previousReferenceField": "{field} · 以前に参照として使用",
@@ -7163,8 +7799,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "元データのフィールド",
     "preparation.species": "生物種",
     "preparation.speciesSpecific": "種特異的",
+    "preparation.startingPopulation": "擬似時間解析の起点となる細胞集団を選んでください。",
+    "preparation.startingPopulationLabel": "起点の細胞集団",
     "preparation.stateBMatrix": "状態 B の行列",
     "preparation.studyGeneIdentifierColumn": "解析対象遺伝子の識別子列",
+    "preparation.subset.exclude": "{field} から除外する値を一つ以上選んでください。",
+    "preparation.subset.field": "このフィルターに使う観測フィールドを選んでください。",
+    "preparation.subset.fieldMissing": "{name} という使用可能なフィールドがありません。実際に存在するフィールドを選んでください。",
+    "preparation.subset.include": "{field} から保持する値を一つ以上選んでください。",
+    "preparation.subset.threshold": "{field} の数値しきい値を入力してください。",
+    "preparation.subset.unmatched": "要求された値は観測されていません: {values}。",
     "preparation.summedPeakSignal": "重複ピークのアクセシビリティ信号の合計",
     "preparation.tissueHelp": "組織の範囲を指定すると、候補となる細胞型を絞り込めます。組織が不明な場合は、全組織のマーカー情報を使用できます。",
     "preparation.tissueQuestion": "細胞型アノテーションに使用する組織の範囲を選択してください。",
@@ -7189,7 +7833,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "0始まりの半開区間",
     "progress.alsoRunning": "同時に実行中：",
     "progress.branch": "分岐：",
-    "progress.childSteps": "完了したネイティブの子ステップ：{completed_children}",
+    "progress.childSteps": "完了したサブステップ: {completed_children}",
     "progress.elapsed": "経過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞埋め込みの抽出",
     "progress.evaluatingReference": "参照データを評価中",
@@ -7200,13 +7844,13 @@ const UI_CATALOG = {
     "progress.iterations": "反復：{completed}/{total} 回",
     "progress.level": "階層 {level}",
     "progress.loadingModel": "モデルを読み込み中",
-    "progress.mostRecentNativeOperation": "直近のネイティブ操作：",
+    "progress.mostRecentNativeOperation": "前回完了: ",
     "progress.nativeOperationRunning": "実行中のネイティブ操作：",
     "progress.nativeUnitActive": "ネイティブ処理が実行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "オプティマイザーの更新：{updates} 回",
     "progress.pending": "待機中",
-    "progress.pendingBranches": "把握されている保留中の分岐：{pending_branches}",
+    "progress.pendingBranches": "処理待ちの分岐: {pending_branches}",
     "progress.preparingData": "データを準備中",
     "progress.preparingOptimalTransport": "最適輸送を準備中",
     "progress.ready": "準備完了",
@@ -7260,6 +7904,7 @@ const UI_CATALOG = {
     "results.fileData": "科学データと表",
     "results.fileIntegrated": "解析結果付きの元の測定値",
     "results.fileStatistics": "統計結果",
+    "results.groupedObservationStatistics": "グループ別の数値統計",
     "results.inspectField": "受理されたフィールドを選択し、その正確な値と来歴を確認してください。",
     "results.inventoryOnly": "一覧のみ",
     "results.item": "結果",
@@ -7274,6 +7919,7 @@ const UI_CATALOG = {
     "results.noDownloads": "この結果にはダウンロードできるファイルがありません。",
     "results.noParametersRecordedForThisStep": "このステップに記録されたパラメーターはありません。",
     "results.operations": "操作",
+    "results.pagaConnectivity": "PAGA グループの連結性",
     "results.parentMethods": "以前の操作はそれぞれの結果で確認できます",
     "results.peaks": "ピーク",
     "results.previewUnavailable": "プレビューを利用できません",
@@ -7305,6 +7951,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · カテゴリーフィールド",
     "results.umapCellTypeAnnotation": "UMAP · 細胞型アノテーション",
     "results.umapClusters": "UMAP · クラスター",
+    "results.umapContinuousField": "数値で色分けした UMAP",
     "results.umapCoordinates": "UMAP 座標",
     "results.umapMarkerActivity": "UMAP · マーカー活性",
     "results.viewRevision": "リビジョン {revision} を表示",
@@ -7432,6 +8079,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "グループ数",
     "summary.field.nLists": "提出されたリスト数",
     "summary.field.nNeighbors": "近傍数",
+    "summary.field.nOriginalCells": "フィルタリング前の細胞数",
     "summary.field.nPeaks": "ピーク数",
     "summary.field.nPredictedClusters": "予測クラスター数",
     "summary.field.nReferenceCategories": "参照カテゴリ数",
@@ -7446,6 +8094,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "モデル入力の準備",
     "summary.field.referenceCategoryCount": "観測された参照カテゴリ数",
     "summary.field.requestedIterations": "要求された学習反復回数",
+    "summary.field.retainedProportion": "保持割合",
     "summary.field.species": "種",
     "summary.field.targetMatched": "目標を達成",
     "summary.field.vMeasure": "V-measure",
@@ -7457,29 +8106,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "フラグメントの重複数",
     "summary.value.preparation.orderedCcreMatrix": "順序付き cCRE 行列",
     "summary.value.preparation.reorderedCcreMatrix": "並べ替え済み cCRE 行列",
+    "task.adoptScatacCellByCcre": "細胞×cCRE行列の登録",
+    "task.adoptScatacCellByFeatures": "細胞×特徴行列の登録",
     "task.analysis": "科学解析",
+    "task.analyzeCcreEvolution": "cCREの進化解析",
+    "task.analyzeDriverGeneEnrichment": "ドライバー遺伝子の濃縮解析",
     "task.analyzeGoEnrichment": "Gene Ontology の濃縮",
     "task.analyzeGwasEnrichment": "GWAS 関連座位の濃縮",
+    "task.analyzeKnockoutStateShift": "ノックアウト後の細胞状態変化の解析",
     "task.analyzeMotifEnrichment": "モチーフ探索と濃縮",
     "task.analyzeTfTargetEnrichment": "転写因子標的の濃縮",
+    "task.analyzeVariantPrioritization": "変異の優先順位付け",
+    "task.annotateRegulatoryMotifs": "制御モチーフの注釈",
+    "task.batchCorrection": "バッチ補正",
+    "task.binarizeCounts": "カウントの二値化",
+    "task.buildCellStateReference": "細胞状態リファレンスの構築",
+    "task.buildNeighborGraph": "近傍グラフの構築",
     "task.buildReplicatePseudobulk": "反復を考慮した擬似バルク",
     "task.buildScatacCellByFeatures": "調節特徴量マトリクス",
+    "task.callBroadPeaks": "幅広ピークの検出",
     "task.callScatacPeaks": "アクセシブルなピーク",
+    "task.cellCalling": "細胞の同定",
     "task.clustering": "クラスタリング",
     "task.clusteringUmap": "クラスタリングと UMAP",
+    "task.combineReplicateSignals": "反復のシグナル統合",
+    "task.compareCoaccessibilityNetworks": "共アクセシビリティネットワークの重なり",
+    "task.compareCrossSpeciesCells": "種間の細胞比較",
+    "task.comparePeakConditions": "条件間のピーク比較",
+    "task.compareSignals": "シグナルの比較",
+    "task.computeMotifAccessibility": "モチーフのアクセシビリティ解析",
     "task.computeScatacQc": "scATAC 品質管理",
+    "task.countFragments": "フラグメントの計数",
+    "task.createArchrProject": "ArchRプロジェクトの作成",
+    "task.dbscanClustering": "DBSCAN クラスタリング",
     "task.differentialAccessibility": "差次的アクセシビリティ",
+    "task.differentialMotifDeviations": "モチーフ偏差の差次解析",
+    "task.differentialMotifVariability": "モチーフ変動性の差次解析",
+    "task.diffusionMap": "拡散写像",
+    "task.diffusionPseudotime": "拡散擬似時間解析",
+    "task.enrichGeneOntology": "遺伝子オントロジー（Gene Ontology）濃縮解析",
+    "task.enrichTranscriptionFactorTargets": "転写因子標的の濃縮解析",
+    "task.estimateCoaccessibility": "共アクセシビリティの推定",
+    "task.estimateDistanceDecay": "距離減衰の推定",
+    "task.evaluateCcreKnockout": "cCREノックアウトの評価",
     "task.evaluateCellClustering": "クラスタリング評価",
     "task.evaluateCellPredictions": "細胞予測の評価",
-    "task.extractCellEmbeddings": "細胞埋め込み",
-    "task.fineTuneFoundationModel": "モデル学習",
+    "task.evaluateRegulatoryPredictions": "制御配列予測の評価",
+    "task.extractCcreEmbeddings": "cCRE埋め込みの抽出",
+    "task.extractCellEmbeddings": "細胞埋め込みの抽出",
+    "task.extractFeatureMatrix": "特徴行列の抽出",
+    "task.extractFragments": "フラグメントの抽出",
+    "task.filterCells": "細胞のフィルタリング",
+    "task.filterDuplicateReads": "重複リードの除去",
+    "task.filterFeatures": "特徴量のフィルタリング",
+    "task.fineTuneFoundationModel": "モデルのファインチューニング",
+    "task.fragmentExpectations": "フラグメントの期待頻度",
+    "task.fragmentSizes": "フラグメント長の分布",
+    "task.fragmentsPerPeak": "ピークごとのフラグメント数",
+    "task.fragmentsPerSample": "サンプルごとのフラグメント数",
+    "task.frip": "ピーク内リード割合",
+    "task.geneActivity": "遺伝子活性の計算",
+    "task.generateRegulatorySequences": "制御配列の生成",
+    "task.hierarchicalClustering": "階層的クラスタリング",
+    "task.highlyVariableGenes": "高変動遺伝子の検出",
+    "task.identifyCoaccessibilityNetworks": "共アクセシビリティネットワークの同定",
+    "task.identifyMacroCcres": "マクロcCREの同定",
+    "task.importArchrFragments": "フラグメントの取り込み",
+    "task.importFragments": "フラグメントの取り込み",
     "task.imputeAccessibility": "アクセシビリティ補完",
+    "task.indexReferenceGenome": "参照ゲノムの索引作成",
+    "task.initializeEpizooJointModel": "統合モデルの初期化",
+    "task.initializeEpizooSpeciesModel": "対象種モデルの初期化",
     "task.inspectScatac": "データセットの確認",
     "task.inspectScatacFragments": "フラグメントの確認",
+    "task.integrateReferenceData": "参照データの統合",
+    "task.interpretRegulatorySequences": "制御配列の解釈",
+    "task.invokeNativeFunction": "ネイティブ関数の呼び出し",
+    "task.jaccardSimilarity": "Jaccard類似度",
+    "task.kMeansClustering": "K-means クラスタリング",
+    "task.leidenClustering": "Leiden クラスタリング",
+    "task.listFeatureMatrices": "特徴行列の一覧",
+    "task.logTransform": "対数変換",
+    "task.louvainClustering": "Louvain クラスタリング",
+    "task.lsi": "潜在意味インデックス化",
+    "task.mapQueryData": "クエリデータの参照へのマッピング",
+    "task.mapReads": "リードのマッピング",
+    "task.markerRegions": "マーカー領域の検出",
+    "task.matchMotifs": "モチーフ照合",
+    "task.mergeClusters": "クラスターの統合",
+    "task.motifVariability": "モチーフ変動性の解析",
     "task.nativeFunction": "{package} 関数",
+    "task.normalizeCounts": "カウントの正規化",
+    "task.optimizeRegulatorySequences": "制御配列の最適化",
+    "task.pagaAnalysis": "PAGA 軌跡解析",
+    "task.pagaPlotting": "PAGA グラフの描画",
+    "task.pca": "主成分分析",
+    "task.peakMatrix": "ピーク行列の構築",
+    "task.pileupSignal": "リードのカバレッジ信号",
+    "task.posttrainEpizooModel": "モデルの事後学習",
     "task.predictCellTypes": "細胞型の予測",
+    "task.predictOspResponse": "OSP応答の予測",
+    "task.predictPtResponse": "PT応答の予測",
+    "task.predictRegulatorySequences": "制御配列の予測",
+    "task.prepareCoaccessibilityInput": "共アクセシビリティデータの準備",
     "task.prepareScatacFragments": "フラグメントの準備",
+    "task.prepareScatacRegulatorySequences": "scATAC制御配列の準備",
+    "task.rankFeatures": "群ごとの特徴量順位付け",
+    "task.rankGenes": "群ごとの遺伝子順位付け",
+    "task.runReplicateDifferentialAccessibility": "反復を考慮した差次的アクセシビリティ解析",
+    "task.sampleCorrelation": "サンプル間の相関",
+    "task.sampleDistance": "サンプル間の距離",
+    "task.scaleFeatures": "特徴量のスケーリング",
+    "task.scoreDnaVariants": "DNA変異のスコアリング",
+    "task.scoreGenes": "遺伝子セットのスコアリング",
+    "task.selectBackgroundPeaks": "背景ピークの選択",
+    "task.selectFeatures": "特徴量の選択",
+    "task.simulateCcreKnockout": "cCREノックアウトのシミュレーション",
+    "task.sparseCorrelation": "疎行列の相関",
+    "task.spectralEmbedding": "スペクトル埋め込み",
+    "task.subsetCells": "細胞サブセットの抽出",
+    "task.tfidf": "TF-IDF 変換",
+    "task.tileMatrix": "タイル行列の構築",
+    "task.trainCellTypeClassifier": "細胞型分類器の学習",
+    "task.trainImputationModel": "アクセシビリティ補完モデルの学習",
+    "task.trainOspModel": "OSPモデルの学習",
+    "task.trainPtModel": "PTモデルの学習",
+    "task.trainRegulatorySequenceModel": "制御配列モデルの学習",
     "task.transferCellLabels": "細胞ラベル転移",
+    "task.transferCrossSpeciesCellLabels": "種間細胞ラベル転移",
+    "task.transformSignal": "シグナルの変換",
+    "task.tsneEmbedding": "t-SNE 埋め込み",
+    "task.tssEnrichment": "TSS 濃縮",
+    "task.umapEmbedding": "UMAP 埋め込み",
+    "task.validateScatacFeatureSpace": "scATAC特徴空間の検証",
+    "task.visualizeScientificResults": "科学データの可視化",
     "toolbar.automatic": "自動",
     "toolbar.dark": "ダーク表示に切り替え",
     "toolbar.language": "言語",
@@ -7747,6 +8507,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "저장된 진행 상태 복구 중…",
     "conversation.refreshAnalysisInputs": "사용 가능한 입력 새로고침",
     "conversation.researcher": "나",
+    "conversation.responseTable": "응답의 표",
     "conversation.resultReference": "참조한 결과",
     "conversation.resumeAnalysis": "분석 재개",
     "conversation.revision": "리비전",
@@ -8177,6 +8938,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "유효 유전체 크기 산정 근거",
     "preparation.binaryAccessibility": "이진 접근성(0 또는 1)",
     "preparation.ccreGroups": "{label} 항목을 하나 이상 선택하세요. 각 선택 항목에는 공유 및 종 특이적 cCRE 토큰 수가 표시됩니다.",
+    "preparation.cellCount": "세포 {count}개",
     "preparation.cellGroupingField": "세포 그룹 필드",
     "preparation.cellSelectionHistory": "세포 선택 이력",
     "preparation.cellsAlreadySelectedByTheStudy": "연구에서 이미 선택한 세포",
@@ -8230,6 +8992,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "피크별 카운트",
     "preparation.poolSelectedPopulations": "선택한 집단 합치기",
     "preparation.populationAnalysis": "집단 분석",
+    "preparation.populationCount": "{field} (세포 {count}개)",
     "preparation.populationQuestion": "이 소스의 세포 바코드는 어떻게 선택했나요?",
     "preparation.predictionGenes": "독립적인 예측에 사용할 유전자를 하나 이상 선택하세요. 각 레이블에 학습 시 역할이 표시됩니다.",
     "preparation.previousReferenceField": "{field} · 이전에 참조로 사용",
@@ -8270,8 +9033,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "원본 데이터 필드",
     "preparation.species": "종",
     "preparation.speciesSpecific": "종 특이적",
+    "preparation.startingPopulation": "의사시간 분석의 시작 세포 집단을 선택하세요.",
+    "preparation.startingPopulationLabel": "시작 세포 집단",
     "preparation.stateBMatrix": "상태 B 행렬",
     "preparation.studyGeneIdentifierColumn": "연구 대상 유전자 식별자 열",
+    "preparation.subset.exclude": "{field}에서 제외할 값을 하나 이상 선택하세요.",
+    "preparation.subset.field": "이 필터에 사용할 관측 필드를 선택하세요.",
+    "preparation.subset.fieldMissing": "{name}이라는 이름의 적용 가능한 필드가 없습니다. 관측된 필드를 선택하세요.",
+    "preparation.subset.include": "{field}에서 유지할 값을 하나 이상 선택하세요.",
+    "preparation.subset.threshold": "{field}의 숫자 임계값을 입력하세요.",
+    "preparation.subset.unmatched": "요청한 값이 관측되지 않았습니다: {values}.",
     "preparation.summedPeakSignal": "겹치는 피크의 접근성 신호 합계",
     "preparation.tissueHelp": "조직 범위를 지정하면 후보 세포 정체성의 검색 범위를 좁힐 수 있습니다. 조직을 모르면 모든 조직의 마커 근거를 사용할 수 있습니다.",
     "preparation.tissueQuestion": "세포 유형 주석에 사용할 조직 범위를 선택하세요.",
@@ -8296,7 +9067,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "0부터 시작하는 반열린 구간",
     "progress.alsoRunning": "함께 실행 중: ",
     "progress.branch": "분기: ",
-    "progress.childSteps": "완료된 네이티브 하위 단계: {completed_children}",
+    "progress.childSteps": "완료한 하위 단계: {completed_children}",
     "progress.elapsed": "경과 시간: {elapsed_seconds}초",
     "progress.embeddingInference": "세포 임베딩 추출",
     "progress.evaluatingReference": "참조 데이터 평가 중",
@@ -8307,13 +9078,13 @@ const UI_CATALOG = {
     "progress.iterations": "반복: {completed}/{total}회",
     "progress.level": "수준 {level}",
     "progress.loadingModel": "모델 불러오는 중",
-    "progress.mostRecentNativeOperation": "최근 네이티브 작업: ",
+    "progress.mostRecentNativeOperation": "최근 완료: ",
     "progress.nativeOperationRunning": "실행 중인 네이티브 작업: ",
     "progress.nativeUnitActive": "네이티브 단위 작업 실행 중",
     "progress.operationId": "작업 ID: ",
     "progress.optimizerUpdates": "옵티마이저 업데이트 {updates}회",
     "progress.pending": "대기 중",
-    "progress.pendingBranches": "확인된 대기 분기: {pending_branches}",
+    "progress.pendingBranches": "대기 중인 분기: {pending_branches}",
     "progress.preparingData": "데이터 준비 중",
     "progress.preparingOptimalTransport": "최적 수송 준비 중",
     "progress.ready": "준비됨",
@@ -8367,6 +9138,7 @@ const UI_CATALOG = {
     "results.fileData": "과학 데이터 및 표",
     "results.fileIntegrated": "분석 결과가 포함된 원본 측정값",
     "results.fileStatistics": "통계 결과",
+    "results.groupedObservationStatistics": "그룹별 수치 통계",
     "results.inspectField": "승인된 필드를 선택해 정확한 값과 출처를 확인하세요.",
     "results.inventoryOnly": "목록만",
     "results.item": "결과",
@@ -8381,6 +9153,7 @@ const UI_CATALOG = {
     "results.noDownloads": "이 결과에는 다운로드할 파일이 없습니다.",
     "results.noParametersRecordedForThisStep": "이 단계에 기록된 매개변수가 없습니다.",
     "results.operations": "작업",
+    "results.pagaConnectivity": "PAGA 그룹 연결성",
     "results.parentMethods": "이전 작업은 각각의 결과에서 확인할 수 있습니다",
     "results.peaks": "피크",
     "results.previewUnavailable": "미리보기 사용 불가",
@@ -8412,6 +9185,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · 범주형 필드",
     "results.umapCellTypeAnnotation": "UMAP · 세포 유형 주석",
     "results.umapClusters": "UMAP · 클러스터",
+    "results.umapContinuousField": "수치로 색상을 지정한 UMAP",
     "results.umapCoordinates": "UMAP 좌표",
     "results.umapMarkerActivity": "UMAP · 마커 활성",
     "results.viewRevision": "리비전 {revision} 보기",
@@ -8539,6 +9313,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "그룹 수",
     "summary.field.nLists": "제출한 목록 수",
     "summary.field.nNeighbors": "이웃 수",
+    "summary.field.nOriginalCells": "필터링 전 세포 수",
     "summary.field.nPeaks": "피크 수",
     "summary.field.nPredictedClusters": "예측 군집 수",
     "summary.field.nReferenceCategories": "참조 범주 수",
@@ -8553,6 +9328,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "모델 입력 준비",
     "summary.field.referenceCategoryCount": "관측된 참조 범주 수",
     "summary.field.requestedIterations": "요청한 학습 반복 횟수",
+    "summary.field.retainedProportion": "유지 비율",
     "summary.field.species": "종",
     "summary.field.targetMatched": "목표 달성",
     "summary.field.vMeasure": "V-measure",
@@ -8564,29 +9340,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "절편 겹침 수",
     "summary.value.preparation.orderedCcreMatrix": "정렬된 cCRE 행렬",
     "summary.value.preparation.reorderedCcreMatrix": "재정렬된 cCRE 행렬",
+    "task.adoptScatacCellByCcre": "세포 × cCRE 행렬 등록",
+    "task.adoptScatacCellByFeatures": "세포 × 특성 행렬 등록",
     "task.analysis": "과학 분석",
+    "task.analyzeCcreEvolution": "cCRE 진화 분석",
+    "task.analyzeDriverGeneEnrichment": "드라이버 유전자 풍부도 분석",
     "task.analyzeGoEnrichment": "Gene Ontology 농축",
     "task.analyzeGwasEnrichment": "GWAS 연관 좌위 농축",
+    "task.analyzeKnockoutStateShift": "녹아웃 후 세포 상태 변화 분석",
     "task.analyzeMotifEnrichment": "모티프 탐색 및 농축",
     "task.analyzeTfTargetEnrichment": "전사 인자 표적 농축",
+    "task.analyzeVariantPrioritization": "변이 우선순위 분석",
+    "task.annotateRegulatoryMotifs": "조절 모티프 주석",
+    "task.batchCorrection": "배치 보정",
+    "task.binarizeCounts": "카운트 이진화",
+    "task.buildCellStateReference": "세포 상태 참조 구축",
+    "task.buildNeighborGraph": "이웃 그래프 구축",
     "task.buildReplicatePseudobulk": "반복을 고려한 의사 벌크",
     "task.buildScatacCellByFeatures": "조절 특징 행렬",
+    "task.callBroadPeaks": "넓은 피크 검출",
     "task.callScatacPeaks": "접근 가능한 피크",
+    "task.cellCalling": "세포 식별",
     "task.clustering": "클러스터링",
     "task.clusteringUmap": "클러스터링 및 UMAP",
+    "task.combineReplicateSignals": "반복 실험 신호 결합",
+    "task.compareCoaccessibilityNetworks": "공동 접근성 네트워크 중첩",
+    "task.compareCrossSpeciesCells": "종간 세포 비교",
+    "task.comparePeakConditions": "조건 간 피크 비교",
+    "task.compareSignals": "신호 비교",
+    "task.computeMotifAccessibility": "모티프 접근성 분석",
     "task.computeScatacQc": "scATAC 품질 관리",
+    "task.countFragments": "프래그먼트 계수",
+    "task.createArchrProject": "ArchR 프로젝트 생성",
+    "task.dbscanClustering": "DBSCAN 군집화",
     "task.differentialAccessibility": "차등 접근성",
+    "task.differentialMotifDeviations": "모티프 편차의 차등 분석",
+    "task.differentialMotifVariability": "모티프 변동성의 차등 분석",
+    "task.diffusionMap": "확산 맵",
+    "task.diffusionPseudotime": "확산 의사시간 분석",
+    "task.enrichGeneOntology": "유전자 온톨로지(Gene Ontology) 풍부도 분석",
+    "task.enrichTranscriptionFactorTargets": "전사인자 표적 풍부도 분석",
+    "task.estimateCoaccessibility": "공동 접근성 추정",
+    "task.estimateDistanceDecay": "거리 감쇠 추정",
+    "task.evaluateCcreKnockout": "cCRE 녹아웃 평가",
     "task.evaluateCellClustering": "클러스터링 평가",
     "task.evaluateCellPredictions": "세포 예측 평가",
-    "task.extractCellEmbeddings": "세포 임베딩",
-    "task.fineTuneFoundationModel": "모델 학습",
+    "task.evaluateRegulatoryPredictions": "조절 서열 예측 평가",
+    "task.extractCcreEmbeddings": "cCRE 임베딩 추출",
+    "task.extractCellEmbeddings": "세포 임베딩 추출",
+    "task.extractFeatureMatrix": "특성 행렬 추출",
+    "task.extractFragments": "절편 추출",
+    "task.filterCells": "세포 필터링",
+    "task.filterDuplicateReads": "중복 리드 필터링",
+    "task.filterFeatures": "특성 필터링",
+    "task.fineTuneFoundationModel": "모델 미세 조정",
+    "task.fragmentExpectations": "프래그먼트 기대 빈도",
+    "task.fragmentSizes": "절편 길이 분포",
+    "task.fragmentsPerPeak": "피크별 프래그먼트 수",
+    "task.fragmentsPerSample": "샘플별 프래그먼트 수",
+    "task.frip": "피크 내 리드 비율",
+    "task.geneActivity": "유전자 활성 계산",
+    "task.generateRegulatorySequences": "조절 서열 생성",
+    "task.hierarchicalClustering": "계층적 군집화",
+    "task.highlyVariableGenes": "고변이 유전자 검출",
+    "task.identifyCoaccessibilityNetworks": "공동 접근성 네트워크 식별",
+    "task.identifyMacroCcres": "매크로 cCRE 식별",
+    "task.importArchrFragments": "프래그먼트 가져오기",
+    "task.importFragments": "절편 가져오기",
     "task.imputeAccessibility": "접근성 대치",
+    "task.indexReferenceGenome": "참조 유전체 색인 구축",
+    "task.initializeEpizooJointModel": "공동 모델 초기화",
+    "task.initializeEpizooSpeciesModel": "대상 종 모델 초기화",
     "task.inspectScatac": "데이터 세트 검사",
     "task.inspectScatacFragments": "프래그먼트 검사",
+    "task.integrateReferenceData": "참조 데이터 통합",
+    "task.interpretRegulatorySequences": "조절 서열 해석",
+    "task.invokeNativeFunction": "네이티브 함수 호출",
+    "task.jaccardSimilarity": "자카드 유사도",
+    "task.kMeansClustering": "K-평균 군집화",
+    "task.leidenClustering": "Leiden 군집화",
+    "task.listFeatureMatrices": "특성 행렬 목록",
+    "task.logTransform": "로그 변환",
+    "task.louvainClustering": "Louvain 군집화",
+    "task.lsi": "잠재 의미 인덱싱",
+    "task.mapQueryData": "질의 데이터의 참조 매핑",
+    "task.mapReads": "리드 매핑",
+    "task.markerRegions": "마커 영역 검출",
+    "task.matchMotifs": "모티프 매칭",
+    "task.mergeClusters": "클러스터 병합",
+    "task.motifVariability": "모티프 변동성 분석",
     "task.nativeFunction": "{package} 함수",
+    "task.normalizeCounts": "카운트 정규화",
+    "task.optimizeRegulatorySequences": "조절 서열 최적화",
+    "task.pagaAnalysis": "PAGA 궤적 분석",
+    "task.pagaPlotting": "PAGA 그래프 그리기",
+    "task.pca": "주성분 분석",
+    "task.peakMatrix": "피크 행렬 구축",
+    "task.pileupSignal": "리드 커버리지 신호",
+    "task.posttrainEpizooModel": "모델 후속 학습",
     "task.predictCellTypes": "세포 유형 예측",
+    "task.predictOspResponse": "OSP 반응 예측",
+    "task.predictPtResponse": "PT 반응 예측",
+    "task.predictRegulatorySequences": "조절 서열 예측",
+    "task.prepareCoaccessibilityInput": "공동 접근성 데이터 준비",
     "task.prepareScatacFragments": "프래그먼트 준비",
+    "task.prepareScatacRegulatorySequences": "scATAC 조절 서열 준비",
+    "task.rankFeatures": "그룹별 특성 순위 산정",
+    "task.rankGenes": "그룹별 유전자 순위 산정",
+    "task.runReplicateDifferentialAccessibility": "반복 실험을 고려한 차등 접근성 분석",
+    "task.sampleCorrelation": "샘플 간 상관관계",
+    "task.sampleDistance": "샘플 간 거리",
+    "task.scaleFeatures": "특성 스케일링",
+    "task.scoreDnaVariants": "DNA 변이 점수 산출",
+    "task.scoreGenes": "유전자 집합 점수 산정",
+    "task.selectBackgroundPeaks": "배경 피크 선택",
+    "task.selectFeatures": "특성 선택",
+    "task.simulateCcreKnockout": "cCRE 녹아웃 시뮬레이션",
+    "task.sparseCorrelation": "희소 행렬 상관관계",
+    "task.spectralEmbedding": "스펙트럼 임베딩",
+    "task.subsetCells": "세포 부분집합 선택",
+    "task.tfidf": "TF-IDF 변환",
+    "task.tileMatrix": "타일 행렬 구축",
+    "task.trainCellTypeClassifier": "세포 유형 분류기 학습",
+    "task.trainImputationModel": "접근성 대치 모델 학습",
+    "task.trainOspModel": "OSP 모델 학습",
+    "task.trainPtModel": "PT 모델 학습",
+    "task.trainRegulatorySequenceModel": "조절 서열 모델 학습",
     "task.transferCellLabels": "세포 레이블 전이",
+    "task.transferCrossSpeciesCellLabels": "종간 세포 라벨 전이",
+    "task.transformSignal": "신호 변환",
+    "task.tsneEmbedding": "t-SNE 임베딩",
+    "task.tssEnrichment": "TSS 농축",
+    "task.umapEmbedding": "UMAP 임베딩",
+    "task.validateScatacFeatureSpace": "scATAC 특성 공간 검증",
+    "task.visualizeScientificResults": "과학 데이터 시각화",
     "toolbar.automatic": "자동",
     "toolbar.dark": "어두운 테마로 전환",
     "toolbar.language": "언어",
@@ -8854,6 +9741,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "正在恢复已保存的进度…",
     "conversation.refreshAnalysisInputs": "刷新可用输入",
     "conversation.researcher": "你",
+    "conversation.responseTable": "回复中的表格",
     "conversation.resultReference": "结果引用",
     "conversation.resumeAnalysis": "继续分析",
     "conversation.revision": "版本",
@@ -9284,6 +10172,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "有效基因组大小的依据",
     "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.ccreGroups": "请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。",
+    "preparation.cellCount": "{count} 个细胞",
     "preparation.cellGroupingField": "细胞分组字段",
     "preparation.cellSelectionHistory": "细胞筛选历史",
     "preparation.cellsAlreadySelectedByTheStudy": "细胞已由原研究选定",
@@ -9337,6 +10226,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "各峰的计数",
     "preparation.poolSelectedPopulations": "合并所选序列组",
     "preparation.populationAnalysis": "序列组的分析方式",
+    "preparation.populationCount": "{field}（{count} 个细胞）",
     "preparation.populationQuestion": "这份数据中的细胞条形码是如何筛选的？",
     "preparation.predictionGenes": "请选择要独立预测的一个或多个基因。括号内为各基因的训练角色。",
     "preparation.previousReferenceField": "{field} · 此前用作参考",
@@ -9377,8 +10267,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "源数据字段",
     "preparation.species": "物种",
     "preparation.speciesSpecific": "物种特异",
+    "preparation.startingPopulation": "请选择伪时间分析的起始细胞类型。",
+    "preparation.startingPopulationLabel": "起始细胞类型",
     "preparation.stateBMatrix": "状态 B 矩阵",
     "preparation.studyGeneIdentifierColumn": "目标基因标识符列",
+    "preparation.subset.exclude": "请选择要从 {field} 排除的值，可多选。",
+    "preparation.subset.field": "请为这个筛选条件选择细胞元数据列。",
+    "preparation.subset.fieldMissing": "数据中没有可用于此筛选的 {name} 列。请选择实际存在的列。",
+    "preparation.subset.include": "请选择要从 {field} 保留的值，可多选。",
+    "preparation.subset.threshold": "请输入 {field} 的数值阈值。",
+    "preparation.subset.unmatched": "未在该列观察到这些值：{values}。",
     "preparation.summedPeakSignal": "重叠峰的可及性信号之和",
     "preparation.tissueHelp": "组织范围可以缩小 marker 候选身份的搜索范围。如果不知道组织，可以使用全部组织的 marker 证据。",
     "preparation.tissueQuestion": "请选择细胞类型注释的组织范围。",
@@ -9403,7 +10301,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "零基半开区间",
     "progress.alsoRunning": "同时运行：",
     "progress.branch": "分支：",
-    "progress.childSteps": "已完成 {completed_children} 个原生子步骤",
+    "progress.childSteps": "已完成 {completed_children} 个子步骤",
     "progress.elapsed": "已用 {elapsed_seconds} 秒",
     "progress.embeddingInference": "细胞嵌入提取",
     "progress.evaluatingReference": "评估参考数据",
@@ -9414,13 +10312,13 @@ const UI_CATALOG = {
     "progress.iterations": "迭代 {completed}/{total}",
     "progress.level": "第 {level} 层",
     "progress.loadingModel": "加载模型",
-    "progress.mostRecentNativeOperation": "最近记录的原生操作：",
+    "progress.mostRecentNativeOperation": "最近完成：",
     "progress.nativeOperationRunning": "正在运行的原生操作：",
     "progress.nativeUnitActive": "原生执行单元运行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "更新 {updates} 次",
     "progress.pending": "待运行",
-    "progress.pendingBranches": "已知待处理分支 {pending_branches} 个",
+    "progress.pendingBranches": "待处理 {pending_branches} 个分支",
     "progress.preparingData": "准备数据",
     "progress.preparingOptimalTransport": "准备最优传输",
     "progress.ready": "就绪",
@@ -9474,6 +10372,7 @@ const UI_CATALOG = {
     "results.fileData": "科学数据与表格",
     "results.fileIntegrated": "含分析结果的原始测量数据",
     "results.fileStatistics": "统计结果",
+    "results.groupedObservationStatistics": "分组数值统计",
     "results.inspectField": "选择已验收的字段以查看确切值及其来源。",
     "results.inventoryOnly": "仅列于清单",
     "results.item": "结果",
@@ -9488,6 +10387,7 @@ const UI_CATALOG = {
     "results.noDownloads": "此结果暂无可下载文件。",
     "results.noParametersRecordedForThisStep": "此步骤无已记录参数。",
     "results.operations": "操作",
+    "results.pagaConnectivity": "PAGA 群体连通性",
     "results.parentMethods": "先前操作见其对应结果",
     "results.peaks": "峰数",
     "results.previewUnavailable": "预览不可用",
@@ -9519,6 +10419,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · 分类字段",
     "results.umapCellTypeAnnotation": "UMAP · 细胞类型注释",
     "results.umapClusters": "UMAP · 聚类",
+    "results.umapContinuousField": "按数值着色的 UMAP",
     "results.umapCoordinates": "UMAP 坐标",
     "results.umapMarkerActivity": "UMAP · 标志基因活性",
     "results.viewRevision": "查看版本 {revision}",
@@ -9646,6 +10547,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "分组数",
     "summary.field.nLists": "提交的列表数",
     "summary.field.nNeighbors": "近邻数",
+    "summary.field.nOriginalCells": "筛选前细胞数",
     "summary.field.nPeaks": "峰数",
     "summary.field.nPredictedClusters": "预测簇数",
     "summary.field.nReferenceCategories": "参考类别数",
@@ -9660,6 +10562,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "模型输入准备",
     "summary.field.referenceCategoryCount": "观察到的参考类别数",
     "summary.field.requestedIterations": "请求的训练迭代次数",
+    "summary.field.retainedProportion": "保留比例",
     "summary.field.species": "物种",
     "summary.field.targetMatched": "达到目标",
     "summary.field.vMeasure": "V-measure",
@@ -9671,29 +10574,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "片段重叠计数",
     "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩阵",
     "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩阵",
+    "task.adoptScatacCellByCcre": "登记细胞 × cCRE 矩阵",
+    "task.adoptScatacCellByFeatures": "登记细胞 × 特征矩阵",
     "task.analysis": "科学分析",
+    "task.analyzeCcreEvolution": "cCRE 演化分析",
+    "task.analyzeDriverGeneEnrichment": "驱动基因富集分析",
     "task.analyzeGoEnrichment": "Gene Ontology 富集",
     "task.analyzeGwasEnrichment": "GWAS 关联位点富集",
+    "task.analyzeKnockoutStateShift": "敲除后的细胞状态变化分析",
     "task.analyzeMotifEnrichment": "基序发现与富集",
     "task.analyzeTfTargetEnrichment": "转录因子靶标富集",
+    "task.analyzeVariantPrioritization": "变异优先级分析",
+    "task.annotateRegulatoryMotifs": "调控基序注释",
+    "task.batchCorrection": "批次校正",
+    "task.binarizeCounts": "计数二值化",
+    "task.buildCellStateReference": "构建细胞状态参考",
+    "task.buildNeighborGraph": "构建邻居图",
     "task.buildReplicatePseudobulk": "考虑重复样本的伪批量分析",
     "task.buildScatacCellByFeatures": "调控特征矩阵",
+    "task.callBroadPeaks": "宽峰识别",
     "task.callScatacPeaks": "可及性峰",
+    "task.cellCalling": "细胞识别",
     "task.clustering": "聚类",
     "task.clusteringUmap": "聚类与 UMAP",
+    "task.combineReplicateSignals": "合并重复样本的信号",
+    "task.compareCoaccessibilityNetworks": "比较共可及性网络的重叠",
+    "task.compareCrossSpeciesCells": "跨物种细胞比较",
+    "task.comparePeakConditions": "比较不同条件下的峰",
+    "task.compareSignals": "信号比较",
+    "task.computeMotifAccessibility": "基序可及性分析",
     "task.computeScatacQc": "scATAC 质量控制",
+    "task.countFragments": "片段计数",
+    "task.createArchrProject": "创建 ArchR 项目",
+    "task.dbscanClustering": "DBSCAN 聚类",
     "task.differentialAccessibility": "差异可及性",
-    "task.evaluateCellClustering": "聚类评估",
+    "task.differentialMotifDeviations": "基序偏差差异分析",
+    "task.differentialMotifVariability": "基序变异性差异分析",
+    "task.diffusionMap": "扩散映射",
+    "task.diffusionPseudotime": "扩散伪时间分析",
+    "task.enrichGeneOntology": "基因本体富集分析",
+    "task.enrichTranscriptionFactorTargets": "转录因子靶基因富集分析",
+    "task.estimateCoaccessibility": "估计共可及性",
+    "task.estimateDistanceDecay": "估计距离衰减",
+    "task.evaluateCcreKnockout": "cCRE 敲除评估",
+    "task.evaluateCellClustering": "聚类评价",
     "task.evaluateCellPredictions": "细胞预测评估",
-    "task.extractCellEmbeddings": "细胞嵌入",
-    "task.fineTuneFoundationModel": "模型训练",
+    "task.evaluateRegulatoryPredictions": "调控序列预测评估",
+    "task.extractCcreEmbeddings": "cCRE 嵌入提取",
+    "task.extractCellEmbeddings": "细胞嵌入提取",
+    "task.extractFeatureMatrix": "提取特征矩阵",
+    "task.extractFragments": "片段提取",
+    "task.filterCells": "细胞过滤",
+    "task.filterDuplicateReads": "筛除重复读段",
+    "task.filterFeatures": "特征过滤",
+    "task.fineTuneFoundationModel": "模型微调",
+    "task.fragmentExpectations": "计算片段预期频率",
+    "task.fragmentSizes": "片段长度分布",
+    "task.fragmentsPerPeak": "按峰统计片段数",
+    "task.fragmentsPerSample": "按样本统计片段数",
+    "task.frip": "峰区读段比例",
+    "task.geneActivity": "基因活性计算",
+    "task.generateRegulatorySequences": "调控序列生成",
+    "task.hierarchicalClustering": "层次聚类",
+    "task.highlyVariableGenes": "高变基因识别",
+    "task.identifyCoaccessibilityNetworks": "识别共可及性网络",
+    "task.identifyMacroCcres": "宏 cCRE 识别",
+    "task.importArchrFragments": "导入片段",
+    "task.importFragments": "片段导入",
     "task.imputeAccessibility": "可及性插补",
+    "task.indexReferenceGenome": "构建参考基因组索引",
+    "task.initializeEpizooJointModel": "联合模型初始化",
+    "task.initializeEpizooSpeciesModel": "目标物种模型初始化",
     "task.inspectScatac": "数据集检查",
     "task.inspectScatacFragments": "片段检查",
+    "task.integrateReferenceData": "参考数据整合",
+    "task.interpretRegulatorySequences": "调控序列解读",
+    "task.invokeNativeFunction": "调用原生函数",
+    "task.jaccardSimilarity": "Jaccard 相似度",
+    "task.kMeansClustering": "K 均值聚类",
+    "task.leidenClustering": "Leiden 聚类",
+    "task.listFeatureMatrices": "查看特征矩阵列表",
+    "task.logTransform": "对数转换",
+    "task.louvainClustering": "Louvain 聚类",
+    "task.lsi": "潜在语义索引",
+    "task.mapQueryData": "查询数据映射到参考",
+    "task.mapReads": "测序读段比对",
+    "task.markerRegions": "标记区域识别",
+    "task.matchMotifs": "基序匹配",
+    "task.mergeClusters": "合并细胞簇",
+    "task.motifVariability": "基序变异性分析",
     "task.nativeFunction": "{package} 函数",
+    "task.normalizeCounts": "计数归一化",
+    "task.optimizeRegulatorySequences": "调控序列优化",
+    "task.pagaAnalysis": "PAGA 轨迹分析",
+    "task.pagaPlotting": "PAGA 骨架图绘制",
+    "task.pca": "主成分分析",
+    "task.peakMatrix": "构建峰矩阵",
+    "task.pileupSignal": "计算读段覆盖信号",
+    "task.posttrainEpizooModel": "模型后训练",
     "task.predictCellTypes": "细胞类型预测",
+    "task.predictOspResponse": "OSP 响应预测",
+    "task.predictPtResponse": "PT 响应预测",
+    "task.predictRegulatorySequences": "调控序列预测",
+    "task.prepareCoaccessibilityInput": "共可及性数据准备",
     "task.prepareScatacFragments": "片段制备",
+    "task.prepareScatacRegulatorySequences": "scATAC 调控序列准备",
+    "task.rankFeatures": "按组排序特征",
+    "task.rankGenes": "按组排序基因",
+    "task.runReplicateDifferentialAccessibility": "考虑重复样本的差异可及性分析",
+    "task.sampleCorrelation": "样本相关性分析",
+    "task.sampleDistance": "计算样本间距离",
+    "task.scaleFeatures": "特征缩放",
+    "task.scoreDnaVariants": "DNA 变异评分",
+    "task.scoreGenes": "基因集评分",
+    "task.selectBackgroundPeaks": "背景峰筛选",
+    "task.selectFeatures": "特征选择",
+    "task.simulateCcreKnockout": "cCRE 敲除模拟",
+    "task.sparseCorrelation": "稀疏矩阵相关性",
+    "task.spectralEmbedding": "谱嵌入",
+    "task.subsetCells": "细胞子集筛选",
+    "task.tfidf": "TF-IDF 转换",
+    "task.tileMatrix": "构建分箱矩阵",
+    "task.trainCellTypeClassifier": "细胞类型分类器训练",
+    "task.trainImputationModel": "可及性插补模型训练",
+    "task.trainOspModel": "OSP 模型训练",
+    "task.trainPtModel": "PT 模型训练",
+    "task.trainRegulatorySequenceModel": "调控序列模型训练",
     "task.transferCellLabels": "细胞标签转移",
+    "task.transferCrossSpeciesCellLabels": "跨物种细胞标签转移",
+    "task.transformSignal": "信号转换",
+    "task.tsneEmbedding": "t-SNE 降维",
+    "task.tssEnrichment": "TSS 富集",
+    "task.umapEmbedding": "UMAP 降维",
+    "task.validateScatacFeatureSpace": "scATAC 特征空间验证",
+    "task.visualizeScientificResults": "科学结果可视化",
     "toolbar.automatic": "自动",
     "toolbar.dark": "切换至深色外观",
     "toolbar.language": "语言",
@@ -9961,6 +10975,7 @@ const UI_CATALOG = {
     "conversation.recoveringSavedProgress": "正在還原已儲存的進度…",
     "conversation.refreshAnalysisInputs": "重新整理可用輸入",
     "conversation.researcher": "您",
+    "conversation.responseTable": "回覆中的表格",
     "conversation.resultReference": "結果參照",
     "conversation.resumeAnalysis": "繼續分析",
     "conversation.revision": "版本",
@@ -10391,6 +11406,7 @@ const UI_CATALOG = {
     "preparation.basisForTheEffectiveGenomeSize": "有效基因組大小的依據",
     "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.ccreGroups": "請選取一或多個「{label}」選項。每個選項都會顯示共有及物種特有的 cCRE 詞元數。",
+    "preparation.cellCount": "{count} 個細胞",
     "preparation.cellGroupingField": "細胞分組欄位",
     "preparation.cellSelectionHistory": "細胞篩選歷程",
     "preparation.cellsAlreadySelectedByTheStudy": "研究中已選取的細胞",
@@ -10444,6 +11460,7 @@ const UI_CATALOG = {
     "preparation.peakCounts": "各峰的計數",
     "preparation.poolSelectedPopulations": "合併所選族群",
     "preparation.populationAnalysis": "族群分析",
+    "preparation.populationCount": "{field}（{count} 個細胞）",
     "preparation.populationQuestion": "此來源的細胞條碼是如何選取的？",
     "preparation.predictionGenes": "請選取一或多個基因，分別進行預測。各標籤皆會標示該基因在訓練中的角色。",
     "preparation.previousReferenceField": "{field} · 此前用作參考",
@@ -10484,8 +11501,16 @@ const UI_CATALOG = {
     "preparation.sourceField": "來源資料欄位",
     "preparation.species": "物種",
     "preparation.speciesSpecific": "物種特有",
+    "preparation.startingPopulation": "請選擇偽時間分析的起始細胞類型。",
+    "preparation.startingPopulationLabel": "起始細胞類型",
     "preparation.stateBMatrix": "狀態 B 矩陣",
     "preparation.studyGeneIdentifierColumn": "研究基因識別碼欄位",
+    "preparation.subset.exclude": "請選擇要從 {field} 排除的值，可複選。",
+    "preparation.subset.field": "請為這個篩選條件選擇細胞中繼資料欄。",
+    "preparation.subset.fieldMissing": "資料中沒有可用於此篩選的 {name} 欄。請選擇實際存在的欄。",
+    "preparation.subset.include": "請選擇要從 {field} 保留的值，可複選。",
+    "preparation.subset.threshold": "請輸入 {field} 的數值閾值。",
+    "preparation.subset.unmatched": "未在該欄觀察到這些值：{values}。",
     "preparation.summedPeakSignal": "重疊峰的可及性訊號總和",
     "preparation.tissueHelp": "限定組織範圍可縮小候選細胞身分的搜尋範圍。若組織未知，可使用所有組織的標記證據。",
     "preparation.tissueQuestion": "請選擇細胞類型註釋的組織範圍。",
@@ -10510,7 +11535,7 @@ const UI_CATALOG = {
     "preparation.zeroBasedHalfOpen": "從 0 起算的半開區間",
     "progress.alsoRunning": "同時執行中：",
     "progress.branch": "分支：",
-    "progress.childSteps": "已完成的原生子步驟：{completed_children}",
+    "progress.childSteps": "已完成 {completed_children} 個子步驟",
     "progress.elapsed": "經過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞嵌入擷取",
     "progress.evaluatingReference": "正在評估參考資料",
@@ -10521,13 +11546,13 @@ const UI_CATALOG = {
     "progress.iterations": "迭代次數：{completed}/{total}",
     "progress.level": "層級 {level}",
     "progress.loadingModel": "正在載入模型",
-    "progress.mostRecentNativeOperation": "最近一次原生操作：",
+    "progress.mostRecentNativeOperation": "最近完成：",
     "progress.nativeOperationRunning": "執行中的原生操作：",
     "progress.nativeUnitActive": "原生單元執行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "最佳化器更新次數：{updates}",
     "progress.pending": "待處理",
-    "progress.pendingBranches": "已知待處理的分支：{pending_branches}",
+    "progress.pendingBranches": "待處理 {pending_branches} 個分支",
     "progress.preparingData": "正在準備資料",
     "progress.preparingOptimalTransport": "正在準備最優傳輸",
     "progress.ready": "就緒",
@@ -10581,6 +11606,7 @@ const UI_CATALOG = {
     "results.fileData": "科學資料與表格",
     "results.fileIntegrated": "含分析結果的原始測量資料",
     "results.fileStatistics": "統計結果",
+    "results.groupedObservationStatistics": "分組數值統計",
     "results.inspectField": "選取已接納的欄位，即可檢視確切值與來源。",
     "results.inventoryOnly": "僅列清單",
     "results.item": "結果",
@@ -10595,6 +11621,7 @@ const UI_CATALOG = {
     "results.noDownloads": "此結果沒有可下載的檔案。",
     "results.noParametersRecordedForThisStep": "此步驟未記錄參數。",
     "results.operations": "操作",
+    "results.pagaConnectivity": "PAGA 群體連通性",
     "results.parentMethods": "先前的操作保留在各自的結果中",
     "results.peaks": "峰區",
     "results.previewUnavailable": "預覽無法使用",
@@ -10626,6 +11653,7 @@ const UI_CATALOG = {
     "results.umapCategoricalField": "UMAP · 類別欄位",
     "results.umapCellTypeAnnotation": "UMAP · 細胞類型註釋",
     "results.umapClusters": "UMAP · 群集",
+    "results.umapContinuousField": "依數值著色的 UMAP",
     "results.umapCoordinates": "UMAP 座標",
     "results.umapMarkerActivity": "UMAP · 標記活性",
     "results.viewRevision": "檢視版本 {revision}",
@@ -10753,6 +11781,7 @@ const UI_CATALOG = {
     "summary.field.nGroups": "分組數",
     "summary.field.nLists": "提交的清單數",
     "summary.field.nNeighbors": "近鄰數",
+    "summary.field.nOriginalCells": "篩選前細胞數",
     "summary.field.nPeaks": "峰數",
     "summary.field.nPredictedClusters": "預測群集數",
     "summary.field.nReferenceCategories": "參考類別數",
@@ -10767,6 +11796,7 @@ const UI_CATALOG = {
     "summary.field.preparation": "模型輸入準備",
     "summary.field.referenceCategoryCount": "觀察到的參考類別數",
     "summary.field.requestedIterations": "要求的訓練迭代次數",
+    "summary.field.retainedProportion": "保留比例",
     "summary.field.species": "物種",
     "summary.field.targetMatched": "達到目標",
     "summary.field.vMeasure": "V-measure",
@@ -10778,29 +11808,140 @@ const UI_CATALOG = {
     "summary.value.preparation.fragmentOverlapCounts": "片段重疊計數",
     "summary.value.preparation.orderedCcreMatrix": "已排序的 cCRE 矩陣",
     "summary.value.preparation.reorderedCcreMatrix": "重新排序的 cCRE 矩陣",
+    "task.adoptScatacCellByCcre": "登錄細胞 × cCRE 矩陣",
+    "task.adoptScatacCellByFeatures": "登錄細胞 × 特徵矩陣",
     "task.analysis": "科學分析",
+    "task.analyzeCcreEvolution": "cCRE 演化分析",
+    "task.analyzeDriverGeneEnrichment": "驅動基因富集分析",
     "task.analyzeGoEnrichment": "Gene Ontology 富集",
     "task.analyzeGwasEnrichment": "GWAS 關聯位點富集",
+    "task.analyzeKnockoutStateShift": "剔除後的細胞狀態變化分析",
     "task.analyzeMotifEnrichment": "基序探索與富集",
     "task.analyzeTfTargetEnrichment": "轉錄因子標靶富集",
+    "task.analyzeVariantPrioritization": "變異優先順序分析",
+    "task.annotateRegulatoryMotifs": "調控基序註解",
+    "task.batchCorrection": "批次校正",
+    "task.binarizeCounts": "計數二值化",
+    "task.buildCellStateReference": "建立細胞狀態參考",
+    "task.buildNeighborGraph": "建立鄰居圖",
     "task.buildReplicatePseudobulk": "考量重複樣本的偽批量分析",
     "task.buildScatacCellByFeatures": "調控特徵矩陣",
+    "task.callBroadPeaks": "寬峰識別",
     "task.callScatacPeaks": "可及性峰",
+    "task.cellCalling": "細胞辨識",
     "task.clustering": "分群",
     "task.clusteringUmap": "分群與 UMAP",
+    "task.combineReplicateSignals": "合併重複樣本的訊號",
+    "task.compareCoaccessibilityNetworks": "比較共可及性網路的重疊",
+    "task.compareCrossSpeciesCells": "跨物種細胞比較",
+    "task.comparePeakConditions": "比較不同條件下的峰",
+    "task.compareSignals": "訊號比較",
+    "task.computeMotifAccessibility": "基序可及性分析",
     "task.computeScatacQc": "scATAC 品質控制",
+    "task.countFragments": "片段計數",
+    "task.createArchrProject": "建立 ArchR 專案",
+    "task.dbscanClustering": "DBSCAN 分群",
     "task.differentialAccessibility": "差異可及性",
+    "task.differentialMotifDeviations": "基序偏差差異分析",
+    "task.differentialMotifVariability": "基序變異性差異分析",
+    "task.diffusionMap": "擴散映射",
+    "task.diffusionPseudotime": "擴散偽時間分析",
+    "task.enrichGeneOntology": "基因本體富集分析",
+    "task.enrichTranscriptionFactorTargets": "轉錄因子標的基因富集分析",
+    "task.estimateCoaccessibility": "估計共可及性",
+    "task.estimateDistanceDecay": "估計距離衰減",
+    "task.evaluateCcreKnockout": "cCRE 剔除評估",
     "task.evaluateCellClustering": "分群評估",
     "task.evaluateCellPredictions": "細胞預測評估",
-    "task.extractCellEmbeddings": "細胞嵌入",
-    "task.fineTuneFoundationModel": "模型訓練",
+    "task.evaluateRegulatoryPredictions": "調控序列預測評估",
+    "task.extractCcreEmbeddings": "cCRE 嵌入擷取",
+    "task.extractCellEmbeddings": "細胞嵌入擷取",
+    "task.extractFeatureMatrix": "擷取特徵矩陣",
+    "task.extractFragments": "片段擷取",
+    "task.filterCells": "細胞篩選",
+    "task.filterDuplicateReads": "篩除重複讀段",
+    "task.filterFeatures": "特徵篩選",
+    "task.fineTuneFoundationModel": "模型微調",
+    "task.fragmentExpectations": "計算片段預期頻率",
+    "task.fragmentSizes": "片段長度分布",
+    "task.fragmentsPerPeak": "按峰統計片段數",
+    "task.fragmentsPerSample": "按樣本統計片段數",
+    "task.frip": "峰區讀段比例",
+    "task.geneActivity": "基因活性計算",
+    "task.generateRegulatorySequences": "調控序列生成",
+    "task.hierarchicalClustering": "階層式分群",
+    "task.highlyVariableGenes": "高變異基因辨識",
+    "task.identifyCoaccessibilityNetworks": "識別共可及性網路",
+    "task.identifyMacroCcres": "巨集 cCRE 識別",
+    "task.importArchrFragments": "匯入片段",
+    "task.importFragments": "片段匯入",
     "task.imputeAccessibility": "可及性插補",
+    "task.indexReferenceGenome": "建立參考基因組索引",
+    "task.initializeEpizooJointModel": "聯合模型初始化",
+    "task.initializeEpizooSpeciesModel": "目標物種模型初始化",
     "task.inspectScatac": "資料集檢查",
     "task.inspectScatacFragments": "片段檢查",
+    "task.integrateReferenceData": "參考資料整合",
+    "task.interpretRegulatorySequences": "調控序列解讀",
+    "task.invokeNativeFunction": "呼叫原生函式",
+    "task.jaccardSimilarity": "Jaccard 相似度",
+    "task.kMeansClustering": "K 平均分群",
+    "task.leidenClustering": "Leiden 分群",
+    "task.listFeatureMatrices": "查看特徵矩陣清單",
+    "task.logTransform": "對數轉換",
+    "task.louvainClustering": "Louvain 分群",
+    "task.lsi": "潛在語意索引",
+    "task.mapQueryData": "查詢資料映射至參考",
+    "task.mapReads": "定序讀段比對",
+    "task.markerRegions": "標記區域辨識",
+    "task.matchMotifs": "基序比對",
+    "task.mergeClusters": "合併細胞群集",
+    "task.motifVariability": "基序變異性分析",
     "task.nativeFunction": "{package} 函式",
+    "task.normalizeCounts": "計數正規化",
+    "task.optimizeRegulatorySequences": "調控序列最佳化",
+    "task.pagaAnalysis": "PAGA 軌跡分析",
+    "task.pagaPlotting": "PAGA 骨架圖繪製",
+    "task.pca": "主成分分析",
+    "task.peakMatrix": "建立峰矩陣",
+    "task.pileupSignal": "計算讀段覆蓋訊號",
+    "task.posttrainEpizooModel": "模型後訓練",
     "task.predictCellTypes": "細胞類型預測",
+    "task.predictOspResponse": "OSP 反應預測",
+    "task.predictPtResponse": "PT 反應預測",
+    "task.predictRegulatorySequences": "調控序列預測",
+    "task.prepareCoaccessibilityInput": "共可及性資料準備",
     "task.prepareScatacFragments": "片段製備",
+    "task.prepareScatacRegulatorySequences": "scATAC 調控序列準備",
+    "task.rankFeatures": "依群組排序特徵",
+    "task.rankGenes": "依群組排序基因",
+    "task.runReplicateDifferentialAccessibility": "考量重複樣本的差異可及性分析",
+    "task.sampleCorrelation": "樣本相關性分析",
+    "task.sampleDistance": "計算樣本間距離",
+    "task.scaleFeatures": "特徵縮放",
+    "task.scoreDnaVariants": "DNA 變異評分",
+    "task.scoreGenes": "基因集評分",
+    "task.selectBackgroundPeaks": "背景峰篩選",
+    "task.selectFeatures": "特徵選擇",
+    "task.simulateCcreKnockout": "cCRE 剔除模擬",
+    "task.sparseCorrelation": "稀疏矩陣相關性",
+    "task.spectralEmbedding": "譜嵌入",
+    "task.subsetCells": "細胞子集篩選",
+    "task.tfidf": "TF-IDF 轉換",
+    "task.tileMatrix": "建立分箱矩陣",
+    "task.trainCellTypeClassifier": "細胞類型分類器訓練",
+    "task.trainImputationModel": "可及性插補模型訓練",
+    "task.trainOspModel": "OSP 模型訓練",
+    "task.trainPtModel": "PT 模型訓練",
+    "task.trainRegulatorySequenceModel": "調控序列模型訓練",
     "task.transferCellLabels": "細胞標籤轉移",
+    "task.transferCrossSpeciesCellLabels": "跨物種細胞標籤轉移",
+    "task.transformSignal": "訊號轉換",
+    "task.tsneEmbedding": "t-SNE 降維",
+    "task.tssEnrichment": "TSS 富集",
+    "task.umapEmbedding": "UMAP 降維",
+    "task.validateScatacFeatureSpace": "scATAC 特徵空間驗證",
+    "task.visualizeScientificResults": "科學結果視覺化",
     "toolbar.automatic": "自動",
     "toolbar.dark": "切換為深色外觀",
     "toolbar.language": "語言",
@@ -11483,7 +12624,7 @@ function renderHistory({presentationOnly = false} = {}) {
               metadata.className = "clarification-value";
               if (field.count != null) {
                 bindMessage(metadata.appendChild(document.createElement("span")),
-                  "clustering.observedCategories", language, {count: field.count});
+                  field.unit === "cells" ? "preparation.cellCount" : "clustering.observedCategories", language, {count: field.count});
               }
               if (field.previous_reference) {
                 bindMessage(metadata.appendChild(document.createElement("span")), "clarification.previousReference", language);
@@ -11628,7 +12769,7 @@ function renderHistory({presentationOnly = false} = {}) {
     }
     const progressSteps = liveHere || ["failed", "cancelled", "interrupted", "unavailable"].includes(turn.status)
       ? turn.steps : turn.request_steps;
-    if (progressSteps?.length) {
+    if (progressSteps?.some(visibleExecutionStep)) {
       const key = JSON.stringify([turn.session_id, turn.turn_id]);
       if (liveHere && previousProgress?.dataset.interaction === key) {
         previousProgress.updateSteps(progressSteps, turn.status, language);
@@ -11768,9 +12909,36 @@ function updateControls() {
 }
 
 function stepLabel(step, language) {
-  if (step.presentation_turn_id) return uiMessage(language, "progress.figuresDelivered");
-  if (step.function_name) return step.function_name;
-  return step.tool_name === "extract_cell_embeddings" ? uiMessage(language, "progress.embeddingInference") : toolTitle(step.tool_name, language);
+  if (!visibleExecutionStep(step)) return uiMessage(language, "progress.figuresDelivered");
+  return toolTitle(step.tool_name || "", language, null, stepFunction(step), step.package_name);
+}
+
+function visibleExecutionStep(step) {
+  return !(step.presentation_turn_id && step.tool_name === "deliver_scientific_figures");
+}
+
+function stepFunction(step) {
+  const name = step.function_name;
+  const pkg = step.package_name;
+  if (!name) return null;
+  if (!pkg) return name.replace(/^(?:scanpy|snapatac2|episcanpy)\./i, "");
+  for (const separator of ["::", ".", " "]) {
+    const prefix = pkg + separator;
+    if (name.toLowerCase().startsWith(prefix.toLowerCase())) return name.slice(prefix.length);
+  }
+  return name;
+}
+
+function stepImplementation(step) {
+  if (step.presentation_turn_id) return null;
+  if (step.model_name) return step.model_name;
+  const name = step.function_name;
+  const pkg = step.package_name;
+  if (!name || stepFunction(step) !== name) return name || pkg;
+  if (!pkg) return null;
+  const separator = ["scanpy", "snapatac2", "episcanpy"].includes(pkg) ? "."
+    : ["MACS3", "Chromap"].includes(pkg) ? " " : "::";
+  return pkg + separator + name;
 }
 
 function formatExecutionDuration(seconds) {
@@ -11818,9 +12986,11 @@ function executionProgressPanel() {
   bar.append(fill);
   const percentage = document.createElement("span"); percentage.className = "execution-percentage";
   percentage.setAttribute("aria-hidden", "true");
+  const phase = document.createElement("span"); phase.className = "execution-phase";
   measure.append(bar, percentage);
   measure.hidden = true;
-  panel.append(row, measure);
+  phase.hidden = true;
+  panel.append(row, phase, measure);
 
   let anchor = null, timer = null, shown = null;
   function showElapsed(now) {
@@ -11865,6 +13035,8 @@ function executionProgressPanel() {
     }
     if (!detail) return;
     updateProgressText(label, detail.name);
+    updateProgressText(phase, detail.phase || "");
+    phase.hidden = !detail.phase;
     const measured = measuredProgress(detail.completed, detail.total, language);
     measure.hidden = quantity.hidden = !measured;
     if (!measured) {
@@ -11896,8 +13068,14 @@ function scientificProgress(progress, language, operation, key) {
   };
   const inference = progress.phase === "inference";
   const working = inference || progress.phase === "training";
+  const redundant = inference && operation.tool_name === "extract_cell_embeddings"
+    || progress.phase === "training" && (
+      operation.tool_name === "fine_tune_foundation_model" ||
+      operation.tool_name === "posttrain_epizoo_model" ||
+      operation.tool_name?.startsWith("train_"));
+  const phase = !redundant && phases[progress.phase];
   return {
-    name: working && operation ? operation : uiMessage(language, phases[progress.phase] || "progress.running"),
+    phase: phase ? uiMessage(language, phase) : null,
     elapsed: inference ? progress.inference_elapsed_seconds ?? progress.elapsed_seconds : progress.elapsed_seconds,
     key: JSON.stringify([key, progress.phase]),
     completed: working ? progress.completed : null,
@@ -11905,22 +13083,25 @@ function scientificProgress(progress, language, operation, key) {
   };
 }
 
-function annotationProgressText(progress, status, language) {
+function annotationProgressText(progress, language) {
   const wording = (id) => uiMessage(language, id);
-  const parts = [];
-  if (progress.level != null) parts.push(uiMessage(language, "progress.level", {level: progress.level}));
-  parts.push(uiMessage(language, "progress.childSteps", {completed_children: progress.completed_children}));
-  if (status !== "succeeded" && progress.pending_branches != null) {
-    parts.push(uiMessage(language, "progress.pendingBranches", {pending_branches: progress.pending_branches}));
-  }
-  if (status === "running") {
-    const current = progress.running.find((child) => child.function_name)?.function_name;
-    const latest = progress.function_name || (progress.children || []).findLast(
-      (child) => child.function_name && child.status === "SUCCEEDED")?.function_name;
-    if (current) parts.push(wording("progress.nativeOperationRunning") + current);
-    else if (latest) parts.push(wording("progress.mostRecentNativeOperation") + latest);
-  }
-  return parts.join(" · ");
+  const current = Object.hasOwn(progress, "current_function_name") ? progress.current_function_name
+    : progress.running?.find(child => child.status === "RUNNING" && child.function_name)?.function_name;
+  const latest = Object.hasOwn(progress, "last_completed_function_name") ? progress.last_completed_function_name
+    : progress.children?.findLast(child => child.status === "SUCCEEDED" && child.function_name)?.function_name;
+  const child = current || latest;
+  const phase = [
+    progress.level == null ? null : uiMessage(language, "progress.level", {level: progress.level}),
+    child ? wording(current ? "progress.runningOperation" : "progress.mostRecentNativeOperation")
+      + stepLabel({function_name: child}, language) : null
+  ].filter(Boolean).join(" · ");
+  const counts = [
+    progress.completed_children == null ? null
+      : uiMessage(language, "progress.childSteps", {completed_children: progress.completed_children}),
+    progress.pending_branches == null ? null
+      : uiMessage(language, "progress.pendingBranches", {pending_branches: progress.pending_branches})
+  ].filter(Boolean).join(" · ");
+  return {phase, counts};
 }
 
 function stepProgress(steps, status, expanded, language) {
@@ -11937,46 +13118,49 @@ function stepProgress(steps, status, expanded, language) {
 
   section.updateSteps = (steps, status, language) => {
     const wording = (id) => uiMessage(language, id);
-    const names = steps.map(step => stepLabel(step, language));
+    const labels = steps.map(step => [stepLabel(step, language), stepImplementation(step)]);
     const operation = status === "running"
       ? steps.findLast(step => step.executing ?? step.status === "RUNNING") : null;
     const observation = operation?.inference_progress || operation?.training_progress;
-    const key = operation && JSON.stringify([operation.step_id, operation.attempts]);
-    const progress = observation ? scientificProgress(observation, language, stepLabel(operation, language), key)
-      : operation ? {
-        name: stepLabel(operation, language), elapsed: operation.elapsed_seconds, key,
+    const annotation = operation?.annotation_progress && annotationProgressText(operation.annotation_progress, language);
+    let progress = null;
+    if (operation) {
+      const [name] = labels[steps.indexOf(operation)];
+      const pkg = operation.package_name;
+      const implementation = operation.model_name || ({scanpy: "Scanpy", snapatac2: "SnapATAC2", episcanpy: "epiScanpy"})[pkg] || pkg;
+      const key = JSON.stringify([operation.step_id, operation.attempts]);
+      const details = observation ? scientificProgress(observation, language, operation, key) : {
+        elapsed: operation.elapsed_seconds, key, phase: annotation?.phase,
         completed: steps.length > 1 ? steps.filter(step => step.status === "SUCCEEDED").length : null,
         total: steps.length
-      } : null;
+      };
+      progress = {...details, name: [name, implementation].filter(Boolean).join(" · ")};
+    }
     panel.updateProgress(progress, language);
     if (progress && panel.parentElement !== section) section.prepend(panel);
     if (!progress) panel.remove();
     updateProgressText(title, wording("progress.stepDetails"));
-    const namesKey = JSON.stringify(names);
+    const visibleLabels = labels.filter((_, index) => visibleExecutionStep(steps[index]));
+    const namesKey = JSON.stringify(visibleLabels);
     if (namesKey !== displayedNames) {
       displayedNames = namesKey;
-      list.replaceChildren(...names.map(name => {
-        const item = document.createElement("li"); item.textContent = name; return item;
+      list.replaceChildren(...visibleLabels.map(([name, implementation]) => {
+        const item = document.createElement("li");
+        const row = document.createElement("div"); row.className = "step-detail-row";
+        const label = document.createElement("span"); label.textContent = name; row.append(label);
+        if (implementation && implementation !== name) {
+          const identity = document.createElement("span"); identity.className = "step-implementation";
+          identity.textContent = implementation; row.append(identity);
+        }
+        item.append(row);
+        return item;
       }));
     }
-    const alerts = [];
-    for (const [index, step] of steps.entries()) {
-      if (!step.annotation_progress || status !== "running") continue;
-      const annotation = step.annotation_progress;
-      const prefix = steps.length > 1 ? names[index] + " · " : "";
-      alerts.push(["step-progress-summary", prefix + annotationProgressText(annotation, step.status.toLowerCase(), language)]);
-      const branch = annotation.branch_id ? wording("progress.branch") + annotation.branch_id : null;
-      const operation = annotation.operation_id ? wording("progress.operationId") + annotation.operation_id : null;
-      const outcome = annotation.outcome ? wording("progress.recordedOutcome") + annotation.outcome : null;
-      const note = [branch, operation, outcome].filter(Boolean).join(" · ");
-      if (note) alerts.push(["step-progress-summary", note]);
-    }
-    const notesKey = JSON.stringify(alerts);
-    if (notesKey !== displayedNotes) {
-      displayedNotes = notesKey;
-      notes.replaceChildren(...alerts.map(([css, text]) => {
-        const note = document.createElement("p"); note.className = css; note.textContent = text; return note;
-      }));
+    const counts = annotation?.counts || "";
+    if (counts !== displayedNotes) {
+      displayedNotes = counts;
+      const note = document.createElement("p"); note.className = "step-progress-summary"; note.textContent = counts;
+      notes.replaceChildren(...(counts ? [note] : []));
     }
   };
   section.updateSteps(steps, status, language);
@@ -13434,7 +14618,7 @@ function renderTurnRecords() {
     if (diagnostics.length) metadata.append(textList(diagnostics));
     if (turn.steps?.length) {
       metadata.append(textList(turn.steps.map((step, index) => [
-        stepLabel(step, language), stepStatusText(step.status, wording), stepDiagnostics[index]
+        stepLabel(step, language), stepImplementation(step), stepStatusText(step.status, wording), stepDiagnostics[index]
       ].filter(Boolean).join(" · "))));
     }
     if (turn.revision_id && terminal(turn)) {
@@ -13625,7 +14809,9 @@ async function requestedParameterStep(option, sessionId) {
     ? await api(`${sessionPath(sessionId)}/revisions/${encodeURIComponent(option.previous_revision_id)}/parameters`)
     : null;
   const tool = view.tools[0];
-  const specs = option.argument === "kwargs"
+  const specs = option.value_types
+    ? [{argument: option.member, types: option.value_types, kwarg: true}]
+    : option.argument === "kwargs"
     ? (tool.kwargs || []).filter((p) => !option.member || p.argument === option.member).map((p) => ({...p, kwarg: true}))
     : tool.parameters.filter((p) => p.argument === option.argument);
   if (!specs.length) throw new Error(uiMessage(state.session?.language, "attachment.parameterScope"));
@@ -14154,7 +15340,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
       event.preventDefault();
       if (apply.disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
       const value = boxes.filter(box => box.checked).map(box => box.value);
-      if (value.length) submit(value);
+      if (value.length) submit(option.member ? {[option.member]: value} : value);
     });
     return form;
   }
@@ -14199,6 +15385,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
         bindMessage(input.options[2], "conversation.no", language);
       }
     }
+    form.classList.add("scalar-parameter");
     const error = document.createElement("p");
     error.className = "field-error"; error.id = `answer-error-${questionTurnId}-${option.handle}`;
     error.hidden = true;

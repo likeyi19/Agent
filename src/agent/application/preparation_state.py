@@ -115,7 +115,7 @@ def choices(interaction):
             selection = req.get('applicability', {})
             if 'multiple_selection' in selection:
                 option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
-            for field in ('offer_select_all', 'selection_mapping', 'selection_builder', 'indexed_selection'):
+            for field in ('offer_select_all', 'selection_mapping', 'selection_builder', 'indexed_selection', 'value_types'):
                 if field in selection:
                     option[field] = selection[field]
             options.append(option)
@@ -223,6 +223,8 @@ def field_operand_message(requirement):
 
 
 def field_question_presentation(requirement):
+    if requirement.get('applicability', {}).get('starting_population'):
+        return dict(question_message='preparation.startingPopulation')
     if requirement['argument'] == 'target_reference_field':
         return dict(question_message='clustering.referenceQuestion')
     if operand := field_operand_message(requirement):
@@ -238,6 +240,10 @@ def field_question_presentation(requirement):
 
 def operand_label(requirement, language=None):
     name = requirement.get('member') or requirement['argument']
+    if requirement.get('applicability', {}).get('starting_population'):
+        return message(language, 'preparation.startingPopulationLabel')
+    if field := requirement.get('applicability', {}).get('subset_field'):
+        return field
     if field := field_operand_message(requirement):
         return message(language, field)
     if name in _MEASUREMENT_FIELDS:
@@ -319,6 +325,11 @@ def capture_labels(interaction, requirement, locale):
 
 def field_choice_presentation(requirement, option):
     applicability = requirement.get('applicability', {})
+    if applicability.get('starting_population') and option.get('value') in applicability['counts']:
+        value = option['value']
+        name = applicability['cell_names'].get(value, {}).get('name', '')
+        label = name + ' (' + value + ')' if name and name.casefold() != value.casefold() else value
+        return dict(label=label, count=applicability['counts'][value], unit='cells')
     field = applicability.get('observation_field')
     if field is not None and option.get('source_field') is not None:
         value = option['value']
@@ -329,9 +340,10 @@ def field_choice_presentation(requirement, option):
     return None
 
 
-def field_choice_label(locale, label, count, previous_reference=False):
+def field_choice_label(locale, label, count, previous_reference=False, unit=None):
     if count is not None:
-        label = message(locale, 'clarification.plotFieldCount', field=label, count=count)
+        label = message(locale, 'preparation.populationCount' if unit == 'cells' else 'clarification.plotFieldCount',
+                        field=label, count=count)
     return message(locale, 'preparation.previousReferenceField', field=label) if previous_reference else label
 
 
@@ -361,6 +373,8 @@ def question_mode(requirement):
     """Describe the existing question without changing answer authority."""
     applicability = requirement.get('applicability', {})
     options = requirement.get('choices') or requirement.get('offers', ())
+    if applicability.get('subset_question') and options:
+        return 'select'
     if any(applicability.get(key) for key in ('reference_upload', 'source_input_types')):
         return 'select' if options else 'provide'
     if len(options) == 1 and requirement['kind'] in {'scalar', 'resource', 'input_resource', 'declaration'} and not is_annotation_tissue(requirement):
@@ -390,6 +404,16 @@ def question_text(requirement, language=None):
     name = requirement['argument']
     label = operand_label(requirement, language)
     applicability = requirement.get('applicability', {})
+    if purpose := applicability.get('subset_question'):
+        field = applicability.get('subset_field') or ''
+        missing = applicability.get('subset_missing') or ''
+        if purpose in ('include', 'exclude'):
+            question = message(language, 'preparation.subset.' + ('fieldMissing' if purpose == 'field_missing' else purpose), field=field)
+            return (message(language, 'preparation.subset.unmatched', values=missing) + ' ' + question
+                    if missing and not _unsafe_fact_value(missing) else question)
+        return message(language, 'preparation.subset.' + ('fieldMissing' if purpose == 'field_missing' else purpose), field=field, name=missing)
+    if applicability.get('starting_population'):
+        return message(language, 'preparation.startingPopulation')
     if applicability.get('coordinate_conflict'):
         return message(language, 'preparation.coordinateConflict', label=label)
     if method := applicability.get('incompatible_method'):
@@ -573,7 +597,8 @@ def displayed_answers(interaction, preceding, language=None):
             if not _unsafe_fact_value(pairs):
                 rows.append(dict(text='\n'.join([title, *pairs])))
             continue
-        if applicability.get('observation_field') or applicability.get('target_reference_counts'):
+        if (applicability.get('observation_field') or applicability.get('target_reference_counts')
+                or applicability.get('starting_population')):
             selected = next((option for option in choices(origin) if option['handle'] == selected_handle), None)
             if selected and (field := field_choice_presentation(requirement, selected)):
                 value = field['label']

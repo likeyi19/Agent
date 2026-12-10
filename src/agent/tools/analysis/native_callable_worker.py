@@ -122,7 +122,11 @@ def signature_metadata(fn):
         else:
             origin = typing.get_origin(annotation)
             if origin is typing.Literal:
-                item['choices'] = list(typing.get_args(annotation))
+                values = typing.get_args(annotation)
+                if Ellipsis not in values:
+                    item['choices'] = list(values)
+                elif all(isinstance(value, str) or value is Ellipsis for value in values):
+                    item['types'] = ['str']
             if annotation in (bool, int, float, str):
                 item['types'] = [annotation.__name__]
             options = typing.get_args(annotation) if origin in (typing.Union, UnionType) else (annotation,)
@@ -137,7 +141,11 @@ def signature_metadata(fn):
                 item['editor_types'] = list(dict.fromkeys(kind for kind in editor_types if kind))
             literal = [option for option in options if typing.get_origin(option) is typing.Literal]
             if literal and all(option in literal or option is type(None) for option in options):
-                item['editor_choices'] = [value for option in literal for value in typing.get_args(option)]
+                choices = [value for option in literal for value in typing.get_args(option)]
+                if Ellipsis not in choices:
+                    item['editor_choices'] = choices
+                elif all(isinstance(value, str) or value is Ellipsis for value in choices):
+                    item['editor_types'] = ['str']
         default = parameter.default
         if default is not inspect.Parameter.empty:
             try:

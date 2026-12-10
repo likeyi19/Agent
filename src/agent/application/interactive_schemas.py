@@ -367,6 +367,8 @@ class StepView(_JsonModel):
     inference_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     elapsed_seconds: int | None = dataclass_field(default=None, metadata={'omit_none': True})
     error_code: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    package_name: str | None = dataclass_field(default=None, metadata={'omit_none': True})
+    model_name: str | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
         _identifier(self.step_id, 'step_id')
@@ -380,6 +382,10 @@ class StepView(_JsonModel):
             _boolean(self.executing, 'currently executing operation')
         if self.function_name is not None:
             _text(self.function_name, 'native function', 256)
+        if self.package_name is not None:
+            _text(self.package_name, 'native package', 128)
+        if self.model_name is not None:
+            _text(self.model_name, 'scientific model', 128)
         if self.error_message is not None:
             _text(self.error_message, 'step error', 2048)
         _optional_identifier(self.error_code, 'step error code')
@@ -541,7 +547,12 @@ class RevisionView(_JsonModel):
             raise TypeError('Invalid interactive revision presentation.')
         _collection(self.steps, StepView, 'step_id', 'steps')
         _collection(self.artifacts, ArtifactHandle, 'handle', 'artifacts')
-        if any(a.revision_id != self.revision_id or a.turn_id != self.turn_id for a in self.artifacts):
+        presentation_pins = {(pin['artifact_id'], pin['png_sha256'])
+                             for pin in (self.result.artifacts or ())} if self.result is not None else set()
+        if any(a.turn_id != self.turn_id or (
+                a.revision_id != self.revision_id and not (
+                    a.revision_id is None and a.artifact_type == 'analysis_figure'
+                    and (a.handle, a.sha256) in presentation_pins)) for a in self.artifacts):
             raise ValueError('Artifact inventory belongs to a different revision.')
         _collection(self.scientific_artifacts, ScientificArtifactHandle, 'handle', 'scientific artifacts')
         if any(a.revision_id != self.revision_id or a.turn_id != self.turn_id

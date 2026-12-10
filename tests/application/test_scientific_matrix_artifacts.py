@@ -353,6 +353,24 @@ def test_unrelated_analysis_never_invents_matrix_download(app, monkeypatch, tool
     assert facade.scientific_artifacts_for_turn('session', 'missing') == ()
 
 
+def test_inventory_coalesces_only_the_same_pinned_publication_member():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from agent.application.interactive import InteractiveAgentApplication
+
+    def item(handle, path, step='step', role='matrix'):
+        reference = SimpleNamespace(handle=handle, source_step={'run_id': 'run', 'step_id': step})
+        return SimpleNamespace(reference=reference, path=Path(path), sha256='a'*64, contract='contract', role=role)
+
+    rows = (item('selected-port', '/accepted/result.h5ad'),
+            item('native-delivery', '/accepted/result.h5ad'),
+            item('same-name-and-bytes', '/other/result.h5ad', 'other-step'),
+            item('different-delivery-role', '/accepted/result.h5ad', role='projected-matrix'))
+    facade = SimpleNamespace(_scientific_artifacts=lambda *args, **kwargs: rows)
+    handles = InteractiveAgentApplication.scientific_artifact_handles(facade, 'session', 'revision')
+    assert [ref.handle for ref in handles] == ['selected-port', 'same-name-and-bytes', 'different-delivery-role']
+
+
 def test_matrix_summary_cooutputs_preserve_existing_file_handles(app, monkeypatch):
     revision, _, _ = matrix_accepted(app, monkeypatch)
     facade = read_only_boundary(app)

@@ -108,13 +108,13 @@ def identity_parent(value, selected, registry, *, coordinate_lineage=False):
     return arguments.get(_lineage_input(semantic, ports[0], coordinate_lineage))
 
 
-def accepted_scientific_context(reference, registry, *, store=None, reference_roles=()):
+def accepted_scientific_context(reference, registry, *, store=None, reference_roles=(), representation_slots=False):
     """Read coordinate facts and requested reference pins on the exact accepted source lineage."""
     from agent.orchestration.prior_outputs import required_store, source_port, validate_binding
     from agent.orchestration.verification_authority import _accepted, _accepted_step
     from agent.schemas.verification_authority import AuthorityError
     from agent.tools.data.scatac_reference import canonical_species, species_match
-    from .result_reading import dependency
+    from .result_reading import _input_step, dependency
 
     if not isinstance(reference, PriorOutputRef):
         return {}
@@ -130,6 +130,7 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
     run_id, step_id = binding.run_id, binding.step_id
     coordinates, references, seen, conflicts = {}, {}, set(), set()
     origin = None
+    slot_roles = {}
     while (run_id, step_id) not in seen:
         seen.add((run_id, step_id))
         stored, planned, state = _accepted_step(store, run_id, step_id)
@@ -138,7 +139,19 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
         _, authority, _, _ = _accepted(store, run_id, step_id, state=state, registry=registry)
         if authority.record['schema_version'] != 2:
             break
-        source = authority.record['resources']['result_metadata'].get('source_identity') or {}
+        result = authority.record['resources']['result_metadata']
+        if representation_slots:
+            from agent.tools.analysis.cell_result import representation_key
+            for operation in reversed(result.get('scientific_operations') or (result,)):
+                package, _, function = operation.get('function_name', '').partition('.')
+                key = representation_key(package, function, operation.get('parameters', {}).get('kwargs', {}))
+                if key and 'obsm.' + key in operation.get('result_slots', ()):
+                    slot_roles.setdefault(key, 'visualization' if function in ('tl.umap', 'tl.tsne') else 'analytical')
+            for graph in result.get('parameters', {}).get('graph_inputs', ()):
+                slot = graph.get('representation_slot', '')
+                if slot.startswith('obsm.') and graph.get('representation_qualified', True):
+                    slot_roles.setdefault(slot[5:], 'visualization' if graph.get('visualization') else 'analytical')
+        source = result.get('source_identity') or {}
         declared = {**source.get('supplied_declarations', {}), **source.get('declarations', {})}
         for key in ('species', 'assembly', 'tissue_context'):
             value = declared.get(key)
@@ -155,7 +168,7 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
                 origins = references.setdefault(pin['role'], {})
                 origins.setdefault(pin['sha256'], dict(run_id=run_id, step_id=step_id, sha256=pin['sha256']))
         name = _lineage_input(registry.get(stored.tool_name).semantic_planning, port, True)
-        parent = planned.arguments.get(name)
+        parent = _input_step(state, stored, planned, name).arguments.get(name)
         if not isinstance(parent, (StepOutputRef, PriorOutputRef)) or not source.get('sha256'):
             if (stored.tool_name == 'run_snapatac2' and planned.arguments.get('function_name') == 'pp.import_fragments'
                     and isinstance(parent, (str, Path)) and source.get('sha256')):
@@ -183,6 +196,7 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
         coordinates['species_id'] = resolved
     return dict(binding=binding.to_dict(), coordinates=coordinates,
                 references={role: list(origins.values()) for role, origins in references.items()},
+                **({'representation_slots': slot_roles} if representation_slots else {}),
                 **({'fragment_origin': origin} if origin else {}),
                 **({'conflicts': sorted(conflicts)} if conflicts else {}))
 
@@ -243,6 +257,44 @@ def existing_object(value, selected, registry, *, store=None):
     if isinstance(value, (str, Path)):
         return ExistingObject(str(value), file_sha256(value))
     return None
+
+
+def inherited_population_slots(binding, slots, registry, *, store=None):
+    """Find requested slots carried across a cell-axis change on the accepted dataset lineage."""
+    from agent.orchestration.prior_outputs import required_store
+    from agent.orchestration.verification_authority import _accepted_step
+    from .result_reading import dependency, _input_step
+
+    store = required_store() if store is None else store
+    remaining = set(slots)
+    run_id, step_id = binding.run_id, binding.step_id
+    seen = set()
+    while remaining and (run_id, step_id) not in seen:
+        seen.add((run_id, step_id))
+        stored, planned, state = _accepted_step(store, run_id, step_id)
+        spec = registry.get(stored.tool_name)
+        effects = spec.selected_scientific_contract(stored.resolved_arguments).effects
+        if effects.get('dataset_focus') != 'preserve':
+            remaining.difference_update(stored.result.get('result_slots', ()))
+        if not remaining:
+            break
+        if effects.get('axes') == 'transpose' or (effects.get('cell_axis') == 'subset'
+                and ('n_original_cells' not in stored.result
+                     or stored.result['n_original_cells'] != stored.result.get('n_cells'))):
+            return remaining
+        if spec.semantic_planning is None:
+            break
+        port = next((p for p in spec.semantic_planning.producer_ports if p.name == 'dataset'), None)
+        parent = None if port is None else port.lineage_from_port or port.identity_from_port
+        if parent is None:
+            break
+        consumer = next(p for p in spec.semantic_planning.consumer_ports if p.name == parent)
+        argument = consumer.members[0].field_name
+        entry = _input_step(state, stored, planned, argument)
+        if not isinstance(entry.arguments.get(argument), (StepOutputRef, PriorOutputRef)):
+            break
+        run_id, step_id = dependency(store, run_id, step_id, argument)
+    return set()
 
 
 def source_offers(interaction, preceding, tool, port_name):

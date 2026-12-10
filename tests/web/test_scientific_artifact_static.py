@@ -20,7 +20,8 @@ def test_download_uses_server_descriptor_identity_and_normal_browser_attachment(
     files = source[source.index('function scientificArtifactPath'):source.index('function renderArtifacts')]
     assert 'scientificArtifactPath(sessionId, file.revision_id, file.handle, file.turn_id)' in files
     assert 'download.download = artifact.filename' in files
-    assert 'name.textContent = name.title = artifact.filename' in files
+    assert 'bindLocaleText(name, language, filename)' in files
+    assert 'name.title = artifact.filename' in files
     assert 'formatBytes(artifact.size_bytes)' in files
     assert 'artifact.turn_id === turn.turn_id && (artifact.revision_id === turn.revision_id' in files
     assert 'active_revision_id' not in files
@@ -63,7 +64,7 @@ def test_shared_inventory_uses_server_file_names_without_a_duplicate_label_polic
 
 def test_report_and_figure_controls_reuse_the_existing_renderer_and_viewer():
     source = (STATIC / 'app.js').read_text()
-    messages = source[source.index('function loadRequestedArtifacts'):source.index('function renderArtifacts')]
+    messages = source[source.index('async function readRequestedArtifacts'):source.index('function renderArtifacts')]
     assert 'renderArtifacts(cached.revision, inventory, true)' not in messages
     assert 'message-artifacts' not in messages
     assert 'api(revisionPath(sessionId, turn.revision_id))' not in messages
@@ -74,12 +75,12 @@ def test_report_and_figure_controls_reuse_the_existing_renderer_and_viewer():
     gallery = source[source.index('function resultFigureGallery'):source.index('function renderArtifacts')]
     assert 'artifactInspectButton(sessionId, artifact, name, language)' in gallery
     action = source[source.index('function artifactInspectButton'):source.index('function resultFigureGallery')]
-    assert 'viewArtifact(sessionId, artifact.revision_id, artifact, title)' in action
+    assert 'viewArtifact(sessionId, artifact.revision_id, artifact, title, displayedRevision)' in action
     assert 'figureName(artifact, locale)' in renderer
     viewer = source[source.index('async function viewArtifact'):source.index('function readableLabel')]
-    assert 'await loadRevision(revisionId)' in viewer
-    assert viewer.index('const epoch = state.epoch') < viewer.index('await loadRevision(revisionId)')
-    assert viewer.index('await loadRevision(revisionId)') < viewer.index('if (epoch !== state.epoch) return')
+    assert 'await loadRevision(targetRevision)' in viewer
+    assert viewer.index('const epoch = state.epoch') < viewer.index('await loadRevision(targetRevision)')
+    assert viewer.index('await loadRevision(targetRevision)') < viewer.index('if (epoch !== state.epoch) return')
     assert 'showWorkspacePanel("results")' in viewer
     assert '/activate' not in messages + renderer + viewer
 
@@ -88,8 +89,7 @@ def test_downloads_use_scientific_figure_identity_and_honest_request_feedback():
     source = (STATIC / 'app.js').read_text()
     identity = source[source.index('function distinctFigureArtifacts'):source.index('function resultFigureArtifacts')]
     key = next(line for line in identity.splitlines() if 'const key =' in line)
-    assert 'artifact.revision_id' in key and 'artifact.figure.manifest_sha256' in key and 'artifact.figure.figure_id' in key
-    assert 'artifact.sha256' not in key
+    assert all(field in key for field in ('artifact.figure.manifest_sha256', 'artifact.figure.figure_id', 'artifact.sha256'))
     guard = source[source.index('function guardDownload'):source.index('function resultFileNode')]
     assert 'event.preventDefault()' in guard and 'results.requestedRetryIfNeeded' in guard
     assert '.blob(' not in guard and 'complete' not in guard.lower().split('//')[0]

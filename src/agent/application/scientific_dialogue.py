@@ -1166,6 +1166,11 @@ ANSWER_INSTRUCTIONS = (
     'outputs and explicit choices from retained results, defaults and inherited settings. Use saved delivery '
     'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
     'in researcher-facing language and leave internal error codes and exception details to the technical record.',
+    'For a recorded interaction outcome, use its current status. Refer to a previous interaction only if previous_interaction_exists is true and the history identifies the event. A positive submitted_attachment_count means files were already supplied; request another file only when recorded requirements call for it.',
+    'For a clarification with on-screen choices, ask the specific question briefly. Include a recommendation and '
+    'its scientific reason when the evidence supports one. The controls already show the available options, '
+    'labels and counts. Leave the option list, instructions to type an answer, and routine execution status '
+    'out of the prose. Explain distinctions or constraints the researcher needs to make the choice.',
     'When summary candidates are offered, select up to six IDs in order of relevance to the researcher’s '
     'objective. Prefer concise results over method or provenance details. For a plotting request, choose '
     'only context needed to read the figures. Do not repeat equivalent measurements from intermediate steps.',
@@ -1488,6 +1493,8 @@ def _figure_relationships(state, figures, matching=()):
             value['qc'] = _serialize(metadata['qc'])
         if 'activity' in metadata:
             value['activity'] = _serialize(metadata['activity'])
+        if 'continuous_colorings' in metadata:
+            value['continuous_colorings'] = _serialize(metadata['continuous_colorings'])
         result.append(value)
     return result
 
@@ -1668,7 +1675,18 @@ def _preparation_outcome(interactions, interaction, preparation):
         offered = [public_choice(dict(c, label=message('en', identity)))
                    if (identity := choice_message_id(row, c)) else public_choice(c)
                    for c in controls if c.get('requirement_id') == row['requirement_id']]
-        public.update(question=question_text(row), offered_choices=offered[:32], choices_omitted=max(0, len(offered)-32))
+        public.update(question=question_text(row), offered_choices=offered[:32], choices_omitted=max(0, len(offered)-32),
+                      on_screen_choices=bool(offered))
+        if row.get('applicability', {}).get('starting_population'):
+            details = row['applicability']
+            public = dict(question=question_text(row), on_screen_choices=bool(offered), starting_populations=[
+                dict(label=name, count=count, **details['cell_names'].get(name, {}))
+                for name, count in details['counts'].items()],
+                instructions=('Ask which cell type should be used as the starting population. '
+                    'When the observed identities and accepted context support a biologically plausible starting '
+                    'type, recommend one and give a short reason, without selecting it or claiming developmental '
+                    'direction. Treat ontology mappings as names only. If biology is uncertain, simply ask the '
+                    'researcher to choose. Do not expose internal parameter names.'))
         requirements.append(public)
     resolved = []
     answers = () if interaction.preparation is None else active_answers(interactions, interaction.preparation)
@@ -1700,6 +1718,8 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
             category=None if recorded_error is None else recorded_error.category.value),
         clarification=None if outcome.clarification is None else asdict(outcome.clarification),
         requested_operation=admitted.get('tool'),
+        previous_interaction_exists=bool(state.interactions and state.interactions[0].turn_id != interaction.turn_id),
+        submitted_attachment_count=len((interaction.submission or {}).get('attachments', ())),
         science_started=bool(run and any(s.attempt_count for s in run.steps)),
         accepted_revision=None if turn is None else turn.revision_id,
         pending_task_preserved=interaction.prerequisite is not None,

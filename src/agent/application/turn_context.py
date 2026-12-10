@@ -113,12 +113,12 @@ def result_groups(captured, state):
 def result_descriptions(sessions, state, captured):
     """One metadata projection for interpretation and planning, never authority.
 
-    Only accepted argument/result metadata is read. No native artifact is opened,
-    no statistic is produced, and omitted historical parameters stay unknown.
+    Accepted metadata and observed field identities describe available inputs.
+    This projection produces no statistics and leaves omitted parameters unknown.
     """
     from .dialogue_execution import scientific_parameters
     from .dialogue_evidence import _unsafe_fact_value
-    from .result_reading import observation_choices
+    from .result_reading import analysis_lineage, observation_choices
     from .structured_parameters import operation_arguments, recorded_native_kwargs
     from agent.schemas import StepOutputRef
     from agent.schemas.prior_output import PriorOutputRef
@@ -175,18 +175,66 @@ def result_descriptions(sessions, state, captured):
         revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
         names = {m['output_name'] for m in group['members']}
         from .result_reading import handoff
-        capability = handoff(sessions._application.run_store, locator.run_id, locator.step_id)
+        capability = handoff(sessions._application.run_store, locator.run_id, locator.step_id,
+                             include_inherited_coordinates=True)
         observed = [row for row in observation_choices(sessions._application.run_store,
             sessions._application.registry, locator.run_id, locator.step_id)
             if not _unsafe_fact_value(row['field'])][:16]
+        result_parameters = step.result.get('parameters', {})
+        graphs = [{key: graph[key] for key in ('function', 'neighbors_key', 'representation', 'dimensions', 'metric', 'n_neighbors', 'method', 'random_state')
+                   if key in graph and (key != 'dimensions' or graph[key] is None)}
+                  for graph in result_parameters.get('graph_inputs', ())]
+        from agent.tools.analysis.categorical import fields
+        observed_fields = []
+        file = (capability.get('file') or {}).get('path') if capability else None
+        if file is None and spec.semantic_planning:
+            file = next((step.result[member.field_name] for port in spec.semantic_planning.producer_ports
+                         if port.name == 'dataset' for member in port.members
+                         if member.name == 'dataset' and step.result.get(member.field_name)), None)
+        if file:
+            try:
+                observed_fields = [name for name in fields(file, include_numeric=True)
+                                   if not _unsafe_fact_value(name)][:32]
+            except (ValueError, OSError, KeyError):
+                pass
+        produced = [slot for slot in step.result.get('result_slots', ())
+                    if slot in ('uns.paga', 'obsm.X_diffmap', 'obs.dpt_pseudotime')]
+        retained = []
+        if capability and capability.get('file') and capability['preserves_cell_identity']:
+            import h5py
+            from agent.tools.analysis.peak_h5ad import metadata_item
+            retained_candidates = tuple(dict.fromkeys(
+                slot for _, earlier, _ in analysis_lineage(
+                    sessions._application.run_store, locator.run_id, locator.step_id, cell_axis=True)[1:]
+                for slot in earlier.result.get('result_slots', ())
+                if slot not in produced and slot.startswith(('obs.', 'obsm.', 'uns.')) and not _unsafe_fact_value(slot)))
+            if retained_candidates:
+                with h5py.File(capability['file']['path'], 'r') as handle:
+                    retained = [slot for slot in retained_candidates
+                                if metadata_item(handle, slot.replace('.', '/', 1)) is not None][:32]
+        coordinate_origin = capability.get('coordinate_origin') if capability else None
+        coordinate_result = step.result
+        if coordinate_origin:
+            previous = sessions._application.run_store.load(coordinate_origin['run_id'])
+            coordinate_result = next(s.result for s in previous.steps if s.step_id == coordinate_origin['step_id'])
+        operations = coordinate_result.get('scientific_operations') or (coordinate_result,)
+        latest_coordinate = next((op for op in reversed(operations)
+            if '.tl.umap' in op.get('function_name', '') or '.tl.tsne' in op.get('function_name', '')), {})
+        initialization = latest_coordinate.get('parameters', {}).get('kwargs', {}).get('init_pos')
         result.append(dict(handle=group['handle'], outputs=[m['handle'] for m in group['members']],
             canonical_output=item['handle'], tool=step.tool_name, version=item['version'],
             relations=list(item['relations']), uses=['reference'],
             result_contract=spec.result_contract.name,
-            cell_capabilities={} if capability is None else dict(
+            cell_capabilities=({'obs_fields': observed_fields} if observed_fields else {}) if capability is None else dict(
                 coordinates=capability['coordinates'],
                 **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
-                grouping=None if capability['groups'] is None else capability['groups']['field']),
+                grouping=None if capability['groups'] is None else capability['groups']['field'],
+                **({'coordinates_inherited': True} if coordinate_origin else {}),
+                **({'coordinate_initialization': initialization} if isinstance(initialization, str) else {}),
+                **({'neighbor_graphs': graphs} if graphs else {}),
+                **({'produced_slots': produced} if produced else {}),
+                **({'retained_slots': retained} if retained else {}),
+                **({'obs_fields': observed_fields} if observed_fields else {})),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
             parameters=values, **({'observation_choices': observed} if observed else {}),
             derived_from=[g['handle'] for g in groups

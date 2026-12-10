@@ -312,8 +312,11 @@ class RetainedParameter:
     consumer_argument: str | None = None
 
     def __post_init__(self):
+        observation = (self.consumer_tool is not None and type(self.argument) is str
+                       and self.argument.startswith('obs.') and bool(self.argument[4:].strip()))
         if (type(self.result) is not str or re.fullmatch(r'g[0-9]+', self.result) is None
-                or type(self.argument) is not str or not self.argument.isidentifier() or len(self.argument) > 128):
+                or type(self.argument) is not str or not (observation or self.argument.isidentifier())
+                or len(self.argument) > 128):
             raise ValueError('Invalid accepted parameter reference.')
         if (self.consumer_tool is not None or self.consumer_argument is not None) and any(
                 type(value) is not str or not value.isidentifier() or len(value) > 128
@@ -656,6 +659,9 @@ class Execute:
     comparison: object = None
     missing_parameters: tuple = ()
 
+    embedding_evidence: str | None = field(default=None, kw_only=True)
+    implementation_evidence: str | None = field(default=None, kw_only=True)
+
     def __post_init__(self):
         _normalize_research_intent(self)
         if (len(self.missing_parameters)>8
@@ -663,6 +669,12 @@ class Execute:
             raise ValueError('Invalid missing scientific parameter identities.')
         if self.context not in ('none', 'current', 'new'):
             raise ValueError('Invalid bounded execution context.')
+        if self.embedding_evidence is not None and (
+                not isinstance(self.embedding_evidence, str) or not self.embedding_evidence.strip()):
+            raise ValueError('Existing embedding intent needs exact wording.')
+        if self.implementation_evidence is not None and (
+                not isinstance(self.implementation_evidence, str) or not self.implementation_evidence.strip()):
+            raise ValueError('An explicit implementation needs exact wording.')
         _validate_arguments(self.arguments)
         _validate_roles(self.roles)
 
@@ -1247,7 +1259,7 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
             value = dict(value, kind='answer', intent='scientific')
             kind = 'answer'
         elif kind == 'execute_plan':
-            if {'kind', 'target'} <= set(value) <= {'kind', 'target', 'arguments', 'context', 'roles', 'input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'visualization', 'comparison', 'missing_parameters'}:
+            if {'kind', 'target'} <= set(value) <= {'kind', 'target', 'arguments', 'context', 'roles', 'input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'visualization', 'comparison', 'missing_parameters', 'embedding_evidence', 'implementation_evidence'}:
                 if type(value['target']) is not str:
                     raise IntentError('invalid_decision')
                 if any(type(value[k]) is not list for k in ('input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'missing_parameters') if k in value):
@@ -1258,7 +1270,9 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                tuple(value.get('references', [])), tuple(value.get('delivery', [])),
                                tuple(RetainedParameter(**item) for item in value.get('retain_parameters', [])),
                                tuple(value.get('unfulfilled', [])), value.get('visualization'), value.get('comparison'),
-                               tuple(value.get('missing_parameters', [])), input_results=tuple(value.get('input_results', [])))
+                               tuple(value.get('missing_parameters', [])), input_results=tuple(value.get('input_results', [])),
+                               embedding_evidence=value.get('embedding_evidence'),
+                               implementation_evidence=value.get('implementation_evidence'))
             raise IntentError('invalid_decision')
         if kind == 'clarify':
             _shape(value, ('kind', 'reason') + (('choices',) if 'choices' in value else ()))
@@ -1496,6 +1510,10 @@ def _offered_schema(schema, public, *, utterance=None):
     source = exact('offered_source', sources)
     tools = list(d.get('tools', d.get('capabilities', {})))
     tool = exact('offered_tool', tools)
+    names = {name.casefold() for name in tools}
+    names.update(cap['package'].casefold() for cap in metadata.values() if cap.get('package'))
+    implementation_names = [word for word in re.findall(r'[A-Za-z][A-Za-z0-9_]*', utterance or '')
+                            if word.casefold() in names]
     ports = exact('offered_port', [r['port'] for r in d.get('input_roles', ())])
     parameter_rows = [row | {'argument': name} for cap in metadata.values()
                       for name, row in cap.get('parameters', {}).items()]
@@ -1506,7 +1524,12 @@ def _offered_schema(schema, public, *, utterance=None):
                       for fn in cap.get('function_parameters', {})])
     member = exact('offered_member', [name for row in parameter_rows for name in row.get('members', {})])
     value = exact('offered_value', [v for row in parameter_rows for v in row.get('choices', ())])
-    defs['member']['properties']['name'] = member
+    patterns = dict.fromkeys(row['member_pattern'] for row in parameter_rows if row.get('member_pattern'))
+    member_name = member
+    if patterns:
+        forms = [dict(type='string', pattern=f'^(?:{pattern})$', maxLength=128) for pattern in patterns]
+        member_name = {'anyOf': ([member] if member != {'type': 'null'} else []) + forms}
+    defs['member']['properties']['name'] = member_name
     outputs = [r['handle'] for r in d.get('outputs', ())]
     groups = [r['handle'] for r in d.get('result_groups', ())]
     targets = outputs + groups + [k for k,v in d.get('result_referents', {}).items() if len(v.get('targets', ())) == 1]
@@ -1536,7 +1559,7 @@ def _offered_schema(schema, public, *, utterance=None):
         props['argument'] = argument
         if 'native_function' in props:
             props['native_function'] = dict(nullable(functions), description=props['native_function']['description'])
-        if 'members' in props and member == {'type': 'null'}:
+        if 'members' in props and member_name == {'type': 'null'}:
             continue
         if 'value' in props and 'mode' not in props:
             if value == {'type': 'null'}:
@@ -1593,7 +1616,8 @@ def _offered_schema(schema, public, *, utterance=None):
         defs['bam'] = {'anyOf': [without_companion, bam]}
     retention, observation = defs['retained']['anyOf']
     retention['properties']['result'] = result
-    observed = [g['handle'] for g in d.get('result_groups', ()) if g.get('observation_choices')]
+    observed = [g['handle'] for g in d.get('result_groups', ())
+                if g.get('observation_choices') or g.get('cell_capabilities', {}).get('obs_fields')]
     if observed:
         observation['properties']['result'] = exact('observed_result', observed)
     else:
@@ -1745,6 +1769,13 @@ def _offered_schema(schema, public, *, utterance=None):
         if 'context' in p and not d.get('planning_context'):
             p['context'] = dict(type='string', enum=['none'])
         variants.append(variant)
+        if kind == 'execute_plan':
+            embedding = dict(embedding_evidence=dict(type='string', minLength=1, maxLength=4096,
+                description='Verbatim current request phrase asking to analyze an existing cell embedding.'))
+            variants.append(_object(p | embedding))
+            if implementation_names:
+                implementation = dict(implementation_evidence=exact('requested_implementation_name', implementation_names))
+                variants.extend((_object(p | implementation), _object(p | embedding | implementation)))
     schema['properties']['decision']['anyOf'] = variants
     _specialized_declaration_targets(schema, tools)
     # Remove unused definitions, including raw/answer-only types whose branches
@@ -1796,8 +1827,18 @@ def _intent_instructions():
         'Raw/composed declarations use their existing request_roles variant with empty required_roles/roles and explicit metadata in the corresponding declaration, not duplicated scientific arguments. Its schema-constrained target identifies the declaration entry owner, not a fixed workflow; preserve the full original processing and exploration objective for Planner composition. Missing fields remain null; unknown_fields retracts only offered declaration metadata explicitly made unknown, never source/role/resource identities. Exact resource handles must be offered; a named reference preference requires verbatim resource_preference literal/evidence. Declared species/assembly is not a named-reference selection. File membership and biological history cannot be inferred. A model supporting human and mouse is not a declaration about the sample. Never infer species from model support.',
         'For annotation, a result group may include original_specimen_request. Only when using that same accepted source, you may reuse an explicit specimen anatomy quoted verbatim from that request as annotation.context, with annotation.context_result set to the exact group handle. Give current explicit specimen corrections priority and leave context_result null in that case. Keep marker query overrides in tissue_scope. Uncertain or unstated anatomy can be omitted.',
         'For annotation, capture an explicitly requested GA-F or GA-X in annotation.activity_method. Put any exact accepted result explicitly selected for Gene Activity in input_results. For a pending annotation tissue scope, use answer_resources with the exact offered choice, including ALL when the researcher says they do not know the tissue or want unrestricted markers.',
-        'A package alone is not a single-function request. Capture only explicitly requested methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
+        'The execute_plan target suggests an implementation. Supply implementation_evidence only for a package or registered tool the researcher explicitly asks to use, by copying its exact offered name and selecting the corresponding target. Omit it for an unspecified implementation, examples, alternatives or exclusions. A package alone is not a single-function request. Capture only explicitly requested scientific methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Include the function declaration when the researcher specifies both a package and a method. A bare method name leaves implementation selection to the Planner. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
         'arguments contains only explicit tool/argument declarations. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. For an explicit assignment such as steps=8, use an argument with literal="8", evidence="steps=8", native_function=null. An explicitly quantified training budget belongs in arguments. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
+        'For filtering cells by observation metadata, target subset_cells with the exact selected dataset or context=current. '
+        'For prose, emit one arguments entry {tool:subset_cells, argument:criteria, native_function:null, members:[...]} holding every requested criterion. '
+        'Each member has name, kind, literal and evidence. A prose sentence belongs in member evidence. The criteria-level literal form requires an actual JSON object quoted from the request. '
+        'Use distinct positive condition indexes and positive category indexes within each list. field_1 quotes an explicitly named obs column; omit it for a field described only by meaning so Preparation can match actual values. '
+        'in_1_1, in_1_2 each quote a single value to retain from field 1 (union); out_1_1 quotes a value to exclude. Use a new field index for other fields (intersection). '
+        'gt_1, ge_1, lt_1, le_1, eq_1 and ne_1 quote the numeric threshold with kind=number, or quote comparison wording with kind=string if the threshold is missing. '
+        'For unspecified exclusion categories quote the exclusion wording as out_1. For choosing categories from an explicitly named field, supply only field_1. '
+        'Preparation handles these missing operands. Example: “筛选出这个数据集中 D17 供体的细胞” has one member in_1_1 (string D17). '
+        'Use exact typed metadata labels and retain the whole filtering and downstream objective.',
+        'For an execution request based on an already available cell embedding, include embedding_evidence as the exact researcher phrase requesting that input. Capture an explicitly named slot as native kwargs.use_rep on the representation consumer, using its exact key. For an unspecified existing embedding, Preparation binds or asks for the representation on the selected scientific input.',
         'Use matrix_semantics only for a researcher declaration about an existing input measurement. Keep requested output measurements in the task objective.',
         'For structured parameters, verbatim explicit JSON is one literal; prose assignments use members with canonical name, kind and separate literal/evidence. Do not fabricate JSON or combine conflicting JSON/prose. kind=string excludes quote delimiters and preserves Unicode/case/whitespace; number preserves tokens; boolean quotes explicit true/false, yes/no or equivalent; json quotes an actual JSON value.',
         'For normalized offered choices value is canonical, while literal and evidence remain verbatim researcher text: Chinese “用 Scanpy 构建邻居图” can use literal=构建邻居图, value=pp.neighbors, native_function=pp.neighbors; it cannot use literal=pp.neighbors unless those bytes occur in the utterance. Exact field/representation strings such as X_pca remain exact literals. Use a source-qualified field form only for a parameter with observation_source in its metadata. For an explicitly named column on a derived result with no offered observation_source, use an exact literal and leave the file association to its selected producer. Agent-produced fields are Planner/Preparation dependencies, never researcher declarations. Roles and field source must agree; never borrow another source’s field or change mode after refusal.',
@@ -1813,12 +1854,24 @@ def _intent_instructions():
         'Execute an offered execution_candidate only with its exact candidate ID and a complete explicit command clause as evidence. Interest or agreement alone is not authorization. Do not reconstruct its workflow. Questions about why, prerequisites, limitations, or expected outcomes of a previously offered option continue that exact option: use answer_guidance with targets=[] and the offered guidance_predecessor reference, or @candidate if uniquely identified from the discussion. Use @candidate for the unique option named by its capability or referred to implicitly. Use an offered literal reference only if the researcher quoted it. Use candidate=null for a new question independent of that option.',
         'Accepted outputs/groups and result_referents have distinct exact identities. Select a referent only when unique. @focus and @previous require the scientific predecessor, never ordinary clarification. subject=null asserts no new subject and preserves an existing resolved subject; @other requires unambiguous offered context. Categorical labels are detail fields, not annotation subjects. No recency/order/filename guessing.',
         'context=current for continuing the working scientific objects. Use context=new for a requested replacement or new source; do not substitute an earlier source. Use context=none for an independent task. input_results selects offered accepted groups, never source.N. references select exact accepted results. retain_parameters selects requested exact result/argument settings of the same tool/input; never turn old defaults or generated prose into current explicit declarations. Current explicit changes override their own fields only.',
+        'An analysis requested for the current cell population must use that population. An earlier analysis of a different population or values sliced from that analysis can supply requested historical evidence, but do not satisfy a request to compute the analysis for the current cells.',
         'result_groups.observation_choices lists fields used on the verified cell lineage. If the request clearly continues that analysis with an established field, retain_parameters can use its result and argument with consumer_tool and consumer_argument to reuse it for that observation operand. This includes references made by meaning when the same intended field is clear. Select only a compatible field. Preparation already reads the exact fields and attributes bound to applicable working objects. Leave an unresolved operand to Preparation; named current fields always take precedence.',
+        'For a field on an accepted dataset offered in cell_capabilities.obs_fields, use the same retain_parameters form with argument="obs.<exact field>", the result handle for the dataset to be consumed, and the registered consuming field argument. Match the meaning of the request to the offered field. Leave genuinely ambiguous choices to Preparation.',
         'For DNA motif discovery or enrichment, use supplied FASTA or genomic intervals as primary, an explicitly separate population as second, and supplied background as control. For a requested motif analysis of a selected accepted landscape, return Execute with that exact offered result. Leave unresolved group, species and category choices to Canonical Preparation instead of returning an unscoped Clarify. Capture those choices only when stated. An independent FASTA can use an explicitly selected known motif collection without assembly.',
         'For GO enrichment, bind uploaded gene files to study and background_file, or capture exact inline gene IDs as the genes literal. Quote the declared species exactly, without normalizing it to a choice. Use the offered namespace choices BP, MF, CC or a comma-separated combination, with verbatim language evidence. Study and background table columns are exact literals; they are ordinary parameters without a separate source-qualified declaration. Omit macro-cCRE species or clusters when the researcher asks to choose from the result. An independent gene list requires no macro-cCRE result.',
         'For an already accepted cCRE landscape, interpret a request for cluster merge review or regulatory interpretation with cluster refinement as execute target merge_clusters, even before membership is known. Bind the exact selected landscape, or context=current for the active landscape. For a requested new cCRE regulatory landscape with biological interpretation or refinement of its groups, target analyze_ccre_evolution and include cluster_refinement in delivery. Native Louvain or requests only for plots, composition or promoter counts do not request cluster refinement.',
         'Preserve requested explanation/comparison/visualization delivery. Include explanation for ordinary scientific requests, including requests for a result file. Use delivery=["files_only"] only when the researcher explicitly requests files only or literal outputs without explanation; empty delivery is not files-only authorization. unfulfilled may quote only independently separable unsupported clauses whose omission the researcher permits; never drop essential science or resolvable prerequisites. No hidden fallback or retry plan.',
-        'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage, an offered result or registered source, or new for a distinct planned result. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
+        'PAGA skeleton drawing is a native scanpy pl.paga operation. It does not use coordinate_plot. '
+        'If the request only changes the PAGA figure, select the accepted PAGA connectivity as input and execute only pl.paga. '
+        'For pseudotime or PAGA-initialized UMAP select the compatible analysis input with its available nearest-neighbor graph '
+        'and PAGA or diffusion data from result_groups.cell_capabilities. Both produced_slots and retained_slots offer existing input contents. Prefer a compatible input holding all needed fields and intermediates. This input can differ from the requested coordinate operand. '
+        'For explicit starting cell types quote the starting population as the exact root_group declaration. '
+        'For a missing root continue to plan DPT and allow Preparation to ask for an observed population. '
+        'For pseudotime coloring use the exact accepted numerical obs field or result:dpt_pseudotime when it will be produced. '
+        'PAGA-initialized coordinates are distinct from ordinary UMAP. For a request for PAGA initialization, choose the registered run_scanpy init_pos=paga option or use an offered existing coordinate result with coordinate_initialization=paga. '
+        'If the accepted requested layout and observation field already exist, use answer_scientific with coordinate_plot for the read-only display. Bind the two operands independently. '
+        'Do not rerun pseudotime just to recolor or aggregate accepted numerical values.',
+        'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage. If a new layout is computed on data already carrying the requested field, use labels=coordinates and preserve that field. Otherwise choose an offered result or registered source, or new for a distinct planned result. Categorical and continuous numerical obs fields can both color coordinates. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. For original labels retained on the selected population, set labels=coordinates and use the field offered on that population, including a source: field on its verified lineage. Choose a separate registered label source when the researcher explicitly selects that separate file. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',
         'Scientific comparison requires explicit targets and a meaningful requested dimension; do not infer cross-result cell/cluster correspondence or rank importance without a criterion. focus=continue preserves only the scientific predecessor question. Navigation uses offered relations; previous is ambiguous if parent and previous-active differ; parent requires an explicit parent reference.',
     ]
@@ -2015,9 +2068,11 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             raise ValueError('Non-finite JSON value')
         try:
             if isinstance(declaration, StructuredArgument):
-                allowed = dict(argument_spec.planning.conversational_members)
-                if any(m.name not in allowed for m in declaration.members):
-                    raise ValueError('Unregistered structured member')
+                planning = argument_spec.planning
+                if planning.conversational_member_pattern is None:
+                    allowed = dict(planning.conversational_members)
+                    if any(m.name not in allowed for m in declaration.members):
+                        raise ValueError('Unregistered structured member')
                 value = {}
                 for member in declaration.members:
                     if utterance[member.start:member.end] != member.literal:
@@ -2032,7 +2087,8 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
                         types = ((int,) if member.literal.lstrip('+-').isdigit() else (float,)) if numeric else ((bool,) if member.kind == 'boolean' else (str,))
                         scalar = replace(argument_spec, accepted_types=types, planning=replace(
                             argument_spec.planning, conversational_json_object=False,
-                            conversational_members=(), conversational_exact_string=member.kind == 'string'))
+                            conversational_members=(), conversational_member_pattern=None,
+                            conversational_exact_string=member.kind == 'string'))
                         value[member.name] = admit_scientific_argument(ScopedArgument(
                             declaration.tool, declaration.argument, member.literal, member.start, member.end),
                             utterance, scalar)

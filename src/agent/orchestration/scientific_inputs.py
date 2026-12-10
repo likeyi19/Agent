@@ -4,6 +4,11 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
 
+def population_dependent(name):
+    """Native prerequisites whose meaning depends on the fitted cell population."""
+    return name.startswith(('graph.', 'graph_slot.', 'obsp.')) or name == 'uns.paga'
+
+
 @dataclass(frozen=True)
 class ScientificContract:
     """One selected owner's facts; omitted properties are unknown, not false."""
@@ -217,7 +222,40 @@ class OperationPreparationContext:
             checked_file(observed.path,observed.sha256)
             file_properties = tuple(name for name in names if name not in ('table_format','object_type'))
             if file_properties:
-                properties.update(scientific_properties(observed.path, file_properties, graph_inputs=observed.graph_inputs))
+                graph_keys = {name: 'graph_slot.' + name.partition('.')[2] for name in file_properties
+                              if name.startswith('graph.scanpy_')} if observed.accepted_binding is not None else {}
+                actual = scientific_properties(observed.path, (*file_properties, *graph_keys.values()),
+                                               graph_inputs=observed.graph_inputs)
+                properties.update({name: actual[name] for name in file_properties if name in actual})
+                if observed.accepted_binding is not None:
+                    from agent.application.source_observations import inherited_population_slots
+                    slots = {}
+                    for name in file_properties:
+                        if not actual.get(name) or not population_dependent(name):
+                            continue
+                        if name == 'graph.snapatac2_distances':
+                            slots[name] = 'obsp.distances'
+                        elif name.startswith(('graph.', 'graph_slot.')):
+                            slots[name] = 'obsp.' + actual[graph_keys.get(name, name)]
+                        else:
+                            slots[name] = name
+                    if slots:
+                        store = None if self.sessions is None else self.sessions._application.run_store
+                        inherited = inherited_population_slots(observed.accepted_binding, slots.values(),
+                                                               self.registry, store=store)
+                        properties.update({name: False for name, slot in slots.items() if slot in inherited})
+                if 'inherited_graphs' in observed.publication_parameters and 'uns.iroot' in file_properties:
+                    properties['uns.iroot'] = False
+            if 'representation_slots' in names and observed.accepted_binding is not None:
+                from agent.schemas import PriorOutputRef
+                from agent.application.source_observations import accepted_scientific_context
+                store = None if self.sessions is None else self.sessions._application.run_store
+                # Preserve the selected port through any transparent producer.
+                from agent.application.source_observations import identity_source
+                reference = identity_source(value, self.selected, self.registry)
+                if isinstance(reference, PriorOutputRef):
+                    lineage = accepted_scientific_context(reference, self.registry, store=store, representation_slots=True)
+                    properties['representation_slots'] = lineage.get('representation_slots', {})
             if 'table_format' in names:
                 from agent.tools.analysis.native_tables import observe_table_format
                 table_format=observed.table_format or observe_table_format(observed.path)

@@ -59,6 +59,10 @@ retains its Apache-2.0 notice and DNABERT-2/MosaicBERT attribution. See
 [EpiZoo NOTICE](../../third_party/epizoo/NOTICE) and
 [EpiAgent provenance](../../third_party/epiagent/UPSTREAM.md).
 
+For managed cell model execution, use `cpu` or `cuda` and specify a device
+index when needed, such as `cuda:1`. The worker uses native PyTorch spelling
+for these values and retains the original request in its provenance.
+
 ## Install in the qualified environment
 
 Use the existing Linux x86_64 / Python 3.11 numerical and CUDA environment. The

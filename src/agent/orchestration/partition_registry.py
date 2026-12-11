@@ -13,7 +13,7 @@ from .registry import (ArtifactSemanticKind as A, DurableToolHooks, PlanningSour
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
     _semantic_request as request, _semantic_request_member as rm, _tool_planning)
-from .scientific_inputs import ScientificInputRequired, ScientificInputRequirement
+from .scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
 
 
 def prepare_operation(args, context):
@@ -46,7 +46,19 @@ def prepare_operation(args, context):
         raise ScientificInputRequired(ScientificInputRequirement('proportions', 'proportions', 'scalar',
             messages=('Enter relative subset sizes, for example 2:1.',)), bindings=selected)
 
-    if method == 'groupwise' and 'groups' in selected and observed is not None:
+    groups = selected.get('groups')
+    try:
+        declared = owner._explicit_groups(selected)
+        if declared is not None:
+            named_groups = all(isinstance(value, (list, tuple)) for value in groups.values())
+            names = owner.names_for(selected.get('names', list(groups) if named_groups else None), len(declared))
+        elif 'names' in selected:
+            sizes = selected.get('proportions', selected.get('counts'))
+            owner.names_for(selected['names'], len(owner._items(sizes)))
+    except ValueError as exc:
+        raise ScientificDiagnostic('CELL_PARTITION_INVALID_ASSIGNMENT', str(exc)) from exc
+
+    if method == 'groupwise' and declared is not None and observed is not None:
         import h5py
         from agent.application.dialogue_evidence import _unsafe_fact_value
         from agent.application.subset_preparation import _token
@@ -57,10 +69,7 @@ def prepare_operation(args, context):
         field = selected['field']
         with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
             counts = observed_values(selected_observations(handle, (field,))[field])
-        declared = owner._explicit_groups(selected)
         options = {_token(label): (label, count) for label, count in counts}
-        default_names = list(selected['groups']) if all(isinstance(v, (list, tuple)) for v in selected['groups'].values()) else None
-        names = owner.names_for(selected.get('names', default_names), len(declared))
         taken = set()
         selections = selected.get('selections', {})
         for ordinal, name in enumerate(names, 1):
@@ -79,8 +88,14 @@ def prepare_operation(args, context):
                     messages=(f'Select observed {field} groups for {name}. Assign each group once.',)), bindings=selected)
             declared[ordinal-1] = values
             taken.update(tokens)
-        selected = dict(selected, names=names, groups={
-            f'group_{i}_{j}': value for i, row in enumerate(declared, 1) for j, value in enumerate(row, 1)})
+        if selections:
+            if named_groups:
+                keys = names if set(names) == groups.keys() else groups
+                groups = dict(groups, **dict(zip(keys, declared)))
+            else:
+                groups = {f'group_{i}_{j}': value
+                          for i, row in enumerate(declared, 1) for j, value in enumerate(row, 1)}
+            selected = dict(selected, groups=groups)
     return selected
 
 
@@ -100,8 +115,9 @@ def tool_spec():
                 scientific_parameter=True, conversational_exact_string=True),
             counts=arg(sizes, 'Absolute sizes, as a list or comma-separated integers with optional remainder. For groupwise, counts are groups.',
                 scientific_parameter=True, conversational_exact_string=True),
-            names=arg(sizes, 'Optional ordered subset names. Defaults to Subset 1, Subset 2, and so on.',
-                scientific_parameter=True, conversational_exact_string=True),
+            names=arg((dict, *sizes), 'Optional ordered subset names: one string per member name_1, name_2, and so on. Omit to use Subset 1, Subset 2, and so on.',
+                scientific_parameter=True, conversational_json_object=True,
+                conversational_member_pattern=owner.NAME_MEMBER_PATTERN),
             seed=arg((int,), 'Random seed, default 42; omit when assigning groups explicitly.', scientific_parameter=True, minimum=0),
             groups=arg((dict,), 'Explicit mapping from subset name to observed group values, or flat group_I_J entries whose I and J are one-based subset and group positions. Omit seeds and sizes for this mode.',
                 scientific_parameter=True, conversational_json_object=True,
@@ -109,7 +125,7 @@ def tool_spec():
             selections=arg((dict,), 'Exact results of the observed group selection controls.',
                 scientific_parameter=True, conversational_json_object=True),
             input_sha256=arg((str,), 'Exact source digest.')),
-        application_inputs=frozenset(('input_sha256',)),
+        application_inputs=frozenset(('input_sha256', 'groups')),
         source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
         preparation_owner=prepare_operation, scientific_contract=scientific_contract,
         collection_port=Producer('dataset', 'native_matrix_h5ad.v1',

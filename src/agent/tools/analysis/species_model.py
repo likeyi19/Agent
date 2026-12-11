@@ -248,6 +248,7 @@ def execute(tool, args, identity):
     bound = inspect.signature(getattr(rep,tool)).bind(**args)
     bound.apply_defaults()
     opts = bound.arguments
+    opts['device'] = rep.native_device(opts['device'])
     if tool == rep.EMBED:
         phase('preparing_data')
         opts['batch_size'] = rep.embedding_batch_size('epizoo', opts['batch_size'])

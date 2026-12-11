@@ -116,7 +116,7 @@ def result_groups(captured, state):
     return groups
 
 
-def result_descriptions(sessions, state, captured):
+def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
     """One metadata projection for interpretation and planning, never authority.
 
     Accepted metadata and observed field identities describe available inputs.
@@ -174,10 +174,23 @@ def result_descriptions(sessions, state, captured):
                 values.append(dict(argument=name, value=value, origin=origin, **scope))
         run = sessions._application.run_store.load(locator.run_id)
         planned = next(s for s in run.plan.steps if s.step_id == locator.step_id)
-        dependencies = {(locator.run_id, ref.step_id) for ref in planned.arguments.values()
+        dependencies = {(locator.run_id, ref.step_id, ref.output_key) for ref in planned.arguments.values()
                         if isinstance(ref, StepOutputRef)}
-        dependencies.update((ref.binding.run_id, ref.binding.step_id) for ref in planned.arguments.values()
+        dependencies.update((ref.binding.run_id, ref.binding.step_id, ref.output_key) for ref in planned.arguments.values()
                             if isinstance(ref, PriorOutputRef))
+        upstream_steps = {(run_id, step_id) for run_id, step_id, _ in dependencies}
+        derived_from = []
+        previous = []
+        for handle, parent in locators.items():
+            upstream = parent.run_id, parent.step_id
+            if upstream not in upstream_steps:
+                continue
+            previous.append(handle)
+            producer = sessions._application.registry.get(steps[handle].tool_name)
+            if producer.collection_port is None or (*upstream, parent.output_key) in dependencies:
+                derived_from.append(handle)
+        if legacy_lineage is not None:
+            legacy_lineage[group['handle']] = previous
         revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
         names = {m['output_name'] for m in group['members']}
         from .result_reading import handoff
@@ -249,8 +262,7 @@ def result_descriptions(sessions, state, captured):
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
             parameters=values, **({'observation_choices': observed} if observed else {}),
             **({'collection_member': collection} if collection is not None else {}),
-            derived_from=[g['handle'] for g in groups
-                if (locators[g['handle']].run_id, locators[g['handle']].step_id) in dependencies]))
+            derived_from=derived_from))
     return result
 
 

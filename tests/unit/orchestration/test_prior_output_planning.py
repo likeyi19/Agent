@@ -73,6 +73,34 @@ def test_context_lowering_roundtrip_fingerprint():
     assert fingerprint_plan(_decode_plan(plan.to_dict())) == fingerprint_plan(plan)
 
 
+def test_canonical_candidate_retains_exact_dynamic_member_after_context_reorder():
+    from agent.application.scientific_preparation import _bind_candidate_history
+    from agent.orchestration.semantic_compiler import (analyze_candidate, candidate_from_record,
+                                                       candidate_record)
+
+    registry = build_default_tool_registry()
+    member = replace(binding(), tool_name='split_cells', source_port='dataset_2')
+    other_member = replace(member, source_port='dataset_1')
+    before = replace(context(), items=(ActiveContextItem('ctx.0', member),
+                                       ActiveContextItem('ctx.1', other_member)))
+    after = replace(before, items=(ActiveContextItem('ctx.0', other_member),
+                                   ActiveContextItem('ctx.1', member)))
+    with planning_context(before):
+        candidate = parse_semantic_wire_v4(json.dumps(wire()), request(), registry)
+        analysis = analyze_candidate(request(), candidate, registry)
+        canonical = candidate_from_record(candidate_record(_bind_candidate_history(analysis, registry, before)))
+    with planning_context(after):
+        plan = compile_semantic_plan(request(), canonical, registry, build_semantic_compiler_contract(registry))
+    assert plan.steps[0].arguments['input_path'] == PriorOutputRef(member, 'dataset_2_path')
+
+    unavailable = replace(after, items=after.items[:1])
+    with planning_context(unavailable):
+        assert analyze_candidate(request(), canonical, registry).error.code == 'PRIOR_OUTPUT_INVALID'
+    conflict = replace(after, items=(replace(after.items[0], selected=True), after.items[1]))
+    with planning_context(conflict):
+        assert analyze_candidate(request(), canonical, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
+
+
 @pytest.mark.parametrize('handle,target', [('ctx.99','dataset'), ('ctx.0','output_dir')])
 def test_unknown_and_incompatible_context_rejected(handle, target):
     registry = build_default_tool_registry()

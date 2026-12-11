@@ -505,8 +505,8 @@ class ArgumentSpec:
             raise TypeError(
                 "`planning` must be ArgumentPlanningSemantics or None."
             )
-        if self.planning is not None and self.planning.conversational_json_object and self.accepted_types != (dict,):
-            raise ValueError('Conversational JSON object arguments must declare dict values.')
+        if self.planning is not None and self.planning.conversational_json_object and dict not in self.accepted_types:
+            raise ValueError('Conversational JSON object arguments must accept dict values.')
         if self.minimum is not None and not set(self.accepted_types) <= {int, float}:
             raise ValueError('Numeric lower bounds require a numeric argument.')
 

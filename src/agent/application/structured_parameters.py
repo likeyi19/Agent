@@ -224,7 +224,8 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
             elif spec.planning.observation_source:
                 value = getattr(declaration, 'value', declaration.literal)
             else:
-                value = admit_scientific_argument(declaration, utterance, spec)
+                recorded = record.get('inputs', {}).get(input_key(registry, scope | {'value': None}))
+                value = admit_scientific_argument(declaration, utterance, spec, recorded_value=recorded)
             rows.append(scope | {'value': _serialize(value)})
             found.add(identity)
     return rows

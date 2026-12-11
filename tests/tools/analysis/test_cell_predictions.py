@@ -92,6 +92,28 @@ def test_classifier_preparation_binds_official_scope_and_excludes_other_tasks(mo
     assert owner.prepare_operation(table_args,context,tool=owner.CLASSIFIER)['model_resource_id'] == 'base'
 
 
+def test_exact_classifier_method_conflict_precedes_query_coordinate_questions(monkeypatch):
+    from types import SimpleNamespace
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis import cell_representation as owner
+
+    monkeypatch.setitem(owner.OWNERS, owner.CLASSIFIER, SimpleNamespace(
+        load=lambda path, pin: ({'training': {'method': 'epiagent'}}, pin)))
+    with pytest.raises(ScientificDiagnostic, match='different method'):
+        owner.prepare_operation(dict(method='epizoo', trained_model_path='classifier',
+                                     trained_model_sha256='a' * 64), None, tool=owner.PREDICT)
+
+
+@pytest.mark.parametrize(('requested', 'effective'), [
+    ('cpu', 'cpu'), ('CPU', 'cpu'), ('cuda', 'cuda'), ('CUDA', 'cuda'),
+    ('CUDA:1', 'cuda:1'), ('cuda:2', 'cuda:2'), ('mps', 'mps'),
+])
+def test_native_device_spelling_preserves_device_selection(requested, effective):
+    from agent.tools.analysis.cell_representation import native_device
+
+    assert native_device(requested) == effective
+
+
 @pytest.mark.parametrize('threshold', [-0.01, 1.01, float('nan'), float('inf'), -float('inf'), True, None])
 def test_predict_rejects_invalid_rare_threshold_before_model_preparation(threshold):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic

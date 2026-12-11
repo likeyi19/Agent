@@ -79,7 +79,8 @@ def tool_specs():
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
                         max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True,
                             clarification_terms=('length', 'longer', 'shorter', 'truncate', 'truncation', 'context window', '长度', '截断', '序列更长', '序列更短')),
-                        device=arg((str,),'Native execution device.',scientific_parameter=True,conversational_exact_string=True),
+                        device=arg((str,), 'Native execution device, such as cpu, cuda, or cuda:0.',
+                                   scientific_parameter=True, conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
         dataset_alias = {species_models.JOINT:'partner_input_path',owner.CLASSIFIER:'reference_path',owner.PREDICT:'query_path',owner.PT_TRAIN:'reference_path',owner.PT_PREDICT:'query_path',owner.OSP_TRAIN:'reference_path',owner.OSP_PREDICT:'query_path',owner.QDM:'query_path'}.get(name,'input_path')
         dataset_sources = [request(dataset_alias,rm('dataset',dataset_alias))]
@@ -347,7 +348,13 @@ def tool_specs():
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
-            preparation_owner=partial(owner.prepare_operation, tool=name), application_inputs=frozenset({'species', 'assembly'}) | frozenset(optional).intersection(('model_resource_id','genome_resource_id','seam_resource_id','chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics','partner_matrix_semantics','dataset_role', 'state_b_matrix_semantics', *(('method','strategy','reference_species') if name in (*species_models.MODELS,owner.EMBED) else ()), *(('method',) if name in (*ko.TOOLS, owner.TRAIN, *owner.MODEL_SOURCE) else ()), *(('validation_matrix_semantics',) if name==owner.CLASSIFIER else ()))),
+            preparation_owner=partial(owner.prepare_operation, tool=name),
+            application_inputs=frozenset((
+                'method', 'species', 'assembly', 'model_resource_id', 'genome_resource_id', 'seam_resource_id',
+                'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',
+                'partner_matrix_semantics', 'dataset_role', 'state_b_matrix_semantics',
+                *(('strategy', 'reference_species') if name in (*species_models.MODELS, owner.EMBED) else ()),
+                *(('validation_matrix_semantics',) if name == owner.CLASSIFIER else ()))) & frozenset(required.keys() | optional.keys()),
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
             source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},

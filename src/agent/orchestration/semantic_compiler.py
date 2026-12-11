@@ -17,6 +17,7 @@ from enum import Enum
 from agent.schemas.orchestration import freeze_json_mapping, _serialize, _freeze_plan_arguments
 
 from agent.schemas import AgentPlan, AgentRequest, PlanStep, StepOutputRef
+from agent.schemas.prior_output import PriorOutputBinding
 
 from .registry import (
     ArgumentSpec,
@@ -102,11 +103,15 @@ class SemanticRegisteredChoiceSource:
 @dataclass(frozen=True)
 class SemanticContextSource:
     target_port: str
-    handle: str
+    handle: str | None = None
+    binding: PriorOutputBinding | None = None
 
     def __post_init__(self):
         _nonempty(self.target_port, 'target_port')
-        _nonempty(self.handle, 'handle')
+        if self.binding is None:
+            _nonempty(self.handle, 'handle')
+        elif not isinstance(self.binding, PriorOutputBinding) or self.handle is not None:
+            raise ValueError('An accepted source requires one exact binding.')
 
 
 SemanticSourceSelection: TypeAlias = (
@@ -234,8 +239,13 @@ class CandidateAnalysis:
 def candidate_record(candidate):
     """One normalized, provider-independent graph representation."""
     from dataclasses import asdict
+    def source_record(source):
+        fields = asdict(source)
+        if isinstance(source, SemanticContextSource):
+            fields.pop('binding' if source.binding is None else 'handle')
+        return dict(kind=type(source).__name__, **fields)
     return dict(version=1, steps=[dict(step_id=step.step_id, tool_name=step.tool_name,
-        sources=[dict(kind=type(source).__name__, **asdict(source)) for source in step.sources],
+        sources=[source_record(source) for source in step.sources],
         control_dependencies=list(step.control_dependencies)) for step in candidate.steps])
 
 
@@ -246,9 +256,14 @@ def candidate_from_record(record):
         raise ValueError('Invalid canonical candidate step.')
     kinds = {kind.__name__: kind for kind in (SemanticRequestInputSource,
         SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource)}
+    def read_source(source):
+        fields = {k: v for k, v in source.items() if k != 'kind'}
+        if source['kind'] == 'SemanticContextSource' and 'binding' in fields:
+            fields['binding'] = PriorOutputBinding(**fields['binding'])
+        return kinds[source['kind']](**fields)
     return SemanticPlanCandidate(tuple(SemanticPlanStep(row['step_id'], row['tool_name'],
-        tuple(kinds[source['kind']](**{k: v for k, v in source.items() if k != 'kind'})
-              for source in row['sources']), tuple(row['control_dependencies'])) for row in record['steps']))
+        tuple(read_source(source) for source in row['sources']),
+        tuple(row['control_dependencies'])) for row in record['steps']))
 
 
 def candidate_identity(candidate):
@@ -806,7 +821,11 @@ def _analyze_candidate(
                 try:
                     if context is None:
                         raise ValueError('No active context was offered.')
-                    binding = context.binding(source.handle)
+                    binding = source.binding
+                    if binding is None:
+                        binding = context.binding(source.handle)
+                    elif not any(item.binding == binding for item in context.items):
+                        raise ValueError('The captured accepted source is unavailable.')
                     channel = channel_for(binding, step.tool_name, source.target_port, registry)
                 except ValueError as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
@@ -839,6 +858,8 @@ def _analyze_candidate(
                         raise SemanticPlanCompileError('OVERLAPPING_SOURCE_MEMBERS', 'Overlapping historical source.')
                     state.arguments[member.argument_name] = PriorOutputRef(binding, member.output_key)
                 state.target_ports.add(source.target_port)
+                if channel.required_lineage is not None:
+                    state.lineages[source.target_port] = channel.required_lineage
                 continue
             if isinstance(source, SemanticRequestInputSource):
                 if source.input_name not in request.inputs:

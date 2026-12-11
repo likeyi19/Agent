@@ -3,6 +3,7 @@ from dataclasses import asdict
 from functools import partial
 from itertools import product
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 from agent.schemas.orchestration import _serialize
@@ -122,7 +123,10 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                             f"k must be an integer between 1 and {publication['result']['n_cells']}, inclusive.")
                 selected_training = publication['training']
         if selected_training is not None and selected_training.get('method') is not None:
-            arguments.setdefault('method', selected_training['method'])
+            selected_method = selected_training['method']
+            if arguments.setdefault('method', selected_method) != selected_method:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'Selected model belongs to a different method.')
     cancer_parent = (selected_training if tool in (TRAIN, EMBED) and publication is not None
                      and cancer.is_cancer(selected_training) else None)
     cancer_model = cancer_parent or arguments.get('model_type') == cancer.MODEL_TYPE
@@ -248,8 +252,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 tool != EMBED and producer[1].get('species') is not None
                 and not species_match(producer[1]['species'], species)):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training task or species is incompatible.')
-        if producer and producer[0] == MODEL_SOURCE.get(tool) and producer[1].get('method') not in (None, method):
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
         if producer and producer[0] == MODEL_SOURCE.get(tool) and species_match(producer[1].get('species'), species):
             model_owns_resource = True
             inherited = producer[1].get('model_resource_id')
@@ -260,8 +262,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         same_species = species_match(training['species'], species)
         if tool != EMBED and not same_species:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected checkpoint species differs.')
-        if training['method'] != method:
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model belongs to a different method.')
         base_checkpoint = training['resources']['checkpoint']['sha256']
         if same_species:
             model_owns_resource = True
@@ -900,6 +900,13 @@ def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha25
     return execute(ko.EVALUATE, locals())
 
 
+def native_device(value):
+    """Use PyTorch spelling for CPU and CUDA, including explicit indices."""
+    if isinstance(value, str) and re.fullmatch(r'(?:cpu|cuda)(?::[0-9]+)?', value, re.IGNORECASE | re.ASCII):
+        return value.lower()
+    return value
+
+
 def _execute(tool, args, execution_identity):
     import inspect
     from . import ccre_evolution
@@ -956,6 +963,7 @@ def _execute(tool, args, execution_identity):
                 options[key] = value
         if tool == ko.SIMULATE and options['query_kind']=='synthetic' and 'reference' not in publications:
             raise ValueError('Select an accepted reference for a synthetic Query')
+    options['device'] = native_device(options['device'])
     sources.update(str(options[k]) for k in ('label_table_path','validation_path','state_b_input_path') if options.get(k))
     precision = options.get('model_dtype')
     if precision is not None and (tool != EMBED or method != 'epizoo' or args.get('trained_model_path')

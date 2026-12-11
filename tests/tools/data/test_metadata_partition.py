@@ -39,6 +39,49 @@ def test_successive_native_cell_partitions(observations, method):
     assert indices[-1] == sorted(remaining)
 
 
+@pytest.mark.parametrize(('names', 'expected'), [
+    (None, ['Subset 1', 'Subset 2']),
+    ('North,South', ['North', 'South']),
+    (['North', 'South'], ['North', 'South']),
+    ({'name_2': '验证', 'name_1': 'North and South'}, ['North and South', '验证']),
+    ({'name_3': '確認', 'name_1': 'Pilot cohort', 'name_2': '第二组'}, ['Pilot cohort', '第二组', '確認']),
+])
+def test_subset_names_follow_explicit_order_without_splitting_members(observations, names, expected):
+    _, summary = partition(observations, proportions=[1] * len(expected), names=names)
+    assert [row['name'] for row in summary] == expected
+
+
+def test_research_admits_grounded_name_members_and_preserves_legacy_history(dataset):
+    from agent.application.dialogue_execution import _bind_arguments
+    from agent.application.turn_decisions import (ArgumentMember, IntentError, ScopedArgument,
+                                                  StructuredArgument)
+    from agent.orchestration.partition_registry import prepare_operation
+    from agent.orchestration.registry import build_default_tool_registry
+    from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificDiagnostic
+
+    registry = build_default_tool_registry()
+    utterance = '用训练集和测试集'
+    legacy = ScopedArgument('split_cells', 'names', '训练集和测试集', 1, 8)
+    structured = StructuredArgument('split_cells', 'names', legacy.literal, 1, 8, (
+        ArgumentMember('name_2', 'string', '测试集', 5, 8),
+        ArgumentMember('name_1', 'string', '训练集', 1, 4),
+    ))
+    with pytest.raises(IntentError):
+        _bind_arguments(registry, utterance, {}, (legacy,))
+    assert _bind_arguments(registry, utterance, {}, (legacy,),
+                           recorded_inputs={'names': legacy.literal})['names'] == legacy.literal
+    names = _bind_arguments(registry, utterance, {}, (structured,))['names']
+    assert names == {'name_1': '训练集', 'name_2': '测试集'}
+    tool = registry.get('split_cells')
+    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None, {})
+    args = dict(input_path=str(dataset[1]), proportions='2:1', names=names)
+    assert prepare_operation(args, context)['names'] == names
+    for invalid in ({'name_1': legacy.literal}, {'name_1': 'Pilot', 'name_2': ' pilot '},
+                    {'name_1': 'Pilot', 'name_3': 'Validation'}):
+        with pytest.raises(ScientificDiagnostic, match='distinct printable name'):
+            prepare_operation(dict(args, names=invalid), context)
+
+
 def test_exact_group_and_remainder_units(observations):
     indices, summary = partition(observations, method='groupwise', field='donor', counts=[2, 1, 'remainder'])
     assert [(row['allocation_units'], row['n_cells']) for row in summary] == [(2, 12), (1, 6), (3, 18)]

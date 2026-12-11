@@ -740,7 +740,7 @@ class AnalysisSessions:
                 or not selected_outputs or len(set(selected_outputs)) != len(selected_outputs)
                 or any(not any(output in r.outputs for r in state.revisions) for output in selected_outputs)):
             raise SessionError('Scientific inputs differ from captured accepted outputs.')
-        bindings, sources, labels, selected_bindings = {}, {}, {}, set()
+        bindings, sources, reusable, labels, selected_bindings = {}, {}, {}, {}, set()
         focused = ()
         if reuse:
             count = captured.get('dialogue', {}).get('context', {}).get('revision_count', len(state.revisions))
@@ -759,8 +759,12 @@ class AnalysisSessions:
             for output in order:
                 primary, related = published[output]
                 sources[output] = related
+                # A reusable result selects its own producer ports. Lineage
+                # remains visible but does not select another consumer input.
+                reusable[output] = related if primary is None else tuple(b for b in related
+                    if (b.run_id, b.step_id) == (primary.run_id, primary.step_id))
                 if output in (selected_outputs or ()):
-                    selected_bindings.update(related)
+                    selected_bindings.update(reusable[output])
                 for binding in related:
                     version = versions.get(binding.run_id, versions.get(output.run_id))
                     labels.setdefault(binding, f'{output.name} · {binding.tool_name} · {version}')
@@ -785,8 +789,11 @@ class AnalysisSessions:
                 description.pop('description', None)
                 description.pop('ports', None)
             if reuse and integrity:
-                live = result_descriptions(self, state, captured)
+                legacy_lineage = {}
+                live = result_descriptions(self, state, captured, legacy_lineage=legacy_lineage)
                 for earlier, current in zip(descriptions, live):
+                    if earlier.get('derived_from') == legacy_lineage[current['handle']]:
+                        earlier['derived_from'] = current['derived_from']
                     if 'observation_choices' not in earlier:
                         current.pop('observation_choices', None)
                     elif 'observation_choices' in current:
@@ -817,7 +824,7 @@ class AnalysisSessions:
             selected = next(r for r in state.revisions if r.revision_id == group['canonical']['revision_id'])
             qualified = {source for output in selected.outputs
                 if output.name in {member['output_name'] for member in group['members']}
-                for source in sources.get(output, ())}
+                for source in reusable.get(output, ())}
             description['reusable_inputs'] = [item.handle for item in items
                 if item.binding in qualified]
         return ActivePlanningContext(session_id, revision.revision_id, interaction.base_generation,

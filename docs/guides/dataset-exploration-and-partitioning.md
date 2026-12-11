@@ -60,7 +60,10 @@ sizes are apportioned by largest remainder with ties resolved in subset order.
 For multiway splits, each sklearn call allocates the next integer size from
 the remaining population. Native applicability applies at each step.
 
-`names` optionally supplies ordered subset names. The default names are
+`names` optionally supplies ordered subset names. In AI Research, request
+each name in allocation order. In Native Functions, provide a structured
+value such as `{"name_1":"Pilot cohort","name_2":"验证组"}` or an array of names.
+Use one distinct printable name per subset. Omit the argument to use
 `Subset 1`, `Subset 2`, and so on. Random methods default to seed 42.
 For explicit group assignment, supply `groups` as a mapping from subset names
 to lists of observed values. Each observed group must be assigned once.
@@ -74,6 +77,8 @@ layers, representations and pairwise graphs. Recompute graphs or coordinates
 for local downstream analyses when the method requires them. The publication
 also contains the complete cell assignment table and provenance. A
 stratification or grouping field supplies the composition figure.
+When an analysis consumes a partition member, its direct lineage points to
+that member. The originating partition retains the complete collection.
 
 In AI Research, select a named result or refer to its position in the accepted
 partition. When several datasets are compatible with a new request, the

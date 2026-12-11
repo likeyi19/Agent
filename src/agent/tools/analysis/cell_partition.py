@@ -18,6 +18,7 @@ CONTRACT = 'cell-partition.v1'
 POLICY = 'cell-partition-v1'
 VERIFIER = dict(id='agent.cell_partition', compatibility_version='1')
 METHODS = ('random', 'stratified', 'groupwise')
+NAME_MEMBER_PATTERN = r'name_[1-9][0-9]*'
 DELIVERY_FILES = {
     'assignments.tsv': ('Complete cell-to-subset assignments', 'text/tab-separated-values; charset=utf-8'),
     'metadata.json': ('Partition configuration, subset statistics and source provenance', 'application/json'),
@@ -102,11 +103,17 @@ def requested_sizes(total, proportions=None, counts=None):
 
 
 def names_for(names, n):
-    labels = [f'Subset {i}' for i in range(1, n + 1)] if names is None else (
-        [name.strip() for name in re.split(r'[,，]', names)] if isinstance(names, str) else list(names))
-    if (len(labels) != n or any(not isinstance(label, str) or not label or len(label) > 120
+    if names is None:
+        return [f'Subset {i}' for i in range(1, n + 1)]
+    if isinstance(names, Mapping):
+        labels = [names.get(f'name_{i}') for i in range(1, n + 1)] if len(names) == n else []
+    elif isinstance(names, str):
+        labels = [name.strip() for name in re.split(r'[,，]', names)]
+    else:
+        labels = list(names)
+    if (len(labels) != n or any(not isinstance(label, str) or not label.strip() or len(label) > 120
                                or not label.isprintable() for label in labels)
-            or len({label.casefold() for label in labels}) != n):
+            or len({label.strip().casefold() for label in labels}) != n):
         raise ValueError('Each subset needs one distinct printable name.')
     return labels
 
@@ -146,12 +153,14 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
             raise ValueError('Assign every observed group exactly once across all subsets.')
         memberships = [np.flatnonzero(np.isin(codes, row)) for row in chosen]
         sizes = [len(row) for row in chosen]
+        subset_names = names_for(names, len(sizes))
     else:
         seed = 42 if seed is None else seed
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError('Seed must be an integer in [0, 2³²).')
         rng = np.random.RandomState(seed)
         sizes = requested_sizes(len(uniques) if method == 'groupwise' else len(obs), proportions, counts)
+        subset_names = names_for(names, len(sizes))
         remaining = np.arange(len(obs))
         memberships = []
         for size in sizes[:-1]:
@@ -168,7 +177,6 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
             memberships.append(selected)
         memberships.append(remaining)
 
-    subset_names = names_for(names, len(sizes))
     positions = [np.sort(indices).tolist() for indices in memberships]
     observed_sizes = [len(set(codes[indices])) if method == 'groupwise' else len(indices) for indices in positions]
     if (sorted(position for indices in positions for position in indices) != list(range(len(obs)))

@@ -6,12 +6,14 @@ selected operations. This coordinator never runs a Runtime to ask a question.
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
-from agent.schemas import AgentRequest
+from agent.schemas import AgentRequest, PriorOutputRef
 from agent.schemas.orchestration import _serialize
+from agent.schemas.prior_output import PriorOutputBinding
 from agent.orchestration.active_context import ActivePlanningContext, planning_context
 from agent.orchestration.preparation_dependencies import accepted_source_identity
 from agent.orchestration.semantic_compiler import (
-    analyze_candidate, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired, ScientificInputRequirement,
+    analyze_candidate, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired,
+    ScientificInputRequirement, SemanticContextSource,
 )
 from . import preparation_state as records
 from .session_state import digest
@@ -80,6 +82,25 @@ def _context(sessions, interaction, admitted):
         context = (replace(context, task=task) if context is not None else ActivePlanningContext(
             sessions._interaction_session_id, interaction.base_revision_id, interaction.base_generation, (), task=task))
     return state, current, context, objective
+
+
+def _bind_candidate_history(analysis, registry, context):
+    operations = {op.step_id: op for op in analysis.operations}
+    steps = []
+    for step in analysis.candidate.steps:
+        sources = [SemanticContextSource(source.target_port, binding=context.binding(source.handle))
+                   if isinstance(source, SemanticContextSource) and source.binding is None else source
+                   for source in step.sources]
+        known = {source.target_port for source in sources}
+        # The same Resolver can fill ports omitted by the planner. Keep those
+        # accepted inputs on the candidate alongside explicit context sources.
+        arguments = operations[step.step_id].arguments
+        for port in registry.get(step.tool_name).semantic_planning.consumer_ports:
+            value = arguments.get(port.members[0].field_name)
+            if port.name not in known and isinstance(value, PriorOutputRef):
+                sources.append(SemanticContextSource(port.name, binding=value.binding))
+        steps.append(replace(step, sources=tuple(sources)))
+    return replace(analysis.candidate, steps=tuple(steps))
 
 
 def _owner_requirements(candidate_id, step_id, tool, arguments, exc, *, operations=(), registry=None):
@@ -308,6 +329,21 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     if record is None:
         latest = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
         record = latest.preparation
+    candidate = None if record is None else records.candidate_for(state.interactions, record)
+    earlier_selection = {}
+    if candidate is not None:
+        origin = next(i for i in state.interactions if i.turn_id == record['candidate_origin'])
+        selection = (origin.admitted or {}).get('scientific_selection', {})
+        accepted = {PriorOutputBinding(**ref['accepted']) for refs in selection.values()
+                    for ref in refs if set(ref) == {'accepted'}}
+        historical = {source.binding for step in candidate.steps for source in step.sources
+                      if isinstance(source, SemanticContextSource)}
+        if None in historical or not accepted <= historical:
+            # Older candidates stored handles and inferred sources in their
+            # original capture. Replay that capture and check its receipts.
+            _, _, captured, _ = _context(sessions, origin, origin.admitted)
+            context = replace(captured, task=context.task)
+            earlier_selection = selection
     from .dialogue_execution import captured_input_group
     from .scientific_context import ScientificContext
     source_group = captured_input_group(current, state.interactions)
@@ -338,7 +374,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         return values
 
     with scientific_resource_scope(None if reference_owner is None else reference_owner.library), planning_context(context), prior_output_store(app.run_store):
-        candidate = None if record is None else records.candidate_for(state.interactions, record)
         if candidate is None:
             planner = app.runtime.planner
             if not callable(getattr(planner, 'acquire_candidate', None)):
@@ -349,6 +384,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 return admitted, None, ClientError(exc.code, str(exc)), None
             candidate = acquired.attempt.analysis.candidate
             analysis = analyze_candidate(prepared, candidate, app.registry, resolve_ports=resolve_ports)
+            if analysis.disposition is not AnalysisDisposition.INVALID:
+                candidate = _bind_candidate_history(analysis, app.registry, context)
+                analysis = replace(analysis, candidate=candidate)
             contract_identity = acquired.attempt.context.catalog_fingerprint
             if record is None:
                 sources = admitted.get('registered_input') or admitted.get('inputs', {})
@@ -442,8 +480,15 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 if answer['kind'] == 'resource' and 'source_field' in answer['value']}
             from .structured_parameters import bound_records
             explicit = bound_records(admitted, state.interactions, app.registry, interaction=current)
-            admitted = dict(admitted, **view.preparation_receipts(analysis.operations,
-                explicit, records.scalar_bindings(state.interactions, record), scoped_resources))
+            receipts = view.preparation_receipts(
+                analysis.operations, explicit, records.scalar_bindings(state.interactions, record), scoped_resources)
+            if any(ref not in receipts['scientific_selection'].get(port, ())
+                   for port, refs in earlier_selection.items() for ref in refs if set(ref) == {'accepted'}):
+                result = records.question(record, interaction, (), status='INVALID',
+                    diagnostics=(dict(code='PRIOR_OUTPUT_INVALID'),))
+                return dict(admitted, preparation_result=result), None, ClientError(
+                    'PRIOR_OUTPUT_INVALID', 'The original accepted input is unavailable or changed.'), None
+            admitted = dict(admitted, **receipts)
             observation_reuse = {}
             for row in admitted.get('retained_parameters', ()):
                 if 'observation' in row:

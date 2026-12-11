@@ -30,6 +30,16 @@ and [manual grounding report](../agent-data/acceptance/data-subsetting/de-1-ds-2
 record the verification. The researcher approved publication and source-only A100
 synchronization using its existing environment and scientific resources.
 
+# Structured names and scientific continuation (DS-2A + SCA-1)
+
+The researcher accepted structured partition names and classifier prediction
+through clarification with exact model and query identities. Direct lineage
+uses the consumed collection member while the partition retains its complete
+operation history. Managed cell models use native PyTorch device spelling with
+explicit indices preserved. The [Lab acceptance report](../agent-data/acceptance/data-subsetting/ds-2a-sca-1/REPORT.md)
+and [release record](../agent-data/acceptance/data-subsetting/ds-2a-sca-1/final-release/REPORT.md)
+record verification and the researcher-operated source-only A100 update.
+
 # General-purpose GWAS enrichment (FMI-4B2-B3)
 
 The researcher independently accepted FMI-4B2-B3, including the R2 Catalog

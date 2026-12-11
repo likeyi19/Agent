@@ -2044,7 +2044,7 @@ def is_exact_string_argument(argument_spec):
 
 def is_json_object_argument(argument_spec):
     planning = argument_spec.planning
-    return (argument_spec.accepted_types == (dict,) and not argument_spec.choices
+    return (dict in argument_spec.accepted_types and not argument_spec.choices
         and planning is not None and planning.conversational_json_object)
 
 
@@ -2052,7 +2052,8 @@ BOOLEAN_LITERALS = {'true': True, 'false': False, 'yes': True, 'no': False,
                    '开启': True, '关闭': False, '是': True, '否': False}
 
 
-def admit_scientific_argument(declaration, utterance, argument_spec, *, observation_fields=None):
+def admit_scientific_argument(declaration, utterance, argument_spec, *, observation_fields=None,
+                              recorded_value=None):
     """Check one semantic declaration's literal identity, then delegate its science."""
     if not isinstance(declaration, ScopedArgument):
         raise IntentError('invalid_decision')
@@ -2061,6 +2062,10 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             or utterance[start:end] != literal):
         raise IntentError('ungrounded_operand')
     if is_json_object_argument(argument_spec):
+        if (str in argument_spec.accepted_types and recorded_value == literal
+                and not isinstance(declaration, StructuredArgument)):
+            # An older admission may already have stored an exact string.
+            return literal
         # One exact utterance span remains the declaration. JSON is data, never
         # evaluated code; the selected scientific owner reviews native keys.
         def pairs(items):

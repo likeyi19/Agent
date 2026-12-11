@@ -505,7 +505,7 @@ def _validate_research_intent(interaction):
 
 
 def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existing=False,
-                    field_choices=None):
+                    field_choices=None, recorded_inputs=None):
     from .turn_decisions import admit_scientific_argument
     values = dict(inputs)
     names = {}
@@ -536,7 +536,8 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
                     value = {**values.get(name, {}), **value}
             else:
                 value = admit_scientific_argument(declaration, utterance, specification,
-                    observation_fields=(field_choices or {}).get((declaration.tool, declaration.argument)))
+                    observation_fields=(field_choices or {}).get((declaration.tool, declaration.argument)),
+                    recorded_value=None if recorded_inputs is None else recorded_inputs.get(name))
         except IntentError as exc:
             raise IntentError(exc.reason, diagnostic_reason=exc.diagnostic_reason,
                 operand=exc.operand, parameters=(declaration.tool + '.' + declaration.argument,)) from exc
@@ -588,7 +589,8 @@ def _replay_initial_inputs(registry, interaction, declarations):
         roles = [asdict(item) for item in _input_roles(admitted.get('roles', []))]
         values = _bind_arguments(registry, interaction.utterance,
             _with_retained(registry, group_role_inputs(binding, roles, registry), admitted.get('retained_parameters', ())), declarations,
-            field_choices=_argument_fields(registry, interaction, binding, roles, declarations=declarations))
+            field_choices=_argument_fields(registry, interaction, binding, roles, declarations=declarations),
+            recorded_inputs=admitted['inputs'])
         completed = RegisteredInputGroup(binding.members, values, roles=roles,
             resource_choice=binding.resource_choice, attachment_candidates=binding.attachment_candidates)
         expected = (completed.execution_attribution() if admitted.get('registered_input') is None
@@ -597,7 +599,8 @@ def _replay_initial_inputs(registry, interaction, declarations):
             raise ValueError('Scientific input role attribution changed.')
         return values
     values = _bind_arguments(registry, interaction.utterance,
-        _with_retained(registry, received, admitted.get('retained_parameters', ())), declarations)
+        _with_retained(registry, received, admitted.get('retained_parameters', ())), declarations,
+        recorded_inputs=admitted['inputs'])
     return values
 
 
@@ -655,7 +658,7 @@ def _validate_argument_record(interaction):
         if interaction.submission is None or 'continuation' in admitted or 'parameter_continuation' in admitted:
             expected = _bind_arguments(registry, interaction.utterance,
                 _with_retained(registry, values, admitted.get('retained_parameters', ())), declarations,
-                field_choices=_argument_fields(registry, interaction, declarations=declarations))
+                field_choices=_argument_fields(registry, interaction, declarations=declarations), recorded_inputs=values)
             if expected != values:
                 raise ValueError('Arguments differ from admitted values.')
         if 'continuation' not in admitted and 'parameter_continuation' not in admitted:
@@ -982,7 +985,8 @@ def _validate_parameter_prerequisite(interaction, preceding):
         elif any(d.tool != reference['tool'] for d in declarations):
             raise ValueError('Parameter changed operation.')
         expected = _bind_arguments(registry, interaction.utterance, original, declarations, replace_existing=True,
-            field_choices=_argument_fields(registry, replace(interaction, admitted=origin.admitted), declarations=declarations))
+            field_choices=_argument_fields(registry, replace(interaction, admitted=origin.admitted), declarations=declarations),
+            recorded_inputs=admitted['inputs'])
         if expected != _serialize(admitted['inputs']):
             raise ValueError('Parameter continuation changed inputs.')
         expected_metadata = (execution_submission(origin) or {}).get('registered_input')

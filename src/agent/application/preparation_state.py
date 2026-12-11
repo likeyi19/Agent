@@ -246,6 +246,8 @@ def operand_label(requirement, language=None):
         return field
     if field := field_operand_message(requirement):
         return message(language, field)
+    if operand := requirement.get('applicability', {}).get('operand_message'):
+        return message(language, operand)
     if name in _MEASUREMENT_FIELDS:
         return message(language, _MEASUREMENT_FIELDS[name])
     if name == 'kwargs' and any(o['handle'] in _BARCODE_MESSAGES for o in requirement.get('offers', ())):

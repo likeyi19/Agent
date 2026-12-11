@@ -120,6 +120,23 @@ def observation_input(store, registry, choice, *, axis):
     return str(path), sha, previous.binding if isinstance(previous, PriorOutputRef) else None
 
 
+def accepted_parent_source(store, registry, source):
+    """The exact input of a producer that declares a dataset lineage port."""
+    from agent.orchestration.prior_outputs import source_port
+    from agent.orchestration.verification_authority import _accepted
+
+    binding = source.binding
+    producer = source_port(registry, binding.tool_name, binding.source_port)
+    if not producer.lineage_from_port:
+        return None
+    semantic = registry.get(binding.tool_name).semantic_planning
+    port = next(p for p in semantic.consumer_ports if p.name == producer.lineage_from_port)
+    validate_binding(binding, store=store, registry=registry, integrity=True)
+    stored, authority, _, _ = _accepted(store, binding.run_id, binding.step_id, registry=registry)
+    path = stored.resolved_arguments.get(port.members[0].field_name)
+    return next((pin for pin in authority.record['historical_sources'] if pin['path'] == path), None)
+
+
 def original_source(store, run_id, step_id, *, cell_axis=False):
     """Follow only exact accepted source identities."""
     run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]
@@ -289,21 +306,17 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_nu
 
 def _identity(sessions, run, step, location, name, file, files, *, associate):
     origin = files.get('source')
-    # Same artifact fields need no original-source claim. Across publications,
-    # exact common source identity AND ordered axes are required.
+    if associate and origin is None:
+        # Figure association follows the accepted cell axis through changes to X.
+        # The overlay still validates the identities and order of every cell.
+        try:
+            origin = original_source(sessions._application.run_store, run.run_id, step.step_id, cell_axis=True)
+        except (ValueError, OSError, KeyError):
+            origin = None
     identity = dict(artifact_sha256=file['sha256'], field=name, location=location, role=_role(step, location, name, file),
                     accepted_step_sha256=accepted_step_digest(step),
                     run_id=run.run_id, step_id=step.step_id,
                     source_sha256=None if origin is None else origin['sha256'])
-    if associate and origin is None:
-        # A shared qualified graph already identifies its cell population. It
-        # need not identify the original count file to compare two assignments.
-        from .dialogue_evidence import _clustering_neighbors_facts
-        planned = next(p for p in run.plan.steps if p.step_id == step.step_id)
-        facts = _clustering_neighbors_facts(sessions, run, step, planned)
-        identity['neighbors_identity_sha256'] = next((f.value for f in facts
-            if f.status == 'available' and f.field in (
-                'clustering_neighbors_identity_sha256', 'umap_neighbors_identity_sha256')), None)
     return identity
 
 

@@ -17,15 +17,21 @@ def load_model(checkpoint, device, *, continuous=False):
     return model.to(device)
 
 
-def prepare(data, frequency_path, *, continuous=False):
+def native_tfidf(counts, frequency_path):
     from epiagent.preprocessing import global_TFIDF
+
+    tfidf = global_TFIDF(counts, np.load(frequency_path, allow_pickle=False))
+    tfidf.X = tfidf.X.tocsr()
+    return tfidf
+
+
+def prepare(data, frequency_path, *, continuous=False):
     from epiagent.tokenization import tokenization
     from anndata import AnnData
     # Native reciprocal normalization requires floating counts.
     counts = AnnData(sparse.csr_matrix(data.X, dtype=np.float32), obs=data.obs.copy(),
                      var=data.var.copy())
-    tfidf = global_TFIDF(counts, np.load(frequency_path, allow_pickle=False))
-    tfidf.X = tfidf.X.tocsr()
+    tfidf = native_tfidf(counts, frequency_path)
     tokenization(tfidf)
     return (tfidf if continuous else counts), tfidf.obs['cell_sentences'].tolist()
 

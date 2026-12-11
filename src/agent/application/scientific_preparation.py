@@ -403,7 +403,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         values, offers = view.bind(tool, port, arguments, answer, needs=required)
         if not required and not values and not offers:
             return {}
-        if offers:
+        if offers or port.name in tool.selected_scientific_contract(arguments).parameters.get('reference_lineage', {}):
             port_offers[step_id, port.name] = offers
         for value in values.values():
             member = next((member for member in view.members if member['source_path'] == value), None)
@@ -730,11 +730,22 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
             if operation is None:
                 continue
+            tool = app.registry.get(operation.tool_name)
+            if req['argument'] == 'reference_path':
+                inputs = tool.selected_scientific_contract(operation.arguments).inputs
+                encoding = inputs.get(req['port'], {}).get('format')
+                encodings = tool.source_encodings.get(req['port'], ())
+                if encoding == 'h5ad' or 'h5ad' in encodings:
+                    req = requirements[index] = dict(req, applicability=dict(
+                        req.get('applicability', {}), operand_message=('preparation.referenceAnnotations'
+                            if encoding is None and any(fmt in encodings for fmt in ('csv', 'tsv'))
+                            else 'preparation.referenceMatrix')))
             if req['kind'] == 'external_input' or (req['kind'] == 'resource'
                     and (req['step_id'], req['port']) in port_offers and not req.get('offers')):
                 from .source_observations import source_offers
-                offers = port_offers.get((req['step_id'], req['port']), ()) or source_offers(
-                    current, state.interactions, app.registry.get(operation.tool_name), req['port'])
+                scope = (req['step_id'], req['port'])
+                offers = (port_offers[scope] if scope in port_offers
+                          else source_offers(current, state.interactions, tool, req['port']))
                 if offers and (scopes := req.get('applicability', {}).get('association_source_scopes')):
                     from agent.tools.analysis.gwas_inputs import association_source_offers
                     offers = association_source_offers(offers, operation.arguments, scopes)
@@ -746,7 +757,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 continue
             if req.get('applicability', {}).get('observed_selection'):
                 continue
-            tool = app.registry.get(operation.tool_name)
             # Attach exact source identities without expanding the owner's choices.
             offers = source_field_offers(app.registry, current, state.interactions, tool,
                 req['argument'], operation.arguments, selected, store=app.run_store,

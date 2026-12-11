@@ -162,14 +162,14 @@ def role_for(port, registry, store=None):
     return spec.name
 
 
-def source_matches(tool, port, member):
+def source_matches(tool, port, member, *, required_format=None):
     """A neutral upload can qualify as a matrix by its observed storage."""
     types = tool.source_input_types.get(port.name, ())
     kind = member['input_type']
-    if kind in types:
-        return True
-    if kind != 'attachment' or 'h5ad' not in types:
+    if kind not in types and not (kind == 'attachment' and 'h5ad' in types):
         return False
+    if required_format != 'h5ad' and kind in types:
+        return True
     import h5py
     try:
         if not h5py.is_hdf5(member['source_path']):
@@ -486,6 +486,9 @@ class ScientificContext:
         received = self.interaction.submission or {}
         new_ids = {r['resource_id'] for r in (*received.get('attachments', ()),
                    *registered_members(received.get('registered_input')))}
+        contract = tool.selected_scientific_contract(arguments)
+        reference_from = contract.parameters.get('reference_lineage', {}).get(port.name)
+        reference_format = contract.inputs.get(port.name, {}).get('format') if reference_from else None
         candidates = []
         explicit_bindings = set()
         for item in self.items:
@@ -505,7 +508,7 @@ class ScientificContext:
             candidates.append((reference, values, offer, priority))
         if port.name in tool.source_input_types and port.request_sources:
             for index, member in enumerate(self.members):
-                if not source_matches(tool, port, member):
+                if not source_matches(tool, port, member, required_format=reference_format):
                     continue
                 reference = registration(member)
                 request = port.request_sources[0]
@@ -521,6 +524,42 @@ class ScientificContext:
                       if all(arguments.get(k,v) == v for k,v in values.items())]
         explicit = [row for row in compatible if row[0].get('resource_id') in new_ids
                     or key(row[0]) in explicit_bindings]
+        if reference_from:
+            primary = next(p for p in tool.semantic_planning.consumer_ports if p.name == reference_from)
+            consumed = arguments.get(primary.members[0].field_name)
+            if consumed is not None:
+                compatible = [row for row in compatible if consumed not in row[1].values()]
+                explicit = [row for row in explicit if consumed not in row[1].values()]
+            if explicit:
+                return tuple((ref, values, offer, 1) for ref, values, offer, _ in explicit)
+            if isinstance(consumed, PriorOutputRef):
+                from .result_reading import accepted_parent_source
+                from .source_observations import existing_object
+                app = self.sessions._application
+                origin = accepted_parent_source(app.run_store, registry, consumed)
+                if origin is not None:
+                    matches = []
+                    for row in compatible:
+                        component = row[2].get('component')
+                        if component is None:
+                            artifact = existing_object(row[1][port.members[0].field_name], {}, registry, store=app.run_store)
+                            component = dict(path=artifact.path, sha256=artifact.sha256) if artifact is not None else {}
+                        if (component.get('path'), component.get('sha256')) == (origin['path'], origin['sha256']):
+                            matches.append(row)
+                    if matches:
+                        ref, values, offer, _ = matches[0]
+                        return ((ref, values, offer, 1),)
+                    if len(port.members) == 1 and port.name in tool.source_input_types:
+                        from agent.tools._file_identity import checked_file
+                        member = dict(input_type='attachment', source_path=origin['path'])
+                        if source_matches(tool, port, member, required_format=reference_format):
+                            checked_file(origin['path'], origin['sha256'])
+                            ref = dict(source_path=origin['path'], source_sha256=origin['sha256'])
+                            return ((ref, {port.members[0].field_name: origin['path']},
+                                     {}, 1),)
+            # Other Session matrices are choices. A selected prediction or
+            # previously focused reference never establishes their biological role.
+            return tuple(compatible)
         roles = ('dataset','representation','grouping') if port.name == 'dataset' else (port.name,)
         focused = [row for row in compatible if any(row[0] == ref
             for role in roles
@@ -545,6 +584,8 @@ class ScientificContext:
             chosen = matches[0]
         elif len(choices) == 1:
             chosen = choices[0]
+            if (not chosen[3] and port.name in tool.selected_scientific_contract(arguments).parameters.get('reference_lineage', {})):
+                return {}, (chosen[2],)
             competing_ports = {member.field_name for other in tool.semantic_planning.consumer_ports
                                if other.name != port.name and (other.name in tool.source_input_types
                                or other.accepted_upstream_types) for member in other.members}

@@ -113,6 +113,48 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
         assert restarted.artifact_content('session', view.revision_id, artifacts[0].handle).data
 
 
+def test_failed_completion_explanation_retries_only_the_original_accepted_presentation(tmp_path, monkeypatch):
+    from agent.orchestration.planning_model import PlanningModelError
+
+    facade, source, calls, models = service(tmp_path)
+    complete = CompletionModel.complete
+    explanations = []
+
+    def with_connection_failure(self, *, prompt, response_schema):
+        payload = json.loads(prompt)
+        if payload.get('focus') == 'completion':
+            explanations.append((payload['question'], payload['evidence']['targets']))
+            if len(explanations) < 3:
+                raise PlanningModelError(code='PROVIDER_CONNECTION_FAILED')
+        return complete(self, prompt=prompt, response_schema=response_schema)
+
+    monkeypatch.setattr(CompletionModel, 'complete', with_connection_failure)
+    initial = submit(facade, source)
+    sessions = facade._application.sessions
+    before = sessions.load('session')
+    assert initial.result_actions['regenerate_explanation'] == initial.revision_id
+    assert initial.response.error.code == 'PROVIDER_CONNECTION_FAILED'
+
+    with TestClient(create_app(facade)) as client:
+        path = '/api/v1/sessions/session/turns/first'
+        retry = client.post(path + '/explanation').json()
+        assert retry['response']['error']['code'] == 'PROVIDER_CONNECTION_FAILED'
+        reopened = client.get('/api/v1/sessions/session').json()['turns'][-1]
+        assert reopened['result_actions']['regenerate_explanation'] == initial.revision_id
+        recovered = client.post(path + '/explanation').json()
+        assert 'regenerate_explanation' not in recovered['result_actions']
+        assert recovered['response']['scientific']['availability'] == 'generated'
+        assert recovered['response']['error'] is None
+        assert client.post(path + '/explanation').json() == recovered
+
+    after = sessions.load('session')
+    assert (after.generation, after.turns, after.revisions) == (before.generation, before.turns, before.revisions)
+    assert (replace(after.interactions[0], presentation=before.interactions[0].presentation),) == before.interactions
+    assert initial.run_id == recovered['run_id'] and initial.revision_id == recovered['revision_id']
+    assert calls == ['inspect_scATAC'] and len(models) == 3
+    assert len(explanations) == 3 and explanations == explanations[:1] * 3
+
+
 def test_simple_completion_groups_aliases_and_exposes_exact_fields(tmp_path):
     facade, source, calls, models = service(tmp_path, explain=False)
     view = submit(facade, source)

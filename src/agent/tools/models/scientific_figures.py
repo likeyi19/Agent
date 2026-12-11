@@ -144,11 +144,24 @@ def classification_evaluation(counts, normalized, per_class, root):
     save(fig, root, 'per-class.png')
 
 
-def correlations(metrics,root):
-    fig,axes=panels(len(metrics),width=3.7)
-    for ax,(unit,values) in zip(axes,metrics.items()):
-        valid=values[np.isfinite(values)]
-        ax.hist(valid,bins=np.linspace(-1,1,41),color='#287a82')
-        ax.set(xlabel='Pearson correlation',ylabel='Count',title=unit.replace('_corr','').replace('_',' ').title()
-               + f'\n{len(valid):,} valid · {values.size-len(valid):,} undefined')
-    save(fig,root,'correlations.png')
+def correlations(metrics, root, titles):
+    for metric, values in metrics.items():
+        fig, (ax,) = panels(width=5.4, height=4.5)
+        valid = values[np.isfinite(values)]
+        if valid.size > 1 and np.ptp(valid) > 0:
+            shape = ax.violinplot(valid, positions=[1], widths=.72, points=160)
+            for body in shape['bodies']:
+                body.set(facecolor='#287a82', edgecolor='#245a60', alpha=.55)
+            ax.boxplot(valid, positions=[1], widths=.14, patch_artist=True, showfliers=False,
+                       boxprops=dict(facecolor='white', edgecolor='#17324a'),
+                       medianprops=dict(color='#17324a', linewidth=1.5))
+        elif valid.size:
+            ax.scatter([1], [valid[0]], color='#287a82', s=42)
+        else:
+            ax.text(.5, .5, 'No defined correlations', transform=ax.transAxes, ha='center')
+        ax.set(xlim=(.5, 1.5), xticks=[], ylim=(-1.02, 1.02),
+               yticks=np.linspace(-1, 1, 5), ylabel='Pearson r')
+        ax.grid(axis='y', alpha=.22)
+        ax.set_title(titles[metric] + f'\n{len(valid):,} valid · {values.size-len(valid):,} undefined', pad=12)
+        for suffix in ('.png', '.svg'):
+            save(fig, root, metric.replace('_', '-') + suffix)

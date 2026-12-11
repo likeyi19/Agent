@@ -96,6 +96,28 @@ def test_retaining_an_offered_historical_field_does_not_select_its_dataset(selec
             _research_intent(interaction, decision)
 
 
+def test_exact_offered_field_can_bind_a_reference_operand_without_a_prior_role():
+    from types import SimpleNamespace
+
+    from agent.application.dialogue_execution import _research_intent, _with_retained
+    from agent.orchestration import build_default_tool_registry
+
+    anchor = dict(revision_id='revision', output_name='dataset', accepted_step_sha256='a' * 64)
+    group = dict(handle='g0', canonical_output='r0', cell_capabilities={'obs_fields': ['observed_label']})
+    interaction = SimpleNamespace(utterance='Match the observed labels.',
+        snapshot=dict(dialogue=dict(results=[group], outputs=[dict(handle='r0', **anchor)])))
+    decision = parse_decision(wire(dict(kind='execute_plan', target='run_scanpy', context='current',
+        input_results=['g0'], retain_parameters=[dict(result='g0', argument='obs.observed_label',
+            consumer_tool='run_scanpy', consumer_argument='target_reference_field')])))
+    rows = _research_intent(interaction, decision)['retained_parameters']
+    registry = build_default_tool_registry()
+    assert rows[0]['observation'] == dict(field='observed_label', role=None, **anchor)
+    assert _with_retained(registry, {}, rows) == {}  # Exact source binds later in Preparation.
+    conflicting = dict(rows[0], observation=dict(rows[0]['observation'], role='query'))
+    with pytest.raises(IntentError, match='invalid_reference'):
+        _with_retained(registry, {}, [conflicting])
+
+
 def test_prerequisite_task_rebinds_group_handles_by_exact_captured_source():
     from types import SimpleNamespace
     from agent.application.dialogue_execution import planning_task

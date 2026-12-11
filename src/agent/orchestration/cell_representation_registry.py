@@ -8,7 +8,7 @@ from .native_delivery import delivery_spec
 from .native_callable_registry import classify
 from .registry import (ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
     SemanticToolSpec, SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer,
-    PlanningSourceEligibility as Source, PlanningToolRole, ArtifactSemanticKind as Artifact,
+    PlanningSourceEligibility as Source, PlanningProvenanceRole, PlanningToolRole, ArtifactSemanticKind as Artifact,
     _planning_argument as arg, _planning_result, _semantic_argument_port as scalar,
     _semantic_member as member, _semantic_request as request, _semantic_request_member as rm, _tool_planning)
 from .scientific_inputs import ScientificContract
@@ -459,13 +459,14 @@ def evaluation_spec():
             upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)))
     required['input_path'] = inputs['input_path']
     optional = dict(reference_path=inputs['reference_path'],
-        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
+        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference',
+                           provenance=PlanningProvenanceRole.REFERENCE),
         prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
-        reference_model_resource_id=arg((str,), 'Explicit declaration about the measured reference preprocessing. PT uses the selected prediction’s resource automatically.',
+        reference_model_resource_id=arg((str,), 'Optional exact declaration of measured preprocessing. Use the prediction’s preprocessing provenance by default.',
                                         scientific_parameter=True,conversational_exact_string=True))
     optional.update(reference_matrix_semantics=arg((str,), 'Measurement of X in the evaluation reference.',
         choices=(*owner.MEASUREMENTS, 'native_tfidf'), scientific_parameter=True, conversational_choice=True),
-        reference_assembly=arg((str,), 'Assembly of the measured PT reference.', choices=('hg38',),
+        reference_assembly=arg((str,), 'Assembly of the measured reference.', choices=('hg38', 'mm10'),
         scientific_parameter=True, conversational_choice=True),
         control_label=arg((str,), 'Exact measured control label for PT evaluation.',
         scientific_parameter=True, conversational_exact_string=True),
@@ -508,7 +509,10 @@ def evaluation_spec():
                                     effects={'dataset_focus': 'preserve'}, parameters={'required_ports': ('label_stages',)})
             if args.get('evaluation') == 'label_correspondence'
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
-                                    parameters={'required_ports': ('reference',)}),
+                                    effects={'dataset_focus': 'preserve'} if args.get('evaluation') == 'imputation' else {},
+                                    parameters={'required_ports': ('reference',),
+                                        **({'reference_lineage': {'reference': 'predictions'}}
+                                           if args.get('evaluation') == 'imputation' else {})}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
         source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
         scientific_delivery=delivery_spec(ev,'scientific_native_result',figures=ev.FIGURES),
@@ -522,5 +526,6 @@ def evaluation_spec():
             'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
             'Classification delivers confusion matrices, per-class metrics, composition, Sankey and a comparison on any suitable existing UMAP coordinates. Coordinates are optional.',
             'Use label_correspondence with ordered label_stages to compare categorical stages aligned by cell IDs independently of classification metrics.',
+            'Imputation assessment produces native Pearson correlations for fixed reconstructed and measured cell profiles and cCREs. It selects the exact original measured source when available. Cell-type labels are optional and add a comparison to measured cell-type means. Keep PCA and clustering independent.',
             'For PT, match cCREs and experimental populations by target and context. Compare mean signals and direction accuracy without paired cells. For classification and imputation align individual cells.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

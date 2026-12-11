@@ -684,7 +684,7 @@ def _package_version(name: str) -> str | None:
         return None
 
 
-def prepare_sentences(adata, species_cfg, resources_dir, *, continuous=False):
+def prepare_tfidf(adata, species_cfg, resources_dir):
     validated_adata = _validate_adata(adata, species_cfg)
     input_obs_names = _obs_names_tuple(validated_adata)
     resources = _load_resources(species_cfg, resources_dir)
@@ -715,9 +715,13 @@ def prepare_sentences(adata, species_cfg, resources_dir, *, continuous=False):
     if filtered.n_vars != species_cfg.retained_ccres or not sp.issparse(filtered.X):
         raise RuntimeError("EpiZoo cCRE filtering produced an invalid sparse feature matrix.")
     _assert_cell_order(filtered, input_obs_names, "cCRE filtering")
-    del tfidf
+    return filtered, resources
 
-    sentenced = backend.generate_cell_sentences(
+
+def prepare_sentences(adata, species_cfg, resources_dir, *, continuous=False):
+    filtered, resources = prepare_tfidf(adata, species_cfg, resources_dir)
+    input_obs_names = _obs_names_tuple(filtered)
+    sentenced = _get_backend().generate_cell_sentences(
         filtered,
         matrix_key="X",
         obs_key="cell_indices",

@@ -6,6 +6,7 @@ are never read. The application binds accepted identities and source lineage.
 from collections import Counter
 import json
 import math
+import re
 from pathlib import Path
 
 import h5py
@@ -43,6 +44,15 @@ def annotation_fields(path, names):
                     roles.update({name: legacy.get(name, 'classifier') for name in names if name in published
                                   and metadata_item(handle, prefix + '/label_fields/' + name) is not None})
     return {name: roles[name] for name in names if name in roles}
+
+
+def cell_label_fields(path, names):
+    """Identify conventional or producer-declared cell annotation columns."""
+    roles = annotation_fields(path, names)
+    return [name for name in names if not name.startswith('_agent_') and
+            (name in roles or re.search(
+                r'cell.?type|subtype|subclass|annotat|label|cell.?identit|cell.?class|细胞类型|細胞類型',
+                name, re.I))]
 
 
 def matching_positions(selected, available, *, source='Reference', axis='cell'):

@@ -16,7 +16,7 @@ TRAINING_FUNCTIONS = {
 _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
            'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'inference', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
-_INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types'))
+_INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))
 
 
 def target(tool, args):
@@ -102,32 +102,40 @@ def observe_trainer(owner):
 def observe_inference(loader, *, cell_count=len):
     """Observe an ordered native loop that finishes each batch before advancing."""
     value = current()
-    return loader if value is None else _InferenceBatches(loader, cell_count, value)
+    if value is None:
+        return loader
+    return _InferenceBatches(loader, len(loader.dataset), cell_count, value)
+
+
+def observe_batch_writes(batches, *, total, cell_count):
+    """Count a batch only after its consumer finishes writing it."""
+    value = current()
+    return batches if value is None else _InferenceBatches(batches, total, cell_count, value)
 
 
 class _InferenceBatches:
-    def __init__(self, loader, cell_count, value):
-        self.loader = loader
+    def __init__(self, batches, total, cell_count, identity):
+        self.batches = batches
+        self.total = total
         self.cell_count = cell_count
-        self.identity = value
+        self.identity = identity
 
     def __len__(self):
-        return len(self.loader)
+        return len(self.batches)
 
     def __iter__(self):
         from agent.tools._cancellation import cancellation_checkpoint
 
-        total = len(self.loader.dataset)
+        total = self.total
         start = last = time.monotonic()
         completed = 0
         _write(self.identity, dict(phase='inference', completed=0, total=total,
                                    inference_started=start, inference_seconds=0.0))
         cancellation_checkpoint()
-        for batch in self.loader:
+        for batch in self.batches:
             count = self.cell_count(batch)
             yield batch
-            # Supported native loops consume the GPU output on the host before
-            # requesting the next batch. An exception or break never resumes here.
+            # An exception or break never resumes here.
             completed += count
             now = time.monotonic()
             if completed == count or _due(completed, total, now, last):

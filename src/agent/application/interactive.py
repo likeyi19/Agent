@@ -30,6 +30,7 @@ from .interactive_schemas import (
 )
 from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
 from .session_state import SessionConflictError, SessionError, canonical, digest
+from .session_store import completion_explanation_failed
 from .matrix_delivery import MatrixDeliveryError, MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
 from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
@@ -1132,6 +1133,10 @@ class InteractiveAgentApplication:
                     completed = next((t for t in latest.turns if t.turn_id == turn_id
                                       and t.status in {'activated', 'stale'}), None)
                     if completed is not None:
+                        import logging
+                        from agent.orchestration.planning_diagnostics import log_operation_event
+                        log_operation_event(logging.getLogger(__name__), 'turn.boundary_failed',
+                                            context=(session_id, turn_id), stage='presentation', error=exc)
                         from .scientific_dialogue import status_outcome
                         from .turns import TurnOutcome
                         fallback = status_outcome(TurnOutcome('execute', completed.status),
@@ -1390,6 +1395,10 @@ class InteractiveAgentApplication:
             if selected is not None:
                 answer_display = (dict(text=selected['label']),)
         completed_request, contributors = _request_contributors(state, interaction, turn, response, status)
+        actions = _result_actions(self._application.sessions, state, contributors, response) if completed_request else None
+        if (accepted_use and submission.get('profile_id') is not None
+                and completion_explanation_failed(turn, interaction.presentation)):
+            actions = dict(actions or {'details': turn.revision_id}, regenerate_explanation=turn.revision_id)
         return TurnView(session_id=state.session_id, turn_id=turn_id,
             utterance='' if interaction is None else interaction.utterance,
             base_generation=turn.base_generation if interaction is None else interaction.base_generation,
@@ -1407,8 +1416,7 @@ class InteractiveAgentApplication:
             preparation_question=question, preparation_answers=answer_display, preparation_action=action,
             clarification_choices=choices or None, language=language,
             language_source=interaction.language_source if interaction is not None else None,
-            result_actions=_result_actions(self._application.sessions, state, contributors, response)
-                if completed_request else None,
+            result_actions=actions,
             request_steps=_request_steps(self._application.run_store, self._application.registry, state, contributors, interaction,
                 response, run_id, steps) if completed_request else None,
             execution_errors=tuple(e for e in execution_errors if e != error) or None)
@@ -1476,6 +1484,57 @@ class InteractiveAgentApplication:
         except SessionConflictError as exc:
             raise _fail('INTERACTIVE_OPERATION_ACTIVE') from exc
         except ResourceAdmissionError:
+            raise
+        except (SessionError, ValueError, RuntimeError, OSError) as exc:
+            raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
+
+    def regenerate_explanation(self, session_id, turn_id):
+        """Regenerate only the explanation of an accepted scientific turn."""
+        from .scientific_dialogue import completion
+        from .turns import TurnOutcome
+
+        _identifier(turn_id)
+        sessions = self._application.sessions
+        try:
+            with sessions.processing_lease(session_id, turn_id):
+                state = self._load(session_id)
+                interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
+                turn = next((t for t in state.turns if t.turn_id == turn_id), None)
+                if interaction is None or not interaction.presentation:
+                    raise _fail('INTERACTIVE_REFERENCE_INVALID')
+                previous = PresentedResponse.from_dict(_serialize(interaction.presentation))
+                if not completion_explanation_failed(turn, interaction.presentation):
+                    if turn is not None and turn.revision_id and previous.kind == 'execute' and previous.scientific:
+                        return self._view(state, turn_id)
+                    raise _fail('INTERACTIVE_REFERENCE_INVALID')
+                run = self._application.run_store.load(turn.run_id)
+                sessions._check_request(turn, run)
+                if run.lifecycle_status.value != 'SUCCEEDED':
+                    raise _fail('INTERACTIVE_REFERENCE_INVALID')
+                submission = interaction.submission or {}
+                profile = self._profile(submission.get('profile_id'))
+                if submission.get('reasoning_effort') is not None:
+                    profile = replace(profile, reasoning_effort=submission['reasoning_effort'])
+                model = self._factory.create(profile)
+                outcome = completion(sessions, session_id, turn_id,
+                    TurnOutcome('execute', turn.status), model=model, recovering=True)
+                refreshed = _present(outcome, state, turn_id=turn_id)
+                presentation = replace(previous, text=refreshed.text, language=refreshed.language or previous.language,
+                    scientific=refreshed.scientific, error=refreshed.error, version=max(previous.version, 2)).to_dict()
+
+                def change(current):
+                    current_interaction = next(i for i in current.interactions if i.turn_id == turn_id)
+                    if current_interaction != interaction or current.turn(turn_id) != turn:
+                        raise SessionConflictError('The accepted explanation target changed.')
+                    return replace(current, interactions=tuple(
+                        replace(i, presentation=presentation) if i.turn_id == turn_id else i
+                        for i in current.interactions))
+
+                updated = sessions._store._update(session_id, change, explanation_turn_id=turn_id)
+                return self._view(updated, turn_id)
+        except SessionConflictError as exc:
+            raise _fail('INTERACTIVE_OPERATION_ACTIVE') from exc
+        except InteractiveBoundaryError:
             raise
         except (SessionError, ValueError, RuntimeError, OSError) as exc:
             raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc

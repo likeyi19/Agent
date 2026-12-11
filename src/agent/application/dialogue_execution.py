@@ -392,11 +392,16 @@ def _with_retained(registry, values, retained):
     for row in retained:
         if 'observation' in row:
             _, spec = _parameter_input(registry, row['tool'], row['observation_argument'])
-            roles = {spec.planning.provenance_role, row['observation']['role']}
-            if (spec.planning.observation_source is None or spec.planning.observation_axis != 'obs'
-                    or (len(roles) > 1 and not roles <= {'reference', 'ground_truth'})):
-                raise IntentError('invalid_reference')
-            spec.validate(row['observation_argument'], row['observation']['field'])
+            observation = row['observation']
+            roles = {spec.planning.provenance_role, observation['role']}
+            if spec.planning.observation_source is None or spec.planning.observation_axis != 'obs':
+                raise IntentError('invalid_reference', diagnostic_reason='retained_field_consumer')
+            # Fields explicitly offered on an accepted matrix have an exact
+            # source identity and no previously assigned scientific role.
+            exact_field = 'revision_id' in observation and observation['role'] is None
+            if not exact_field and len(roles) > 1 and not roles <= {'reference', 'ground_truth'}:
+                raise IntentError('invalid_reference', diagnostic_reason='retained_field_role')
+            spec.validate(row['observation_argument'], observation['field'])
             continue  # Preparation binds it to the selected observation source.
         name, spec = _parameter_input(registry, row['tool'], row['argument'])
         if row.get('native_function') is not None:

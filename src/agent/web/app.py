@@ -878,6 +878,10 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     def recover(session_id: str, turn_id: str):
         return application.recover_turn(session_id, turn_id, complete_presentation=True).to_dict()
 
+    @app.post('/api/v1/sessions/{session_id}/turns/{turn_id}/explanation')
+    def regenerate_explanation(session_id: str, turn_id: str):
+        return application.regenerate_explanation(session_id, turn_id).to_dict()
+
     @app.post('/api/v1/sessions/{session_id}/turns/{turn_id}/cancel')
     def cancel(session_id: str, turn_id: str):
         application.cancel_turn(session_id, turn_id)

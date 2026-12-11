@@ -252,7 +252,6 @@ def validate_policy(package, function, arguments, parameter):
 def prepare(package, function, arguments, context, parameter):
     """Resolve reference selection on the observable source through canonical Preparation."""
     from dataclasses import replace
-    import re
 
     import h5py
     from agent.schemas import StepOutputRef
@@ -306,8 +305,7 @@ def prepare(package, function, arguments, context, parameter):
                           and arguments.get('cell_subset') is None)
         if inspect_labels:
             available = categorical.fields(checked_file(source.path, source.sha256))
-            plausible = [name for name in available if not name.startswith('_agent_') and
-                         re.search(r'cell.?type|subtype|subclass|annotat|label|cell.?identit|cell.?class|细胞类型|細胞類型', name, re.I)]
+            plausible = categorical.cell_label_fields(source.path, available)
             with h5py.File(source.path, 'r') as handle:
                 declared = handle['obs'].attrs.get('column-order', ())
                 fields = [field] if field is not None and field in declared else plausible or available

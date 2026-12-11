@@ -155,6 +155,7 @@ def imputation_features(data, mode, top_n, features):
 def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n, features, embeddings):
     from epiagent.inference import infer_reconstructed_signals
     from epizoo.inference.signals import predict_signals
+    from agent.tools.training_progress import observe_batch_writes, phase
     indices = imputation_features(data, mode, top_n, features)
     method, batch_size = provenance['method'], provenance['batch_size']
     output = ad.AnnData(obs=source.obs.copy(), var=data.var.iloc[indices].copy(),
@@ -162,7 +163,9 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
             feature_mode=mode, effective_features=len(indices))))
     output.write_h5ad(path)
     with h5py.File(path, 'r+') as h:
-        for start in range(0, data.n_obs, batch_size):
+        starts = range(0, data.n_obs, batch_size)
+        for start in observe_batch_writes(starts, total=data.n_obs,
+                                          cell_count=lambda start: min(batch_size, data.n_obs - start)):
             end = min(start + batch_size, data.n_obs)
             loader = inference_loader(method, sentences[start:end], provenance['species'],
                                       provenance['max_length'], batch_size)
@@ -184,5 +187,6 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                     ds = h.create_dataset(key, shape=(data.n_obs,value.shape[1]), dtype=value.dtype, chunks=True)
                     ds.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
                 h[key][start:end] = value
+        phase('saving_result')
         from .scientific_figures import imputation
         imputation(data,indices,h['X'],Path(path).parent)

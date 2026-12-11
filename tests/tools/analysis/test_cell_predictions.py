@@ -55,6 +55,40 @@ def test_evaluation_aligns_both_axes_and_exposes_undefined_correlations():
         evaluate(prediction,reference,dict(evaluation='imputation'))
 
 
+@pytest.mark.parametrize('method', ['epiagent', 'epizoo'])
+def test_reconstruction_progress_counts_written_batches(tmp_path, monkeypatch, method):
+    import h5py
+    import numpy as np
+    from agent.tools.models import cell_prediction, scientific_figures
+    from agent.tools import training_progress as progress
+    from epiagent import inference
+    from epizoo.inference import signals
+
+    source = data([[1, 0], [2, 3], [0, 2]], ['a', 'b', 'c'], ['x', 'y'])
+    path = tmp_path / 'result.h5ad'
+    events = []
+    monkeypatch.setattr(cell_prediction, 'inference_loader', lambda method, sentence, *_: sentence)
+    def predict(model, loader):
+        return {'predicted_signals': np.full((len(loader), 2), -1, dtype=np.float32)}
+    monkeypatch.setattr(inference, 'infer_reconstructed_signals',
+                       lambda model, device, loader, **kw: predict(model, loader))
+    monkeypatch.setattr(signals, 'predict_signals', lambda model, loader, **kw: predict(model, loader))
+    monkeypatch.setattr(scientific_figures, 'imputation', lambda *args: None)
+    def save(identity, observation):
+        if observation['phase'] == 'inference':
+            done = observation['completed']
+            if done:
+                with h5py.File(path) as handle:
+                    assert np.all(handle['X'][:done] == -1)
+            events.append((done, observation['total']))
+    monkeypatch.setattr(progress, '_write', save)
+    with progress.scope(progress.identity('run', 'impute', 1, tmp_path)):
+        cell_prediction.reconstruct(path, source, None, source, [[], [], []],
+            dict(method=method, batch_size=2, species='human', max_length=8, device='cpu'),
+            mode='all', top_n=2, features=None, embeddings=False)
+    assert events == [(0, 3), (2, 3), (3, 3)]
+
+
 def test_classifier_preparation_binds_official_scope_and_excludes_other_tasks(monkeypatch):
     from types import SimpleNamespace
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired

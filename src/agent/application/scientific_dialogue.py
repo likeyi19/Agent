@@ -1550,11 +1550,11 @@ def _completion_task_context(state, admitted, labels):
                 'between declarations, bindings, and accepted scientific findings.')
 
 
-def completion(sessions, session_id, turn_id, outcome, *, model=None, presentation=None):
+def completion(sessions, session_id, turn_id, outcome, *, model=None, presentation=None, recovering=False):
     """Deliver accepted science through the same facts and R5 answer path.
 
     This runs after scientific acceptance, outside the scientific failure handler.
-    A missing model (including explicit recovery) never authorizes regeneration.
+    Explicit explanation recovery uses the original accepted evidence and saved figures.
     """
     from dataclasses import replace
     from .turn_context import revision_results
@@ -1578,7 +1578,12 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
         relationships = _figure_relationships(state, figures, native_delivery)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         limitations.append('Accepted figure identity is unavailable.')
-    artifacts, composed, plot_delivery = _compose_presentation(sessions, session_id, presenter, model)
+    if recovering:
+        artifacts = tuple(interaction.presentation.get('artifacts', ()))
+        composed = sessions.presentation_figure_inventory(session_id, turn_id)
+        plot_delivery = {}
+    else:
+        artifacts, composed, plot_delivery = _compose_presentation(sessions, session_id, presenter, model)
     if plot_delivery.get('options'):
         from .visualization_selection import question_outcome
         return question_outcome(sessions, presenter, plot_delivery)

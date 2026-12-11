@@ -14,6 +14,13 @@ from .session_state import AnalysisSession, SessionError, SessionConflictError, 
 MAX_SESSION_BYTES = 16 * 1024 * 1024
 
 
+def completion_explanation_failed(turn, presentation):
+    return bool(turn is not None and turn.revision_id and turn.request_id
+        and turn.status in {'activated', 'stale'} and presentation
+        and presentation.get('kind') == 'execute' and presentation.get('status') == turn.status
+        and presentation.get('error') and presentation.get('scientific') is None)
+
+
 class SessionNotFoundError(SessionError):
     """The addressed Session snapshot does not exist."""
 
@@ -136,7 +143,7 @@ class FileSessionStore:
         except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
             raise SessionError('Session unavailable or corrupt.') from exc
 
-    def _update(self, session_id, change):
+    def _update(self, session_id, change, *, explanation_turn_id=None):
         """Serialize metadata changes; caller performs generation CAS inside change."""
         with self._lock(session_id):
             before = self._load(session_id)
@@ -168,7 +175,18 @@ class FileSessionStore:
                 if old.cluster_review is not None and old.cluster_review != new.cluster_review:
                     raise SessionConflictError('Recorded cluster review cannot change.')
                 if old.presentation is not None and old.presentation != new.presentation:
-                    raise SessionConflictError('Displayed presentation cannot change.')
+                    if old.turn_id != explanation_turn_id:
+                        raise SessionConflictError('Displayed presentation cannot change.')
+                    explanation_turn = before.turn(explanation_turn_id)
+                    editable = {'text', 'error', 'scientific', 'language', 'version'}
+                    if (not completion_explanation_failed(explanation_turn, old.presentation)
+                            or new.presentation is None
+                            or new != replace(old, presentation=new.presentation)
+                            or {k:v for k,v in old.presentation.items() if k not in editable}
+                               != {k:v for k,v in new.presentation.items() if k not in editable}
+                            or (after.turns, after.revisions, after.generation)
+                               != (before.turns, before.revisions, before.generation)):
+                        raise SessionConflictError('Explanation retry must preserve the accepted scientific result.')
                 if (old.status in {'clarification', 'navigated', 'answered', 'failed'}
                         and old != replace(new, presentation=old.presentation)):
                     raise SessionConflictError('Terminal interaction cannot change.')

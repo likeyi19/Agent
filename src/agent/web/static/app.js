@@ -25,7 +25,7 @@ const inlineActivity = element("inline-activity");
 const state = {
   session: null, models: [], activeTurn: null, submission: null, initializing: true,
   reasoningEfforts: new Map(),
-  durableTurnIds: new Set(),
+  durableTurnIds: new Set(), explanationRequests: new Set(),
   posting: false, opening: false, timer: null, epoch: 0, pollEpoch: 0,
   viewedRevisionId: null, revision: null, revisionEpoch: 0,
   artifactUrl: null, artifactEpoch: 0,
@@ -2337,6 +2337,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "Noch keine Dialogschritte.",
     "conversation.exactCitations": "Genaue Quellenverweise",
     "conversation.explanation": "Erläuterung",
+    "conversation.explanationConnectionFailed": "Die wissenschaftliche Aufgabe ist abgeschlossen. Beim Erstellen der Erklärung ist die Verbindung fehlgeschlagen.",
+    "conversation.explanationUnavailable": "Die wissenschaftliche Aufgabe ist abgeschlossen. Die Erklärung konnte nicht erstellt werden.",
     "conversation.missingTargets": "Für diesen Gesprächsschritt wurden keine Details zum Ergebnisverweis gespeichert.",
     "conversation.modelProfile": "Das für diesen Gesprächsschritt erfasste Profil identifiziert das Modell.",
     "conversation.no": "Nein",
@@ -2347,6 +2349,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "Gespeicherten Fortschritt wiederherstellen",
     "conversation.recoveringSavedProgress": "Gespeicherter Fortschritt wird wiederhergestellt…",
     "conversation.refreshAnalysisInputs": "Verfügbare Eingaben aktualisieren",
+    "conversation.regenerateExplanation": "Erklärung erneut erstellen",
+    "conversation.regeneratingExplanation": "Erklärung wird erneut erstellt…",
     "conversation.researcher": "Sie",
     "conversation.responseTable": "Tabelle in der Antwort",
     "conversation.resultReference": "Ergebnisverweis",
@@ -2850,6 +2854,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "Diese Frage wurde geändert oder bereits beantwortet.",
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "Referenzannotationsfeld",
+    "preparation.referenceAnnotations": "Referenzannotationen",
     "preparation.referenceGenome": "Referenzgenom",
     "preparation.referenceGroups": "Wählen Sie die zu bewertenden Referenzzellgruppen aus.",
     "preparation.referenceMatrix": "Referenzmatrix",
@@ -3585,6 +3590,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "No turns yet.",
     "conversation.exactCitations": "Exact citations",
     "conversation.explanation": "Explanation",
+    "conversation.explanationConnectionFailed": "The scientific task is complete. The connection failed while generating the result explanation.",
+    "conversation.explanationUnavailable": "The scientific task is complete. The result explanation could not be generated.",
     "conversation.missingTargets": "Result reference details were not saved for this turn.",
     "conversation.modelProfile": "Model identity is the captured turn profile.",
     "conversation.no": "No",
@@ -3595,6 +3602,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "Recover saved progress",
     "conversation.recoveringSavedProgress": "Recovering saved progress…",
     "conversation.refreshAnalysisInputs": "Refresh available inputs",
+    "conversation.regenerateExplanation": "Regenerate explanation",
+    "conversation.regeneratingExplanation": "Regenerating explanation…",
     "conversation.researcher": "You",
     "conversation.responseTable": "Table in response",
     "conversation.resultReference": "Result reference",
@@ -4098,6 +4107,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "This question has changed or already been answered.",
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "reference annotation field",
+    "preparation.referenceAnnotations": "reference annotations",
     "preparation.referenceGenome": "reference genome",
     "preparation.referenceGroups": "Select the reference cell groups to evaluate.",
     "preparation.referenceMatrix": "reference matrix",
@@ -4833,6 +4843,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "Todavía no hay turnos.",
     "conversation.exactCitations": "Citas exactas",
     "conversation.explanation": "Explicación",
+    "conversation.explanationConnectionFailed": "La tarea científica ha terminado. Falló la conexión al generar la explicación del resultado.",
+    "conversation.explanationUnavailable": "La tarea científica ha terminado. No se pudo generar la explicación del resultado.",
     "conversation.missingTargets": "No se guardaron los detalles de las referencias al resultado de este turno.",
     "conversation.modelProfile": "La identidad del modelo corresponde al perfil registrado en el turno.",
     "conversation.no": "No",
@@ -4843,6 +4855,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "Recuperar el progreso guardado",
     "conversation.recoveringSavedProgress": "Recuperando el progreso guardado…",
     "conversation.refreshAnalysisInputs": "Actualizar entradas disponibles",
+    "conversation.regenerateExplanation": "Volver a generar la explicación",
+    "conversation.regeneratingExplanation": "Generando de nuevo la explicación…",
     "conversation.researcher": "Usted",
     "conversation.responseTable": "Tabla de la respuesta",
     "conversation.resultReference": "Referencia al resultado",
@@ -5346,6 +5360,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "Esta pregunta ha cambiado o ya se ha respondido.",
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "campo de anotación de referencia",
+    "preparation.referenceAnnotations": "anotaciones de referencia",
     "preparation.referenceGenome": "genoma de referencia",
     "preparation.referenceGroups": "Seleccione los grupos celulares de referencia que desea evaluar.",
     "preparation.referenceMatrix": "matriz de referencia",
@@ -6081,6 +6096,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "Aucun échange pour le moment.",
     "conversation.exactCitations": "Citations exactes",
     "conversation.explanation": "Explication",
+    "conversation.explanationConnectionFailed": "La tâche scientifique est terminée. La connexion a échoué lors de la génération de l’explication.",
+    "conversation.explanationUnavailable": "La tâche scientifique est terminée. L’explication du résultat n’a pas pu être générée.",
     "conversation.missingTargets": "Les détails de la référence au résultat n’ont pas été conservés pour ce tour de conversation.",
     "conversation.modelProfile": "Le profil enregistré pour ce tour identifie le modèle.",
     "conversation.no": "Non",
@@ -6091,6 +6108,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "Récupérer l’avancement enregistré",
     "conversation.recoveringSavedProgress": "Récupération de l’avancement enregistré…",
     "conversation.refreshAnalysisInputs": "Actualiser les entrées disponibles",
+    "conversation.regenerateExplanation": "Régénérer l’explication",
+    "conversation.regeneratingExplanation": "Régénération de l’explication…",
     "conversation.researcher": "Vous",
     "conversation.responseTable": "Tableau dans la réponse",
     "conversation.resultReference": "Référence au résultat",
@@ -6594,6 +6613,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "Cette question a changé ou a déjà reçu une réponse.",
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "champ d’annotation de référence",
+    "preparation.referenceAnnotations": "annotations de référence",
     "preparation.referenceGenome": "génome de référence",
     "preparation.referenceGroups": "Sélectionnez les groupes de cellules de référence à évaluer.",
     "preparation.referenceMatrix": "matrice de référence",
@@ -7329,6 +7349,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "まだ履歴はありません。",
     "conversation.exactCitations": "正確な引用元",
     "conversation.explanation": "説明",
+    "conversation.explanationConnectionFailed": "科学タスクは完了しました。結果の説明を生成中に接続が失敗しました。",
+    "conversation.explanationUnavailable": "科学タスクは完了しました。結果の説明を生成できませんでした。",
     "conversation.missingTargets": "このターンの結果参照の詳細は保存されていません。",
     "conversation.modelProfile": "モデルは、このターンに記録されたプロファイルで特定されます。",
     "conversation.no": "いいえ",
@@ -7339,6 +7361,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "保存された進捗を復旧",
     "conversation.recoveringSavedProgress": "保存された進捗を復旧しています…",
     "conversation.refreshAnalysisInputs": "利用可能な入力を更新",
+    "conversation.regenerateExplanation": "説明を再生成",
+    "conversation.regeneratingExplanation": "説明を再生成中…",
     "conversation.researcher": "あなた",
     "conversation.responseTable": "回答内の表",
     "conversation.resultReference": "参照した結果",
@@ -7842,6 +7866,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "この質問は変更されたか、すでに回答済みです。",
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参照アノテーションのフィールド",
+    "preparation.referenceAnnotations": "参照アノテーション",
     "preparation.referenceGenome": "参照ゲノム",
     "preparation.referenceGroups": "評価する参照細胞グループを選択してください。",
     "preparation.referenceMatrix": "参照行列",
@@ -8577,6 +8602,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "아직 턴 기록이 없습니다.",
     "conversation.exactCitations": "정확한 인용 출처",
     "conversation.explanation": "설명",
+    "conversation.explanationConnectionFailed": "과학 작업이 완료되었습니다. 결과 설명을 생성하는 중 연결에 실패했습니다.",
+    "conversation.explanationUnavailable": "과학 작업이 완료되었습니다. 결과 설명을 생성하지 못했습니다.",
     "conversation.missingTargets": "이 턴에서 참조한 결과의 세부 정보가 저장되지 않았습니다.",
     "conversation.modelProfile": "모델은 이 턴에 기록된 프로필로 식별합니다.",
     "conversation.no": "아니요",
@@ -8587,6 +8614,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "저장된 진행 상태 복구",
     "conversation.recoveringSavedProgress": "저장된 진행 상태 복구 중…",
     "conversation.refreshAnalysisInputs": "사용 가능한 입력 새로고침",
+    "conversation.regenerateExplanation": "설명 다시 생성",
+    "conversation.regeneratingExplanation": "설명을 다시 생성하는 중…",
     "conversation.researcher": "나",
     "conversation.responseTable": "응답의 표",
     "conversation.resultReference": "참조한 결과",
@@ -9090,6 +9119,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "이 질문이 변경되었거나 이미 답변했습니다.",
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
     "preparation.referenceAnnotationField": "참조 주석 필드",
+    "preparation.referenceAnnotations": "참조 주석",
     "preparation.referenceGenome": "참조 유전체",
     "preparation.referenceGroups": "평가할 참조 세포 그룹을 선택하세요.",
     "preparation.referenceMatrix": "참조 행렬",
@@ -9825,6 +9855,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "暂无回合。",
     "conversation.exactCitations": "确切引用",
     "conversation.explanation": "说明",
+    "conversation.explanationConnectionFailed": "科研任务已完成，生成结果说明时连接失败。",
+    "conversation.explanationUnavailable": "科研任务已完成，暂时无法生成结果说明。",
     "conversation.missingTargets": "此回合未保存结果引用详情。",
     "conversation.modelProfile": "模型以该回合记录的配置为准。",
     "conversation.no": "否",
@@ -9835,6 +9867,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "恢复已保存的进度",
     "conversation.recoveringSavedProgress": "正在恢复已保存的进度…",
     "conversation.refreshAnalysisInputs": "刷新可用输入",
+    "conversation.regenerateExplanation": "重新生成说明",
+    "conversation.regeneratingExplanation": "正在重新生成说明…",
     "conversation.researcher": "你",
     "conversation.responseTable": "回复中的表格",
     "conversation.resultReference": "结果引用",
@@ -10338,6 +10372,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "此问题已更改或已回答。",
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参考注释字段",
+    "preparation.referenceAnnotations": "参考注释",
     "preparation.referenceGenome": "参考基因组",
     "preparation.referenceGroups": "请选择要评估的参考细胞群体。",
     "preparation.referenceMatrix": "参考矩阵",
@@ -11073,6 +11108,8 @@ const UI_CATALOG = {
     "conversation.emptyHistory": "尚無回合。",
     "conversation.exactCitations": "確切引文",
     "conversation.explanation": "說明",
+    "conversation.explanationConnectionFailed": "科研任務已完成，產生結果說明時連線失敗。",
+    "conversation.explanationUnavailable": "科研任務已完成，暫時無法產生結果說明。",
     "conversation.missingTargets": "此回合未儲存結果參照的詳細資料。",
     "conversation.modelProfile": "模型身分以此回合記錄的設定檔為準。",
     "conversation.no": "否",
@@ -11083,6 +11120,8 @@ const UI_CATALOG = {
     "conversation.recoverSavedProgress": "還原已儲存的進度",
     "conversation.recoveringSavedProgress": "正在還原已儲存的進度…",
     "conversation.refreshAnalysisInputs": "重新整理可用輸入",
+    "conversation.regenerateExplanation": "重新產生說明",
+    "conversation.regeneratingExplanation": "正在重新產生說明…",
     "conversation.researcher": "您",
     "conversation.responseTable": "回覆中的表格",
     "conversation.resultReference": "結果參照",
@@ -11586,6 +11625,7 @@ const UI_CATALOG = {
     "preparation.questionStale": "此問題已變更或已回答。",
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "參考註釋欄位",
+    "preparation.referenceAnnotations": "參考註釋",
     "preparation.referenceGenome": "參考基因組",
     "preparation.referenceGroups": "請選取要評估的參考細胞分組。",
     "preparation.referenceMatrix": "參考矩陣",
@@ -12586,7 +12626,10 @@ function renderHistory({presentationOnly = false} = {}) {
     const savedLanguage = turn.response?.language === "other" ? "" : turn.response?.language || "";
     const error = turn.error || turn.response?.error;
     const archivedQuestion = Boolean(question && turn.response?.clarification?.choices?.length > 1);
-    const explanation = archivedQuestion || recordedErrorText(savedText, savedLanguage, error) ? "" : savedText;
+    const completionFailure = turn.result_actions?.regenerate_explanation;
+    const explanation = completionFailure ? wording(error?.code === "PROVIDER_CONNECTION_FAILED"
+      ? "conversation.explanationConnectionFailed" : "conversation.explanationUnavailable")
+      : archivedQuestion || recordedErrorText(savedText, savedLanguage, error) ? "" : savedText;
     const errorFallback = error && !explanation && !question?.text;
     const failureText = locale => !error.message || diagnosticCodeText(error.message, error.code)
       ? uiMessage(locale, "status.resultUnavailable") : publicErrorMessage(error, locale);
@@ -12860,6 +12903,34 @@ function renderHistory({presentationOnly = false} = {}) {
         button.addEventListener("click", () => (key === "continue-result" ? action(revisionId) : action(revisionId, button)).catch(showError));
         buttons.append(button);
       }
+      if (targets.regenerate_explanation) {
+        const requestKey = JSON.stringify([turn.session_id, turn.turn_id]);
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "secondary result-action";
+        button.dataset.actionKey = "regenerate-explanation";
+        button.dataset.explanationRequest = requestKey;
+        const idle = "conversation.regenerateExplanation", busy = "conversation.regeneratingExplanation";
+        button.disabled = state.explanationRequests.has(requestKey);
+        button.textContent = wording(button.disabled ? busy : idle);
+        button.addEventListener("click", async () => {
+          if (state.explanationRequests.has(requestKey)) return;
+          state.explanationRequests.add(requestKey);
+          button.disabled = true;
+          button.textContent = wording(busy);
+          let updated = null;
+          try {
+            updated = await api(`${turnPath(turn.session_id, turn.turn_id)}/explanation`, "POST");
+          } catch (failure) {
+            showError(failure);
+          } finally {
+            state.explanationRequests.delete(requestKey);
+            button.textContent = wording(idle);
+            updateControls();
+          }
+          if (updated) mergeTurn(updated);
+        });
+        buttons.append(button);
+      }
       if (continuation) {
         const resultRevision = targets.continue;
         const outputs = (state.requestOptions?.results || []).filter(result => result.identity.revision_id === resultRevision);
@@ -12991,7 +13062,9 @@ function updateControls() {
     button.disabled = select.disabled || !select.value;
   });
   element("utterance").disabled = !state.session;
-  document.querySelectorAll(".result-action").forEach((button) => { button.disabled = cannotSubmit; });
+  document.querySelectorAll(".result-action").forEach((button) => {
+    button.disabled = cannotSubmit || state.explanationRequests.has(button.dataset.explanationRequest);
+  });
   element("open-history").disabled = !state.session;
   element("new-session").disabled = state.opening || state.posting;
   element("reopen-session").disabled = state.opening;

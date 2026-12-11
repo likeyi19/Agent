@@ -444,7 +444,7 @@ class TurnView(_JsonModel):
             object.__setattr__(self, 'submitted_references', tuple(
                 freeze_json_mapping(reference, 'submitted reference') for reference in self.submitted_references))
         if self.result_actions is not None:
-            if set(self.result_actions) - {'details', 'continue', 'adjust'}:
+            if set(self.result_actions) - {'details', 'continue', 'adjust', 'regenerate_explanation'}:
                 raise ValueError('Invalid result actions.')
             for revision_id in self.result_actions.values():
                 _identifier(revision_id, 'result action target')

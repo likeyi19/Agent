@@ -442,7 +442,7 @@ def preserve(value, root, name, figures=None):
             images = {}
             for extension in ('png', 'svg'):
                 path = root / (name + '.' + extension)
-                save_figure(figure, path, format=extension)
+                save_figure(figure, path, format=extension, bbox_inches='tight')
                 images[extension] = path.name
             figures[figure] = images
         result.update(encoding='matplotlib', file=figures[figure]['png'], images=figures[figure],

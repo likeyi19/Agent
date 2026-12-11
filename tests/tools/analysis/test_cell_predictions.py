@@ -75,7 +75,7 @@ def test_reconstruction_progress_counts_written_batches(tmp_path, monkeypatch, m
     monkeypatch.setattr(signals, 'predict_signals', lambda model, loader, **kw: predict(model, loader))
     monkeypatch.setattr(scientific_figures, 'imputation', lambda *args: None)
     def save(identity, observation):
-        if observation['phase'] == 'inference':
+        if observation['phase'] == 'signal_reconstruction':
             done = observation['completed']
             if done:
                 with h5py.File(path) as handle:

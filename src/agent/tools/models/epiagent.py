@@ -42,7 +42,7 @@ def embed(model, sentences, *, device, batch_size, max_length, is_random=True):
     from agent.tools.training_progress import observe_inference
     dataset = CellDataset(sentences, max_length=max_length, is_random=is_random)
     loader = DataLoader(dataset, batch_size=batch_size, collate_fn=collate_fn)
-    return infer_cell_embeddings(model, device, observe_inference(loader))
+    return infer_cell_embeddings(model, device, observe_inference(loader, phase='embedding_inference'))
 
 
 def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size,
@@ -92,7 +92,8 @@ def classify(model, sentences, *, device, batch_size, max_length, embeddings=Tru
     from agent.tools.training_progress import observe_inference
     loader = DataLoader(CellDataset(sentences, max_length=max_length, is_random=True),
                         batch_size=batch_size, collate_fn=collate_fn)
-    result = infer_cell_types(model, device, observe_inference(loader), need_cell_embeddings=embeddings)
+    result = infer_cell_types(model, device, observe_inference(loader, phase='classification_inference'),
+                              need_cell_embeddings=embeddings)
     if rare_threshold is not None:
         labels = result['predicted_labels']
         counts = Counter(labels)

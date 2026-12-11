@@ -13,8 +13,9 @@ TRAINING_FUNCTIONS = {
     'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train',
                'train.EpiZooSeqTrainer.train', 'train.EpiZooCancerTrainer.train'},
 }
-_PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
-           'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'inference', 'saving_result'}
+_INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction'}
+_PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
+                              'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
 _INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))
 
@@ -99,26 +100,27 @@ def observe_trainer(owner):
     owner._checkpoint_observer = lambda: _set_phase(value, 'saving_checkpoint')
 
 
-def observe_inference(loader, *, cell_count=len):
+def observe_inference(loader, *, cell_count=len, phase='inference'):
     """Observe an ordered native loop that finishes each batch before advancing."""
     value = current()
     if value is None:
         return loader
-    return _InferenceBatches(loader, len(loader.dataset), cell_count, value)
+    return _InferenceBatches(loader, len(loader.dataset), cell_count, value, phase)
 
 
-def observe_batch_writes(batches, *, total, cell_count):
+def observe_batch_writes(batches, *, total, cell_count, phase='inference'):
     """Count a batch only after its consumer finishes writing it."""
     value = current()
-    return batches if value is None else _InferenceBatches(batches, total, cell_count, value)
+    return batches if value is None else _InferenceBatches(batches, total, cell_count, value, phase)
 
 
 class _InferenceBatches:
-    def __init__(self, batches, total, cell_count, identity):
+    def __init__(self, batches, total, cell_count, identity, phase):
         self.batches = batches
         self.total = total
         self.cell_count = cell_count
         self.identity = identity
+        self.phase = phase
 
     def __len__(self):
         return len(self.batches)
@@ -129,7 +131,7 @@ class _InferenceBatches:
         total = self.total
         start = last = time.monotonic()
         completed = 0
-        _write(self.identity, dict(phase='inference', completed=0, total=total,
+        _write(self.identity, dict(phase=self.phase, completed=0, total=total,
                                    inference_started=start, inference_seconds=0.0))
         cancellation_checkpoint()
         for batch in self.batches:
@@ -139,7 +141,7 @@ class _InferenceBatches:
             completed += count
             now = time.monotonic()
             if completed == count or _due(completed, total, now, last):
-                _write(self.identity, dict(phase='inference', completed=completed, total=total,
+                _write(self.identity, dict(phase=self.phase, completed=completed, total=total,
                                            inference_started=start, inference_seconds=now - start))
                 last = now
             cancellation_checkpoint()
@@ -173,7 +175,7 @@ def view(run, step):
                 started = obs.get('inference_started')
                 live = time.monotonic()
                 inference_elapsed = (max(seconds, live - started)
-                    if obs['phase'] == 'inference' and type(started) in (int, float) and 0 <= started <= live
+                    if obs['phase'] in _INFERENCE_PHASES and type(started) in (int, float) and 0 <= started <= live
                     else seconds)
                 result['inference_elapsed_seconds'] = int(inference_elapsed)
                 if seconds > 0 and done:

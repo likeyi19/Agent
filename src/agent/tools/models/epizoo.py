@@ -801,7 +801,7 @@ def embed_cells(
     with _numpy_random_seed(random_seed), torch.no_grad():
         embeddings = backend.extract_cell_embeddings(
             model,
-            observe_inference(dataloader, cell_count=lambda batch: len(batch[0])),
+            observe_inference(dataloader, cell_count=lambda batch: len(batch[0]), phase='embedding_inference'),
             device=str(resolved_device),
             use_amp=bool(use_amp),
             return_numpy=True,

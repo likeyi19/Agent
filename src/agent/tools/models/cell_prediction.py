@@ -103,7 +103,8 @@ def annotation_result(source, model, sentences, classes, provenance, *, embeddin
         from agent.tools.training_progress import observe_inference
         loader = inference_loader(method, sentences, provenance['species'], common['max_length'], common['batch_size'])
         from epizoo.inference.utils import get_input_ids
-        result = predict_cell_types(model, observe_inference(loader, cell_count=lambda batch: len(get_input_ids(batch))),
+        result = predict_cell_types(model, observe_inference(loader, cell_count=lambda batch: len(get_input_ids(batch)),
+                                                             phase='classification_inference'),
                                     device=common['device'], return_cell_emb=embeddings, show_progress=False)
     from agent.tools.training_progress import phase
     phase('saving_result')
@@ -164,7 +165,7 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
     output.write_h5ad(path)
     with h5py.File(path, 'r+') as h:
         starts = range(0, data.n_obs, batch_size)
-        for start in observe_batch_writes(starts, total=data.n_obs,
+        for start in observe_batch_writes(starts, total=data.n_obs, phase='signal_reconstruction',
                                           cell_count=lambda start: min(batch_size, data.n_obs - start)):
             end = min(start + batch_size, data.n_obs)
             loader = inference_loader(method, sentences[start:end], provenance['species'],

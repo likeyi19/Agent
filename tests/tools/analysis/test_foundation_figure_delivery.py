@@ -184,12 +184,14 @@ def test_classification_reuses_only_matching_cell_axis_and_origin(tmp_path):
     assert classifier_projections(snapshot,'sca') == []
 
 
-def test_inference_counts_only_finished_batches_and_final_partial_batch(tmp_path, monkeypatch):
+@pytest.mark.parametrize('tool,phase', [('extract_cell_embeddings', 'embedding_inference'),
+                                        ('predict_cell_types', 'classification_inference')])
+def test_inference_counts_only_finished_batches_and_final_partial_batch(tmp_path, monkeypatch, tool, phase):
     from torch.utils.data import DataLoader
     from agent.tools._cancellation import ToolWorkCancelled, cancellation_scope
 
     run = SimpleNamespace(run_id='embedding', lifecycle_status=SimpleNamespace(value='RUNNING'))
-    step = SimpleNamespace(step_id='embed', attempt_count=1, tool_name='extract_cell_embeddings',
+    step = SimpleNamespace(step_id='infer', attempt_count=1, tool_name=tool,
         resolved_arguments={'output_dir': str(tmp_path/'stage')}, status=SimpleNamespace(value='RUNNING'),
         started_at=datetime.now(timezone.utc).isoformat())
     value = progress.identity(run.run_id, step.step_id, 1, tmp_path/'stage')
@@ -199,10 +201,11 @@ def test_inference_counts_only_finished_batches_and_final_partial_batch(tmp_path
     assert progress.observe_inference(loader) is loader
 
     with progress.scope(value):
-        observed = progress.observe_inference(loader)
+        observed = progress.observe_inference(loader, phase=phase)
         assert len(observed) == 3
         batches = iter(observed)
         assert next(batches).tolist() == [0, 1, 2]
+        assert progress.view(run, step)['phase'] == phase
         assert progress.view(run, step)['completed'] == 0
         clock[0] += 1
         assert next(batches).tolist() == [3, 4, 5]

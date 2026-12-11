@@ -439,6 +439,31 @@ def test_training_metrics_use_the_shared_localized_labels():
     ]
 
 
+def test_nested_summary_labels_localize_without_changing_scientific_identity():
+    result = run_render("""
+      const facts = [
+        {field:'metrics.cell_corr.mean', label:'Cell-wise Pearson correlations · Mean', value:-.2},
+        {field:'metrics.feature_corr.median', label:'cCRE-wise Pearson correlations · Median', value:0},
+        {field:'metrics.cell_type_corr.q1', label:'Pearson correlations with measured cell-type means · Q1', value:.1},
+        {field:'metrics.cell_corr.treated.q3', label:'Cell-wise Pearson correlations / Treated · Q3', value:.2},
+        {field:'metrics.cell_corr.evaluated', label:'Cell-wise Pearson correlations · Evaluated', value:32},
+        {field:'integration_metrics.harmony.mean', label:'Harmony · Mean', value:.3}
+      ].map(fact => ({...fact, key:fact.field}));
+      const labels = () => facts.map(fact => summaryFactLabel(fact, 'en'));
+      const english = labels();
+      manualLocale = 'zh-CN';
+      return {english, chinese:labels(), fields:facts.map(fact=>fact.field), values:facts.map(fact=>fact.value)};
+    """)
+    assert result['english'][0] == 'Cell-wise Pearson correlations · Mean'
+    assert result['chinese'] == [
+        '逐细胞 Pearson 相关性 · 均值', '逐 cCRE Pearson 相关性 · 中位数',
+        '与实测细胞类型均值的 Pearson 相关性 · Q1', '逐细胞 Pearson 相关性 / Treated · Q3',
+        '逐细胞 Pearson 相关性 · 评估数', 'Harmony · 均值',
+    ]
+    assert result['fields'][3] == 'metrics.cell_corr.treated.q3'
+    assert result['values'] == [-.2, 0, .1, .2, 32, .3]
+
+
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
     values = functions('function evidenceValueNode', 'function captureConversationUi')
     result = run_render(values + '''

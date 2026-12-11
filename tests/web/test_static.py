@@ -773,6 +773,7 @@ def test_elapsed_clock_keeps_second_boundaries_through_quantized_polling():
 
 @pytest.mark.parametrize('status,phase,expected_name,percent,elapsed', [
     ('running', 'inference', 'Cell embedding extraction', '57.1%', '2s'),
+    ('running', 'embedding_inference', 'Cell embedding extraction', '57.1%', '2s'),
     ('running', 'training', 'Cell embedding extraction', '57.1%', '5s'),
     ('running', 'saving_result', 'Cell embedding extraction', None, '5s'),
     ('running', None, 'Cell embedding extraction', None, '5s'),
@@ -803,6 +804,24 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
                          phase={'saving_result': 'Saving result', 'training': 'Training'}.get(phase),
                          operations=['Cell embedding extraction'],
                          errors=[])
+
+
+@pytest.mark.parametrize('tool,phase,label', [
+    ('impute_accessibility', 'signal_reconstruction', '可及性信号重建'),
+    ('predict_cell_types', 'classification_inference', None),
+])
+def test_inference_progress_preserves_counts_and_reports_the_native_phase(tool, phase, label):
+    step = dict(tool_name=tool, status='RUNNING', elapsed_seconds=10, attempts=1, model_name='EpiAgent',
+                inference_progress=dict(phase=phase, completed=104, total=2034,
+                                        elapsed_seconds=10, inference_elapsed_seconds=8))
+    value = _execution_progress_javascript('const step = ' + json.dumps(step) + ';' + """
+      const [row, phase, measure] = stepProgress([step], 'running', true, 'zh-CN').children[0].children;
+      return {name: row.children[0].textContent, quantity: row.children[1].textContent,
+              phase: phase.hidden ? null : phase.textContent,
+              percent: measure.children[1].textContent};
+    """)
+    assert value['name'].endswith(' · EpiAgent')
+    assert value['phase'] == label and value['quantity'] == '104/2034' and value['percent'] == '5.1%'
 
 
 def test_workflow_percentage_counts_only_finished_operations_and_completion_keeps_order():

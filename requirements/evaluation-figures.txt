@@ -1,0 +1,3 @@
+# Static Sankey rendering in the managed Agent scientific runtime.
+plotly==5.24.1
+kaleido==0.2.1

@@ -13078,8 +13078,9 @@ function scientificProgress(progress, language, operation, key) {
     saving_result: "progress.savingResult"
   };
   const inference = progress.phase === "inference";
-  const working = inference || progress.phase === "training";
-  const redundant = inference && operation.tool_name === "extract_cell_embeddings"
+  const working = inference || progress.phase === "training"
+    || operation.tool_name === "predict_cell_types" && ["saving_result", "verifying_publication"].includes(progress.phase);
+  const redundant = inference && ["extract_cell_embeddings", "predict_cell_types"].includes(operation.tool_name)
     || progress.phase === "training" && (
       operation.tool_name === "fine_tune_foundation_model" ||
       operation.tool_name === "posttrain_epizoo_model" ||

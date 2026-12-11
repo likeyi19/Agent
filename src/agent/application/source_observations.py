@@ -24,11 +24,12 @@ def observed_category_counts(path, sha, fields):
     import h5py
     from agent.tools.analysis.categorical import selected_observations
 
-    with h5py.File(checked_file(path, sha), 'r') as handle:
-        try:
+    pinned = checked_file(path, sha)
+    try:
+        with h5py.File(pinned, 'r') as handle:
             frame = selected_observations(handle, fields)
-        except (ValueError, KeyError, TypeError, OSError):
-            frame = None
+    except (ValueError, KeyError, TypeError, OSError):
+        frame = None
     checked_file(path, sha)
     return {} if frame is None else {name: int(frame[name].nunique()) for name in fields}
 

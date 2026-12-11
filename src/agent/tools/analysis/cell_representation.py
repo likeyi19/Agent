@@ -936,7 +936,7 @@ def _execute(tool, args, execution_identity):
     owner = OWNERS[tool]
     training = tool in TRAINERS
     from agent.tools.training_progress import phase, observe_trainer
-    if training or tool == EMBED: phase('preparing_data')
+    if training or tool in (EMBED, PREDICT): phase('preparing_data')
     function = globals()[tool]
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
@@ -1170,7 +1170,7 @@ def _execute(tool, args, execution_identity):
             if official:
                 classes = encoded_classes
     n_cells = data.n_obs if data is not None else 0
-    if training or tool == EMBED: phase('loading_model')
+    if training or tool in (EMBED, PREDICT): phase('loading_model')
     if tool in ko.TOOLS:
         provenance['setting_sources'] = {
             k: ('execution_argument' if args.get(k) is not None else
@@ -1368,7 +1368,7 @@ def _execute(tool, args, execution_identity):
                    uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
-    if training or tool == EMBED: phase('verifying_publication')
+    if training or tool in (EMBED, PREDICT): phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_closure(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,

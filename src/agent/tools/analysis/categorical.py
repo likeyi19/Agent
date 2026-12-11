@@ -6,12 +6,72 @@ are never read. The application binds accepted identities and source lineage.
 from collections import Counter
 import json
 import math
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pandas as pd
 
 READ_VERSION = 'categorical-observations.v1'
+
+
+def classifier_label_fields(method):
+    return {f'{method}_{role}_cell_type': role for role in ('predicted', 'filtered')}
+
+
+def annotation_fields(path, names):
+    """Read producer-owned roles, including historical H5AD provenance."""
+    from .hierarchical_annotation import UNS
+    roles = {}
+    with h5py.File(path, 'r') as handle:
+        from .peak_h5ad import metadata_item
+        if metadata_item(handle, 'uns/' + UNS) is not None:
+            roles.update({name: 'annotation_level' for name in names if name.startswith('cell_type_level_')})
+            roles.update(cell_type_final='annotation', cell_type_observed='observed_annotation')
+        if metadata_item(handle, 'uns/agent_milestone6_label_transfer') is not None:
+            roles['predicted_label'] = 'label_transfer'
+        if metadata_item(handle, 'uns/joint_model') is not None:
+            roles['epizoo_prediction'] = 'label_transfer'
+        for method in ('epiagent', 'epizoo'):
+            prefix = 'uns/' + method + '_classifier'
+            if metadata_item(handle, prefix) is not None:
+                published = metadata_item(handle, prefix + '/label_fields')
+                legacy = classifier_label_fields(method)
+                if published is None:
+                    roles.update(legacy)
+                elif isinstance(published, h5py.Group):
+                    roles.update({name: legacy.get(name, 'classifier') for name in names if name in published
+                                  and metadata_item(handle, prefix + '/label_fields/' + name) is not None})
+    return {name: roles[name] for name in names if name in roles}
+
+
+def matching_positions(selected, available, *, source='Reference', axis='cell'):
+    """Join the complete selected population by distinct, nonempty cell IDs."""
+    selected, available = pd.Index(selected), pd.Index(available)
+    if any(not index.is_unique or index.hasnans or not all(index) for index in (selected, available)):
+        raise ValueError(f'Evaluation requires distinct nonempty {axis} identities.')
+    positions = available.get_indexer(selected)
+    missing = int(np.count_nonzero(positions < 0))
+    if missing:
+        raise ValueError(f'{source} lacks {missing} of {len(selected)} selected {axis} identities.')
+    return positions
+
+
+def label_table(path, cell_id_column, *, columns=None):
+    separator = {'.csv': ',', '.tsv': '\t'}.get(Path(path).suffix.lower())
+    selected = None if columns is None else list(dict.fromkeys((cell_id_column, *columns)))
+    labels = pd.read_csv(path, sep=separator, engine='python', dtype=str, keep_default_na=False, usecols=selected)
+    return labels.set_index(cell_id_column, verify_integrity=True)
+
+
+def is_label_table(path):
+    return (isinstance(path, (str, Path)) and Path(path).suffix.lower() in ('.tsv', '.csv', '.attachment')
+            and not h5py.is_hdf5(path))
+
+
+def table_fields(path):
+    separator = {'.csv': ',', '.tsv': '\t'}.get(Path(path).suffix.lower())
+    return list(pd.read_csv(path, sep=separator, engine='python', nrows=0))
 
 
 def ordered_ids(index, *, source):
@@ -171,6 +231,8 @@ def has_field(path, name, *, axis='obs'):
     """Check the actual declared axis, including an explicitly named field."""
     if axis not in ('obs', 'var', 'uns', 'obsm'):
         return False
+    if is_label_table(path):
+        return axis == 'obs' and name in table_fields(path)
     with h5py.File(path, 'r') as handle:
         from .peak_h5ad import metadata_item
         section = metadata_item(handle, axis)
@@ -190,6 +252,8 @@ def fields(path, *, axis='obs', include_numeric=False):
     """Inspect shallow field identities, without decoding matrix or field values."""
     if axis not in ('obs', 'var', 'uns', 'obsm'):
         raise ValueError('Unknown source field axis.')
+    if is_label_table(path):
+        return table_fields(path) if axis == 'obs' else []
     with h5py.File(path, 'r') as handle:
         from .peak_h5ad import inspect
         inspect(handle, require_matrix=False, observation_fields=())

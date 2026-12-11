@@ -16,12 +16,13 @@ TRAINING_FUNCTIONS = {
 _PHASES = {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
            'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'inference', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
+_INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types'))
 
 
 def target(tool, args):
     if tool == 'invoke_native_function':
         return args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
-    return tool in (_EMBEDDING, 'posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
+    return tool in _INFERENCE or tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
                     'integrate_reference_data', 'train_osp_model', 'train_pt_model', 'train_regulatory_sequence_model')
 
 
@@ -125,7 +126,7 @@ class _InferenceBatches:
         for batch in self.loader:
             count = self.cell_count(batch)
             yield batch
-            # Both native loops consume the GPU output on the host before
+            # Supported native loops consume the GPU output on the host before
             # requesting the next batch. An exception or break never resumes here.
             completed += count
             now = time.monotonic()
@@ -151,7 +152,7 @@ def view(run, step):
         if obs['phase'] not in _PHASES:
             return None
         elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(step.started_at)
-        embedding = step.tool_name == _EMBEDDING
+        inference = step.tool_name in _INFERENCE
         result = dict(phase=obs['phase'], elapsed_seconds=max(0, int(elapsed.total_seconds())))
         done, total = obs.get('completed'), obs.get('total')
         if type(done) is int and type(total) is int and total > 0 and 0 <= done <= total:
@@ -160,7 +161,7 @@ def view(run, step):
             if type(updates) is int and type(skipped) is int and 0 <= updates <= done and updates + skipped == done:
                 result.update(updates=updates, skipped=skipped)
             seconds = obs.get('inference_seconds')
-            if embedding and type(seconds) in (int, float) and 0 <= seconds < float('inf'):
+            if inference and type(seconds) in (int, float) and 0 <= seconds < float('inf'):
                 started = obs.get('inference_started')
                 live = time.monotonic()
                 inference_elapsed = (max(seconds, live - started)
@@ -178,5 +179,5 @@ def step_fields(run, step):
     progress = view(run, step)
     if progress is None:
         return {}
-    key = 'inference_progress' if step.tool_name == _EMBEDDING else 'training_progress'
+    key = 'inference_progress' if step.tool_name in _INFERENCE else 'training_progress'
     return {key: progress}

@@ -82,9 +82,10 @@ def classify(model, sentences, *, device, batch_size, max_length, embeddings=Tru
     from collections import Counter
     from epiagent.dataset import CellDataset, collate_fn
     from epiagent.inference import infer_cell_types, filter_rare_cell_types
+    from agent.tools.training_progress import observe_inference
     loader = DataLoader(CellDataset(sentences, max_length=max_length, is_random=True),
                         batch_size=batch_size, collate_fn=collate_fn)
-    result = infer_cell_types(model, device, loader, need_cell_embeddings=embeddings)
+    result = infer_cell_types(model, device, observe_inference(loader), need_cell_embeddings=embeddings)
     if rare_threshold is not None:
         labels = result['predicted_labels']
         counts = Counter(labels)

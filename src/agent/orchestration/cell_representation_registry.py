@@ -438,16 +438,23 @@ def cross_species_spec(operation):
 
 def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
+    from agent.tools.analysis.annotation_evaluation import EXTRA_FIGURES, MODES
     required = dict(output_dir=arg((str,Path),'Managed evaluation output directory.'),
         evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals.',
                        choices=('classification','imputation','perturbation_response'),scientific_parameter=True,conversational_choice=True))
     ports = []
+    inputs = {}
     for port, key in [('predictions','input_path'),('reference','reference_path')]:
-        required[key] = arg((str,Path),'Selected '+port+' H5AD.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,
-                            artifacts=(Artifact.RAW_SCATAC,))
-        ports.append(Consumer(port,(member('dataset',key),),True,
-            request_sources=(request(key,rm('dataset',key)),),accepted_upstream_types=('native_matrix_h5ad.v1',)))
-    optional = dict(reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
+        inputs[key] = arg((str,Path),'Selected '+port+' H5AD or, for classification, a cell-ID label table.',
+                          source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
+        ports.append(Consumer(port,(member('dataset',key),),port == 'predictions',
+            request_sources=(request(key,rm('dataset',key)),),
+            accepted_upstream_types=('native_matrix_h5ad.v1', 'raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1',
+                                     'hierarchical_annotation_h5ad.v1', 'cell_annotation.v1', 'cell_embedding_h5ad.v1'),
+            upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)))
+    required['input_path'] = inputs['input_path']
+    optional = dict(reference_path=inputs['reference_path'],
+        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference'),
         prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
         reference_model_resource_id=arg((str,), 'Explicit declaration about the measured reference preprocessing. PT uses the selected prediction’s resource automatically.',
                                         scientific_parameter=True,conversational_exact_string=True))
@@ -459,14 +466,45 @@ def evaluation_spec():
         scientific_parameter=True, conversational_exact_string=True),
         context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.',
         scientific_parameter=True, conversational_exact_string=True, observation_source='reference'))
-    ports.extend(scalar(k,required=k in required) for k in ('output_dir','evaluation',*optional))
+    optional.update(classification_mode=arg((str,), 'Original label metrics by default. Standardized adds verified identities. Hierarchical also adds directional CL relationships.',
+                        choices=MODES, scientific_parameter=True, conversational_choice=True, planner_choice=True),
+        label_mappings=arg((dict,), 'Researcher-confirmed exact label equivalences scoped to evaluation, keyed by prediction or reference.',
+                           scientific_parameter=True, conversational_json_object=True),
+        incompatible_pairs=arg((dict,), 'Researcher-supplied incompatibility evidence for this hierarchical evaluation; maps exact prediction labels to exact reference labels.',
+                               scientific_parameter=True, conversational_json_object=True),
+        classification_figure=arg((str,), 'Requested extra classification figure. Confusion and per-class figures are standard.',
+                                  choices=EXTRA_FIGURES, scientific_parameter=True,
+                                  conversational_choice=True, planner_choice=True),
+        classification_figures=arg((str,list,tuple), 'Explicit list of canonical figure identifiers: composition, sankey, or umap.',
+                                   scientific_parameter=True, conversational_exact_string=True),
+        umap_slot=arg((str,), 'Exact existing UMAP coordinate slot. Defaults to X_umap.',
+                      scientific_parameter=True, conversational_exact_string=True),
+        coordinates_path=arg((str,Path), 'Optional separate H5AD with shared UMAP coordinates for the aligned cells.',
+                             source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,)))
+    ports.append(Consumer('coordinates', (member('dataset', 'coordinates_path'),), False,
+        request_sources=(request('coordinates_path', rm('dataset', 'coordinates_path')),),
+        accepted_upstream_types=('native_matrix_h5ad.v1', 'hierarchical_annotation_h5ad.v1', 'cell_embedding_h5ad.v1')))
+    for side in ('prediction', 'reference'):
+        for field, description in (
+                ('cell_id_column', 'Exact cell identifier column in a selected external label table.'),
+                ('status_column', 'Explicit annotation status field when it records abstention.')):
+            optional[side + '_' + field] = arg((str,), description, scientific_parameter=True, conversational_exact_string=True)
+        for field, description in (
+                ('abstentions', 'Explicit categorical labels declared as abstentions for this operand.'),
+                ('abstention_statuses', 'Exact values of the selected status field that indicate abstention.')):
+            optional[side + '_' + field] = arg((str,list,tuple), description,
+                scientific_parameter=True, conversational_exact_string=True)
+    ports.extend(scalar(k,required=k in required) for k in ('output_dir','evaluation',*optional)
+                 if k not in ('reference_path', 'coordinates_path'))
     pub = ev.publication
     output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
     return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
         preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_matrix_semantics', 'reference_model_resource_id')),
-        scientific_contract=lambda _:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}}),
-        source_encodings={k:('h5ad',) for k in ('predictions','reference')},
-        source_input_types={k:('h5ad',) for k in ('predictions','reference')},
+        scientific_contract=lambda args: ScientificContract(effects={'dataset_focus': 'preserve'}) if args.get('evaluation') == 'classification'
+            else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
+                                    parameters={'required_ports': ('reference',)}),
+        source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
+        source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
         scientific_delivery=delivery_spec(ev,'scientific_native_result',figures=ev.FIGURES),
         result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
@@ -474,6 +512,8 @@ def evaluation_spec():
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('evaluation',),describe=pub.describe,
             publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
             independent_active_publications=True),
-        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell type, imputation or single-gene perturbation response predictions against compatible measured reference data.',
+        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation or single-gene perturbation response predictions against measured reference data.',
+            'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
+            'When requested, compare annotations on existing UMAP coordinates in either label dataset or an exact separate coordinate dataset. Classification statistics do not require coordinates.',
             'For PT, match cCREs and experimental populations by target and context. Compare mean signals and direction accuracy without paired cells. For classification and imputation align individual cells.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

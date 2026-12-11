@@ -310,12 +310,17 @@ def load_reference(path, species, tissue, *, approved_hgnc=None):
                                   *split_ids(ensembl), *split_ids(hgnc), *split_ids(mgi), *split_ids(uniprot)),
                       tuple(json.loads(alias)), tuple(json.loads(previous)))
                  for g, symbol, ncbi, ensembl, hgnc, mgi, uniprot, alias, previous in records]
-        terms = dict(db.execute("SELECT cl_id, cl_name FROM cl_terms"))
-        edges = list(db.execute("SELECT child_cl_id, parent_cl_id FROM cl_hierarchy"))
+        ontology = read_ontology(db)
     if approved_hgnc is not None and species == 'NCBITaxon:9606':
         genes.extend(approved_genes(approved_hgnc))
     return Reference({k: Mapping(name, cl or "", relation) for k, (name, cl, relation) in candidates.items()},
-                     dict(support), genes, Ontology(terms, edges))
+                     dict(support), genes, ontology)
+
+
+def read_ontology(db):
+    terms = dict(db.execute("SELECT cl_id, cl_name FROM cl_terms"))
+    edges = list(db.execute("SELECT child_cl_id, parent_cl_id FROM cl_hierarchy"))
+    return Ontology(terms, edges)
 
 
 @dataclass
@@ -570,7 +575,12 @@ def reportable_identity(annotation):
 
 def observed_cell_names(library, labels):
     """Find exact standard names and unambiguous source aliases for observed labels."""
-    entry = installed(library)
+    return {key: dict(cell_ontology_id=row['cell_ontology_id'], name=row['name'])
+            for key, row in observed_cell_identities(installed(library), labels).items()}
+
+
+def observed_cell_identities(entry, labels):
+    """Read exact identity and the qualified CL anchor without loading Marker scores."""
     database = entry['resource']['database']
     from agent.tools._file_identity import checked_file
     from agent.tools.data.scatac_reference import identity_text
@@ -582,22 +592,25 @@ def observed_cell_names(library, labels):
         rows = db.execute("""
             WITH wanted AS (SELECT value AS label FROM json_each(?)),
             matches AS (
-              SELECT w.label, t.cl_id AS identity, t.cl_id, t.cl_name FROM wanted w JOIN cl_terms t
+              SELECT w.label, t.cl_id AS identity, t.cl_id, t.cl_name, 'equivalent' AS relation FROM wanted w JOIN cl_terms t
                 ON identity_text(t.cl_name) = w.label OR identity_text(t.cl_id) = w.label
               UNION
-              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), t.cl_id, coalesce(t.cl_name, c.cell_type_name)
+              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), c.cl_id, coalesce(t.cl_name, c.cell_type_name), c.cl_relation
                 FROM wanted w JOIN cell_types c ON identity_text(c.cell_type_name) = w.label
+                  OR identity_text(c.cell_type_id) = w.label
                 LEFT JOIN cl_terms t ON t.cl_id = c.cl_id AND c.cl_relation = 'equivalent'
               UNION
-              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), t.cl_id, coalesce(t.cl_name, c.cell_type_name)
+              SELECT w.label, coalesce(t.cl_id, c.cell_type_id), c.cl_id, coalesce(t.cl_name, c.cell_type_name), c.cl_relation
                 FROM wanted w JOIN (SELECT DISTINCT original_cell_name, cell_type_id
                                     FROM marker_evidence) m ON identity_text(m.original_cell_name) = w.label
                 JOIN cell_types c ON c.cell_type_id = m.cell_type_id
                 LEFT JOIN cl_terms t ON t.cl_id = c.cl_id AND c.cl_relation = 'equivalent'
             )
-            SELECT label, max(cl_id), max(cl_name) FROM matches
+            SELECT label, max(identity), max(cl_id), max(cl_name), max(relation) FROM matches
               GROUP BY label HAVING count(DISTINCT identity) = 1
             """, (json.dumps(sorted(set(wanted.values()))),)).fetchall()
     checked_file(path, database['sha256'])
-    matches = {key: dict(cell_ontology_id=cl_id, name=name) for key, cl_id, name in rows}
+    matches = {key: dict(identity=identity, cell_ontology_id=cl_id if relation == 'equivalent' else None,
+                         anchor=cl_id, relation=relation, name=name)
+               for key, identity, cl_id, name, relation in rows}
     return {label: matches[key] for label, key in wanted.items() if key in matches}

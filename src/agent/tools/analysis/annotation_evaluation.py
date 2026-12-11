@@ -1,0 +1,462 @@
+"""Classification operands and statistics for the fixed-prediction evaluator."""
+from collections import Counter
+from functools import lru_cache
+import warnings
+
+import h5py
+import numpy as np
+import pandas as pd
+
+from agent.tools._file_identity import checked_file
+from .categorical import annotation_fields, fields, has_field, is_label_table, label_table, matching_positions, selected_observations, table_fields
+
+MODES = ('original', 'standardized', 'hierarchical')
+EXTRA_FIGURES = ('composition', 'sankey', 'umap')
+SIDES = ('prediction', 'reference')
+PATHS = dict(prediction='input_path', reference='reference_path')
+STATUS = dict(missing='Missing label', abstained='Abstained')
+MISSING = dict(prediction='Missing prediction label', reference='Missing reference label')
+
+
+def resolve_fields(values, context=None):
+    """Resolve exact columns, returning a scoped field question for real ambiguity."""
+    from agent.orchestration.scientific_inputs import (
+        ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement)
+    args = dict(values)
+    if args.get('reference_path') is None:
+        args['reference_path'] = args['input_path']
+
+    def question(argument, options, text, *, source=True):
+        if context is None:
+            raise ValueError(text + (' Available fields: ' + ', '.join(options) if options else ''))
+        raise ScientificInputRequired(ScientificInputRequirement(argument, argument, 'scalar',
+            choices=tuple(options), dependencies=('source:bytes',),
+            applicability={} if source else dict(observed_selection=True),
+            messages=(text,)), bindings=args)
+
+    for side in SIDES:
+        key = side + '_label'
+        requested = args.get(key)
+        path = args[PATHS[side]]
+        if context is not None:
+            observed = context.existing(path)
+            if observed is None:
+                continue
+            path = checked_file(observed.path, observed.sha256)
+        table = is_label_table(path)
+        if table:
+            id_key = side + '_cell_id_column'
+            names = table_fields(path)
+            if args.get(id_key) is None and args['input_path'] == args['reference_path']:
+                other = 'reference' if side == 'prediction' else 'prediction'
+                if args.get(other + '_cell_id_column') in names:
+                    args[id_key] = args[other + '_cell_id_column']
+            if args.get(id_key) not in names:
+                question(id_key, names, f'Select the cell identifier field in the {side} table.', source=False)
+            names.remove(args[id_key])
+            roles = {}
+        else:
+            names = fields(path)
+            if requested and requested not in names and has_field(path, requested):
+                names.append(requested)
+            roles = annotation_fields(path, names)
+        if requested in names:
+            continue
+        if side == 'prediction':
+            candidates = list(roles) or names
+        else:
+            candidates = [name for name in names if name not in roles] or names
+        if args['input_path'] == args['reference_path']:
+            other = 'reference' if side == 'prediction' else 'prediction'
+            candidates = [name for name in candidates if name != args.get(other + '_label')]
+        if requested is None and len(candidates) == 1:
+            args[key] = candidates[0]
+        elif candidates or names:
+            question(key, candidates if requested is None and candidates else names,
+                     f'Select the {side} label field.', source=not table)
+        elif context is not None:
+            raise ScientificDiagnostic('ANNOTATION_LABEL_UNAVAILABLE',
+                                       f'The selected {side} source has no available label field.')
+        else:
+            raise ValueError(f'The selected {side} source has no available label field.')
+    try:
+        figures = requested_figures(args)
+    except ValueError:
+        question('classification_figure', EXTRA_FIGURES, 'Select the additional classification figure.', source=False)
+    if context is not None and 'umap' in figures:
+        if args.get('coordinates_path') is None:
+            sources = [context.existing(args[PATHS[side]]) for side in SIDES]
+            slot = args.get('umap_slot', 'X_umap')
+            if all(source is not None for source in sources) and not any(
+                    has_field(source.path, slot, axis='obsm') for source in sources):
+                from agent.orchestration.scientific_inputs import parameter_requirements
+                raise ScientificInputRequired(*parameter_requirements(context.tool, ('coordinates_path',)), bindings=args)
+    return args
+
+
+def observations(path, label, id_column, status_column=None):
+    if is_label_table(path):
+        return label_table(path, id_column, columns=(label, *([status_column] if status_column else []))), None
+    role = annotation_fields(path, (label,)).get(label)
+    columns = [label]
+    if status_column:
+        columns.append(status_column)
+    if role == 'annotation':
+        columns += ['annotation_status', 'annotation_relation', 'agcell_id', 'cell_ontology_id', 'cell_ontology_mapping']
+    if role == 'label_transfer':
+        columns.append('prediction_status')
+    with h5py.File(path, 'r') as handle:
+        available = handle['obs'].attrs['column-order']
+        requested = tuple(dict.fromkeys(name for name in columns if name in available))
+        if label not in requested or status_column and status_column not in requested:
+            raise ValueError('Select actual label and status fields.')
+        return selected_observations(handle, requested), role
+
+
+def aligned_observations(args):
+    output, roles = {}, {}
+    for side in SIDES:
+        output[side], roles[side] = observations(args[PATHS[side]], args[side + '_label'],
+            args.get(side + '_cell_id_column'), args.get(side + '_status_column'))
+    n_reference = len(output['reference'])
+    selected = output['prediction'].index
+    if not len(selected):
+        raise ValueError('Select a nonempty prediction population.')
+    output['reference'] = output['reference'].iloc[matching_positions(selected, output['reference'].index)]
+    return output, roles, n_reference
+
+
+def normalized_label(value):
+    if pd.isna(value) or isinstance(value, str) and not value.strip():
+        return None
+    # Observation readers permit numeric categories. Keep their type distinct
+    # from literal text while preserving exact string labels, including UNK.
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def status_rows(frame, side, role, args):
+    label = frame[args[side + '_label']].map(normalized_label).astype(object)
+    label = label.where(label.notna(), None)
+    missing = label.isna()
+    declared = args.get(side + '_abstentions', ())
+    declared = (declared,) if isinstance(declared, str) else declared
+    abstained = label.isin(declared)
+    if role == 'label_transfer' and 'prediction_status' in frame:
+        abstained |= frame['prediction_status'].eq('unassigned')
+    if role == 'annotation' and 'annotation_status' in frame:
+        inherited = frame.get('annotation_relation', pd.Series(index=frame.index, dtype=object)).isin(
+            ('inherited', 'parent_child_conflict'))
+        abstained |= frame['annotation_status'].isin(('unassigned', 'unresolved', 'ambiguous', 'insufficient_evidence')) & ~inherited
+    status = args.get(side + '_status_column')
+    if status:
+        levels = args.get(side + '_abstention_statuses', ())
+        levels = (levels,) if isinstance(levels, str) else levels
+        if not levels:
+            raise ValueError(f'Declare which {side} statuses indicate abstention.')
+        abstained |= frame[status].isin(levels)
+    result = np.select([abstained, missing], ['abstained', 'missing'], default='labeled')
+    return label.tolist(), result.tolist()
+
+
+def identity_reference(mode):
+    from .sequence_prediction import library
+    from .unified_annotation import installed, read_only, read_ontology
+    from agent.tools._native_process import NativeExecutionError
+    try:
+        entry = installed(library())
+    except (NativeExecutionError, ValueError) as exc:
+        return None, None, str(exc)
+    resource = entry['resource']['database']
+    path = checked_file(resource['path'], resource['sha256'])
+    ontology = None
+    if mode == 'hierarchical':
+        with read_only(path) as db:
+            ontology = read_ontology(db)
+        checked_file(path, resource['sha256'])
+    return entry, ontology, None
+
+
+def identity_rows(data, roles, labels, statuses, mapping, mode):
+    from .unified_annotation import observed_cell_identities
+
+    if set(mapping) - set(SIDES) or any(not isinstance(rows, dict) for rows in mapping.values()):
+        raise ValueError('Supply evaluation-only label mappings keyed by prediction or reference.')
+    entry, ontology, unavailable = identity_reference(mode)
+    aliases = {label for values in labels.values() for label in values if isinstance(label, str)}
+    for side, rows in mapping.items():
+        if any(name not in labels[side] or not isinstance(target, str) or not target.strip()
+               for name, target in rows.items()):
+            raise ValueError('Label mappings require observed source labels and nonempty exact targets.')
+        aliases.update(rows.values())
+    matches = observed_cell_identities(entry, aliases) if entry and aliases else {}
+
+    def resolve(frame, side, mode_role):
+        columns = {name: frame[name].astype(object).where(frame[name].notna(), None).tolist()
+                   for name in ('agcell_id', 'cell_ontology_id', 'cell_ontology_mapping') if name in frame}
+        for i, (label, status) in enumerate(zip(labels[side], statuses[side])):
+            if status != 'labeled':
+                yield (None, None, status)
+                continue
+            if label in mapping.get(side, {}):
+                target = mapping[side][label]
+                hit = matches.get(target)
+                yield (hit['identity'], hit['cell_ontology_id'], 'researcher') if hit else (target, None, 'researcher')
+                continue
+            if mode_role == 'annotation':
+                agcell = columns.get('agcell_id', ())
+                term = columns.get('cell_ontology_id', ())
+                relation = columns.get('cell_ontology_mapping', ())
+                agcell, term, relation = (v[i] if v else None for v in (agcell, term, relation))
+                if term and relation == 'equivalent':
+                    yield (term, term, 'annotation')
+                    continue
+                if agcell:
+                    yield (agcell, None, 'annotation')
+                    continue
+            hit = matches.get(label)
+            yield (hit['identity'], hit['cell_ontology_id'], 'marker_reference') if hit else (None, None, 'unresolved')
+
+    identities = {side: list(resolve(data[side], side, roles[side])) for side in SIDES}
+    local_targets = {row[0] for rows in identities.values() for row in rows if row[2] == 'researcher'}
+    for side, rows in identities.items():
+        identities[side] = [(label, None, 'researcher_target') if record[2] == 'unresolved' and label in local_targets else record
+                            for label, record in zip(labels[side], rows)]
+    return identities, ontology, entry, unavailable
+
+
+def relationship(prediction, reference, ontology):
+    pred, p_cl, p_source = prediction
+    ref, r_cl, r_source = reference
+    if p_source in STATUS:
+        return ('prediction_' + p_source, ())
+    if r_source in STATUS:
+        return ('reference_' + r_source, ())
+    if pred is not None and pred == ref:
+        return ('equivalent', ())
+    if ontology is not None and p_cl in ontology.terms and r_cl in ontology.terms:
+        if path := ontology.path(r_cl, p_cl):
+            return ('broader_compatible', path)
+        if path := ontology.path(p_cl, r_cl):
+            return ('finer_unverified', path)
+    # The published CL is_a graph has no disjointness assertion. Distinct
+    # non-nested concepts remain unresolved rather than being inferred disjoint.
+    return ('unresolved', ())
+
+
+def comparison_keys(labels, statuses, identities=None):
+    from .categorical import label_token
+    keys, display = {}, {}
+    for side in SIDES:
+        values = labels[side]
+        records = identities[side] if identities else [(None, None, None)] * len(values)
+        keys[side] = []
+        for label, status, (identity, _, _) in zip(values, statuses[side], records):
+            if status != 'labeled':
+                token = (status, side)
+                title = MISSING[side] if status == 'missing' else f'Abstained {side}'
+            elif identity is not None:
+                token, title = ('identity', identity), identity
+            else:
+                token, title = ('label', label_token(label, source=side, allow_boolean=True)), str(label)
+            keys[side].append(token)
+            display[token] = title
+    duplicates = Counter(display.values())
+    for token, name in display.items():
+        if duplicates[name] > 1:
+            display[token] = f'{name} ({token[0]} {token[1]})'
+    return keys, display
+
+
+def classification_statistics(keys, display):
+    from epizoo.metrics.classification import compute_classification_metrics
+    from sklearn.metrics import balanced_accuracy_score, classification_report, confusion_matrix, f1_score
+
+    order = sorted(display, key=lambda key: (display[key], key))
+    names = [display[key] for key in order]
+    positions = {key: i for i, key in enumerate(order)}
+    truth, prediction = ([positions[key] for key in keys[side]] for side in ('reference', 'prediction'))
+    indices = list(range(len(order)))
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', category=UserWarning, message='.*single label.*')
+        warnings.filterwarnings('ignore', category=UserWarning, message='y_pred contains classes not in y_true')
+        warnings.filterwarnings('ignore', category=RuntimeWarning, message='invalid value encountered.*')
+        scores = compute_classification_metrics(truth, prediction)
+        scores.update(micro_f1=f1_score(truth, prediction, average='micro', zero_division=0),
+                      weighted_f1=f1_score(truth, prediction, average='weighted', zero_division=0),
+                      balanced_accuracy=balanced_accuracy_score(truth, prediction))
+        report = classification_report(truth, prediction, labels=indices,
+                                       output_dict=True, zero_division=0)
+        counts = confusion_matrix(truth, prediction, labels=indices)
+        normalized = confusion_matrix(truth, prediction, labels=indices, normalize='true')
+    rows = pd.DataFrame([dict(label=title, support=int(report[str(i)]['support']),
+                              **{k: report[str(i)][k] for k in ('precision', 'recall', 'f1-score')})
+                         for i, title in enumerate(names)])
+    per_class = rows.rename(columns={'f1-score': 'f1'})
+    metrics = {key: float(value) if np.isfinite(value) else None for key, value in scores.items()}
+    metrics.update(accuracy=metrics['acc'], cohen_kappa=metrics['kappa'], label_set=names,
+                   reference_label_set=[names[i] for i in sorted(set(truth))],
+                   prediction_label_set=[names[i] for i in sorted(set(prediction))],
+                   n_cells=len(truth), undefined=dict(per_class='zero', confusion_zero_reference_row='zero',
+                                                     undefined_kappa=None))
+    return metrics, per_class, counts, normalized
+
+
+def table(frame, path, *, index=False):
+    frame.to_csv(path, sep='\t', index=index, na_rep='')
+
+
+def publish_statistics(root, keys, display, *, prefix='', figures=True):
+    from agent.tools.models.scientific_figures import classification_evaluation
+    metrics, per_class, counts, normalized = classification_statistics(keys, display)
+    if root is not None:
+        names = metrics['label_set']
+        table(per_class, root / (prefix + 'per-class.tsv'))
+        for name, matrix in [('confusion-counts', counts), ('confusion-reference-normalized', normalized)]:
+            data = pd.DataFrame(matrix, index=pd.Index(names, name='reference \\ prediction'), columns=names)
+            table(data, root / (prefix + name + '.tsv'), index=True)
+        if figures:
+            classification_evaluation(counts, normalized, per_class, root)
+    return metrics
+
+
+def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=None):
+    mode = args.get('classification_mode', 'original')
+    mapping = args.get('label_mappings') or {}
+    if mode not in MODES or mode == 'original' and mapping:
+        raise ValueError('Select standardized or hierarchical evaluation to apply evaluation-only label mappings.')
+    incompatible = args.get('incompatible_pairs') or {}
+    if incompatible and mode != 'hierarchical':
+        raise ValueError('Explicit incompatibility evidence applies to hierarchical evaluation.')
+    labels, statuses = {}, {}
+    comparison = pd.DataFrame(dict(cell_id=data['prediction'].index))
+    for side in SIDES:
+        labels[side], statuses[side] = status_rows(data[side], side, roles[side], args)
+        comparison[side + '_label'] = labels[side]
+        comparison[side + '_status'] = statuses[side]
+    keys, titles = comparison_keys(labels, statuses)
+    original = publish_statistics(root, keys, titles)
+    n = len(comparison)
+    coverage = {side: dict(Counter(statuses[side])) for side in SIDES}
+    scores = dict(original, original=original, reference_cells=n_reference, requested_prediction_cells=n,
+                  aligned_cells=n, evaluation_coverage=n / len(data['prediction']),
+                  reference_population_coverage=n / n_reference,
+                  paired_labeled_cells=sum(a == b == 'labeled' for a, b in zip(*statuses.values())),
+                  annotation_coverage=coverage['prediction'].get('labeled', 0) / n,
+                  status_counts=coverage, classification_mode=mode,
+                  evaluation_fields={side: dict(label=args[side + '_label'], source_role=roles[side],
+                                                cell_id_column=args.get(side + '_cell_id_column')) for side in SIDES},
+                  denominators=dict(population='all selected prediction cell identities, exact join',
+                                    metrics=n, macro='observed union of both comparison label sets',
+                                    weighted='reference support', balanced='mean recall over reference classes',
+                                    missing='role-specific outcomes with zero exact credit, including when both sides are missing'))
+    if source_pins is not None:
+        for side, entry in scores['evaluation_fields'].items():
+            entry['source_sha256'] = source_pins[args[PATHS[side]]]['sha256']
+    resource_pin = None
+    if mode != 'original':
+        identities, ontology, entry, unavailable = identity_rows(data, roles, labels, statuses, mapping, mode)
+        keys_std, names = comparison_keys(labels, statuses, identities)
+        scores['standardized'] = publish_statistics(root, keys_std, names, prefix='standardized-', figures=False)
+        scores['standardized']['mapping_coverage'] = {side: sum(row[0] is not None for row in rows) / n
+                                                      for side, rows in identities.items()}
+        if entry is not None:
+            resource_pin = entry['resource']['database']
+            scores['identity_reference'] = dict(id=entry['id'], sha256=resource_pin['sha256'])
+        elif unavailable:
+            scores['identity_reference_unavailable'] = unavailable
+        for side, rows in identities.items():
+            comparison[side + '_identity'] = [row[0] for row in rows]
+            comparison[side + '_cl'] = [row[1] for row in rows]
+            comparison[side + '_mapping_source'] = [row[2] for row in rows]
+        records = pd.concat([comparison[[side + suffix for suffix in ('_label', '_identity', '_cl', '_mapping_source')]]
+            .set_axis(['label', 'identity', 'cell_ontology_id', 'source'], axis=1).assign(side=side) for side in SIDES])
+        if root is not None:
+            table(records.drop_duplicates().assign(scope='selected evaluation sources and fields'), root / 'label-mappings.tsv')
+        if mode == 'hierarchical':
+            pair = lru_cache(maxsize=None)(lambda p, r: relationship(p, r, ontology))
+            relationships, paths = zip(*(pair(p, r) for p, r in zip(identities['prediction'], identities['reference'])))
+            relationships = list(relationships)
+            provenance = []
+            for value, p, r in zip(relationships, identities['prediction'], identities['reference']):
+                if value in ('broader_compatible', 'finer_unverified'):
+                    provenance.append('cell_ontology_is_a')
+                elif value == 'equivalent':
+                    declared = any(row[2].startswith('researcher') for row in (p, r))
+                    provenance.append('researcher' if declared else 'verified_identity')
+                else:
+                    provenance.append(None)
+            declarations = set()
+            for prediction, references in incompatible.items():
+                references = (references,) if isinstance(references, str) else references
+                if (prediction not in labels['prediction'] or not isinstance(references, (list, tuple))
+                        or not references or any(not isinstance(ref, str) or ref not in labels['reference'] for ref in references)):
+                    raise ValueError('Incompatibility evidence must name observed prediction and reference labels.')
+                declarations.update((prediction, ref) for ref in references)
+            for i, (p, r) in enumerate(zip(labels['prediction'], labels['reference'])):
+                if (p, r) in declarations and statuses['prediction'][i] == statuses['reference'][i] == 'labeled':
+                    if relationships[i] != 'unresolved':
+                        raise ValueError('A declared incompatible pair conflicts with a qualified identity relationship.')
+                    relationships[i] = 'incompatible'
+                    provenance[i] = 'researcher'
+            comparison['hierarchical_relationship'] = relationships
+            comparison['relationship_source'] = provenance
+            comparison['is_a_path'] = [' > '.join(path) for path in paths]
+            relationship_counts = Counter(relationships)
+            scores['hierarchical'] = dict(counts=dict(relationship_counts), denominator=n,
+                proportions={name: count / n for name, count in relationship_counts.items()},
+                exact_agreement=relationship_counts['equivalent'] / n,
+                exact_or_broader_compatible=(relationship_counts['equivalent'] + relationship_counts['broader_compatible']) / n,
+                incompatibility_evidence=incompatible,
+                non_nested_policy='Non-nested pairs without explicit incompatibility evidence remain unresolved.')
+    if root is not None:
+        table(comparison, root / 'cell-comparison.tsv')
+        if source_pins is not None:
+            scores.update(optional_figures(root, args, data, keys, titles, source_pins))
+    return scores, resource_pin
+
+
+def requested_figures(args):
+    selected = args.get('classification_figure')
+    figures = args.get('classification_figures', ())
+    if isinstance(figures, str):
+        # A confirmed structured choice resolves a previously quoted figure name.
+        figures = () if selected and figures not in EXTRA_FIGURES else (figures,)
+    figures = (*figures, *([selected] if selected else []))
+    if any(figure not in EXTRA_FIGURES for figure in figures):
+        raise ValueError('Select composition, sankey or umap.')
+    return tuple(dict.fromkeys(figures))
+
+
+def optional_figures(root, args, data, keys, titles, source_pins):
+    from agent.tools.models.scientific_figures import composition, save
+    figures = requested_figures(args)
+    plotted = {side.capitalize(): [titles[key] for key in keys[side]] for side in reversed(SIDES)}
+    evidence = {}
+    if 'composition' in figures:
+        composition(plotted, root, 'composition.png', 'Reference and predicted label composition')
+    if 'sankey' in figures:
+        from .categorical_flow import sankey
+        stages = [(side, args[side + '_label']) for side in ('reference', 'prediction')]
+        vectors = [pd.Series(values) for values in plotted.values()]
+        pins = [source_pins[args[PATHS[side]]] for side, _ in stages]
+        sankey(data['prediction'].index, [column for _, column in stages], vectors, pins, root)
+    if 'umap' in figures:
+        from matplotlib.figure import Figure
+        from agent.report.annotation_visualization import label_umap
+        from .categorical import coordinates
+        slot = args.get('umap_slot', 'X_umap')
+        # The prediction dataset is the population owner. Use reference
+        # coordinates only when that exact slot is absent from the predictions.
+        path = args.get('coordinates_path') or next((args[PATHS[side]] for side in SIDES
+                    if has_field(args[PATHS[side]], slot, axis='obsm')), None)
+        if path is None:
+            raise ValueError('No selected dataset contains the requested UMAP coordinates.')
+        ids, xy = coordinates(path, source_pins[path]['sha256'], slot)
+        xy = xy[matching_positions(data['prediction'].index, ids, source='UMAP')]
+        palette = sorted(set().union(*map(set, plotted.values())))
+        fig = Figure(figsize=(12, 5))
+        label_umap(fig, xy, plotted['Reference'], palette, 'Reference labels',
+                   adjacent=(xy, 'Predicted labels'), adjacent_labels=plotted['Prediction'])
+        save(fig, root, 'umap-comparison.png')
+        evidence['umap'] = dict(slot=slot, source_sha256=source_pins[path]['sha256'], n_cells=len(xy))
+    return evidence

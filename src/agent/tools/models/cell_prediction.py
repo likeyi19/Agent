@@ -25,8 +25,8 @@ def reference_labels(data, column, table=None, cell_id_column=None):
         return data.obs[column]
     if not cell_id_column:
         raise ValueError('Select the cell identifier column in the label table')
-    labels = pd.read_csv(table, sep=None, engine='python', dtype=str, keep_default_na=False)
-    labels = labels.set_index(cell_id_column, verify_integrity=True)
+    from agent.tools.analysis.categorical import label_table
+    labels = label_table(table, cell_id_column)
     if not data.obs_names.is_unique or not data.obs_names.isin(labels.index).all():
         raise ValueError('Each training cell must match one label-table row by cell identity')
     return labels.loc[data.obs_names, column]
@@ -92,6 +92,7 @@ def inference_loader(method, sentences, species, max_length, batch_size):
 
 
 def annotation_result(source, model, sentences, classes, provenance, *, embeddings, rare_threshold):
+    from agent.tools.analysis.categorical import classifier_label_fields
     from .epiagent import classify
     method = provenance['method']
     common = {k:provenance[k] for k in ('device', 'max_length', 'batch_size')}
@@ -99,8 +100,13 @@ def annotation_result(source, model, sentences, classes, provenance, *, embeddin
         result = classify(model, sentences, embeddings=embeddings, rare_threshold=rare_threshold, **common)
     else:
         from epizoo.inference.annotation import predict_cell_types
+        from agent.tools.training_progress import observe_inference
         loader = inference_loader(method, sentences, provenance['species'], common['max_length'], common['batch_size'])
-        result = predict_cell_types(model, loader, device=common['device'], return_cell_emb=embeddings)
+        from epizoo.inference.utils import get_input_ids
+        result = predict_cell_types(model, observe_inference(loader, cell_count=lambda batch: len(get_input_ids(batch))),
+                                    device=common['device'], return_cell_emb=embeddings, show_progress=False)
+    from agent.tools.training_progress import phase
+    phase('saving_result')
     probs = np.asarray(result['predicted_probabilities'])
     if probs.shape != (source.n_obs, len(classes)) or not np.isfinite(probs).all():
         raise ValueError('Native probability matrix differs from query cells or classifier vocabulary')
@@ -118,7 +124,10 @@ def annotation_result(source, model, sentences, classes, provenance, *, embeddin
     add(source.obsm, method+'_class_probabilities', probs)
     if embeddings:
         add(source.obsm, 'X_'+method+'_classifier', result['cell_embeddings'])
-    add(source.uns, method+'_classifier', dict(provenance, classes=classes, rare_threshold=rare_threshold))
+    label_fields = {field: role for field, role in classifier_label_fields(method).items()
+                    if role + '_labels' in result}
+    add(source.uns, method+'_classifier', dict(provenance, classes=classes, rare_threshold=rare_threshold,
+                                              label_fields=label_fields))
     return source
 
 

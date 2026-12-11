@@ -364,3 +364,40 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
                     batch_size=7, steps=9, input_path=str(matrix))
     assert {key: step.arguments[key] for key in expected} == expected
     assert sum('semantic_prompt_version' in call for call in model.calls) == 1
+
+
+def test_sankey_compiles_five_exact_captured_sources(tmp_path):
+    tool = 'summarize_cell_observations'
+    stages = json.dumps([f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)])
+    utterance = 'Create a Sankey for ' + stages
+
+    class Candidate(Model):
+        def complete(self, *, prompt, response_schema):
+            payload = json.loads(prompt)
+            if 'turn_schema_version' in payload:
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target=tool,
+                    roles=[dict(tool=tool, port='dataset', source='source.0')],
+                    arguments=[dict(tool=tool, argument='sankey_stages', literal=stages,
+                                    start=utterance.index(stages), end=len(utterance))])))
+            if 'semantic_prompt_version' in payload:
+                selectors = [dict(target=port, source=dict(kind='input', input=argument))
+                             for port, argument in [('dataset', 'input_path'), ('sankey_stages', 'sankey_stages')]]
+                selectors.append(dict(target='figure', source=dict(kind='registered_choice', choice='sankey')))
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[dict(
+                    step_id='sankey', tool=tool, sources=selectors, control_dependencies=[])])))
+            return super().complete(prompt=prompt, response_schema=response_schema)
+
+    app, executor = setup(tmp_path, Candidate(tool=tool))
+    sources = []
+    for i in range(5):
+        path = tmp_path / f'source-{i}.h5ad'
+        ad.AnnData(obs=pd.DataFrame({'label': ['A', 'B']}, index=['a', 'b'])).write_h5ad(path)
+        sources.append(app.resources.register(f's{i}', path, input_type='h5ad', label=path.name,
+                                              session_id='session', attribution='controlled fixture'))
+    group = app.resources.compose_group([source.resource_id for source in sources], attachment_candidates=True)
+    outcome = app.submit_turn('session', 'task', utterance, expected_generation=0, registered_input=group)
+    assert outcome.error and outcome.error.code == 'TEST_SCIENCE_WITHHELD', outcome.to_dict()
+    args = executor.plans[0].steps[0].arguments
+    assert args['sankey_sources'] == {
+        f'source.{i}': {'path': source.source_path, 'sha256': source.source_sha256}
+        for i, source in enumerate(sources)}

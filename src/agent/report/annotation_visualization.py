@@ -315,17 +315,20 @@ def render(figure,data):
     else:raise ValueError('Unknown annotation figure kind')
 
 
-def label_umap(figure,xy,labels,palette_labels,title, *, adjacent=None, palette=None, point_size=None):
+def label_umap(figure,xy,labels,palette_labels,title, *, adjacent=None, adjacent_labels=None, palette=None, point_size=None):
     palette = _palette(palette_labels) if palette is None else palette
     if adjacent is None:
         _scatter(figure.add_axes((.08,.12,.6,.78)),xy,labels,palette,title,point_size)
         legend_x = .7
     else:
         other_xy, other_title = adjacent
-        for left, coords, caption in ((.05,xy,title),(.41,other_xy,other_title)):
-            _scatter(figure.add_axes((left,.13,.31,.73)),coords,labels,palette,caption,point_size)
+        other_labels = labels if adjacent_labels is None else adjacent_labels
+        for left, coords, values, caption in ((.05,xy,labels,title),(.41,other_xy,other_labels,other_title)):
+            _scatter(figure.add_axes((left,.13,.31,.73)),coords,values,palette,caption,point_size)
         legend_x = .74
     present=set(labels)
+    if adjacent_labels is not None:
+        present.update(adjacent_labels)
     legend=[(label,color) for label,color in palette.items() if label in present]
     shown=legend[:30]
     handles=[Line2D([],[],marker='o',linestyle='',color=c,label=l if l is not None else 'Missing / unassigned') for l,c in shown]

@@ -447,12 +447,12 @@ def group_choices(binding, registry):
 
 
 def source_field_choices(binding):
-    """Shallow H5AD observation field offers, never scientific qualification.
+    """Shallow H5AD observation and tabular field offers.
 
     Registration/consumption owns byte integrity. No values, categories or matrix
     arrays are read here; the selected scientific consumer checks their meaning.
     """
-    from agent.tools.analysis.categorical import fields
+    from agent.tools.analysis.categorical import fields, is_label_table, table_fields
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
     if type(binding) is not RegisteredInputGroup:
         raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
@@ -479,6 +479,17 @@ def source_field_choices(binding):
                                 and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
                     axes[axis] = dict(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
                 row['axes'] = axes
+            except (ValueError, TypeError, OSError, KeyError, UnicodeError):
+                pass
+        if (member['input_type'] == 'attachment' and row['source_sha256'] is not None
+                and Path(member['label']).suffix.lower() in ('.csv', '.tsv')):
+            try:
+                path = member['source_path']
+                if is_label_table(path):
+                    names = table_fields(path)
+                    eligible = [name for name in names if name.strip() and len(name) <= 80
+                                and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
+                    row.update(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
             except (ValueError, TypeError, OSError, KeyError, UnicodeError):
                 pass
         rows.append(row)

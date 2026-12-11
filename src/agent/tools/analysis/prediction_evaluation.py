@@ -25,6 +25,26 @@ PT_FIGURES = {
 FIGURES += tuple((name, Path(name).stem) for name in PT_FIGURES)
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in PT_FIGURES.items()})
 DELIVERY_FILES['pt-da.tsv.gz'] = ('Measured and predicted changes by cCRE', 'application/gzip')
+CLASSIFICATION_TABLES = {
+    'per-class.tsv': 'Per-class classification metrics',
+    'confusion-counts.tsv': 'Confusion matrix counts',
+    'confusion-reference-normalized.tsv': 'Reference-normalized confusion matrix',
+}
+CLASSIFICATION_FIGURES = {
+    'confusion.png': 'Classification confusion matrix',
+    'confusion-reference-normalized.png': 'Reference-normalized confusion matrix',
+    'per-class.png': 'Per-class precision, recall and F1',
+    'composition.png': 'Reference and predicted label composition',
+    'sankey.png': 'Aligned categorical label flows',
+    'umap-comparison.png': 'Reference and predicted labels on shared UMAP coordinates',
+}
+FIGURES += tuple((name, Path(name).stem) for name in CLASSIFICATION_FIGURES if name != 'confusion.png')
+DELIVERY_FILES.update({name: (title, 'image/png') for name, title in CLASSIFICATION_FIGURES.items()})
+DELIVERY_FILES.update({name: (title, 'text/tab-separated-values; charset=utf-8')
+    for name, title in {**CLASSIFICATION_TABLES, **{'standardized-' + name: 'Standardized ' + title
+        for name, title in CLASSIFICATION_TABLES.items()}, 'cell-comparison.tsv': 'Cell-aligned label comparison',
+        'label-mappings.tsv': 'Scoped biological identity mappings', 'sankey.tsv': 'Exact categorical flow counts'}.items()})
+DELIVERY_FILES['sankey.json'] = ('Ordered stages and categorical flow evidence', 'application/json')
 
 
 def evaluation_files(value):
@@ -34,17 +54,36 @@ def evaluation_files(value):
         return ('metrics.json',)
     if value['profile']==digest([KIND,1]):
         return ('metrics.json',)
+    if value['result']['evaluation'] == 'classification' and value['profile'] == digest([KIND,3]):
+        args = value['arguments']
+        files = ['metrics.json', *CLASSIFICATION_TABLES, 'cell-comparison.tsv',
+                 'confusion.png', 'confusion-reference-normalized.png', 'per-class.png']
+        if args.get('classification_mode', 'original') != 'original':
+            files += ['label-mappings.tsv', *('standardized-' + name for name in CLASSIFICATION_TABLES)]
+        from .annotation_evaluation import requested_figures
+        figures = requested_figures(args)
+        if 'composition' in figures:
+            files.append('composition.png')
+        if 'sankey' in figures:
+            files += ['sankey.png', 'sankey.tsv', 'sankey.json']
+        if 'umap' in figures:
+            files.append('umap-comparison.png')
+        return tuple(files)
     return ('metrics.json','confusion.png' if value['result']['evaluation']=='classification' else 'correlations.png')
 
 FACT_FIELDS = ('evaluation','n_cells')
 RESULT_FIELDS = dict(status=(str,), evaluation=(str,), n_cells=(int,), manifest_path=(str,), manifest_sha256=(str,),
                      metrics_path=(str,), metrics_sha256=(str,))
-publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND,2]), historical_profiles=(digest([KIND,1]),),
+publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND,3]),
+    historical_profiles=(digest([KIND,1]), digest([KIND,2])),
     verifier=VERIFIER, files=evaluation_files, arguments=_serialize,outputs={'metrics':'metrics.json'})
 arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
 
 
 def prepare_operation(arguments, context):
+    if arguments.get('evaluation') == 'classification' and arguments.get('input_path') is not None:
+        from .annotation_evaluation import resolve_fields
+        return resolve_fields(arguments, context)
     # PT derives preprocessing from the prediction in prepare_pt_reference.
     # Imputation still requires independent provenance for measured native TF-IDF.
     if arguments.get('evaluation') in ('imputation', 'perturbation_response') and arguments.get('reference_model_resource_id'):
@@ -91,14 +130,18 @@ def prepare_operation(arguments, context):
     return result
 
 
-def evaluate_cell_predictions(input_path, reference_path, output_dir, evaluation, *, reference_label=None,
+def evaluate_cell_predictions(input_path, reference_path=None, *, output_dir, evaluation, reference_label=None,
                               prediction_label=None, reference_model_resource_id=None, control_label=None,
-                              context_column=None, reference_matrix_semantics=None, reference_assembly=None):
+                              context_column=None, reference_matrix_semantics=None, reference_assembly=None,
+                              classification_mode=None, label_mappings=None, classification_figures=None,
+                              classification_figure=None, incompatible_pairs=None,
+                              prediction_cell_id_column=None, reference_cell_id_column=None,
+                              prediction_status_column=None, reference_status_column=None,
+                              prediction_abstentions=None, reference_abstentions=None,
+                              prediction_abstention_statuses=None, reference_abstention_statuses=None,
+                              umap_slot=None, coordinates_path=None):
     values = locals().copy()
-    for key in ('control_label', 'context_column', 'reference_matrix_semantics', 'reference_assembly'):
-        if values[key] is None:
-            del values[key]
-    return execute(values)
+    return execute({key: value for key, value in values.items() if value is not None})
 
 
 def execute(values, execution_identity=None):
@@ -112,33 +155,15 @@ def evaluate(predicted, reference, args, *, figure_dir=None):
         from .response_evaluation import evaluate_populations
         return evaluate_populations(predicted, reference, args, figure_dir)
     import numpy as np
-    from epizoo.metrics.classification import compute_classification_metrics
     from epizoo.metrics.correlations import compute_imputation_correlations, get_matrix, rowwise_pearson
-    from agent.tools.analysis.categorical import require_same_cells
-
-    def positions(selected, available):
-        if not selected.is_unique or not available.is_unique or not all(selected) or not all(available):
-            raise ValueError('Evaluation requires distinct nonempty axis identities')
-        indices = available.get_indexer(selected)
-        if (indices < 0).any():
-            raise ValueError('Reference lacks selected prediction identities')
-        return indices
-    rows = positions(predicted.obs_names, reference.obs_names)
-    require_same_cells(tuple(predicted.obs_names), tuple(reference.obs_names[rows]))
+    from .categorical import matching_positions
+    rows = matching_positions(predicted.obs_names, reference.obs_names)
     label = args.get('reference_label')
     coverage = dict(n_cells=predicted.n_obs, reference_cells=reference.n_obs)
     if args['evaluation'] == 'classification':
-        if not label or not args.get('prediction_label'):
-            raise ValueError('Select the prediction and reference label columns')
-        truth = reference.obs[label].iloc[rows].tolist()
-        predictions = predicted.obs[args['prediction_label']].tolist()
-        if not all(isinstance(v,str) and v.strip() for v in (*truth,*predictions)):
-            raise ValueError('Evaluation requires original cell type names for each cell')
-        if figure_dir is not None:
-            from agent.tools.models.scientific_figures import confusion
-            confusion(truth,predictions,figure_dir)
-        scores = compute_classification_metrics(truth,predictions)
-        return dict(coverage, **{k:float(v) if np.isfinite(v) else None for k,v in scores.items()})
+        from .annotation_evaluation import evaluate_frames
+        return evaluate_frames(dict(prediction=predicted.obs, reference=reference.obs.iloc[rows]),
+            dict(prediction=None, reference=None), args, reference.n_obs, figure_dir)[0]
     if args['evaluation'] != 'imputation':
         raise ValueError('Choose classification or imputation evaluation')
     provenance = predicted.uns.get('imputation',{})
@@ -154,7 +179,7 @@ def evaluate(predicted, reference, args, *, figure_dir=None):
             reference.uns.get('assembly',provenance['assembly']) != provenance['assembly']):
         raise ValueError('Select reference native TF-IDF with matching model preprocessing and assembly')
     coverage_features = reference.n_vars
-    cols = positions(predicted.var_names, reference.var_names)
+    cols = matching_positions(predicted.var_names, reference.var_names, axis='feature')
     reference = reference[rows,cols]
     if label:
         if not all(isinstance(v,str) and v.strip() for v in reference.obs[label]):
@@ -233,16 +258,48 @@ def prepare_pt_reference(predicted, reference, args, checksum, catalog):
 
 
 def _execute(args, execution_identity):
-    import anndata as ad
     root = Path(args['output_dir'])
     root.mkdir(parents=True,exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Evaluation requires an empty result directory')
-    paths = {args['input_path'],args['reference_path']}
+    classification = args['evaluation'] == 'classification'
+    paths = {args['input_path'], args.get('reference_path') or args['input_path']}
+    if classification and args.get('coordinates_path'):
+        paths.add(args['coordinates_path'])
     before = snapshots(paths)
     sources = file_closure(paths)
-    from contextlib import ExitStack
     backed = 'r' if args['evaluation'] == 'perturbation_response' else None
+    if classification:
+        from .annotation_evaluation import aligned_observations, evaluate_frames, resolve_fields
+        resolved = resolve_fields(args)
+        data, roles, reference_cells = aligned_observations(resolved)
+        scores, resource = evaluate_frames(data, roles, resolved, reference_cells, root,
+            source_pins={pin['path']: pin for pin in sources})
+        if resource is not None and resource['path'] not in paths:
+            pinned = file_closure([resource['path']])
+            if pinned[0]['sha256'] != resource['sha256']:
+                raise ValueError('Evaluation identity reference changed')
+            sources = sorted([*sources, *pinned], key=lambda row: row['path'])
+        n_cells = scores['n_cells']
+    else:
+        scores, n_cells, sources = _evaluate_matrices(args, root, sources, paths, backed)
+    write(root/'metrics.json',scores)
+    output = dict(status='success',evaluation=args['evaluation'],n_cells=n_cells)
+    manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
+        contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
+    if backed:
+        manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
+    unchanged(before)
+    path = root/'manifest.json'
+    checksum = write(path,manifest)
+    if current() is not None:
+        current().register_execution(KIND,root,execution_identity)
+    return publication.verify_publication(path,expected_sha256=checksum)
+
+
+def _evaluate_matrices(args, root, sources, paths, backed):
+    import anndata as ad
+    from contextlib import ExitStack
     with ExitStack() as files:
         predicted = ad.read_h5ad(args['input_path'], backed=backed)
         if backed:
@@ -271,15 +328,4 @@ def _execute(args, execution_identity):
                           frequency_sha256=reference.uns['frequency_sha256'])
         else:
             scores = evaluate(predicted, reference, args, figure_dir=root)
-    write(root/'metrics.json',scores)
-    output = dict(status='success',evaluation=args['evaluation'],n_cells=predicted.n_obs)
-    manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
-        contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
-    if backed:
-        manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
-    unchanged(before)
-    path = root/'manifest.json'
-    checksum = write(path,manifest)
-    if current() is not None:
-        current().register_execution(KIND,root,execution_identity)
-    return publication.verify_publication(path,expected_sha256=checksum)
+        return scores, predicted.n_obs, sources

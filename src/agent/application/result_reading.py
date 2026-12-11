@@ -208,12 +208,16 @@ def _files(sessions, run, step, output_key=None):
     return files
 
 
-def _role(step, location, name, file):
+def _role(step, location, name, file, *, classifier_fields=None):
     if location == 'result' and step.tool_name in ('predict_cell_types','impute_accessibility'):
         method = step.resolved_arguments['method']
-        if step.tool_name == 'predict_cell_types' and name in {method+'_'+field for field in (
-                'predicted_cell_type','filtered_cell_type','predicted_index','filtered_index')}:
-            return 'computational_assignment'
+        if step.tool_name == 'predict_cell_types':
+            from agent.tools.analysis.categorical import annotation_fields, classifier_label_fields
+            if classifier_fields is None:
+                classifier_fields = annotation_fields(file['path'], (name,))
+            if name in classifier_fields or name in {
+                    f'{method}_{role}_index' for role in classifier_label_fields(method).values()}:
+                return 'computational_assignment'
         return 'copied_supplied_source_observation; biological validity not assessed'
     if location == 'result' and step.tool_name == 'annotate_scATAC_cell_types':
         from agent.tools.analysis.hierarchical_annotation import annotation_column
@@ -226,7 +230,7 @@ def _role(step, location, name, file):
 
 
 def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_numeric=False, output_key=None):
-    from agent.tools.analysis.categorical import fields
+    from agent.tools.analysis.categorical import annotation_fields, fields
     if step.tool_name not in CATEGORICAL_TOOLS:
         return dict(fields=[], complete=True)
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
@@ -235,6 +239,8 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_nu
         # Metadata discovery is shallow. Selected reading checks the exact bytes.
         try:
             names = fields(file['path'], include_numeric=include_numeric)
+            classifier_fields = (annotation_fields(file['path'], names)
+                                 if location == 'result' and step.tool_name == 'predict_cell_types' else None)
         except (ValueError, OSError, KeyError):
             unavailable.append(location)
             continue
@@ -244,7 +250,8 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_nu
                 continue
             handle = location + ':' + name
             if field is None or field == handle:
-                entries.append(dict(field=handle, label=name, role=_role(step, location, name, file)))
+                entries.append(dict(field=handle, label=name,
+                                    role=_role(step, location, name, file, classifier_fields=classifier_fields)))
     page = entries[offset:offset+limit]
     return dict(fields=page, total_fields=len(entries), offset=offset, returned_fields=len(page),
                 next_offset=offset+len(page) if offset+len(page) < len(entries) else None,

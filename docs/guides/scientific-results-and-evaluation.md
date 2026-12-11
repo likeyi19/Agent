@@ -1,12 +1,26 @@
 # Scientific results, reporting and external evaluation
 
-Agent delivers native scientific analysis, cell-type annotation, source-bound figures, readable factual reports and downloads. Cell-type label mapping, automatic ontology enrichment and comparison of predicted labels against reference labels have been retired. External benchmark metrics, mapping policies and the independent Gate 2 scientific evidence remain outside Agent.
+Agent delivers native scientific analysis, cell-type annotation, source-bound figures, readable factual reports and downloads. The fixed-prediction evaluation operation compares cell annotations from different methods on an explicitly aligned cell population. External benchmark policies and independent Gate 2 evidence remain outside Agent.
 
 Scientific Dialogue builds claims from exact accepted outputs in the selected Session and Revision. One provider call generates the answer. Before delivery, the application checks its schema, binds finding citations and both operands of each referenced comparison, and rechecks the evidence for changes. The selected model interprets the science. Valid citations establish the identities of the cited facts and their sources. They cannot verify every assertion in prose.
 
 Follow-up questions can refer to the saved answer from an earlier turn. Empirical findings cite accepted results. General scientific knowledge, interpretations and testable hypotheses can be discussed directly. When a historical result is unreadable, the answer can explain which evidence is missing and interpret the readable results.
 
 Scientific Guidance uses the same generation and citation contract for explanations, including syntheses across up to four selected results. A researcher can discuss an analysis proposal before selecting it. Each option retains its original identity and readable evidence targets. Starting an option hands the selected capability to ordinary planning and preparation, which check the accepted inputs and request missing information. Figures and downloads remain available in the result panel.
+
+## Fixed cell annotation evaluation
+
+`evaluate_cell_predictions` accepts label observations in the same H5AD, in separate H5ADs, or in CSV or TSV label tables with an explicit cell ID column. An accepted prediction with one producer-owned label field supplies that field automatically. The researcher can select any actual label field, including one of several distinct published annotations. Separate inputs may differ in feature space and ordering. All selected prediction IDs must exist uniquely in the reference. Additional reference cells are reported in the coverage denominator.
+
+Original evaluation compares the labels as stored and requires no ontology. Standardized evaluation also reports a separate score after applying unambiguous Marker identities, accepted annotation identity metadata, or exact evaluation-scoped declarations keyed by `prediction` and `reference`. Unresolved labels retain their original comparison identity. Hierarchical evaluation additionally reports exact biological identity, strict broader compatibility, finer predictions that the reference cannot establish, unavailable labels and unresolved relationships. A shared ancestor supplies no exact credit. The managed Cell Ontology graph provides `is_a` relationships. A researcher can declare specific incompatible pairs for this evaluation. Other non-nested concepts remain unresolved.
+
+Missing and explicitly abstained labels remain in the selected cell population. The report records their status by side, coverage, and the denominators for the metrics. Status fields and explicit abstention declarations identify abstentions. Text such as `UNK` and `Unknown` remains a literal category unless the selected data or the researcher declares its status.
+
+The publication includes overall and per-class metrics, both confusion matrices, a cell-aligned table, and the requested identity evidence. Count and reference-normalized confusion heatmaps and per-class precision, recall and F1 are default figures. Optional composition, Sankey and UMAP figures use the same selected population. Both UMAP panels use one existing coordinate slot. An exact separate UMAP artifact can supply it.
+
+For general categorical Sankey plots, `summarize_cell_observations` accepts an ordered list of stages. Unqualified fields come from the primary H5AD. To address a captured attachment, use its zero-based handle and field, for example `source.3:cell_type`. Stages can revisit a file. The primary H5AD defines the cells, and every stage joins those cells by exact ID. Uploads use the shared attachment capacity. Previously bound scalar sources can still use `dataset.field`, `comparison.field`, or `additional.field`. The TSV and JSON retain each intermediate contingency and its actual cell counts. The managed Lab runtime renders the optional PNG with Plotly and Kaleido from [evaluation-figures.txt](../../requirements/evaluation-figures.txt).
+
+EpiAgent and EpiZoo classifiers publish quantitative progress through the existing native inference observer. The counter updates after the native loop has collected each batch on the host, including the final partial batch. The same attempt-scoped progress and cancellation state feeds the Web panel.
 
 ## Accepted native handoff and delivery
 

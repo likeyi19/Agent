@@ -109,6 +109,38 @@ def confusion(truth, predictions, root, *, name='confusion.png', transfer_title=
     save(fig,root,name)
 
 
+def classification_evaluation(counts, normalized, per_class, root):
+    from matplotlib.ticker import MaxNLocator
+
+    names = per_class.label.tolist()
+    size = max(5, .38 * len(names) + 2)
+    for values, is_normalized, filename in ((counts, False, 'confusion.png'),
+            (normalized, True, 'confusion-reference-normalized.png')):
+        fig, (ax,) = panels(width=size, height=size)
+        limit = 1 if is_normalized else int(counts.max())
+        image = ax.imshow(values, cmap='Blues', interpolation='nearest', vmin=0, vmax=limit)
+        ax.set(xticks=range(len(names)), yticks=range(len(names)), xticklabels=names, yticklabels=names,
+               xlabel='Predicted label', ylabel='Reference label',
+               title='Reference-normalized confusion matrix' if is_normalized else 'Classification confusion matrix')
+        ax.tick_params(axis='x', labelrotation=90)
+        bar = fig.colorbar(image, ax=ax, shrink=.75, label='Reference fraction' if is_normalized else 'Cells')
+        if not is_normalized:
+            bar.locator = MaxNLocator(integer=True)
+            bar.update_ticks()
+        if values.size <= 225:
+            for row, column in zip(*np.nonzero(values)):
+                value = values[row, column]
+                ax.text(column, row, f'{value:.2f}' if is_normalized else str(value), ha='center', va='center',
+                        color='white' if value > limit / 2 else '#17324a')
+        save(fig, root, filename)
+    fig, (ax,) = panels(width=6.4, height=max(3.5, .32 * len(names) + 1.5))
+    per_class.set_index('label')[['precision', 'recall', 'f1']].plot.barh(
+        ax=ax, color=['#327b83', '#c47842', '#635493'], width=.78)
+    ax.set(xlim=(0, 1), xlabel='Score', ylabel=None, title='Per-class precision, recall and F1')
+    ax.invert_yaxis()
+    save(fig, root, 'per-class.png')
+
+
 def correlations(metrics,root):
     fig,axes=panels(len(metrics),width=3.7)
     for ax,(unit,values) in zip(axes,metrics.items()):

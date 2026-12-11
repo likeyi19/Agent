@@ -67,8 +67,14 @@ def test_epiagent_managed_inference_samples_native_tokens(monkeypatch, observati
     assert_sampling(loader.dataset, sentences, lambda row: row)
 
 
-@pytest.mark.parametrize('continuous', [False, True])
-def test_epiagent_managed_ufe_and_di_sample_tokens(monkeypatch, tmp_path, observations, continuous):
+@pytest.mark.parametrize(('continuous', 'scheduler', 'expected_scheduler'), [
+    (False, {}, None),
+    (True, {}, 'NoamLR'),
+    (True, {'scheduler': 'LambdaLR'}, 'LambdaLR'),
+])
+def test_epiagent_managed_ufe_and_di_sample_tokens(
+    monkeypatch, tmp_path, observations, continuous, scheduler, expected_scheduler,
+):
     from epiagent import dataset, train
     data, sentences, signals = observations
     name = 'CellDatasetForDI' if continuous else 'CellDatasetForUFE'
@@ -78,6 +84,7 @@ def test_epiagent_managed_ufe_and_di_sample_tokens(monkeypatch, tmp_path, observ
         return native(data, sentences, num_cCRE=40, is_random=is_random, **kwargs)
     monkeypatch.setattr(dataset, name, construct)
     def capture(model, loader, **kwargs):
+        assert kwargs.get('scheduler') == expected_scheduler
         assert_sampling(loader.dataset, sentences, lambda row: row[0],
                         signal=(lambda row: row[1]) if continuous else None,
                         expected_signals=signals)
@@ -86,7 +93,7 @@ def test_epiagent_managed_ufe_and_di_sample_tokens(monkeypatch, tmp_path, observ
     model = torch.nn.Linear(1, 1)
     model.criterion_CCA = torch.nn.BCEWithLogitsLoss()
     epiagent.fine_tune(model, data, sentences, tmp_path, steps=1, device='cpu',
-                      batch_size=2, max_length=9, continuous=continuous)
+                      batch_size=2, max_length=9, continuous=continuous, **scheduler)
 
 
 @pytest.mark.parametrize('method', ['epiagent','epizoo'])

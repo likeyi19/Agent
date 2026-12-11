@@ -176,6 +176,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             choices=('epiagent', 'epizoo')), bindings=arguments)
     if not method:
         return arguments
+    if method != 'epiagent' and arguments.get('scheduler') is not None:
+        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+            'Scheduler selection applies to EpiAgent training.')
     from agent.tools._native_process import NativeExecutionError
     try:
         catalog = library()
@@ -796,7 +799,7 @@ def fine_tune_foundation_model(input_path, output_dir, method=None, species=None
                                max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
                                log_steps=None, model_type=None, trained_model_path=None, trained_model_sha256=None,
                                cancer_column=None, cancer_labels=None, cca_alpha=None, use_amp=None,
-                               weight_decay=None, epoch_decay=None):
+                               weight_decay=None, epoch_decay=None, scheduler=None):
     return execute(TRAIN, locals())
 
 
@@ -818,7 +821,7 @@ def predict_cell_types(input_path, output_dir, method, species, assembly, *, tra
 def train_imputation_model(input_path, output_dir, method, species, assembly, steps, *,
                            strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=2,
                            max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
-                           log_steps=None):
+                           log_steps=None, scheduler=None):
     return execute(DI, locals())
 
 
@@ -857,7 +860,7 @@ def train_pt_model(input_path, output_dir, method, species, assembly, steps, con
                    control_label, *, training_genes=None, context_column=None, modality=None,
                    feature_mode='top', top_n=50000, features=None, model_resource_id=None,
                    matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
-                   learning_rate=5e-5, warmup_steps=10000, log_steps=500):
+                   learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None):
     return execute(PT_TRAIN, locals())
 
 
@@ -945,6 +948,8 @@ def _execute(tool, args, execution_identity):
     if tool == EMBED:
         options['batch_size'] = embedding_batch_size(method, options['batch_size'])
     cancer_model = options.get('model_type') == cancer.MODEL_TYPE
+    if method != 'epiagent' and options.get('scheduler') is not None:
+        raise ValueError('Scheduler selection applies to EpiAgent training.')
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
@@ -1300,13 +1305,10 @@ def _execute(tool, args, execution_identity):
             if options['strategy'] is not None:
                 raise ValueError('Module-wise FFT/LoRA strategy applies only to EpiZoo')
             record['architecture'] = model.config.to_dict()
-            from epiagent.train import fine_tune_epiagent_for_UFE
-            native = inspect.signature(fine_tune_epiagent_for_UFE).parameters
-            record['training_config'] = {k:kwargs.get(k, native[k].default) for k in
-                                         ('learning_rate','warmup_steps','log_steps','save_steps')}
-            record['training_config'].update(num_steps=options['steps'], alpha_for_CCA=1,
-                optimizer_fused=torch.device(device).type == 'cuda')
+            if options['scheduler'] is not None:
+                kwargs['scheduler'] = options['scheduler']
             trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
+            record['training_config'] = dict(trained_model._agent_training_config, alpha_for_CCA=1)
         else:
             lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous or cancer_model else None))
             record.update(architecture=asdict(model.cfg), lora=asdict(lora))

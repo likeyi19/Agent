@@ -273,6 +273,8 @@ def descriptor(model, destination):
                 file=destination.name,package='epizoo' if joint else 'epiagent',
                 config=config,lora=getattr(model,'_agent_native_lora',None),
                 architecture=architecture, classes=getattr(model,"_agent_classes",None), training=model.training, training_observations=getattr(model,'training_observations',None))
+    if isinstance(model, EpiAgent) and hasattr(model, '_agent_training_config'):
+        result['training_config'] = model._agent_training_config
     if isinstance(model, EpiZooCancer):
         result['cancer_label_mapping'] = getattr(model, '_agent_cancer_label_mapping', None)
     return result

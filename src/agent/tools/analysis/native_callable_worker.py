@@ -540,6 +540,8 @@ def restore(descriptor, root):
         model = model_objects().build_model(descriptor['package'],path,config=descriptor['config'],lora=descriptor['lora'],
             architecture=descriptor.get('architecture'), classes=descriptor.get('classes'), from_backbone=False)
         model.training_observations = descriptor.get('training_observations')
+        if 'training_config' in descriptor:
+            model._agent_training_config = descriptor['training_config']
         model._agent_native_lora = descriptor['lora']
         if descriptor.get('architecture') == 'EpiZooCancer':
             model._agent_cancer_label_mapping = descriptor.get('cancer_label_mapping')

@@ -1,12 +1,28 @@
 import os
 import torch
 import logging
+from typing import Literal
 import numpy as np
 from torch.cuda.amp import autocast, GradScaler
-from torch.optim.lr_scheduler import LambdaLR
+from torch.optim.lr_scheduler import LambdaLR, _LRScheduler
 from sklearn.metrics import roc_auc_score, average_precision_score
-from torch.optim.lr_scheduler import _LRScheduler
 from sklearn.metrics import accuracy_score, cohen_kappa_score, f1_score
+
+
+class NoamLR(_LRScheduler):
+    """Original EpiAgent data imputation schedule (EpiAgent issue #12)."""
+
+    def __init__(self, optimizer, warmup_steps):
+        self.warmup_steps = warmup_steps
+        super().__init__(optimizer)
+
+    def get_lr(self):
+        step = max(1, self.last_epoch)
+        scale = (
+            self.warmup_steps ** 0.5
+            * min(step ** (-0.5), step * self.warmup_steps ** (-1.5))
+        )
+        return [base_lr * scale for base_lr in self.base_lrs]
 
 
 def fine_tune_epiagent_for_UFE(
@@ -21,6 +37,7 @@ def fine_tune_epiagent_for_UFE(
     warmup_steps=10000,
     is_logging=True,
     optimizer_fused=None,
+    scheduler: Literal['LambdaLR', 'NoamLR'] = 'LambdaLR',
 ):
     """
     Fine-tunes a pre-trained EpiAgent model using the provided DataLoader for unsupervised feature extraction.
@@ -36,6 +53,7 @@ def fine_tune_epiagent_for_UFE(
         log_steps (int): Log training details every `log_steps` steps (default is 500).
         warmup_steps (int): Number of warm-up steps for the learning rate scheduler (default is 10000).
         is_logging (bool): Whether to log and display training details (default is True).
+        scheduler: Learning rate scheduler for this training task (default is LambdaLR).
     
     Returns:
         nn.Module: The fine-tuned EpiAgent model.
@@ -65,11 +83,21 @@ def fine_tune_epiagent_for_UFE(
 
     # Initialize optimizer and learning rate scheduler
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, fused=optimizer_fused)
-    # Define a Noam learning rate scheduler
-    def noam_scheduler(step):
-        return min((step+1)**-0.5, (step+1)*(warmup_steps**-1.5))
+    if scheduler == 'NoamLR':
+        lr_scheduler = NoamLR(optimizer, warmup_steps)
+    elif scheduler == 'LambdaLR':
+        def noam_scheduler(step):
+            return min((step+1)**-0.5, (step+1)*(warmup_steps**-1.5))
 
-    scheduler = LambdaLR(optimizer, lr_lambda=noam_scheduler)
+        lr_scheduler = LambdaLR(optimizer, lr_lambda=noam_scheduler)
+    else:
+        raise ValueError('Select LambdaLR or NoamLR for scheduler.')
+
+    initial_lrs = [group['lr'] for group in optimizer.param_groups]
+    iteration_lrs = None
+    if is_logging:
+        logging.info('Scheduler: %s, configured learning rate: %s, warmup steps: %s, initial optimizer LRs: %s',
+                     scheduler, learning_rate, warmup_steps, initial_lrs)
 
     # Initialize gradient scaler for mixed precision training
     scaler = GradScaler()
@@ -131,10 +159,11 @@ def fine_tune_epiagent_for_UFE(
             # Backpropagation with mixed precision
             scaler.scale(loss).backward()
             previous_scale = scaler.get_scale()
+            iteration_lrs = [group['lr'] for group in optimizer.param_groups]
             scaler.step(optimizer)
             scaler.update()
             skipped_updates += int(scaler.get_scale() < previous_scale)
-            scheduler.step()
+            lr_scheduler.step()
 
             global_step += 1
             if observer is not None:
@@ -165,7 +194,7 @@ def fine_tune_epiagent_for_UFE(
                     logging.info(
                         f"Epoch [{epoch + 1}/{num_epochs}], Step [{step + 1}/{steps_in_epoch}], "
                         f"Total Loss: {avg_total_loss:.4f}, CCA Loss: {avg_cca_loss:.4f}, "
-                        f"SR Loss: {avg_sr_loss:.4f}"
+                        f"SR Loss: {avg_sr_loss:.4f}, Optimizer LRs for this iteration: {iteration_lrs}"
                     )
                     
                     def _calculate_metrics(true_labels, predicted_scores):
@@ -233,6 +262,16 @@ def fine_tune_epiagent_for_UFE(
 
     model.training_observations = dict(executed_iterations=global_step,
         optimizer_updates=global_step - skipped_updates, amp_skipped_updates=skipped_updates)
+    final_lrs = [group['lr'] for group in optimizer.param_groups]
+    model._agent_training_config = dict(
+        scheduler=scheduler, learning_rate=learning_rate, warmup_steps=warmup_steps,
+        log_steps=log_steps, save_steps=save_steps, num_steps=num_steps,
+        optimizer_fused=optimizer_fused, initial_optimizer_learning_rates=initial_lrs,
+        last_iteration_optimizer_learning_rates=iteration_lrs, final_optimizer_learning_rates=final_lrs,
+    )
+    if is_logging:
+        logging.info('Last iteration optimizer LRs: %s, optimizer LRs after final scheduler step: %s',
+                     iteration_lrs, final_lrs)
     return model
 
 

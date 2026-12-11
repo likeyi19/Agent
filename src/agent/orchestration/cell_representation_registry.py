@@ -243,6 +243,10 @@ def tool_specs():
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
                             log_steps=arg((int,),'Native logging interval in steps.',scientific_parameter=True,minimum=1),
                             warmup_steps=arg((int,),'Native scheduler warmup steps.',scientific_parameter=True,minimum=1))
+            if name in (owner.DI, owner.TRAIN, owner.PT_TRAIN):
+                default_scheduler = 'NoamLR' if name == owner.DI else 'LambdaLR'
+                optional['scheduler'] = arg((str,), f'EpiAgent learning rate scheduler. Default {default_scheduler}.',
+                                            choices=('LambdaLR', 'NoamLR'), **direct_choice)
             if name == owner.TRAIN:
                 optional['steps'] = required.pop('steps')
                 optional['warmup_steps'] = arg((int,), 'Native scheduler warmup steps.', scientific_parameter=True, minimum=0)

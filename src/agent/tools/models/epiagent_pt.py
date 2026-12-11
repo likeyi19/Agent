@@ -146,6 +146,8 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     native_options = dict(num_steps=options['steps'], learning_rate=options['learning_rate'],
         warmup_steps=options['warmup_steps'], log_steps=options['log_steps'], is_logging=False,
         optimizer_fused=torch.device(device).type=='cuda')
+    if options.get('scheduler') is not None:
+        native_options['scheduler'] = options['scheduler']
     fine_tune_epiagent_for_UFE(model, loader, device=device, save_dir=str(root), **native_options)
     phase('saving_checkpoint')
     torch.save(model.state_dict(), root/'model.pth')
@@ -163,7 +165,8 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         declared_modality=options['modality'], observed_modalities=observed_modalities,
         training_cells=data.n_obs, training_rows=len(examples), conditioned_rows=len(evidence),
         resources={k:{'sha256':v['sha256']} for k,v in bindings.items()}, feature_mode=options['feature_mode'],
-        decoder_features=len(axis), initialization='torch.nn.Linear.reset_parameters', training_config=native_options,
+        decoder_features=len(axis), initialization='torch.nn.Linear.reset_parameters',
+        training_config=dict(native_options, **model._agent_training_config),
         objective='unit-weight CCA + continuous TF-IDF MSE', requested_iterations=options['steps'],
         versions={pkg:metadata.version(pkg) for pkg in ['torch','torch-geometric','epiagent','POT','anndata']},
         **model.training_observations)

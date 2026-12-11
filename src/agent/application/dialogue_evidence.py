@@ -1396,6 +1396,15 @@ METHOD_FIELDS = frozenset(('parameters', 'function_name', 'software_versions',
 EXECUTION_DURATION_FIELDS = frozenset(('runtime_seconds',))
 
 
+def metric_dimension_label(tool, field):
+    if tool == 'evaluate_cell_predictions' and field.startswith('metrics.'):
+        from agent.tools.analysis.prediction_evaluation import CORRELATION_TITLES
+        metric, *subgroups = field.split('.')[1:]
+        if title := CORRELATION_TITLES.get(metric):
+            return ' / '.join((title, *(name.replace('_', ' ').capitalize() for name in subgroups)))
+    return None
+
+
 def field_semantics(registry, tool, field, *, function=None):
     """Shared reviewed meanings for R5 and interactive evidence; no new facts."""
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
@@ -1416,6 +1425,11 @@ def field_semantics(registry, tool, field, *, function=None):
         semantics.update(kind='prediction_evaluation', description_source='accepted_prediction_metrics',
             description='For perturbation_response, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. '
             'DA ranks use measured populations. Direction accuracy compares the signs after subtracting the measured control mean.')
+        parts = field.split('.')
+        dimension = metric_dimension_label(tool, field if len(parts) <= 2 else field.rsplit('.', 1)[0])
+        if dimension is not None:
+            semantics.update(label=dimension if len(parts) == 2 else f"{dimension} · {parts[-1].replace('_', ' ').capitalize()}",
+                             label_source='accepted_prediction_metrics', description=dimension + '.')
     if tool == 'integrate_reference_data' and field.startswith('integration_metrics.'):
         representation = field.split('.')[1]
         if representation in RDI_REPRESENTATION_MEANINGS:

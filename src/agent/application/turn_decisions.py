@@ -956,7 +956,7 @@ def _choice_token_span(text, start, end):
 def _numeric_token_span(text, start, end):
     """Lexical numeric identity shared by quote location and scalar admission."""
     alnum = _word_continuation
-    if start and (alnum(text[start - 1]) or text[start - 1] in '.+-/_%'):
+    if start and (alnum(text[start - 1]) or text[start - 1] in '.+-/_%％'):
         return False
     if end < len(text):
         following = text[end]
@@ -964,7 +964,7 @@ def _numeric_token_span(text, start, end):
                     and end + 1 < len(text) and text[end + 1].isalpha())
         sentence_period = (following == '.'
             and (end + 1 == len(text) or not text[end + 1].isdigit()))
-        if (alnum(following) or following in '+-/_%' and not modifier
+        if (alnum(following) or following in '+-/_%％' and not modifier
                 or following == '.' and not sentence_period):
             return False
     return True
@@ -982,11 +982,12 @@ def ground_registered_argument(item, utterance, registry):
         _kind=('boolean' if spec.accepted_types == (bool,) else
                'json' if is_json_object_argument(spec) else
                'number' if any(t in spec.accepted_types for t in (int,float)) else None) if spec else None,
-        _choices=() if spec is None else spec.choices)
+        _choices=() if spec is None else spec.choices,
+        _percentage=spec is not None and spec.planning.conversational_percentage)
 
 
 def _ground_declaration(value, utterance, *, _string_literal=False,
-                        _kind=None, _choices=()):
+                        _kind=None, _choices=(), _percentage=False):
     """Locate provider-selected text; persisted declarations remain strict spans.
 
     Association belongs to the interpreter. An exact context quote can distinguish
@@ -1043,10 +1044,11 @@ def _ground_declaration(value, utterance, *, _string_literal=False,
         if len(matches) != 1:
             raise IntentError('ambiguous_parameter')
         return matches[0]
+    suffix = r'[%％]?' if _percentage else ''
     numeric = (re.fullmatch(
-        r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?', literal) is not None)
+        r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?' + suffix, literal) is not None)
     origin = unique(utterance, evidence, numeric=numeric and evidence == literal)
-    number_pattern = r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?'
+    number_pattern = r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?' + suffix
     if quoted and (numeric or _kind == 'number'):
         tokens = [m for m in re.finditer(number_pattern, evidence)
                   if _numeric_token_span(evidence, *m.span())]
@@ -1835,7 +1837,7 @@ def _intent_instructions():
         'For annotation, a result group may include original_specimen_request. Only when using that same accepted source, you may reuse an explicit specimen anatomy quoted verbatim from that request as annotation.context, with annotation.context_result set to the exact group handle. Give current explicit specimen corrections priority and leave context_result null in that case. Keep marker query overrides in tissue_scope. Uncertain or unstated anatomy can be omitted.',
         'For annotation, capture an explicitly requested GA-F or GA-X in annotation.activity_method. Put any exact accepted result explicitly selected for Gene Activity in input_results. For a pending annotation tissue scope, use answer_resources with the exact offered choice, including ALL when the researcher says they do not know the tissue or want unrestricted markers.',
         'The execute_plan target suggests an implementation. Supply implementation_evidence only for a package or registered tool the researcher explicitly asks to use, by copying its exact offered name and selecting the corresponding target. Omit it for an unspecified implementation, examples, alternatives or exclusions. A package alone is not a single-function request. Capture only explicitly requested scientific methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Include the function declaration when the researcher specifies both a package and a method. A bare method name leaves implementation selection to the Planner. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
-        'arguments contains only explicit tool/argument declarations. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. For an explicit assignment such as steps=8, use an argument with literal="8", evidence="steps=8", native_function=null. An explicitly quantified training budget belongs in arguments. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
+        'arguments contains only explicit tool/argument declarations. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. For an explicit assignment such as steps=8, use an argument with literal="8", evidence="steps=8", native_function=null. An explicitly quantified training budget belongs in arguments. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Where the offered parameter accepts percentages, keep the percent sign in the literal. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
         'For filtering cells by observation metadata, target subset_cells with the exact selected dataset or context=current. '
         'For prose, emit one arguments entry {tool:subset_cells, argument:criteria, native_function:null, members:[...]} holding every requested criterion. '
         'Each member has name, kind, literal and evidence. A prose sentence belongs in member evidence. The criteria-level literal form requires an actual JSON object quoted from the request. '
@@ -2200,6 +2202,10 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
     if not _numeric_token_span(utterance, start, end):
         raise IntentError('ungrounded_operand')
     try:
+        as_percentage = (argument_spec.planning is not None and argument_spec.planning.conversational_percentage
+                         and literal.endswith(('%', '％')))
+        if as_percentage:
+            literal = literal[:-1]
         if any(c not in '+-./0123456789eE' for c in literal):
             raise InvalidOperation
         types = argument_spec.accepted_types
@@ -2207,7 +2213,7 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             number = Decimal(literal)
             if not number.is_finite():
                 raise InvalidOperation
-            value = float(number)
+            value = float(number / 100 if as_percentage else number)
             if not Decimal(str(value)).is_finite():
                 raise InvalidOperation
         elif int in types and literal.lstrip('+-').isdigit() and literal.lstrip('+-'):

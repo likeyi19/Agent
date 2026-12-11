@@ -173,6 +173,7 @@ class ArgumentPlanningSemantics:
     conversational_choice: bool = False
     planner_choice: bool = False
     conversational_exact_string: bool = False
+    conversational_percentage: bool = False
     conversational_json_object: bool = False
     conversational_members: tuple[tuple[str, str], ...] = ()
     conversational_member_pattern: str | None = None
@@ -219,6 +220,8 @@ class ArgumentPlanningSemantics:
             raise ValueError('Planner choices require a registered scientific scalar.')
         if type(self.conversational_exact_string) is not bool:
             raise TypeError("`conversational_exact_string` must be a boolean.")
+        if type(self.conversational_percentage) is not bool:
+            raise TypeError("`conversational_percentage` must be a boolean.")
         if type(self.conversational_json_object) is not bool or self.conversational_json_object and (
                 not self.scientific_parameter or self.accepted_artifact_kinds
                 or self.conversational_choice or self.conversational_exact_string or self.planner_choice
@@ -507,6 +510,9 @@ class ArgumentSpec:
             )
         if self.planning is not None and self.planning.conversational_json_object and dict not in self.accepted_types:
             raise ValueError('Conversational JSON object arguments must accept dict values.')
+        if self.planning is not None and self.planning.conversational_percentage and (
+                not self.planning.scientific_parameter or float not in self.accepted_types):
+            raise ValueError('Conversational percentages require a numeric scientific argument accepting fractions.')
         if self.minimum is not None and not set(self.accepted_types) <= {int, float}:
             raise ValueError('Numeric lower bounds require a numeric argument.')
 
@@ -1755,6 +1761,7 @@ def _planning_argument(
     conversational_choice: bool = False,
     planner_choice: bool = False,
     conversational_exact_string: bool = False,
+    conversational_percentage: bool = False,
     conversational_json_object: bool = False,
     conversational_members: tuple[tuple[str, str], ...] = (),
     conversational_member_pattern: str | None = None,
@@ -1778,6 +1785,7 @@ def _planning_argument(
             conversational_choice=conversational_choice,
             planner_choice=planner_choice,
             conversational_exact_string=conversational_exact_string,
+            conversational_percentage=conversational_percentage,
             conversational_json_object=conversational_json_object,
             conversational_members=conversational_members,
             conversational_member_pattern=conversational_member_pattern,

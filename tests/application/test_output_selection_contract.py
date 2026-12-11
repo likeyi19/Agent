@@ -12,6 +12,7 @@ from agent.application import InteractiveAgentApplication
 from agent.orchestration import PlanningModelProfile, build_default_tool_registry
 from agent.orchestration.executor import PlanExecutor
 from agent.providers import PlanningModelFactoryRegistry
+from agent.providers.openai_planning import OpenAIPlanningError
 from agent.schemas import ErrorCategory, RecoveryDisposition
 from test_prerequisite_planner_handoff import POLICY
 from test_service import _tiny_h5ad
@@ -193,6 +194,32 @@ def test_blank_output_name_remains_rejected(tmp_path, name):
 def test_provider_value_error_is_not_reclassified_as_invalid_model_selection(tmp_path):
     assert_rejected(*submit(tmp_path, ValueError('Provider adapter failure.')),
                     error_code='PLANNER_UNEXPECTED_ERROR')
+
+
+@pytest.mark.parametrize('code', ['PROVIDER_TIMEOUT', 'PROVIDER_RATE_LIMITED', 'PROVIDER_OUTPUT_MISSING'])
+def test_classified_output_selection_failure_stops_before_execution(tmp_path, code):
+    service, model, executor, view = submit(tmp_path, OpenAIPlanningError(
+        'private transport diagnostic', code=code, retry_after_seconds=3), steps=2)
+    assert_rejected(service, model, executor, view, error_code=code)
+    error, = service._application.run_store.load(view.run_id).errors
+    assert error.category is ErrorCategory.ENVIRONMENT_ERROR
+    assert dict(error.details) == dict(stage='output_selection', reason_code='provider_call_failed',
+                                      retry_after_seconds=3)
+
+
+@pytest.mark.parametrize('failure,raw,code,details', [
+    (RuntimeError('unexpected orchestration exception'), None, 'PLANNER_UNEXPECTED_ERROR', {}),
+    ([], 'malformed JSON', 'PLANNER_OUTPUT_INVALID',
+     dict(stage='output_selection', reason_code='invalid_model_response')),
+])
+def test_non_provider_output_selection_failures_keep_separate_run_codes(tmp_path, failure, raw, code, details):
+    service, model, executor, view = submit(tmp_path, failure, steps=2, raw_selector=raw)
+    run = service._application.run_store.load(view.run_id)
+    assert not executor.plans and run.plan is None and not run.steps
+    assert sum('output_selection_schema_version' in call for call in model.calls) == 1
+    error, = run.errors
+    assert error.code == code and error.category is ErrorCategory.INTERNAL_AGENT_ERROR
+    assert dict(error.details) == details
 
 
 @pytest.mark.parametrize('raw_selector', [

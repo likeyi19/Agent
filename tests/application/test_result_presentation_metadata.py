@@ -104,3 +104,39 @@ def test_classification_metrics_remain_visible_with_selected_summary_facts():
     assert [(r['key'], r['value']) for r in summary] == [
         ('accuracy', 5/6), ('macro_f1', .8286), ('n_evaluated_cells', 12), ('n_correct', 10),
         ('balanced_accuracy', 5/6)]
+
+
+def test_nested_summary_preserves_scientific_labels_and_equal_values_across_dimensions():
+    from agent.application.result_summary import candidates, revision_summary
+
+    scores = dict(mean=0, median=-.25, q1=-.5, q3=.6, evaluated=8)
+    group = summary_group('di', dict(metrics={key: scores for key in ('cell_corr', 'feature_corr', 'cell_type_corr')}))
+    group['evidence']['source'] = {'tool_name': 'evaluate_cell_predictions'}
+    fallback = revision_summary([group], set(), ())
+    assert len(fallback) == 6
+    assert [row['field'] for row in fallback[:3]] == [f'metrics.{key}.median' for key in
+        ('cell_corr', 'feature_corr', 'cell_type_corr')]
+    assert [row['value'] for row in fallback] == [-.25, -.25, -.25, 0, 0, 0]
+    assert [row['label'] for row in fallback[:3]] == [
+        'Cell-wise Pearson correlations · Median', 'cCRE-wise Pearson correlations · Median',
+        'Pearson correlations with measured cell-type means · Median']
+    fields = [row['field'] for row, _ in candidates(group['evidence'])]
+    selected = [dict(output='di', field=field) for field in reversed(fields[3:9])]
+    assert [row['field'] for row in revision_summary([group], set(), selected)] == [r['field'] for r in selected]
+
+    subgroup = summary_group('di', dict(metrics={'cell_corr': {'treated': scores, 'control': scores}}))
+    subgroup['evidence']['source'] = group['evidence']['source']
+    assert [row['label'] for row in revision_summary([subgroup], set(), ())[:2]] == [
+        'Cell-wise Pearson correlations / Treated · Median', 'Cell-wise Pearson correlations / Control · Median']
+
+
+def test_nested_axes_and_unrelated_populations_are_distinct():
+    from agent.application.result_summary import revision_summary
+
+    left = summary_group('left', dict(n_cells=10, integration_metrics={'integrated': {'asw': {'mean': 0}},
+                                                                    'raw': {'asw': {'mean': 0}}}))
+    right = summary_group('right', dict(n_cells=10))
+    summary = revision_summary([left, right], set(), ())
+    assert {(row['label'], tuple(row['sources'])) for row in summary} == {
+        ('Integrated / Asw · Mean', ('left',)), ('Raw / Asw · Mean', ('left',)),
+        ('Cells', ('left',)), ('Cells', ('right',))}

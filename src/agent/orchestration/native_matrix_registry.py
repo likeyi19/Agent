@@ -158,6 +158,12 @@ def tool_spec(owner):
         optional.update(second_path=arg((str, Path), 'Exact second H5AD for Jaccard or corSparse Y; identical ordered features required.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
             second_sha256=arg((str,), 'Captured second source checksum.'),
             second_count_slot=arg((str,), 'Second input X or selected layer, independently bound.', scientific_parameter=True, conversational_exact_string=True))
+    if owner.package == 'scanpy':
+        optional['minimum_cell_proportion'] = arg((int, float),
+            'For pp.filter_genes, the requested fraction in [0, 1] of selected observations with positive X for each feature. '
+            'Quote a stated percentage with its percent sign. The worker converts the fraction to ceil(fraction × selected cells) '
+            'for native min_cells. Use this or a native count threshold, without combining them.',
+            scientific_parameter=True, conversational_percentage=True, minimum=0)
     from .native_parameters import scalar_port
     base_scalar = scalar
     def scalar(key, **kw):
@@ -165,7 +171,7 @@ def tool_spec(owner):
             return base_scalar(key, **kw)
         functions={**dict.fromkeys(('root_cell','root_group','root_group_field'), ('tl.dpt',)),'qc_population':('pp.import_fragments','pp.filter_cells'),
                    'qc_thresholds':('pp.import_fragments','pp.filter_cells'), 'init_pos':('tl.umap',),
-                   'groups':('tl.paga',)}.get(key,tuple(owner.FUNCTIONS))
+                   'groups':('tl.paga',), 'minimum_cell_proportion':('pp.filter_genes',)}.get(key,tuple(owner.FUNCTIONS))
         if key in TARGET_FIELDS or key in ('target_count_conflict', 'target_candidate_trial'):
             functions = tuple(function for package, function in TARGET_PARAMETERS if package == owner.package)
             if key.startswith('target_resolution_') or key == 'target_max_trials' or key == 'target_candidate_trial':
@@ -279,7 +285,10 @@ def tool_spec(owner):
             'Select native methods by scientific capabilities and researcher intent, with no package priority.',
             'Use the exact representation key for compatible consumers, including X_epizoo. '
             'Use compatible accepted prerequisite graphs when available. Do not add pp.neighbors when the selected input already carries a compatible graph and no graph change was requested.',
-            *(('DPT uses native diffusion fallback. Use the researcher-grounded root_group for a named starting population or omit an unknown root so Preparation can ask.',
+            *(('Scanpy pp.filter_genes with min_cells filters features by the number of observations with positive native X. '
+               'For a minimum fraction of the selected observations use its minimum_cell_proportion request input. '
+               'The default inplace call publishes the filtered dataset with its ordered feature identities.',
+               'DPT uses native diffusion fallback. Use the researcher-grounded root_group for a named starting population or omit an unknown root so Preparation can ask.',
                'For a PAGA figure select pl.paga on existing or newly computed tl.paga connectivity. Change the figure with pl.paga on accepted connectivity.',
                'For a requested PAGA-initialized UMAP choose registered init_pos=paga on Scanpy tl.umap. This selectable source is available even when no native kwargs were declared. Native PAGA plotting supplies missing positions. Prefer an input carrying both PAGA and the requested color field.')
               if owner.package == 'scanpy' else ()),

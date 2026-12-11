@@ -333,7 +333,7 @@ class MatrixPackage:
         if self.package=='snapatac2' and function in snapatac_raw.FUNCTIONS:
             return replace(snapatac_raw.scientific_contract(arguments),resolve_output=resolver)
         matrix_functions={'pp.pca','tl.pca','pp.log1p','pp.scale','pp.normalize_total',
-            'pp.calculate_qc_metrics','pp.highly_variable_genes','pp.select_features',
+            'pp.calculate_qc_metrics','pp.highly_variable_genes','pp.select_features','pp.filter_genes',
             'pp.filter_features','pp.binarize','pp.tfidf','tl.spectral','tl.diff_test',
             'RunTFIDF','FindTopFeatures','RunSVD','BinarizeCounts','corSparse','Jaccard'}
         dataset={'format':'h5ad'};parameters={};effects={};output={'format':'h5ad'}
@@ -430,6 +430,8 @@ class MatrixPackage:
             if function=='pp.knn':output.update({'obsp.distances':True,'graph.snapatac2_distances':True,
                                                 'graph.scanpy_distances.neighbors':False})
         else:effects['independent_return']=True
+        if function == 'pp.filter_genes' and kwargs.get('inplace', True):
+            effects['feature_axis'] = 'subset'
         if arguments.get('cell_subset') is not None:effects['cell_axis']='subset'
         if arguments.get('input_orientation')=='features_by_cells':effects['axes']='transpose'
         if arguments.get('count_slot','X')!='X':effects['x_from']=self._matrix_slot(arguments['count_slot'])
@@ -792,6 +794,13 @@ class MatrixPackage:
     def native_arguments(self, args):
         function = args.get('function_name')
         kwargs = native_kwargs(self.FUNCTIONS, args)
+        if (proportion := args.get('minimum_cell_proportion')) is not None:
+            if (self.package, function) != ('scanpy', 'pp.filter_genes'):
+                raise ValueError('Minimum cell proportion requires Scanpy pp.filter_genes')
+            if type(proportion) not in (int, float) or not 0 <= proportion <= 1:
+                raise ValueError('Minimum cell proportion must be between zero and one inclusive')
+            if any(kwargs.get(key) is not None for key in ('min_cells', 'max_cells', 'min_counts', 'max_counts')):
+                raise ValueError('Choose either minimum cell proportion or one native threshold')
         grouping_path = args.get('grouping_path')
         if args.get('group_column') is not None and grouping_path is None:
             raise ValueError('An explicit projected group column requires its grouping source')
@@ -937,6 +946,8 @@ class MatrixPackage:
         implementation = _pins(implementation_paths)
         request = dict(stage=str(stage), package=self.package, version=self.version,
             function_name=args['function_name'], kwargs=dict(self.native_arguments(args)), second_matrix=bool(args.get('second_path')))
+        if args.get('minimum_cell_proportion') is not None:
+            request['minimum_cell_proportion'] = args['minimum_cell_proportion']
         if self.package == 'episcanpy' and args['function_name'] == 'tl.geneactivity':
             request['gene_anno_path'] = args['gene_anno_path']
             request['activity_inputs'] = {k: args[k] for k in ('species', 'assembly', 'count_slot', 'matrix_semantics') if k in args}
@@ -1136,7 +1147,7 @@ class MatrixPackage:
         kwargs = args.get('kwargs', {})
         return (self.package != 'Signac' and function in self.FUNCTIONS
                 and not (self.package == 'snapatac2' and function in raw)
-                and function not in ('tl.geneactivity', 'tl.diff_test', 'tl.dpt', 'pl.paga')
+                and function not in ('tl.geneactivity', 'tl.diff_test', 'tl.dpt', 'pl.paga', 'pp.filter_genes')
                 and kwargs.get('init_pos', args.get('init_pos')) != 'paga'
                 and (function != 'pp.calculate_qc_metrics' or kwargs.get('inplace') is True)
                 and not (self.package == 'episcanpy' and function in ('tl.kmeans', 'tl.hc')
@@ -1339,7 +1350,9 @@ class MatrixPackage:
             positions = receipt.get('source_axis_positions')
             ci, fi = list(range(len(cells))), list(range(len(features)))
             if positions is not None:
-                if self.package != 'scanpy' or args['function_name'] != 'pp.highly_variable_genes' or not kwargs.get('subset'):
+                subset_features = (args['function_name'] == 'pp.highly_variable_genes' and kwargs.get('subset')
+                    or args['function_name'] == 'pp.filter_genes' and kwargs.get('inplace', True))
+                if self.package != 'scanpy' or not subset_features:
                     raise AuthorityError('Unexpected native axis change')
                 ci, fi = positions['cells'], positions['features']
                 if ci != list(range(len(cells))) or any(type(i) is not int or not 0 <= i < len(features) for i in fi) or fi != sorted(set(fi)):
@@ -1390,7 +1403,8 @@ class MatrixPackage:
                 summary['parameters']['result_shapes'] = receipt.get('result_shapes', {})
             if 'input_adaptation' in receipt:
                 summary['parameters']['input_adaptation'] = receipt['input_adaptation']
-            for key in ('graph_inputs', 'parameter_selection', 'native_method_attribution', 'grouping_summary'):
+            for key in ('graph_inputs', 'parameter_selection', 'native_method_attribution', 'grouping_summary',
+                        'feature_selection'):
                 if key in receipt:
                     summary['parameters'][key] = receipt[key]
             if receipt.get('native_method_attribution',{}).get('conflict'):
@@ -1464,7 +1478,8 @@ class MatrixPackage:
                parameter_origin=None, continuous_operations=None, root_group=None, root_group_field=None, init_pos=None, groups=None,
                target_cluster_count=None, target_count_source=None, target_reference_field=None,
                target_resolution_min=None, target_resolution_max=None, target_max_trials=None, target_count_conflict=None,
-               target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None):
+               target_candidate_trial=None, target_candidate_path=None, target_candidate_sha256=None,
+               minimum_cell_proportion=None):
         return self.execute({k: v for k, v in locals().items() if k != "self" and v is not None})
 
     def invoke_signac(self, input_path, output_dir, function_name, kwargs=None, input_sha256=None, count_slot=None, matrix_semantics=None, second_path=None, second_sha256=None, second_count_slot=None):
@@ -1676,6 +1691,7 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     'pp.calculate_qc_metrics': ('expr_type', 'var_type', 'qc_vars', 'percent_top', 'layer', 'use_raw', 'inplace', 'log1p', 'parallel'),
     'pp.normalize_total': ('target_sum', 'exclude_highly_expressed', 'max_fraction', 'key_added', 'layer', 'inplace', 'copy'),
     'pp.log1p': ('base', 'copy', 'chunked', 'chunk_size', 'layer', 'obsm'),
+    'pp.filter_genes': ('min_counts', 'min_cells', 'max_counts', 'max_cells', 'inplace', 'copy'),
     'pp.highly_variable_genes': ('layer', 'n_top_genes', 'min_disp', 'max_disp', 'min_mean', 'max_mean', 'span', 'n_bins', 'flavor', 'subset', 'inplace', 'batch_key', 'check_values'),
     'pp.pca': ('n_comps', 'zero_center', 'svd_solver', 'random_state', 'return_info', 'use_highly_variable', 'dtype', 'copy', 'chunked', 'chunk_size'),
     'pp.neighbors': ('n_neighbors', 'n_pcs', 'use_rep', 'knn', 'random_state', 'method', 'metric', 'metric_kwds', 'key_added', 'copy'),
@@ -1703,6 +1719,10 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     ('obsm', 'Native obsm for the selected function; omitted retains its installed default.'),
     ('expr_type', 'Native expr_type; omitted retains the installed function default.'),
     ('var_type', 'Native QC feature noun only, not biological qualification.'),
+    ('min_counts', 'Inclusive minimum total X per feature for filter_genes.'),
+    ('max_counts', 'Inclusive maximum total X per feature for filter_genes.'),
+    ('min_cells', 'Inclusive minimum number of cells with positive X for each feature.'),
+    ('max_cells', 'Inclusive maximum number of cells with positive X for each feature.'),
     ('qc_vars', 'Existing boolean var annotation keys for native QC summaries.'),
     ('percent_top', 'Native QC rank positions; omission retains installed defaults.'),
     ('use_raw', 'Native use_raw; omitted retains the installed function default.'),

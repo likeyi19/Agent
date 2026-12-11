@@ -6,7 +6,7 @@ import logging
 
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.planning_model import PlanningModelError
-from agent.orchestration.error_policy import BUILTIN_ERROR_CODES, safe_message_for
+from agent.orchestration.error_policy import safe_message_for
 from .session_state import Interaction, SessionConflictError, digest
 from .turn_context import snapshot, public_context
 from .preparation_state import captured_owner as captured_source_owner
@@ -674,7 +674,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             return TurnOutcome('execute', 'failed', text=exc.message, error=exc.error)
         if isinstance(exc, PlanningModelError):
             from .interactive_schemas import ClientError
-            code = exc.code if exc.code in BUILTIN_ERROR_CODES else 'PLANNING_PROVIDER_ERROR'
+            code = exc.classified_code
             error = ClientError(code, safe_message_for(code))
             _failed_admission(sessions, interaction, decision,
                 preserve_pending=diagnostic_stage == 'interpretation')

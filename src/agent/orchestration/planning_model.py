@@ -17,6 +17,12 @@ from .error_policy import safe_message_for
 _PROFILE_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _MODEL_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
 _MAX_REQUEST_TIMEOUT_SECONDS = 3600.0
+_PROVIDER_ERROR_CODES = frozenset({
+    'PLANNING_PROVIDER_ERROR', 'PROVIDER_AUTHENTICATION_FAILED', 'PROVIDER_REQUEST_TOO_LARGE',
+    'PROVIDER_RATE_LIMITED', 'PROVIDER_TIMEOUT', 'PROVIDER_CONNECTION_FAILED', 'PROVIDER_UNAVAILABLE',
+    'PROVIDER_COMPLETION_INCOMPLETE', 'PROVIDER_OUTPUT_MISSING', 'PROVIDER_REFUSED',
+    'PLANNING_PROVIDER_DEPENDENCY_MISSING', 'PLANNING_PROVIDER_CONFIGURATION_FAILED',
+})
 _REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # Exact provider/model pairs. API aliases with the same effect are omitted.
 # The default describes the effective legacy request when no override is sent.
@@ -148,6 +154,10 @@ class PlanningModelError(RuntimeError):
             None if retry_after_seconds is None else float(retry_after_seconds)
         )
         super().__init__(message)
+
+    @property
+    def classified_code(self) -> str:
+        return self.code if self.code in _PROVIDER_ERROR_CODES else 'PLANNING_PROVIDER_ERROR'
 
 
 def classify_provider_exception(exception: Exception) -> tuple[str, str]:

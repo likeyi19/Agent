@@ -2,7 +2,8 @@
 
 from collections.abc import Mapping
 
-from .dialogue_evidence import EXECUTION_DURATION_FIELDS, METHOD_FIELDS, _unsafe_fact_field, _unsafe_fact_value
+from .dialogue_evidence import (EXECUTION_DURATION_FIELDS, METHOD_FIELDS, _unsafe_fact_field,
+                                _unsafe_fact_value, metric_dimension_label)
 
 # These are scientific roles shared by result contracts. A path under a
 # structured fact refers to the existing accepted value, including zero.
@@ -28,6 +29,7 @@ _OUTCOMES = {
 _STRUCTURED = ('metrics', 'evaluation', 'evaluation_metrics', 'study_metrics',
                'grouping_summary', 'parameters')
 _PROPORTIONS = {'assignment_rate', 'mapped_fraction', 'retained_proportion'}
+_STATISTIC_ORDER = {'median': 0, 'mean': 1, 'q1': 3, 'q3': 3, 'min': 4, 'max': 4}
 
 
 _CLASSIFICATION_SUMMARY = ('accuracy', 'macro_f1', 'n_cells', 'n_correct', 'balanced_accuracy', 'cohen_kappa')
@@ -35,6 +37,15 @@ _CLASSIFICATION_LABELS = {
     'accuracy': 'Accuracy', 'macro_f1': 'Macro-F1', 'n_cells': 'Evaluated cells',
     'n_correct': 'Correct predictions', 'balanced_accuracy': 'Balanced accuracy', 'cohen_kappa': "Cohen’s kappa",
 }
+
+
+def _metric_root(path):
+    root = path.split('.', 1)[0]
+    return root in ('metrics', 'evaluation') or root.endswith('_metrics')
+
+
+def _label(name, labels):
+    return labels.get(name, name.replace('_', ' ').capitalize())
 
 
 def candidates(evidence):
@@ -46,16 +57,18 @@ def candidates(evidence):
         any(str(slot).startswith(('obsm.', 'obsp.', 'obs.')) for slot in slots)
         or 'embedding_dim' in facts or 'grouping_summary' in facts)
     labels = evidence.get('field_labels', {})
+    tool = (evidence.get('source') or {}).get('tool_name')
     from agent.report.analysis_report import _FIELD_LABELS
 
     def collect(path, value, *, depth=0):
         key = path.removeprefix('parameters.')
         last = key.rsplit('.', 1)[-1]
         priority = _OUTCOMES.get(key)
-        if priority is None and key.startswith(('metrics.', 'evaluation.', 'evaluation_metrics.', 'study_metrics.')):
+        metric = '.' in key and _metric_root(key)
+        if priority is None and metric:
             priority = 6
         if isinstance(value, Mapping):
-            if depth < 4 and (path.split('.')[0] in _STRUCTURED or 'metric' in path):
+            if depth < 4 and (path.split('.')[0] in _STRUCTURED or _metric_root(path)):
                 for part, item in value.items():
                     yield from collect(path + '.' + part, item, depth=depth + 1)
             return
@@ -80,7 +93,13 @@ def candidates(evidence):
             if type(parameters.get('parameter_selection', {}).get('matched')) is bool:
                 return
             name = 'match_status'
-        label = labels.get(path) or _FIELD_LABELS.get(name, name.replace('_', ' ').capitalize())
+        label = labels.get(path) or _label(name, _FIELD_LABELS)
+        if metric and depth > 1:
+            parent = path.rsplit('.', 1)[0]
+            context = labels.get(parent) or metric_dimension_label(tool, parent) or ' / '.join(
+                _label(part, _FIELD_LABELS) for part in path.split('.')[1:-1])
+            label = labels.get(path) or f'{context} · {label}'
+            name = path
         if classification and depth == 1 and path.startswith('metrics.') and last in _CLASSIFICATION_SUMMARY:
             priority = _CLASSIFICATION_SUMMARY.index(last) - len(_CLASSIFICATION_SUMMARY)
             label = _CLASSIFICATION_LABELS[last]
@@ -110,7 +129,16 @@ def candidates(evidence):
         if ((key in _OUTCOMES or key not in METHOD_FIELDS) and key not in ('status', 'function_name', 'method', 'software_versions',
                 'x_storage_type', 'x_is_sparse', 'x_dtype', 'basis') and not _unsafe_fact_field(key)):
             rows.extend(collect(key, value))
-    return sorted(rows, key=lambda pair: pair[1])
+    counts = {}
+    ranked = []
+    for row, priority in sorted(rows, key=lambda pair: _STATISTIC_ORDER.get(
+            pair[0]['field'].rsplit('.', 1)[-1], 2)):
+        field = row['field']
+        dimension = field.rsplit('.', 1)[0] if _metric_root(field) and field.count('.') > 1 else field
+        turn = counts.get((priority, dimension), 0)
+        counts[priority, dimension] = turn + 1
+        ranked.append((row, priority, turn))
+    return [(row, priority) for row, priority, _ in sorted(ranked, key=lambda item: item[1:])]
 
 
 def contributing_outcomes(sessions, state, revision, outputs, contributing_runs):
@@ -154,9 +182,9 @@ def revision_summary(groups, retained, selected):
             if row['field'] == ref['field']:
                 requested.append((ref['output'], row))
                 break
-    fallback = [(name, row) for _, _, name, row in sorted(
-        ((score, -rank[name], name, row) for name, options in offered.items() for row, score in options),
-        key=lambda item: item[:2])]
+    fallback = [(name, row) for _, _, _, name, row in sorted(
+        ((score, index, -rank[name], name, row) for name, options in offered.items()
+         for index, (row, score) in enumerate(options)), key=lambda item: item[:3])]
     # An execution's final dataset may carry coordinates while its accepted
     # dependency owns the fitted scientific outcome.
     dependencies = {g['canonical_output'] for g in visible if g.get('dependency')}
@@ -165,7 +193,8 @@ def revision_summary(groups, retained, selected):
                       or row['field'] == 'parameters.effective_native_parameters.resolution')]
     fallback = [(name, row) for name, row in fallback if name not in dependencies]
     essential = [(name, row) for name, options in offered.items() for row, score in options if score < -2]
-    rows = essential + inherited + (requested or fallback)
+    rows = ((essential + inherited)[:max(0, 6 - len(requested))] + requested
+            if requested else essential + inherited + fallback)
     by_key = {}
     labels = {g['canonical_output']: g['label'] for g in visible}
     tools = {g['canonical_output']: g.get('tool') for g in visible}
@@ -184,7 +213,10 @@ def revision_summary(groups, retained, selected):
     qc = {name: {row['value'] for row, _ in options
                  if row['key'] in ('input_barcodes', 'retained_barcodes')} for name, options in offered.items()}
     for name, row in rows:
-        key = row['key'], row['value']
+        # Scope aliases to one accepted result. Equal measurements from other
+        # outputs do not identify the same scientific fact or population.
+        metric = row['field'] if _metric_root(row['field']) and '.' in row['field'] else row['key']
+        key = related[name][0], metric, type(row['value']), row['value']
         if row['key'] == 'n_cells' and not requested:
             handle, ancestors = related[name]
             if any(row['value'] in population and (handle == other or handle in roots or other in ancestors)

@@ -236,6 +236,7 @@ class PlanningDiagnosticStage(str, Enum):
     CANDIDATE = "candidate"
     PREFLIGHT = "preflight"
     ACCEPTED = "accepted"
+    OUTPUT_SELECTION = "output_selection"
     RECOVERY = "recovery"
 
 

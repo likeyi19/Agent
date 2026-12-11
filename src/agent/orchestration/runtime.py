@@ -1734,6 +1734,9 @@ def _record_planning_diagnostics(
 
 def _planner_error_details(exc: PlannerError) -> dict[str, object]:
     if not exc.diagnostics:
+        if exc.diagnostic_stage is PlanningDiagnosticStage.OUTPUT_SELECTION:
+            return {"stage": exc.diagnostic_stage.value, "reason_code": exc.diagnostic_reason_code,
+                    **exc.diagnostic_fields}
         return {}
     diagnostic = next(
         (

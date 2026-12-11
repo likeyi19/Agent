@@ -54,6 +54,7 @@ def matrix_contract(name, args):
         dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp',), 'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True})
     elif name == owner.IMPUTE:
         dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'count_values.X':False})
+        inputs['feature_axis'] = {'format': 'h5ad'}
     return ScientificContract(inputs=inputs, outputs={'dataset':dataset})
 
 
@@ -334,7 +335,12 @@ def tool_specs():
             if name == owner.IMPUTE:
                 optional.update(feature_mode=arg((str,), 'Delivered cCRE selection.', choices=('top','all','explicit'), **direct_choice),
                     top_n=arg((int,), 'Count of top accessible cCREs. Default 50000.', scientific_parameter=True, minimum=1),
-                    features=arg((str,list,tuple), 'Explicit ordered genomic cCRE identities, as a list or comma-separated names.', scientific_parameter=True, conversational_exact_string=True))
+                    features=arg((str,list,tuple), 'Explicit ordered genomic cCRE identities, as a list or comma-separated names.', scientific_parameter=True, conversational_exact_string=True),
+                    feature_axis_path=arg((str,Path), 'Exact H5AD supplying the ordered feature identities for explicit reconstruction.',
+                        source=Source.UPSTREAM_RESULT_ONLY),
+                    feature_axis_sha256=arg((str,), 'Captured checksum of that exact H5AD.', source=Source.UPSTREAM_RESULT_ONLY))
+                ports.append(Consumer('feature_axis', (member('dataset','feature_axis_path'),
+                    member('sha256','feature_axis_sha256')), False, accepted_upstream_types=('native_matrix_h5ad.v1',)))
             if name in ko.TOOLS:
                 role = {ko.SIMULATE:'knockout',ko.REFERENCE:'reference',ko.SHIFT:'shift',ko.EVALUATE:'evaluation'}[name]
                 port = Producer(role,operation.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
@@ -351,7 +357,7 @@ def tool_specs():
                 (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
             outputs += ('analysis_path', 'analysis_sha256')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path'))
+                     if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
@@ -359,6 +365,7 @@ def tool_specs():
                 'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',
                 'partner_matrix_semantics', 'dataset_role', 'state_b_matrix_semantics',
                 *(('strategy', 'reference_species') if name in (*species_models.MODELS, owner.EMBED) else ()),
+                *(('feature_mode',) if name == owner.IMPUTE else ()),
                 *(('validation_matrix_semantics',) if name == owner.CLASSIFIER else ()))) & frozenset(required.keys() | optional.keys()),
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
             source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
@@ -392,7 +399,9 @@ def tool_specs():
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
                  owner.PREDICT:'Predict query cell types with a trained classifier or official EpiAgent-B (brain) or NT (other human tissue).',
                  owner.DI:'Train a continuous accessibility imputation model on observed native TF-IDF and CCA.',
-                 owner.IMPUTE:'Reconstruct continuous TF-IDF accessibility with the selected trained imputation model.'}[name],
+                 owner.IMPUTE:'Reconstruct continuous TF-IDF accessibility with the selected trained imputation model. '
+                 'For computed output features, bind the upstream filtered dataset to feature_axis and keep the complete '
+                 'unfiltered input on dataset. The feature_axis port supplies explicit output identities in order.'}[name],
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
                 'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.', capability_ids=('species_adaptation',) if name in species_models.MODELS else ('embedding_analysis',) if name == owner.EMBED else ()),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))

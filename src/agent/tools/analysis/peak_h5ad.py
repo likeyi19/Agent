@@ -399,13 +399,23 @@ def native_double_values(values):
             raise ValueError('Integer measurements cannot be represented exactly as native R doubles')
 
 
+def _axis_names(handle, axis):
+    from anndata.io import read_elem
+    frame = handle[axis]
+    return read_elem(frame[frame.attrs['_index']])
+
+
+def read_axis_names(path, axis):
+    """Read the exact ordered AnnData axis without loading scientific values."""
+    with h5py.File(path, 'r') as handle:
+        return _axis_names(handle, axis).tolist()
+
+
 def has_region_matrix(path):
     """Identify a coordinate feature axis for peak-space annotation consumers."""
-    from anndata.io import read_elem
     with h5py.File(path, 'r') as handle:
         n_cells, n_features = (_axis_size(handle, axis) for axis in ('obs', 'var'))
         if not n_features or _numeric_shape(metadata_item(handle, 'X')) != (n_cells, n_features):
             return False
-        var = handle['var']
-        features = read_elem(var[var.attrs['_index']])
+        features = _axis_names(handle, 'var')
     return all(re.fullmatch(r'.+:\d+-\d+', feature) for feature in features)

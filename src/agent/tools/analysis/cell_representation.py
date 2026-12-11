@@ -101,6 +101,11 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if prepared is not None:
             return prepared
     arguments = dict(arguments)
+    if tool == IMPUTE and arguments.get('feature_axis_path') is not None:
+        arguments.setdefault('feature_mode', 'explicit')
+        if arguments['feature_mode'] != 'explicit' or arguments.get('features') is not None:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'A computed feature axis supplies explicit output identities; choose only one feature source.')
     saved = arguments.get('trained_model_path')
     from agent.schemas import PriorOutputRef, StepOutputRef
     selected_training = publication = None
@@ -874,7 +879,8 @@ def predict_pt_response(input_path, output_dir, method, species, assembly, train
 def impute_accessibility(input_path, output_dir, method, species, assembly, trained_model_path,
                          trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
                          feature_mode='top', top_n=50000, features=None, embeddings=False,
-                         batch_size=4, max_length=8192, device='cuda', seed=0):
+                         batch_size=4, max_length=8192, device='cuda', seed=0,
+                         feature_axis_path=None, feature_axis_sha256=None):
     return execute(IMPUTE, locals())
 
 
@@ -970,6 +976,13 @@ def _execute(tool, args, execution_identity):
             raise ValueError('Select an accepted reference for a synthetic Query')
     options['device'] = native_device(options['device'])
     sources.update(str(options[k]) for k in ('label_table_path','validation_path','state_b_input_path') if options.get(k))
+    feature_axis = options.get('feature_axis_path')
+    feature_axis_sha = options.get('feature_axis_sha256')
+    if feature_axis is not None or feature_axis_sha is not None:
+        if (not feature_axis or not feature_axis_sha or options['feature_mode'] != 'explicit'
+                or options['features'] is not None):
+            raise ValueError('Select one exact feature axis for explicit reconstruction')
+        sources.add(str(feature_axis))
     precision = options.get('model_dtype')
     if precision is not None and (tool != EMBED or method != 'epizoo' or args.get('trained_model_path')
                                   or precision not in ('float16', 'float32')):
@@ -1076,6 +1089,11 @@ def _execute(tool, args, execution_identity):
     before = snapshots(sources)
     source_pins = file_closure(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
+    if feature_axis is not None:
+        if pins[str(feature_axis)] != feature_axis_sha:
+            raise ValueError('Selected feature axis bytes changed')
+        from .peak_h5ad import read_axis_names
+        selected_features = read_axis_names(feature_axis, 'var')
     if tool == ko.SIMULATE and (options.get('target_mode')=='gene' or options.get('genes')):
         if any(pins[r['path']] != r['sha256'] for r in annotations):
             raise ValueError('The managed target annotations changed')
@@ -1348,10 +1366,13 @@ def _execute(tool, args, execution_identity):
         classified.write_h5ad(root/DATA_FILES[tool])
     elif tool == IMPUTE:
         provenance.update(vocabulary_sha256=vocabulary['sha256'], frequency_sha256=bindings['frequency']['sha256'])
+        if feature_axis is not None:
+            provenance['output_feature_axis_sha256'] = feature_axis_sha
         if method == 'epizoo':
             provenance['filter_sha256'] = bindings['filter']['sha256']
         prediction.reconstruct(root/DATA_FILES[tool], data, model, counts, sentences, provenance,
-            mode=options['feature_mode'], top_n=options['top_n'], features=options['features'],
+            mode=options['feature_mode'], top_n=options['top_n'],
+            features=selected_features if feature_axis is not None else options['features'],
             embeddings=options['embeddings'])
     elif tool == EMBED:
         if method == 'epiagent':

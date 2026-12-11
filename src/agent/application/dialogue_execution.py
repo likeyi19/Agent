@@ -242,6 +242,8 @@ def scientific_parameters(registry):
                 item['default_when_omitted'] = _safe_registered_value(spec.planning.default_when_omitted)
             if name == 'function_name' and spec.planning.planner_choice:
                 item['native_scope'] = True
+            if spec.planning.conversational_percentage:
+                item['accepts_percentage'] = True
             if spec.planning.conversational_choice:
                 item['choices'] = [value for value in spec.choices if value is not None]
             elif is_json_object_argument(spec):
@@ -1925,6 +1927,10 @@ def automatic_coordinate_figures(admitted):
 
 
 def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
+    from agent.orchestration.planner import PlannerError
+    from agent.orchestration.planning_diagnostics import PlanningDiagnosticStage
+    from agent.orchestration.planning_model import PlanningModelError
+    from agent.schemas import ErrorCategory
     from .turns import _AdmittedPlanner, _update, TurnOutcome
     from .service import ResearchAgentApplication
     from .scientific_dialogue import _json
@@ -2062,7 +2068,15 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 'Do not retain everything, stale descendants or unrelated results. Return [] when no historical result should be kept. '
                 'Multiple handles for one context artifact are distinct named selections; do not choose an alias by first match. '
                 'Retention does not grant scientific authority to a new result. New and retained selections total at most 32.')
-        raw_choice = model.complete(prompt=json.dumps(selection_prompt), response_schema=schema)
+        try:
+            raw_choice = model.complete(prompt=json.dumps(selection_prompt), response_schema=schema)
+        except PlanningModelError as exc:
+            retry_hint = ({} if exc.retry_after_seconds is None
+                          else {'retry_after_seconds': exc.retry_after_seconds})
+            raise PlannerError(exc.classified_code, 'Planning provider request failed.',
+                category=ErrorCategory.ENVIRONMENT_ERROR,
+                diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
+                diagnostic_reason_code='provider_call_failed', diagnostic_fields=retry_hint) from exc
         try:
             choice = _json(raw_choice)
             _shape(choice, ('outputs', 'retain') if retained_offer else ('outputs',))
@@ -2106,10 +2120,10 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                         or len({o.name for o in retained}) != len(retained)):
                     raise IntentError('planning_failed')
         except ValueError as exc:
-            from agent.orchestration.planner import PlannerError
-            from agent.schemas import ErrorCategory
             raise PlannerError('PLANNER_OUTPUT_INVALID', 'The model returned an invalid output selection.',
-                               category=ErrorCategory.INTERNAL_AGENT_ERROR) from exc
+                category=ErrorCategory.INTERNAL_AGENT_ERROR,
+                diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
+                diagnostic_reason_code='invalid_model_response') from exc
         return tuple(selections), retained
 
     def accept(effective, plan, *, reserve=True):

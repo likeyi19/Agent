@@ -125,6 +125,14 @@ def invoke_operation(a, req, stage, request_sha):
     activity = package == 'episcanpy' and name == 'tl.geneactivity'
     correct_peak_parser = activity and version == '0.4.0'
     call_kwargs = kwargs
+    feature_selection = None
+    if (proportion := req.get('minimum_cell_proportion')) is not None:
+        from fractions import Fraction
+        from math import ceil
+        minimum = ceil(Fraction(str(proportion)) * a.n_obs)
+        call_kwargs = dict(kwargs, min_cells=minimum)
+        feature_selection = dict(minimum_cell_proportion=proportion, n_observations=a.n_obs,
+                                 min_cells=minimum, observed_value='X > 0')
     activity_source = None
     if activity:
         from native_gene_activity import source_metadata
@@ -140,7 +148,8 @@ def invoke_operation(a, req, stage, request_sha):
     graphs = valid_graphs(a, req.get('graph_inputs', []), require_representation=False)
     # A positional marker follows native subsetting, including duplicate labels.
     marker = None
-    if name == 'pp.highly_variable_genes' and kwargs.get('subset'):
+    if (name == 'pp.highly_variable_genes' and kwargs.get('subset')
+            or name == 'pp.filter_genes' and kwargs.get('inplace', True)):
         marker = '_agent_source_position'
         while marker in a.var: marker += '_'
         a.var[marker] = np.arange(a.n_vars)
@@ -348,6 +357,8 @@ def invoke_operation(a, req, stage, request_sha):
     if selection and selection.get('strategy') == 'target_count' and selection['selected_value'] is None:
         effective.pop(selection['parameter'], None)
     receipt['effective_parameters'] = effective
+    if feature_selection is not None:
+        receipt['feature_selection'] = feature_selection
     grouping = grouping_key(package, name, kwargs)
     if grouping and 'obs.' + grouping in slots:
         from categorical import grouping_summary

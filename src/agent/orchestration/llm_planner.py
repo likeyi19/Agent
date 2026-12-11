@@ -54,21 +54,6 @@ _MAX_IDENTIFIER_LENGTH = 128
 _MAX_DESCRIPTION_LENGTH = 2048
 _MAX_REASON_LENGTH = 2048
 _MAX_MODEL_ID_LENGTH = 256
-_PROVIDER_ERROR_CODES = frozenset(
-    {
-        "PLANNING_PROVIDER_ERROR",
-        "PROVIDER_AUTHENTICATION_FAILED",
-        "PROVIDER_REQUEST_TOO_LARGE",
-        "PROVIDER_RATE_LIMITED",
-        "PROVIDER_TIMEOUT",
-        "PROVIDER_CONNECTION_FAILED",
-        "PROVIDER_UNAVAILABLE",
-        "PROVIDER_COMPLETION_INCOMPLETE",
-        "PROVIDER_REFUSED",
-        "PLANNING_PROVIDER_DEPENDENCY_MISSING",
-        "PLANNING_PROVIDER_CONFIGURATION_FAILED",
-    }
-)
 _FACTORY_CONFIGURATION_CODES = frozenset(
     {
         "PLANNING_MODEL_PROFILE_DISABLED",
@@ -1534,11 +1519,7 @@ class LLMPlanner:
                 response_schema=response_schema,
             )
         except PlanningModelError as exc:
-            provider_code = (
-                exc.code
-                if exc.code in _PROVIDER_ERROR_CODES
-                else "PLANNING_PROVIDER_ERROR"
-            )
+            provider_code = exc.classified_code
             diagnostics.append(
                 context.diagnostic(
                     PlanningDiagnosticStage.PROVIDER,

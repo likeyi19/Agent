@@ -436,10 +436,13 @@ def preserve(value, root, name, figures=None):
         result.update(encoding='polars', file=path.name, shape=list(value.shape))
     elif (figure := matplotlib_figure(value)) is not None:
         if figure not in figures:
+            _repository_imports()
+            from agent.tools.analysis.figure_fonts import save_figure
+
             images = {}
             for extension in ('png', 'svg'):
                 path = root / (name + '.' + extension)
-                figure.savefig(path, format=extension)
+                save_figure(figure, path, format=extension)
                 images[extension] = path.name
             figures[figure] = images
         result.update(encoding='matplotlib', file=figures[figure]['png'], images=figures[figure],
@@ -883,7 +886,14 @@ def invoke(request):
             training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
     if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
         model_objects().check_cancer_loader(inputs['model'], inputs['dataloader'])
-    result = function(*bound.args, **bound.kwargs)
+    if name.startswith('pl.') and package in ('scanpy', 'episcanpy'):
+        _repository_imports()
+        from agent.tools.analysis.figure_fonts import matplotlib_fonts
+
+        with matplotlib_fonts():
+            result = function(*bound.args, **bound.kwargs)
+    else:
+        result = function(*bound.args, **bound.kwargs)
     if attempt is not None:
         with training_progress.scope(attempt):
             training_progress.phase('saving_checkpoint')

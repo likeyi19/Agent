@@ -1,4 +1,5 @@
 """Publish native Tomtom similarity for attribution candidates or supplied motifs."""
+
 from functools import partial
 from pathlib import Path
 from shutil import copyfile
@@ -8,6 +9,8 @@ from agent.schemas.verification_authority import digest
 from agent.tools._file_identity import checked_file, file_closure, file_sha256
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 from . import epizoo_sequence as publication, sequence_prediction as sequence, sequence_attribution as attribution
 from . import meme_suite as meme, motif_inputs, motif_resources
@@ -299,7 +302,7 @@ def _views(stage, candidates, matches, profiles, settings):
         fig.suptitle(f"{title}\nTomtom reporting · {rule['metric']} ≤ {rule['threshold']:g} · native first match shown",
                      fontsize=13, weight='bold', color='#173343')
         filename = f'view-{len(views)+1}.png'
-        fig.savefig(stage / filename, dpi=235, facecolor='white')
+        save_figure(fig, stage / filename, dpi=235, facecolor='white')
         views.append(dict(filename=filename, title=title, attribution_id=key,
                           sequence_id=item['sequence_id'] if key else None,
                           group=item['group'] if key else None, candidate_ids=[row['id'] for row in subset]))

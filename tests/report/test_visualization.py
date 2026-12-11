@@ -336,6 +336,16 @@ def test_builds_exact_v1_bundle_and_verifies_without_tool_execution(tmp_path: Pa
     assert verification.passed
 
 
+def test_legacy_bundle_remains_verifiable_with_an_installed_fallback(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(visualization_module, 'matplotlib_fallback', lambda: None)
+        run, evidence, _, _, result = _build(tmp_path)
+
+    monkeypatch.setattr(visualization_module, 'matplotlib_fallback', lambda: 'DejaVu Serif')
+    assert visualization_module._renderer_contract()['fallback_fonts'][0]['family'] == 'DejaVu Serif'
+    assert verify_analysis_visualizations(run, evidence, result, registry=_guarded_registry()).passed
+
+
 def test_projection_preserves_umap_values_order_and_fixed_presentations(tmp_path: Path) -> None:
     run, evidence, _, _, _ = _build(tmp_path)
     snapshot = visualization_module._verified_evidence_snapshot(

@@ -1,4 +1,5 @@
 """Native EpiZooSeq training and prediction through the sequence publication owner."""
+
 from dataclasses import asdict, fields
 import csv
 import hashlib
@@ -19,6 +20,8 @@ from agent.tools._file_identity import file_closure
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 from agent.tools.models import epizoo_sequence as native
+
+from agent.tools.analysis.figure_fonts import save_figure
 from . import epizoo_sequence_inputs as inputs, sequence_prediction as shared
 
 TRAIN = 'train_regulatory_sequence_model'
@@ -358,7 +361,7 @@ def _train(args, stage):
         ax.plot(*zip(*selected), marker='o', label=name)
     ax.set(xlabel='Epoch', ylabel='Native mean training loss')
     ax.legend()
-    fig.savefig(stage / 'training.png', dpi=140)
+    save_figure(fig, stage / 'training.png', dpi=140)
     evidence.update(model=metadata, training=effective, native_training_logs=native_logs,
                     phases=phase_summaries, batch_size=_batch(args, device, max_tokens),
                     seed=seed, shuffle=args.get('shuffle', False),
@@ -516,7 +519,7 @@ def _predict(args, stage):
         ax.set_yticks(range(visible), [r['sequence_id'] for r in rows[:visible]], fontsize=7)
         fig.colorbar(image, ax=ax, label='Predicted accessibility')
         ax.set_title(f'EpiZooSeq · {visible} of {len(rows)} sequences')
-    fig.savefig(stage / 'accessibility.png', dpi=140)
+    save_figure(fig, stage / 'accessibility.png', dpi=140)
     # Original reference identity is independent of the fixed model cell context.
     queried = None
     if reference:
@@ -706,7 +709,7 @@ def _evaluate_track(args, stage, base, parent, prediction, path, bigwig):
         observed_axis.plot(coordinates, observed, color='C1', alpha=.7, label='Observed')
         observed_axis.set_ylabel('Observed signal', color='C1')
         ax.set(xlabel=f'{chrom} position (bp)', ylabel='Predicted accessibility', title=group)
-    fig.savefig(stage / 'evaluation.png', dpi=140)
+    save_figure(fig, stage / 'evaluation.png', dpi=140)
     table(stage / 'matched-accessibility.tsv', ('chrom', 'position', 'group', 'observed', 'predicted'),
           (row for group_rows in rows for row in group_rows))
     n_observations = sum(row['n'] for row in metrics)
@@ -847,7 +850,7 @@ def _evaluate(args, stage):
     by_group.set_ylabel('Group PCC')
     by_peak.hist([s['pcc'] for s in peak_stats if s['pcc'] is not None], bins=np.linspace(-1, 1, 21))
     by_peak.set(xlabel='Peak PCC', ylabel='Peaks')
-    fig.savefig(stage / 'evaluation.png', dpi=140)
+    save_figure(fig, stage / 'evaluation.png', dpi=140)
     sources = [*parent['files'], *file_closure([parent_path]), pin]
     limitations = 'Only supplied, exactly matched accessibility observations are included. ' \
                   'Undefined PCC remains null. The training holdout is documented by the model split.'

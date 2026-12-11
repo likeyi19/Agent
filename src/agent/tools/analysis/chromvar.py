@@ -2,6 +2,7 @@
 
 No dataset certification, upstream reconstruction, or scientific replay on reads.
 """
+
 from pathlib import Path
 import tempfile
 
@@ -16,6 +17,8 @@ from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
 from agent.tools.data.authority_context import current, owned_verification
 from agent.tools._file_identity import file_closure
+
+from agent.tools.analysis.figure_fonts import save_figure
 from .sequence_prediction import read, write, arguments
 from . import peak_h5ad
 from .sequence_reference import resolve_motif_resources, metadata_declarations, coordinates, check_declarations
@@ -276,7 +279,7 @@ def _execute(values, execution_identity=None):
                 for boundary in starts[1:]:ax.axvline(boundary-.5,color='black',linewidth=.5)
                 ax.set_xlabel('Supplied group labels (cells ordered within group)')
         ax.set_title('Most variable motif-associated accessibility (descriptive)');fig.colorbar(im,ax=ax,label='Native chromVAR z-score (display clipped at ±3)')
-        fig.tight_layout();fig.savefig(root/'patterns.png',dpi=150);plt.close(fig)
+        fig.tight_layout();save_figure(fig, root/'patterns.png',dpi=150);plt.close(fig)
         write(root/'native-receipt.json',receipt)
         metadata=dict(summary=summary,genome=genome,motif=motif,source=source,coordinate_system='zero_based_half_open',
             background_indices='0-based retained peak index; peaks.tsv maps to original features',matches_axes='retained peaks × motifs.tsv order',

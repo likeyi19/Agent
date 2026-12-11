@@ -1,6 +1,7 @@
 """Isolated, repository-controlled Python package dispatch; no user code."""
 from collections import defaultdict
 from collections.abc import Mapping
+from contextlib import nullcontext
 import hashlib
 import importlib.metadata
 import inspect
@@ -206,10 +207,15 @@ def invoke_operation(a, req, stage, request_sha):
     try:
         invoking = time.perf_counter()
         native_started_at = datetime.now(timezone.utc).isoformat()
-        result, selection = invoke(function, a, package, name, call_kwargs,
-                                   req.get('parameter_selection'), valid_graphs(a,graphs),
-                                   require_asw=req.get('require_asw',False), parameter_origin=req.get('parameter_origin'),
-                                   target_arguments=req.get('target_arguments'), retained_candidate=retained)
+        font_scope = nullcontext()
+        if name.startswith('pl.'):
+            from figure_fonts import matplotlib_fonts
+            font_scope = matplotlib_fonts()
+        with font_scope:
+            result, selection = invoke(function, a, package, name, call_kwargs,
+                                       req.get('parameter_selection'), valid_graphs(a,graphs),
+                                       require_asw=req.get('require_asw',False), parameter_origin=req.get('parameter_origin'),
+                                       target_arguments=req.get('target_arguments'), retained_candidate=retained)
         invoked = time.perf_counter()
         native_finished_at = datetime.now(timezone.utc).isoformat()
     finally:
@@ -220,9 +226,10 @@ def invoke_operation(a, req, stage, request_sha):
     native_type = type(result).__module__ + '.' + type(result).__name__
     if name == 'pl.paga':
         import matplotlib.pyplot as plt
+        from figure_fonts import save_figure
         # Native plotting owns edges, thresholds, positions and drawing.
         axes = result[0] if isinstance(result, list) else result
-        (axes.figure if axes is not None else plt.gcf()).savefig(stage / 'paga.png', bbox_inches='tight')
+        save_figure(axes.figure if axes is not None else plt.gcf(), stage / 'paga.png', bbox_inches='tight')
         plt.close('all')
         result = None
     independent = result is not None and not isinstance(result, ad.AnnData)

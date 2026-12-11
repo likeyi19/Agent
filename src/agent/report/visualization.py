@@ -31,6 +31,7 @@ from agent.schemas import (
     VerificationCheck,
     VerificationResult,
 )
+from agent.tools.analysis.figure_fonts import PRIMARY_MATPLOTLIB_FONT, matplotlib_fallback, matplotlib_fonts
 
 from .evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE,
@@ -49,7 +50,7 @@ PLOTTING_SPEC_VERSION = 1
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _DPI = 200
-_FONT_FAMILY = "DejaVu Sans"
+_FONT_FAMILY = PRIMARY_MATPLOTLIB_FONT
 _UMAP_ALPHA = 0.8
 _MAX_FIGURE_PIXELS = 40_000_000
 _MAX_PNG_BYTES = 16 * 1024 * 1024
@@ -1021,7 +1022,7 @@ def get_supported_visualization_kinds(
     )
 
 
-def _renderer_contract() -> Mapping[str, JsonValue]:
+def _renderer_contract(*, include_fallback: bool = True) -> Mapping[str, JsonValue]:
     try:
         font_path = Path(
             font_manager.findfont(
@@ -1031,6 +1032,16 @@ def _renderer_contract() -> Mapping[str, JsonValue]:
         ).resolve()
         font_sha256 = _sha256_file(font_path)
         matplotlib_version = importlib.metadata.version("matplotlib")
+        fallback = matplotlib_fallback() if include_fallback else None
+        fallback_fonts = []
+        if fallback:
+            for weight in ("normal", "bold"):
+                path = Path(font_manager.findfont(
+                    font_manager.FontProperties(family=[fallback], weight=weight),
+                    fallback_to_default=False,
+                )).resolve()
+                fallback_fonts.append({"family": fallback, "weight": weight,
+                                       "path": str(path), "sha256": _sha256_file(path)})
     except Exception as exc:
         raise AnalysisVisualizationError(
             "VISUALIZATION_RENDERER_UNAVAILABLE",
@@ -1044,6 +1055,7 @@ def _renderer_contract() -> Mapping[str, JsonValue]:
         "font_family": _FONT_FAMILY,
         "font_path": str(font_path),
         "font_sha256": font_sha256,
+        **({"fallback_fonts": fallback_fonts} if fallback_fonts else {}),
         "png_metadata": {"Software": f"Agent plotting spec v{PLOTTING_SPEC_VERSION}"},
         "reproducibility_scope": "recorded_renderer_font_software_contract",
     }
@@ -1145,7 +1157,7 @@ def _render_figure(projection: _FigureProjection, path: Path) -> None:
         dpi=projection.dpi,
     )
     FigureCanvasAgg(figure)
-    with rc_context(_RC_PARAMS):
+    with rc_context(_RC_PARAMS), matplotlib_fonts():
         if isinstance(projection.data, _UmapData):
             legend_columns = projection.presentation.get("legend_columns")
             if not isinstance(legend_columns, int):  # pragma: no cover - internal invariant
@@ -1741,7 +1753,11 @@ def verify_analysis_visualizations(
             automatic_coordinates=automatic_coordinates,
             qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
             marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1) if cell_overlay is None else _cell_overlay_projection(cell_overlay)
-        renderer = _renderer_contract()
+        plotting = source_manifest.get('plotting')
+        recorded_renderer = plotting.get('renderer') if isinstance(plotting, Mapping) else None
+        renderer = _renderer_contract(include_fallback=(
+            isinstance(recorded_renderer, Mapping) and 'fallback_fonts' in recorded_renderer
+        ))
     except (AnalysisVisualizationError, TypeError) as exc:
         code = getattr(exc, "code", "VISUALIZATION_SOURCE_INVALID")
         checks.append(

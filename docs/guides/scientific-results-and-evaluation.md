@@ -36,6 +36,12 @@ PNG and SVG in the
 [managed runtime](../../requirements/evaluation-figures.txt). Historical observation
 statistics Sankey publications remain available from their original results.
 
+Scientific figures keep labels verbatim. On rendering hosts, install the Noto
+Sans CJK regular and bold faces so Matplotlib, native Scanpy plots and Kaleido
+can use the same CJK fallback alongside their existing Latin fonts. Sankey SVG
+keeps editable text and uses fonts available to the viewer. The PNG carries the
+rendered glyphs and can be viewed without installing the fonts.
+
 EpiAgent and EpiZoo classifiers publish quantitative progress through the existing native inference observer. The counter updates after the native loop has collected each batch on the host, including the final partial batch. The same attempt-scoped progress and cancellation state feeds the Web panel.
 
 ## Accepted native handoff and delivery

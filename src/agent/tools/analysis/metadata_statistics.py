@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 
+from agent.tools.analysis.figure_fonts import save_figure
+
 from .categorical import is_continuous
 
 NUMERICAL = ('count', 'mean', 'std', 'min', '25%', '50%', '75%', 'max')
@@ -151,7 +153,7 @@ def exploration_figure(frame, table, fields, analysis, groupby, path, *, proport
             ax.text(.5, .5, 'No observed values for this figure', ha='center', va='center', transform=ax.transAxes)
         if analysis == 'comparison' or analysis == 'numerical':
             ax.tick_params(axis='x', labelrotation=35)
-    fig.savefig(path, dpi=140)
+    save_figure(fig, path, dpi=140)
 
 
 

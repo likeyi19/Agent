@@ -1,6 +1,9 @@
 """Render accepted EpiZoo variant evidence without invoking the model."""
+
 from pathlib import Path
 import json
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 
 def _signed_colors(values):
@@ -52,7 +55,7 @@ def render(root, options):
     title = f"{_match_label(record, displayed)} · {record['ccre']}"
 
     def save(fig, name):
-        fig.savefig(root/(name + '.png'), dpi=160, bbox_inches='tight')
+        save_figure(fig, root/(name + '.png'), dpi=160, bbox_inches='tight')
         plt.close(fig)
 
     ref, alt = record['ref_sequence'], record['alt_sequence']

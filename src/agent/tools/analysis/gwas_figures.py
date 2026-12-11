@@ -1,5 +1,8 @@
 """Render actual sampled distributions and effect states without recalculation."""
+
 from itertools import islice
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 
 PLOTS = {'gwas-fold-enrichment': 'GWAS fold enrichment by original interval population',
@@ -11,7 +14,7 @@ def save(fig, destination):
     from matplotlib import pyplot as plt
 
     for extension in ('png', 'pdf'):
-        fig.savefig(destination.with_suffix('.' + extension), dpi=180, bbox_inches='tight')
+        save_figure(fig, destination.with_suffix('.' + extension), dpi=180, bbox_inches='tight')
     plt.close(fig)
 
 

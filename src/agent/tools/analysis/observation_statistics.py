@@ -6,6 +6,8 @@ from pathlib import Path
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
 
+from agent.tools.analysis.figure_fonts import save_figure
+
 from .native_matrix import _pins, arguments
 from .native_publication import NativePublication
 from .sequence_prediction import write
@@ -80,7 +82,7 @@ def _figure(table, path, groupby, field, statistic):
     ax.invert_yaxis()
     for row in rows[~valid]:
         ax.text(.02, row, 'Unavailable', transform=ax.get_yaxis_transform(), va='center', color='#555')
-    fig.savefig(path, dpi=140)
+    save_figure(fig, path, dpi=140)
 
 
 def execute(values, execution_identity=None):

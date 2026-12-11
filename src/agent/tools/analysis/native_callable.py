@@ -163,7 +163,10 @@ def _execute(values, execution_identity):
         exe = meme_suite.utility(exe.parent, args['function_name']) if args['function_name'] == 'iupac2meme' else exe.with_name(args['function_name'])
     if msbio_entry:
         script = Path(msbio.__file__).resolve()
-    implementation = file_closure([script, exe.resolve()])
+    implementation_paths = [script, exe.resolve()]
+    if not is_r and args['function_name'].startswith('pl.'):
+        implementation_paths.append(script.with_name('figure_fonts.py'))
+    implementation = file_closure(implementation_paths)
     with tempfile.TemporaryDirectory(prefix='.msbio-' if msbio_entry else '.invocation-', dir=root) as temp:
         stage = Path(temp)
         request = dict(package=args['package'], function=args['function_name'], inputs=args['inputs'],

@@ -6,6 +6,7 @@ from html import escape
 import pandas as pd
 
 from .categorical import association, counts, label_token
+from .figure_fonts import SANKEY_FONT_FAMILY
 from .sequence_prediction import write
 
 
@@ -98,7 +99,7 @@ def sankey_figure(data, headings):
                    font=dict(size=19), pad=dict(t=22)),
         width=max(780, (len(stages) - 1) * max(255, min(440, longest * 10)) + 380),
         height=height, margin=dict(l=60, r=60, t=100, b=24),
-        font=dict(family='Arial, sans-serif', color='#243547', size=13), paper_bgcolor='white')
+        font=dict(family=SANKEY_FONT_FAMILY, color='#243547', size=13), paper_bgcolor='white')
     repetitions = Counter(headings)
     for i, (column, heading) in enumerate(zip(stage_x, headings)):
         anchor = 'left' if i == 0 else 'right' if i == len(stages) - 1 else 'center'

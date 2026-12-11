@@ -1,6 +1,9 @@
 """Plot published measurements without fitting models or projecting cells."""
+
 import numpy as np
 from matplotlib.figure import Figure
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 
 def panels(n=1, *, height=4.1, width=5):
@@ -9,7 +12,7 @@ def panels(n=1, *, height=4.1, width=5):
 
 
 def save(fig, root, name):
-    fig.savefig(root/name, dpi=180, bbox_inches='tight', facecolor='white')
+    save_figure(fig, root/name, dpi=180, bbox_inches='tight', facecolor='white')
 
 
 def composition(groups, root, name, title):

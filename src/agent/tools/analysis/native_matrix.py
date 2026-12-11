@@ -930,6 +930,8 @@ class MatrixPackage:
                 implementation_paths.append(script.with_name('native_gene_activity.py'))
             if not raw_call:
                 implementation_paths.extend(script.with_name(name) for name in ('native_clustering.py', 'cell_result.py'))
+                if args['function_name'].startswith('pl.'):
+                    implementation_paths.append(script.with_name('figure_fonts.py'))
                 if target_active(args):
                     implementation_paths.append(script.with_name('target_cluster_count.py'))
         implementation = _pins(implementation_paths)

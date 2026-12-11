@@ -1,4 +1,5 @@
 """Prepare and publish EpiZoo's native signed sequence attributions."""
+
 from dataclasses import replace
 from functools import partial
 from inspect import getfile
@@ -14,6 +15,8 @@ from agent.tools._file_identity import file_closure
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 from agent.tools.models import epizoo_sequence as model_bundle
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 from . import epizoo_sequence as model_owner, sequence_prediction as sequence
 
@@ -462,7 +465,7 @@ def _figures(stage, rows, analyses, arrays):
             _limits(axes[0, 0], limits)
             fig.suptitle(title, fontsize=15, weight='bold', color='#173343')
             filename = f'view-{len(views) + 1}.png'
-            fig.savefig(stage / filename, dpi=235, facecolor='white')
+            save_figure(fig, stage / filename, dpi=235, facecolor='white')
             views.append(dict(filename=filename, title=title, sequence_id=row['sequence_id'],
                               group=None if comparison else batch[0]['group'],
                               attribution_id=None if comparison else batch[0]['id'],

@@ -3,6 +3,8 @@
 from decimal import Decimal
 import math
 
+from agent.tools.analysis.figure_fonts import save_figure
+
 
 def _strength(row):
     if row.get('log10_p') is not None:
@@ -52,7 +54,7 @@ def render(root, lists, rows, limit):
         ax.set_title(title)
         ax.legend(loc='upper left', bbox_to_anchor=(0, -.13), frameon=False, fontsize='small')
         fig.tight_layout()
-        fig.savefig(root/'tf-targets.png', dpi=155, bbox_inches='tight')
-        fig.savefig(root/'tf-targets.pdf', bbox_inches='tight')
+        save_figure(fig, root/'tf-targets.png', dpi=155, bbox_inches='tight')
+        save_figure(fig, root/'tf-targets.pdf', bbox_inches='tight')
     finally:
         plt.close(fig)

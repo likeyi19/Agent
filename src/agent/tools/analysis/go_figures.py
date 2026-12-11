@@ -1,5 +1,8 @@
 """Publication figures using exact GO IDs and the complete native result."""
+
 from textwrap import fill
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 LABELS = {
     'adjusted_p_value': '−log₁₀(BH-adjusted P)',
@@ -22,8 +25,8 @@ def score(row, metric):
 
 
 def _save(fig, root, stem):
-    fig.savefig(root / (stem + '.png'), dpi=170, bbox_inches='tight', facecolor='white')
-    fig.savefig(root / (stem + '.pdf'), bbox_inches='tight', facecolor='white')
+    save_figure(fig, root / (stem + '.png'), dpi=170, bbox_inches='tight', facecolor='white')
+    save_figure(fig, root / (stem + '.pdf'), bbox_inches='tight', facecolor='white')
 
 
 def _dot(ax, fig, rows, group, metric):

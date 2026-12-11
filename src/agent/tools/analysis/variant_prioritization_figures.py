@@ -3,6 +3,8 @@
 import json
 import math
 
+from agent.tools.analysis.figure_fonts import save_figure
+
 from .dna_variant_figures import genomic_positions
 
 COLORS = {'A': '#2468a2', 'B': '#b04a56'}
@@ -27,7 +29,7 @@ def render(root, limit):
     models = summary['models']
 
     def save(fig, name):
-        fig.savefig(root/(name + '.png'), dpi=160, bbox_inches='tight')
+        save_figure(fig, root/(name + '.png'), dpi=160, bbox_inches='tight')
         plt.close(fig)
 
     comparison = root/'mutation-comparison.tsv.gz'

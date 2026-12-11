@@ -1,8 +1,11 @@
 """Figures from accepted native motif statistics and probability matrices."""
+
 from functools import lru_cache
 import math
 from pathlib import Path
 import textwrap
+
+from agent.tools.analysis.figure_fonts import save_figure
 
 from .meme_suite import matrices
 
@@ -61,7 +64,7 @@ def logo(axis, probability):
 def save(fig, root, name):
     import matplotlib.pyplot as plt
     for extension in ('png', 'pdf'):
-        fig.savefig(root / (name + '.' + extension), dpi=170, facecolor='white', bbox_inches='tight', pad_inches=.24)
+        save_figure(fig, root / (name + '.' + extension), dpi=170, facecolor='white', bbox_inches='tight', pad_inches=.24)
     plt.close(fig)
 
 

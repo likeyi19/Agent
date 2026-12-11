@@ -84,7 +84,7 @@ RESULT_LIMITATIONS = {
     'posttrain_epizoo_model': 'Post-training warm-starts the selected EpiZooX checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
 
 
-    'inspect_scATAC': 'Inspection describes the stored matrix structure; it does not establish biological quality.',
+    'inspect_scATAC': 'Inspection reports stored matrix structure and observed metadata. Stored labels and associations do not establish biological identities or processing history.',
 }
 
 
@@ -167,11 +167,14 @@ class DetailRequest:
             field = dict(field, pattern=r'^(source:|result:).+')
         optional = {'anyOf': [field, {'type': 'null'}]}
         variants = []
+        descriptions = dict(categorical_fields='List field names and roles only.',
+            category_counts='Read observed labels and counts for one field.',
+            category_association='Read paired counts, correspondence and actual label agreement for two fields.')
         for section in cls.CATEGORICAL_SECTIONS:
             if comparison and section == 'categorical_fields':
                 continue
             variants.append(_object(dict(
-                section=dict(type='string', enum=[section]),
+                section=dict(type='string', enum=[section], description=descriptions[section]),
                 field=optional if section == 'categorical_fields' else field,
                 other_field=(field if comparison or section == 'category_association' else
                              optional if section == 'category_counts' and second_target else {'type': 'null'}),
@@ -689,7 +692,7 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
             raise _Unsupported('unsupported_detail_section')
         categorical = detail.section in ('categorical_fields', 'category_counts', 'category_association')
         result = replace(result, detail=(
-            read(sessions, state, run, step, detail)
+            read(sessions, state, run, step, detail, output_key=locator.get('output_key'))
             if categorical
             else _detail(sessions, step, detail)),
             evidence_scope=('accepted_summary_and_on_demand_facts' if categorical or detail.section == 'qdm_predictions'

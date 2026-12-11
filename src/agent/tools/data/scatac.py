@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import anndata as ad
 import scipy.sparse as sp
@@ -76,6 +76,11 @@ class ScATACInspection(TypedDict):
     var_columns: list[str]
     obs_names_sample: list[str]
     var_names_sample: list[str]
+    structures: NotRequired[dict]
+    obs_metadata: NotRequired[dict]
+    var_metadata: NotRequired[dict]
+    source_sha256: NotRequired[str]
+    obs_relationships: NotRequired[list]
 
 
 def _resolve_h5ad_path(path: str | Path) -> Path:
@@ -116,61 +121,100 @@ def _storage_type(value: object) -> str:
     return f"{value_type.__module__}.{value_type.__qualname__}"
 
 
-def inspect_scATAC(path: str | Path) -> ScATACInspection:
-    """Inspect a scATAC-seq ``.h5ad`` file without loading or densifying ``X``.
+def _shape(node):
+    import h5py
 
-    The file is opened with AnnData's read-only backed mode. Dense on-disk
-    matrices are reported as dense, but are not scanned to calculate ``nnz`` or
-    density.
-    """
+    encoding = node.attrs.get('encoding-type')
+    if isinstance(node, h5py.Dataset):
+        return list(node.shape)
+    if encoding in ('csr_matrix', 'csc_matrix'):
+        return [int(size) for size in node.attrs['shape']]
+    if encoding == 'dataframe':
+        return [len(node[node.attrs['_index']]), len(node.attrs['column-order'])]
+    return None
+
+
+def _structure(handle, name):
+    from agent.tools.analysis.peak_h5ad import metadata_item
+
+    node = metadata_item(handle, name)
+    if node is None or node.attrs.get('encoding-type') == 'null':
+        return None
+    result = dict(encoding=str(node.attrs.get('encoding-type', 'unknown')), shape=_shape(node))
+    if hasattr(node, 'keys'):
+        keys = list(node.keys())
+        result.update(n_members=len(keys), members={
+            key: _shape(metadata_item(handle, f'{name}/{key}')) for key in keys[:32]})
+    return result
+
+
+def _metadata(handle, axis):
+    from agent.tools.analysis.categorical import selected_observations
+    from agent.tools.analysis.metadata_statistics import PREVIEW_FIELDS, field_summary
+    from agent.tools.analysis.peak_h5ad import metadata_item
+
+    node = metadata_item(handle, axis)
+    names = [str(name) for name in node.attrs['column-order']]
+    index = metadata_item(handle, f"{axis}/{node.attrs['_index']}")
+    # AnnData indices are ordered vectors. Read only the examples used here.
+    sample = [str(value) for value in index.asstr()[:_NAME_SAMPLE_SIZE]]
+    summaries, comparable = {}, {}
+    for name in names[:PREVIEW_FIELDS]:
+        try:
+            column = selected_observations(handle, (name,), axis=axis, include_index=False)[name]
+            summary = summaries[name] = field_summary(column)
+            if (axis == 'obs' and len(index) <= 50_000 and len(comparable) < 8
+                    and summary.get('categories')):
+                comparable[name] = column
+        except (ValueError, TypeError, KeyError, OSError, NotImplementedError):
+            item = metadata_item(handle, f'{axis}/{name}')
+            summaries[name] = dict(dtype=str(getattr(item, 'dtype', item.attrs.get('encoding-type', 'unknown'))),
+                                   summary_status='unavailable')
+    return len(index), names, sample, dict(fields=summaries, n_fields=len(names),
+                                            n_summarized=len(summaries), complete=len(names) == len(summaries)), comparable
+
+
+def inspect_scATAC(path: str | Path) -> ScATACInspection:
+    """Read AnnData structure and bounded metadata without accessing matrix values."""
+    import h5py
+    from agent.tools.analysis.peak_h5ad import metadata_item
+    from agent.tools._file_identity import file_closure, snapshots, unchanged
 
     resolved = _resolve_h5ad_path(path)
+    before = snapshots([resolved])
+    identity, = file_closure([resolved])
     try:
-        adata = ad.read_h5ad(resolved, backed="r")
-    except Exception as exc:
-        raise ValueError(
-            f"Unable to read scATAC AnnData file {resolved}: {exc}"
-        ) from exc
-
-    try:
-        matrix = adata.X
-        if matrix is None:
-            raise ValueError(
-                f"AnnData file {resolved} does not contain an X feature matrix."
-            )
-
-        is_sparse = _is_sparse_matrix(matrix)
-        nnz = _sparse_nnz(matrix) if is_sparse else None
-        element_count = int(adata.n_obs) * int(adata.n_vars)
-        density = (
-            float(nnz / element_count)
-            if nnz is not None and element_count > 0
-            else None
-        )
-
-        return {
-            "input_path": str(resolved),
-            "n_cells": int(adata.n_obs),
-            "n_features": int(adata.n_vars),
-            "x_storage_type": _storage_type(matrix),
-            "x_is_sparse": is_sparse,
-            "x_dtype": str(matrix.dtype),
-            "nnz": nnz,
-            "density": density,
-            "obs_columns": [str(name) for name in adata.obs.columns],
-            "var_columns": [str(name) for name in adata.var.columns],
-            "obs_names_sample": [
-                str(name) for name in adata.obs_names[:_NAME_SAMPLE_SIZE]
-            ],
-            "var_names_sample": [
-                str(name) for name in adata.var_names[:_NAME_SAMPLE_SIZE]
-            ],
-        }
-    finally:
-        adata.file.close()
+        handle = h5py.File(resolved, 'r')
+    except OSError as exc:
+        raise ValueError(f'Unable to read scATAC AnnData file {resolved}: {exc}') from exc
+    with handle:
+        from agent.tools.analysis.metadata_statistics import relationships
+        n_cells, obs, cell_examples, obs_metadata, comparable = _metadata(handle, 'obs')
+        n_features, var, feature_examples, var_metadata, _ = _metadata(handle, 'var')
+        node = metadata_item(handle, 'X')
+        matrix = None
+        if node is not None and node.attrs.get('encoding-type') != 'null':
+            matrix = node if isinstance(node, h5py.Dataset) else ad.io.sparse_dataset(node)
+        sparse = _is_sparse_matrix(matrix)
+        nnz = _sparse_nnz(matrix) if sparse else None
+        size = n_cells * n_features
+        structures = {name: _structure(handle, name) for name in
+                      ('obsm', 'varm', 'obsp', 'varp', 'layers', 'uns', 'raw')}
+        if structures['raw'] is not None and (raw_x := metadata_item(handle, 'raw/X')) is not None:
+            structures['raw']['shape'] = _shape(raw_x)
+        unchanged(before)
+        return dict(input_path=str(resolved), source_sha256=identity['sha256'], n_cells=n_cells, n_features=n_features,
+                    x_storage_type=_storage_type(matrix) if matrix is not None else 'absent',
+                    x_is_sparse=sparse, x_dtype=str(matrix.dtype) if matrix is not None else 'absent',
+                    nnz=nnz, density=float(nnz / size) if nnz is not None and size else None,
+                    obs_columns=obs, var_columns=var, obs_names_sample=cell_examples,
+                    var_names_sample=feature_examples, structures=structures,
+                    obs_metadata=obs_metadata, var_metadata=var_metadata, obs_relationships=relationships(comparable))
 
 
 __all__ = ["ScATACInspection", "inspect_scATAC"]
+
+
 def scientific_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
-    return ScientificContract(inputs={'dataset': {'x': True}})
+    return ScientificContract(inputs={'dataset': {'format': 'h5ad'}}, effects={'dataset_focus': 'preserve'})

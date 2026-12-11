@@ -5,7 +5,7 @@ import json
 import pytest
 
 from agent.application.turn_decisions import (
-    Execute, IntentError, ParameterAnswer, ScopedArgument,
+    Execute, IntentError, ParameterAnswer, ScalarChoiceArgument, ScopedArgument,
     admit_scientific_argument,
     decision_schema, interpret, parse_decision,
 )
@@ -72,6 +72,36 @@ def test_generic_numeric_spans_reject_truncation_and_units(registry, utterance, 
     with pytest.raises(IntentError, match='ungrounded_operand'):
         admit_scientific_argument(declaration(utterance, literal), utterance,
             registry.get('call_scATAC_peaks').optional_arguments['qvalue'])
+
+
+def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
+    from agent.application.dialogue_execution import _bind_arguments
+
+    utterance = '对这个数据，按照cell_type分层随机抽样，划分成两个子集，细胞数量分别占2/3和1/3。'
+    arguments = [
+        dict(tool='split_cells', argument='method', literal='分层随机抽样', value='stratified',
+             evidence='按照cell_type分层随机抽样'),
+        dict(tool='split_cells', argument='field', literal='cell_type', value='cell_type',
+             source='source.0', mode='literal', evidence='按照cell_type分层随机抽样'),
+        dict(tool='split_cells', argument='proportions', literal='2/3和1/3',
+             evidence='细胞数量分别占2/3和1/3'),
+    ]
+    decision = parse_decision(wire(dict(kind='execute_plan', target='split_cells', arguments=arguments)),
+                              utterance=utterance)
+    bound = _bind_arguments(registry, utterance, {}, decision.arguments,
+                            field_choices={('split_cells', 'field'): ('cell_type', 'raw_cell_type')})
+    assert bound == {'field': 'cell_type', 'method': 'stratified', 'proportions': '2/3和1/3'}
+
+
+@pytest.mark.parametrize('utterance,literal', [
+    ('Use an unstratified split.', 'stratified'),
+    ('Use stratification.', 'strat'),
+])
+def test_normalized_choice_cannot_quote_a_partial_latin_word(registry, utterance, literal):
+    candidate = ScalarChoiceArgument('split_cells', 'method', literal, utterance.index(literal),
+                                     utterance.index(literal) + len(literal), 'stratified')
+    with pytest.raises(IntentError, match='ungrounded_operand'):
+        admit_scientific_argument(candidate, utterance, registry.get('split_cells').optional_arguments['method'])
 
 
 def test_exact_literal_and_utterance_identity_are_checked(registry):

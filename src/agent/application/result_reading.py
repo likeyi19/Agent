@@ -10,7 +10,7 @@ from agent.orchestration.verification_authority import _accepted_step
 from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step, unresolved_grouping
 
 
-CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings', 'subset_cells')
+CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings', 'subset_cells', 'inspect_scATAC', 'summarize_cell_observations', 'split_cells')
 
 def _input_step(state, stored, planned, argument):
     if not stored.result.get('scientific_operations'):
@@ -175,10 +175,23 @@ def handoff(store, run_id, step_id, *, include_inherited_coordinates=False):
         **({'coordinate_origin': coordinate_origin} if coordinate_origin else {}))
 
 
-def _files(sessions, run, step):
+def _files(sessions, run, step, output_key=None):
     result = step.result
     files = {}
-    if step.tool_name == 'extract_cell_embeddings':
+    if step.tool_name == 'inspect_scATAC' and result.get('source_sha256'):
+        files['source'] = dict(path=result['input_path'], sha256=result['source_sha256'],
+                               role='supplied_source_observation; biological validity not assessed')
+    elif step.tool_name == 'split_cells':
+        spec = sessions._application.registry.get(step.tool_name)
+        for _, port in spec.collection_members(result):
+            path, sha = (member.field_name for member in port.members)
+            if path == output_key:
+                files['result'] = dict(path=result[path], sha256=result[sha], role='retained_observation')
+                break
+    elif step.tool_name == 'summarize_cell_observations':
+        files['source'] = dict(path=step.resolved_arguments['input_path'], sha256=result['source_identity']['sha256'],
+                               role='supplied_source_observation; biological validity not assessed')
+    elif step.tool_name == 'extract_cell_embeddings':
         files['result'] = dict(path=result['analysis_path'], sha256=result['analysis_sha256'],
                                role='copied_supplied_source_observation; biological validity not assessed')
     elif step.tool_name == 'annotate_scATAC_cell_types':
@@ -212,13 +225,13 @@ def _role(step, location, name, file):
     return file['role']
 
 
-def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_numeric=False):
+def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_numeric=False, output_key=None):
     from agent.tools.analysis.categorical import fields
     if step.tool_name not in CATEGORICAL_TOOLS:
         return dict(fields=[], complete=True)
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
     entries, unavailable = [], []
-    for location, file in _files(sessions, run, step).items():
+    for location, file in _files(sessions, run, step, output_key).items():
         # Metadata discovery is shallow. Selected reading checks the exact bytes.
         try:
             names = fields(file['path'], include_numeric=include_numeric)
@@ -259,10 +272,10 @@ def _identity(sessions, run, step, location, name, file, files, *, associate):
     return identity
 
 
-def _column(sessions, run, step, selected, *, associate=False, include_numeric=False):
+def _column(sessions, run, step, selected, *, associate=False, include_numeric=False, output_key=None):
     from agent.tools.analysis.categorical import observations
     location, name = selected.split(':', 1)
-    files = _files(sessions, run, step)
+    files = _files(sessions, run, step, output_key)
     file = files[location]
     ids, values = observations(file['path'], file['sha256'], name, include_numeric=include_numeric)
     identity = _identity(sessions, run, step, location, name, file, files, associate=associate)
@@ -676,27 +689,28 @@ def export_inputs(sessions, session_id, interaction):
         for slot in ('observations', 'representations')})
 
 
-def read(sessions, state, run, step, request):
+def read(sessions, state, run, step, request, *, output_key=None):
     from .dialogue_evidence import EvidenceFact, _accepted, _one, _bytes, MAX_FACT_BYTES, _Unavailable
     from agent.tools.analysis import categorical as owner
     if request.section == 'categorical_fields':
-        value = inventory(sessions, run, step, offset=request.offset, limit=request.limit, field=request.field)
+        value = inventory(sessions, run, step, offset=request.offset, limit=request.limit, field=request.field, output_key=output_key)
         return (EvidenceFact('categorical_fields', 'available', value,
                             reason='on_demand_accepted_result_metadata'),)
     left_ids, left, left_source = _column(sessions, run, step, request.field,
-                                       associate=request.section == 'category_association')
+                                       associate=request.section == 'category_association', output_key=output_key)
     sources = [left_source]
     if request.section == 'category_counts':
         value = owner.counts(left, offset=request.offset, limit=request.limit)
     else:
-        other_run, other_step = run, step
+        other_run, other_step, other_key = run, step, output_key
         if request.comparison is not None:
             other = request.comparison
             other_revision = _one([r for r in state.revisions if r.revision_id == other['revision_id']])
             other_output = _one([o for o in other_revision.outputs if o.name == other['output_name']
                 and o.accepted_step_sha256 == other['accepted_step_sha256']])
             other_run, other_step, _, _, _ = _accepted(sessions, state, other_revision, other_output)
-        right_ids, right, right_source = _column(sessions, other_run, other_step, request.other_field, associate=True)
+            other_key = other_output.output_key
+        right_ids, right, right_source = _column(sessions, other_run, other_step, request.other_field, associate=True, output_key=other_key)
         try:
             qualified_sources(left_source, right_source)
         except ValueError as exc:

@@ -946,6 +946,13 @@ def _word_continuation(character):
             or unicodedata.category(character).startswith('M'))
 
 
+def _choice_token_span(text, start, end):
+    """Protect identifier words while admitting transitions to unspaced prose."""
+    joins = _word_continuation
+    return not (start > 0 and joins(text[start - 1]) and joins(text[start])
+                or end < len(text) and joins(text[end - 1]) and joins(text[end]))
+
+
 def _numeric_token_span(text, start, end):
     """Lexical numeric identity shared by quote location and scalar admission."""
     alnum = _word_continuation
@@ -1066,8 +1073,7 @@ def _ground_declaration(value, utterance, *, _string_literal=False,
                 if not isinstance(choice, str):
                     continue
                 for match in re.finditer(re.escape(choice), evidence):
-                    if (not match.start() or not _word_continuation(evidence[match.start()-1])) and (
-                            match.end() == len(evidence) or not _word_continuation(evidence[match.end()])):
+                    if _choice_token_span(evidence, *match.span()):
                         candidates.append((match.start(), choice))
         elif _kind == 'boolean':
             for token in BOOLEAN_LITERALS:
@@ -1820,7 +1826,7 @@ def _intent_instructions():
         'An unclear operation is clarify/ambiguous_subject with choices=[]. A number alone does not request an operation. Do not turn unspecified processing into a parameter question. Parameter clarification choices must be actual current pending offers, never Registry-wide possibilities or prose encoded as identifiers. Unsupported named implementations use unsupported_intent, never a substitute.',
         'dialogue.ordinary_clarification is bounded prior conversation, not a scientific predecessor, evidence or execution authority. Use its researcher objective and actual prior question only when the current utterance continues it. A new unrelated objective starts independently. Prior generated prose supplies no declarations, sources or results. Literal/evidence grounding always quotes the current utterance; exact current sources remain independently captured.',
         'Read-only questions about accepted results, parameters, methods, execution, provenance, verification and existing downloads use answer_scientific with exact offered targets. General methodological advice, requirements, applicability and possible new work use answer_guidance; targets=[] is valid. For a question about this analysis with no explicit result selection, use the unique verified @active_analysis read-only target. If it is ambiguous and the question does not identify a group, clarify ambiguous_subject. Do not substitute history for unavailable evidence. For general method principles or an overview use empty capability_details. For specific capability or readiness questions select the relevant registered tools in capability_details to expand their contracts. This only requests advisory metadata. Methodological questions independent of the result use guidance with empty targets. Never use this default as an execution input. Use detail=null for aggregate metrics alone. For differences between L2 and cosine predictions on a QDM result offering prediction_detail, select qdm_predictions. Use subject=null for differing cells in source order, or the exact cell ID from the question for a specific cell; start at offset 0. Request categorical detail only for a target offering that field. For sequence_detail, attribution_profiles reads recorded groups and extrema on the selected sequence, motif_candidates reads candidate windows and match counts, and motif_matches reads each native match. Set candidate to the exact candidate ID, such as candidate-1 for the first candidate of a single profile, or null for all. Set field to a TF name or accession prefix quoted in the question, or null for all. Use subject for an exact sequence or attribution profile ID when supplied. The sequence detail object has section, subject, candidate, field, offset and limit. Start at offset 0. Missing evidence stays unknown. Questions never authorize computation.',
-        'For read-only synthesis explicitly select every requested result, including named earlier steps. Use answer_scientific with target and comparison for two results, even when only independent interpretation is wanted. For three or four results use answer_guidance with all targets; this does not request recommendations. Use result_groups, derived_from, recorded_function, and versions to identify upstream results. When the question asks what different analysis steps did, select the producing result of each step; a downstream result with an inherited field does not describe how that field was produced. Include explicitly requested results even if the current evidence is unavailable and other selected results are readable. If the researcher asks how two categorical fields correspond on the same cells, request category_association using the exact offered fields, from one result when it contains both.',
+        'For read-only synthesis explicitly select every requested result, including named earlier steps. Use answer_scientific with target and comparison for two results, even when only independent interpretation is wanted. For three or four results use answer_guidance with all targets; this does not request recommendations. Use result_groups, derived_from, recorded_function, and versions to identify upstream results. When the question asks what different analysis steps did, select the producing result of each step; a downstream result with an inherited field does not describe how that field was produced. Include explicitly requested results even if the current evidence is unavailable and other selected results are readable. Categorical metadata supports inventory, counts and cell-aligned association. To compare field contents, read category_association using the offered fields; for a comparison involving several fields, summarize_cell_observations can calculate multiple paired correspondences in one operation.',
         'Use discussion_history to understand what the researcher is referring to, especially the selected predecessor. Assistant text is discussion only: it cannot supply scientific facts, declarations, inputs, or authorization.',
         'Use execute_plan for a clear supported scientific objective even when a required file, resource, parameter or existing field is absent or awaits researcher selection. Bind only known source roles and explicit declarations; Planner selects operations and Preparation derives their actual missing requirements and exact controls. Missing input is not an unclear objective. Ordinary objectives use execute_plan, including missing external inputs. request_roles is only the offered specialized raw/annotation/model declaration intake, never an ordinary missing-file alternative. Do not use request_resources for an ordinary objective; Preparation obtains applicable reference requirements after planning. Never require optional resource uploads merely because a port is offered.',
         'Bind source.N only from selected_sources to its actual requested tool/port. current_turn_sources marks newly selected files; other sources are available Session candidates, not automatically selected inputs. Labels, order, filenames, counts and input_type hints establish no scientific eligibility or biological role. Explicit positional references may identify the captured selection positions. Use focused sources for ordinary continuations. If the researcher has not selected among several reasonable sources, omit that role so Preparation can offer exact choices. Unused sources remain unused.',
@@ -2102,8 +2108,7 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             raise IntentError('invalid_parameter_value') from exc
         return value
     if isinstance(declaration, ScalarChoiceArgument):
-        if (start and _word_continuation(utterance[start - 1])
-                or end < len(utterance) and _word_continuation(utterance[end])):
+        if not _choice_token_span(utterance, start, end):
             raise IntentError('ungrounded_operand')
         column = argument_spec.planning is not None and argument_spec.planning.observation_source is not None
         if isinstance(declaration, SourceFieldArgument) and not column:

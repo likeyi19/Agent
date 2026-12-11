@@ -1,4 +1,4 @@
-"""Grouped descriptive statistics of finite AnnData observation values."""
+"""Descriptive statistics of AnnData observation and feature metadata."""
 
 from importlib.metadata import version
 from pathlib import Path
@@ -16,10 +16,11 @@ CONTRACT = 'observation-statistics.v1'
 POLICY = 'observation-statistics-v1'
 VERIFIER = dict(id='agent.observation_statistics', compatibility_version='1')
 STATISTICS = ('mean', 'median', 'min', 'max', 'sum', 'std', 'var')
+ANALYSES = ('summary', 'counts', 'numerical', 'comparison')
 DELIVERY_FILES = {
-    'statistics.tsv': ('Grouped observation statistics and counts', 'text/tab-separated-values; charset=utf-8'),
-    'statistics.png': ('Grouped numerical observation statistics', 'image/png'),
-    'metadata.json': ('Fields, statistic and source provenance', 'application/json'),
+    'statistics.tsv': ('Metadata statistics and counts', 'text/tab-separated-values; charset=utf-8'),
+    'statistics.png': ('Metadata statistics figure', 'image/png'),
+    'metadata.json': ('Fields, statistics and source provenance', 'application/json'),
 }
 RESULT_FIELDS = dict(status=(str,), contract_version=(str,), manifest_path=(str,), manifest_sha256=(str,),
                      n_cells=(int,), n_groups=(int,), parameters=(dict,), source_identity=(dict,),
@@ -31,7 +32,7 @@ FACT_FIELDS = ('n_cells', 'n_groups', 'parameters', 'source_identity', 'software
 
 
 def files(manifest):
-    return tuple(name for name in DELIVERY_FILES if name != 'statistics.png' or manifest['arguments'].get('figure') == 'plot')
+    return tuple(name for name in DELIVERY_FILES if name != 'statistics.png' or manifest['arguments'].get('figure') in ('plot', 'proportion'))
 
 
 publication = NativePublication(tool=TOOL, kind=KIND, contract=CONTRACT,
@@ -79,7 +80,7 @@ def _figure(table, path, groupby, field, statistic):
 def execute(values, execution_identity=None):
     from agent.tools._native_process import call
 
-    return call(TOOL, dict(values=values, execution_identity=execution_identity), lambda: _execute(values, execution_identity))
+    return call(TOOL, dict(values=arguments(values), execution_identity=execution_identity), lambda: _execute(values, execution_identity))
 
 
 def _execute(values, execution_identity):
@@ -95,16 +96,48 @@ def _execute(values, execution_identity):
     source, = sources
     if args.get('input_sha256', source['sha256']) != source['sha256']:
         raise AuthorityError('Selected observation file changed.')
-    groupby, value_field = args['groupby'], args['value_field']
+    from .metadata_statistics import exploration, exploration_figure, records
+
+    groupby = args.get('groupby')
+    analysis = args.get('analysis')
+    axis = args.get('axis', 'obs')
+    legacy = analysis is None and axis == 'obs' and groupby is not None and args.get('value_field') is not None and args.get('statistic') is not None
+    fields = args.get('fields', args.get('value_field'))
+    statistics = args.get('metrics', args.get('statistic', ()))
+    fields = [fields] if isinstance(fields, str) else list(fields or ())
+    statistics = [statistics] if isinstance(statistics, str) else list(statistics)
+    analysis = analysis or ('numerical' if statistics else 'summary')
+    if (analysis not in ANALYSES or axis not in ('obs', 'var')
+            or analysis == 'comparison' and not groupby or any(stat not in STATISTICS + ('count', '25%', '50%', '75%') for stat in statistics)):
+        raise ValueError('Select applicable metadata analysis, axis, fields and statistics.')
+    figure = args.get('figure')
+    if figure and (figure not in ('plot', 'proportion') or analysis == 'summary'
+                   or figure == 'proportion' and analysis != 'counts'):
+        raise ValueError('Select a figure compatible with the requested metadata analysis.')
     with h5py.File(source['path'], 'r') as handle:
-        obs = selected_observations(handle, tuple(dict.fromkeys((groupby, value_field))))
-    table = aggregate(obs, groupby, value_field, args['statistic'])
+        if not fields:
+            fields = [str(name) for name in handle[axis].attrs['column-order'] if name != groupby]
+        selected = tuple(dict.fromkeys([*fields, *([groupby] if groupby else [])]))
+        obs = selected_observations(handle, selected, axis=axis)
+        n_cells = len(handle['obs'][handle['obs'].attrs['_index']])
+    if legacy:
+        value_field, statistic = args['value_field'], args['statistic']
+        table = aggregate(obs, groupby, value_field, statistic)
+        parameters = {k: args[k] for k in ('groupby', 'value_field', 'statistic')}
+        if figure:
+            _figure(table, root / 'statistics.png', groupby, value_field, statistic)
+    else:
+        table = exploration(obs, fields, analysis, groupby=groupby, statistics=statistics)
+        parameters = dict(axis=axis, analysis=analysis, fields=fields, groupby=groupby,
+                          metrics=statistics, n_entities=len(obs), n_records=len(table))
+        if figure:
+            exploration_figure(obs, table, fields, analysis, groupby, root / 'statistics.png',
+                               proportion=figure == 'proportion')
     table.to_csv(root / 'statistics.tsv', sep='\t', index=False, na_rep='')
-    if args.get('figure') == 'plot':
-        _figure(table, root / 'statistics.png', groupby, value_field, args['statistic'])
-    rows = table.astype(object).where(table.notna(), None).to_dict(orient='records')
-    summary = dict(status='success', contract_version=CONTRACT, n_cells=len(obs), n_groups=len(table),
-        parameters={k: args[k] for k in ('groupby', 'value_field', 'statistic')},
+    rows = records(table.iloc[:48])
+    summary = dict(status='success', contract_version=CONTRACT, n_cells=n_cells,
+        n_groups=len(table) if legacy else int(obs[groupby].nunique(dropna=False)) if groupby else 1,
+        parameters=parameters,
         source_identity=dict(sha256=source['sha256'], size_bytes=source['size_bytes']),
         software_versions=dict(pandas=version('pandas')), statistics=rows,
         limitations='Descriptive statistics use finite values only. Total counts include unavailable values. Empty or undefined statistics are unavailable. Standard deviation and variance use sample degrees of freedom.')
@@ -121,5 +154,7 @@ def _execute(values, execution_identity):
 
 
 def summarize_cell_observations(input_path, output_dir, groupby=None, value_field=None,
-                                statistic=None, figure=None, input_sha256=None):
+                                statistic=None, figure=None, input_sha256=None, *,
+                                axis=None, analysis=None, fields=None, metrics=None):
+    input_path, output_dir = str(input_path), str(output_dir)
     return execute({name: value for name, value in locals().items() if value is not None})

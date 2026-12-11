@@ -71,7 +71,10 @@ def references(plan):
 
 
 def source_port(registry, tool_name, name):
-    semantic = registry.get(tool_name).semantic_planning
+    spec = registry.get(tool_name)
+    if (member := spec.collection_member(name)) is not None:
+        return member
+    semantic = spec.semantic_planning
     ports = [] if semantic is None else [p for p in semantic.producer_ports if p.name == name]
     if len(ports) != 1:
         raise AuthorityError('Unknown historical semantic output port.')
@@ -91,7 +94,11 @@ def _bound_output(store, registry, run_id, step_id, port_name):
         if not allows_prerequisite(store, run_id, step_id, _LOADING.get()):
             raise AuthorityError('Historical source run is not terminal successful.')
     stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
+    spec = registry.get(stored.tool_name)
     port = source_port(registry, stored.tool_name, port_name)
+    if spec.collection_member(port_name) is not None and all(
+            member.name != port_name for _, member in spec.collection_members(stored.result)):
+        raise AuthorityError('The accepted publication did not produce this collection member.')
     if any(stored.result.get(member.field_name) is None for member in port.members):
         raise AuthorityError('The accepted native function did not produce this output family')
     if port.accepted_file_sha256_field is not None:
@@ -156,7 +163,8 @@ def channel_for(binding, tool_name, target_port, registry):
     channels = [c for c in build_semantic_compiler_contract(registry).step_output_channels
                 if (c.producer_tool_name, c.source_port, c.consumer_tool_name, c.target_port)
                 == (binding.tool_name, binding.source_port, tool_name, target_port)]
-    if not channels and not registry.contains(binding.tool_name):
+    collection = registry.get(binding.tool_name).collection_member(binding.source_port)
+    if not channels and (collection is not None or not registry.contains(binding.tool_name)):
         # Read-only historical producer metadata can link an accepted file to a
         # current consumer. This does not register or revive its producer.
         from .semantic_compiler import StepOutputChannelRule, ChannelMember
@@ -240,10 +248,11 @@ def import_plan_sources(plan, context, store):
     validate()
 
 
-def _publication_ports(semantic, output_key):
-    if semantic is None:
-        return []
-    return [port for port in semantic.producer_ports
+def _publication_ports(spec, result, output_key):
+    semantic = spec.semantic_planning
+    ports = () if semantic is None else semantic.producer_ports
+    collection = [port for _, port in spec.collection_members(result) if port.members[0].field_name == output_key]
+    return collection + [port for port in ports
             if port.publication_output_field == output_key or any(
                 member.field_name == output_key and (port.name != 'dataset' or member.name != 'sha256')
                 for member in port.members)]
@@ -254,8 +263,7 @@ def binding_for_locator(locator, store, registry):
     step, _, _ = _accepted_step(store, locator.run_id, locator.step_id)
     if accepted_step_digest(step) != locator.accepted_step_sha256:
         raise AuthorityError('Active locator accepted-step anchor changed.')
-    semantic = registry.get(step.tool_name).semantic_planning
-    ports = _publication_ports(semantic, locator.output_key)
+    ports = _publication_ports(registry.get(step.tool_name), step.result, locator.output_key)
     if len(ports) != 1:
         raise AuthorityError('Active locator does not identify a unique semantic artifact.')
     return bind_output(store, registry, locator.run_id, locator.step_id, ports[0].name)
@@ -281,8 +289,7 @@ def _optional_member_binding(run_id, step_id, output_key, anchor, store, registr
     authority = None
     if stored.verification.artifact_authority is not None or step_id in qualified:
         _, authority, _, _ = _accepted(store, run_id, step_id)
-    semantic = registry.get(stored.tool_name).semantic_planning
-    ports = _publication_ports(semantic, output_key)
+    ports = _publication_ports(registry.get(stored.tool_name), stored.result, output_key)
     if ports and any(stored.result.get(member.field_name) is None for member in ports[0].members):
         return None
     if len(ports) > 1:

@@ -84,6 +84,9 @@ def dispatch(operation, args):
     if operation == 'summarize_cell_observations':
         from agent.tools.analysis.observation_statistics import execute
         return execute(**args)
+    if operation == 'split_cells':
+        from agent.tools.analysis.cell_partition import execute
+        return execute(**args)
     if operation == 'subset_cells':
         from agent.tools.analysis.cell_subsetting import execute
         return execute(**args)

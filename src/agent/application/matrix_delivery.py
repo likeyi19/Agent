@@ -646,7 +646,7 @@ class MatrixDownloadPreparer:
         from . import analysis_delivery, statistical_delivery
         from . import sequence_delivery, native_delivery
         native = native_delivery.for_artifact(artifact)
-        native_h5ad = native is not None and artifact.role in native.h5ad_roles
+        native_h5ad = native is not None and native.is_h5ad(artifact.role)
         native_projection = native is not None and artifact.role in native.projected_roles
         native_text = native_projection and artifact.role.endswith(('.tsv', '.xls'))
         sequence = artifact.contract in sequence_delivery.CONTRACTS and sequence_delivery.file_definition(getattr(artifact, 'role', None))

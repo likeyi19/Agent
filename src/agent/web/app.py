@@ -497,11 +497,11 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
 
     @app.get('/api/v1/native/functions')
     def native_functions(package: str, function: str | None = None):
-        from agent.tools.analysis.native_callable import discover
+        from agent.application.native_functions import discover
         from agent.application.shared_resources import scientific_resource_scope
         try:
             with scientific_resource_scope(application.resources.library):
-                return discover(package, function)
+                return discover(application._application.registry, package, function)
         except (ValueError, KeyError, RuntimeError) as exc:
             return _error('NATIVE_METADATA_UNAVAILABLE', str(exc), 422)
 

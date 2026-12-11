@@ -1601,12 +1601,19 @@ class InteractiveAgentApplication:
                     metadata = dict(source)
                     spec = self._application.registry.get(step.tool_name).scientific_delivery
                     role = getattr(item, 'role', None)
+                    operation = self._application.registry.get(step.tool_name)
+                    for _, port in operation.collection_members(step.result):
+                        field = port.members[0].field_name
+                        if Path(step.result[field]).name == role:
+                            metadata['output_names'] = [o.name for o in revision.outputs if
+                                (o.run_id, o.step_id) == (run.run_id, step.step_id)
+                                and o.output_key in (field, 'manifest_path')]
                     definitions = {} if spec is None else spec.file_definitions(getattr(item, 'manifest', None))
                     if role in definitions:
                         content_type = definitions[role][1]
                         if role in dict(spec.figures):
                             metadata['figure_kind'] = dict(spec.figures)[role]
-                        metadata.update(content_type=content_type, data_output=(role in spec.h5ad_roles
+                        metadata.update(content_type=content_type, data_output=(spec.is_h5ad(role)
                             or content_type not in ('application/json', 'image/png')))
                     elif item.reference.artifact_type == 'scientific_sequence':
                         from .sequence_delivery import file_definition
@@ -1626,6 +1633,8 @@ class InteractiveAgentApplication:
                 if step.tool_name in ('map_query_data', 'predict_osp_response', 'predict_pt_response')
             }
             for output in revision.outputs:
+                if (output.run_id, output.step_id) in represented:
+                    continue
                 if turn_id is not None and (output.run_id != origin.run_id
                         or (output.name, output.step_id, output.output_key) not in selections):
                     continue

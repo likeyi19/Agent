@@ -92,7 +92,7 @@ def label_token(value, *, source, allow_boolean=False):
 def _labels(series):
     # Uncategorised numerical columns are measurements, not inferred categories.
     categorical = isinstance(series.dtype, pd.CategoricalDtype)
-    if not categorical and not (pd.api.types.is_string_dtype(series.dtype) or series.dtype == object):
+    if not categorical and not (pd.api.types.is_string_dtype(series.dtype) or pd.api.types.is_bool_dtype(series.dtype) or series.dtype == object):
         raise ValueError('Select a categorical or text observation field.')
     missing = series.isna().tolist()
     values = series.tolist()
@@ -157,7 +157,8 @@ def association(left_ids, left, right_ids, right, *, offset=0, limit=8, left_sou
                  proportion_paired=count/paired, proportion_row=count/am[x], proportion_column=count/bm[y])
             for (x,y),count in selected]
     return dict(read_version=READ_VERSION, statistic='categorical_contingency', n_entities=n,
-                n_paired=paired, n_left_missing=a.count(None), n_right_missing=b.count(None),
+                n_paired=paired, n_agree=sum(count for (x, y), count in pairs.items() if x == y),
+                proportion_agree=sum(count for (x, y), count in pairs.items() if x == y) / paired if paired else None, n_left_missing=a.count(None), n_right_missing=b.count(None),
                 n_both_missing=sum(x is None and y is None for x,y in zip(a,b)),
                 denominator=paired, zero_pairs='Unlisted pairs have zero count only when complete=true.',
                 left_categories=counts(left, offset=offset, limit=limit),
@@ -219,7 +220,7 @@ def _series(item):
     return read_elem(item)
 
 
-def selected_observations(handle, fields, *, max_logical_bytes=128 * 1024**2):
+def selected_observations(handle, fields, *, axis='obs', include_index=True, max_logical_bytes=128 * 1024**2):
     """AnnData selected-column decoding after bounded storage validation.
 
     Legacy category levels are a separate referenced dataset. Validate that
@@ -227,13 +228,16 @@ def selected_observations(handle, fields, *, max_logical_bytes=128 * 1024**2):
     """
     from .peak_h5ad import inspect
     inspect(handle, require_matrix=False, observation_fields=())
-    obs = handle['obs']; index = obs.attrs['_index']
+    if axis not in ('obs', 'var'):
+        raise ValueError('Select the obs or var metadata axis.')
+    from .peak_h5ad import metadata_item
+    obs = metadata_item(handle, axis); index = obs.attrs['_index']
     requested = set(fields)
-    fields = tuple(dict.fromkeys((index, *fields)))
+    fields = tuple(dict.fromkeys((index, *fields) if include_index else fields))
     allowed = {index, *obs.attrs['column-order']}
     if any(field not in allowed or '/' in field for field in fields):
         raise ValueError('Selected observation column is absent or not an exact column name')
-    dependencies = list(fields)
+    dependencies = [f'{axis}/{field}' for field in fields]
     for field in fields:
         if not isinstance(obs.get(field, getlink=True), h5py.HardLink):
             raise ValueError('Indirect observation storage is unsupported')
@@ -252,16 +256,17 @@ def selected_observations(handle, fields, *, max_logical_bytes=128 * 1024**2):
             if not isinstance(target, h5py.Dataset) or target.ndim != 1:
                 raise ValueError('Categorical levels require a vector dataset')
             dependencies.append(target.name)
-    inspect(handle, require_matrix=False, observation_fields=tuple(dict.fromkeys(dependencies)), max_logical_bytes=max_logical_bytes)
+    inspect(handle, require_matrix=False, metadata_paths=tuple(dict.fromkeys(dependencies)), max_logical_bytes=max_logical_bytes)
     values = {field: _series(obs[field]) for field in fields}
-    axis = values.pop(index)
-    if (getattr(axis, 'ndim', None) != 1 or any(
-            getattr(value, 'ndim', None) != 1 or len(value) != len(axis) for value in values.values())):
+    identities = values.pop(index) if index in values else None
+    length = len(obs[index])
+    if (identities is not None and getattr(identities, 'ndim', None) != 1 or any(
+            getattr(value, 'ndim', None) != 1 or len(value) != length for value in values.values())):
         raise ValueError('Selected H5AD observations require one value per cell; scalar broadcasting is forbidden')
     # Explicit index-column selection has the same original values, not a new axis.
     if index in requested:
-        values[index] = axis
-    return pd.DataFrame(values, index=axis)
+        values[index] = identities
+    return pd.DataFrame(values, index=identities if identities is not None else pd.RangeIndex(length))
 
 
 def is_continuous(series):

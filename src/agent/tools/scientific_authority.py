@@ -76,7 +76,7 @@ def qualified_port(tool_name, port_name, registry=None):
     admitted_registry = _registry(registry)
     hooks = hooks_for_tool(tool_name, admitted_registry)
     if hooks is not None:
-        return port_name in hooks.producer_ports
+        return port_name in hooks.producer_ports or admitted_registry.get(tool_name).collection_member(port_name) is not None
     if tool_name not in _raw().TOOLS:
         return False
     semantic = admitted_registry.get(tool_name).semantic_planning

@@ -137,6 +137,8 @@ def verify_registered_selection(owner, session_id, selected, checked_sources):
 def role_for(port, registry, store=None):
     from agent.orchestration.prior_outputs import source_port
     spec = source_port(registry, port.tool_name, port.source_port)
+    if registry.get(port.tool_name).collection_member(port.source_port) is not None:
+        return 'dataset'
     if spec.semantic_type == 'cell_embedding_h5ad.v1':
         return 'representation'
     if 'cluster' in spec.semantic_type or spec.name in ('groups', 'grouping'):
@@ -234,6 +236,8 @@ def revision_focus(sessions, state, revision):
         descriptor = describe(step.tool_name, step.result)
         existing_focus = contract.effects.get('dataset_focus') == 'preserve'
         preserve_dataset_focus |= existing_focus
+        if spec.collection_member(binding.source_port) is not None:
+            derivatives[(binding.step_id, binding.source_port)] = accepted(binding)
         if companion is not None:
             port = source_port(app.registry, binding.tool_name, binding.source_port)
             substantive = any(slot != 'uns.agent_native_return' for slot in step.result.get('result_slots', ()))
@@ -246,7 +250,7 @@ def revision_focus(sessions, state, revision):
             if changes_axis or (port.lineage_from_port is not None and descriptor is not None
                     and descriptor['preserves_cell_identity'] and substantive
                     and (not existing_focus or packaging_science)):
-                derivatives[binding.step_id] = accepted(binding)
+                derivatives[(binding.step_id, binding.source_port)] = accepted(binding)
         if role in ('dataset','model','representation','grouping'):
             refs = changes.setdefault(role, [])
             item = accepted(binding)
@@ -256,18 +260,18 @@ def revision_focus(sessions, state, revision):
         # Prefer the maximal derivatives within the accepted operation DAG.
         # Multiple unrelated outputs remain available for source selection.
         ancestors = set()
-        pending = [parent for key in derivatives for parent in by_step[key].depends_on]
+        pending = [parent for step_id, _ in derivatives for parent in by_step[step_id].depends_on]
         while pending:
             key = pending.pop()
             if key not in ancestors:
                 ancestors.add(key)
                 pending.extend(by_step[key].depends_on)
-        current_data = [value for key, value in derivatives.items() if key not in ancestors]
+        current_data = [value for (step_id, _), value in derivatives.items() if step_id not in ancestors]
         changes['dataset'] = current_data
         for role in ('representation', 'grouping'):
             if role in changes:
                 changes[role] = [ref for ref in changes[role] if ref in current_data]
-    elif preserve_dataset_focus:
+    elif preserve_dataset_focus and state.scientific_focus.get('dataset'):
         # The selected operand scopes this presentation, not the working data.
         for role in ('dataset', 'representation', 'grouping'):
             changes.pop(role, None)

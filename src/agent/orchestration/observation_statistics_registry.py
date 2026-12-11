@@ -18,6 +18,21 @@ from .scientific_inputs import ScientificContract, ScientificDiagnostic, Scienti
 def prepare_operation(arguments, context):
     if 'input_path' not in arguments:
         return arguments
+    if any(key in arguments for key in ('analysis', 'axis', 'fields', 'metrics')):
+        observed = context.existing(arguments['input_path'])
+        if observed is not None:
+            from agent.tools.analysis.categorical import fields
+            axis = arguments.get('axis', 'obs')
+            available = fields(observed.path, axis=axis, include_numeric=True)
+            declared = arguments.get('fields', arguments.get('value_field', ()))
+            declared = (declared,) if isinstance(declared, str) else declared
+            missing = [name for name in (*declared, arguments.get('groupby'))
+                       if name is not None and name not in available]
+            if missing:
+                raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE',
+                    f'Select exact {axis} fields. Unavailable: {", ".join(missing)}. Available: {", ".join(available)}.')
+            return dict(arguments, input_sha256=observed.sha256)
+        return arguments
     bound = prepare_grouping_field(arguments, context, field_argument='groupby')
     observed = context.existing(bound['input_path'])
     if observed is not None:
@@ -47,7 +62,15 @@ def tool_spec():
                             scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             statistic=arg((str,), 'Requested descriptive statistic, calculated on finite values.',
                           scientific_parameter=True, choices=owner.STATISTICS, conversational_choice=True, planner_choice=True),
-            figure=arg((str,), 'Draw the grouped statistics only when requested.', choices=('plot',),
+            axis=arg((str,), 'Metadata axis. obs for cells (default), var for features.', choices=('obs', 'var'),
+                     scientific_parameter=True, conversational_choice=True, planner_choice=True),
+            analysis=arg((str,), 'Summary for missing and unique counts, counts for actual categories and proportions, numerical for descriptive statistics, comparison for paired category correspondence and agreement.',
+                         choices=owner.ANALYSES, scientific_parameter=True, conversational_choice=True, planner_choice=True),
+            fields=arg((str, list, tuple), 'Exact field name or list of field names to explore.',
+                       scientific_parameter=True, conversational_exact_string=True),
+            metrics=arg((str, list, tuple), 'One or several statistics. Omit for the default numerical distribution summary.',
+                        scientific_parameter=True, conversational_exact_string=True),
+            figure=arg((str,), 'Draw the requested analysis. Use proportion for a category proportion plot.', choices=('plot', 'proportion'),
                        scientific_parameter=True, planner_choice=True),
             input_sha256=arg((str,), 'Exact source checksum.')),
         application_inputs=frozenset(('input_sha256', 'value_field')),
@@ -56,7 +79,8 @@ def tool_spec():
                                                           effects={'dataset_focus': 'preserve'}),
         preparation_owner=prepare_operation, recovery_policy_version=owner.POLICY,
         durable_hooks=DurableToolHooks(owner.execute, pub.recover), exception_classifier=classify,
-        scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=(('statistics.png', 'grouped_observation_statistics'),)),
+        scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=(('statistics.png', 'grouped_observation_statistics'),),
+            complete_output=('manifest_path', 'Metadata statistics')),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('statistics',),
             describe=pub.describe, publication_record=pub.publication_record,
             reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
@@ -64,15 +88,15 @@ def tool_spec():
             planning_fields={'manifest_path': _planning_result('Grouped table, counts and optional figure publication.', bindable=True),
                 'manifest_sha256': _planning_result('Exact publication checksum.', bindable=True),
                 'statistics': _planning_result('Per-group statistic and total and finite counts.', bindable=False)}),
-        planning=_tool_planning(PlanningToolRole.OPERATION, 'Calculate grouped descriptive statistics of a numerical AnnData obs field.',
-            'Use the H5AD containing both selected observation fields.',
-            'Select the requested statistic. Mean is used for an explicit request for the average. Set figure=plot when asked to draw the statistics.',
-            'Leave implicit fields to Canonical Preparation when their exact names are unresolved. Publish a table and report total and finite counts.'),
+        planning=_tool_planning(PlanningToolRole.OPERATION, 'Explore actual AnnData obs or var values using descriptive statistics, category counts, grouped composition and paired field comparisons.',
+            'For counts or summary, provide one or several exact fields if known. For donor-by-cell-type composition use counts with groupby. For label correspondence and literal agreement use comparison with one or several fields and the comparison field as groupby.',
+            'Use numerical for overall or grouped distributions. The existing groupby, value_field and statistic interface also supports single grouped numerical summaries. Request a figure only when wanted.',
+            'Read the actual dataset to answer metadata questions. The complete statistics table records counts and denominators.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(
             Consumer('dataset', (member('dataset', 'input_path'),), True,
                 request_sources=(request('input_path', rm('dataset', 'input_path')),),
                 accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1',
                                          'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')),
-            scalar('output_dir', required=True), *(scalar(k, required=False) for k in ('groupby', 'value_field', 'statistic', 'figure'))),
+            scalar('output_dir', required=True), *(scalar(k, required=False) for k in ('groupby', 'value_field', 'statistic', 'axis', 'analysis', 'fields', 'metrics', 'figure'))),
             producer_ports=(Producer('statistics', owner.CONTRACT,
                 (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),)))

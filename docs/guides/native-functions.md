@@ -143,6 +143,15 @@ The focused [output-completion report](../../../agent-data/acceptance/native-fun
 records genuine native examples, object restoration, delivery checks and limits.
 Scientific methods and earlier conditional acceptance conclusions are unchanged.
 
+### AnnData dataset operations
+
+Choose **Agent** for `split_cells` and `summarize_cell_observations`. These
+structured calls use the shared AnnData, sklearn and pandas scientific owners
+with the existing accepted result and download paths. A partition subset can
+be selected as the input of a subsequent dataset operation in the same Native
+Functions Session. See the [dataset guide](dataset-exploration-and-partitioning.md)
+for inputs, subset size semantics and output files.
+
 ### EpiAgent OSP objects
 
 Select `epiagent` in Native Functions. `utils.generate_adata_for_OSP` takes a

@@ -1662,7 +1662,8 @@ function toolTitle(tool, language, fallback, nativeFunction, implementationPacka
   const identity = "task." + summaryLocaleKey(tool);
   if (Object.hasOwn(UI_CATALOG.en, identity)) return uiMessage(language, identity);
   if (tool === "annotate_scATAC_cell_types") return uiMessage(language, "editor.cellTypeAnnotation");
-  if (tool === "summarize_cell_observations") return uiMessage(language, "results.groupedObservationStatistics");
+  if (tool === "summarize_cell_observations") return uiMessage(language, "results.metadataStatistics");
+  if (tool === "split_cells") return uiMessage(language, "results.cellPartition");
   if (nativeFunction) return nativeFunction;
   const packageName = implementationPackage || {run_scanpy: "Scanpy", run_snapatac2: "SnapATAC2", run_episcanpy: "epiScanpy",
     run_chromvar: "chromVAR", run_motifmatchr: "motifmatchr", run_archr: "ArchR", run_monalisa: "monalisa"}[tool];
@@ -1674,6 +1675,7 @@ function readableLabel(value, language) {
   if (["tsne_coordinates", "tsne_categorical"].includes(value)) return "t-SNE";
   const scientificLabels = {umap_leiden: "results.umapClusters", umap_coordinates: "results.umapCoordinates",
     umap_categorical: "results.umapCategoricalField", umap_continuous: "results.umapContinuousField",
+    partition_composition: "results.partitionComposition",
     paga_connectivity: "results.pagaConnectivity", grouped_observation_statistics: "results.groupedObservationStatistics", annotation_umap: "results.umapCellTypeAnnotation",
     qc_metrics: "results.qcMeasurements", clustering_metrics: "figure.clusteringMetrics", annotation_composition: "results.cellTypeComposition",
     marker_activity_umap: "results.umapMarkerActivity", marker_activity_dot: "results.markerActivityDotPlot",
@@ -4203,6 +4205,9 @@ const UI_CATALOG = {
     "results.fileIntegrated": "Original measurements with analysis",
     "results.fileStatistics": "Statistical results",
     "results.groupedObservationStatistics": "Grouped numerical statistics",
+    "results.metadataStatistics": "Metadata statistics",
+    "results.cellPartition": "Cell partition",
+    "results.partitionComposition": "Partition composition",
     "results.inspectField": "Select an accepted field to inspect its exact value and provenance.",
     "results.inventoryOnly": "Inventory only",
     "results.item": "Result",
@@ -10373,6 +10378,9 @@ const UI_CATALOG = {
     "results.fileIntegrated": "含分析结果的原始测量数据",
     "results.fileStatistics": "统计结果",
     "results.groupedObservationStatistics": "分组数值统计",
+    "results.metadataStatistics": "元数据统计",
+    "results.cellPartition": "细胞划分",
+    "results.partitionComposition": "子集组成",
     "results.inspectField": "选择已验收的字段以查看确切值及其来源。",
     "results.inventoryOnly": "仅列于清单",
     "results.item": "结果",
@@ -11607,6 +11615,9 @@ const UI_CATALOG = {
     "results.fileIntegrated": "含分析結果的原始測量資料",
     "results.fileStatistics": "統計結果",
     "results.groupedObservationStatistics": "分組數值統計",
+    "results.metadataStatistics": "中繼資料統計",
+    "results.cellPartition": "細胞分割",
+    "results.partitionComposition": "子集組成",
     "results.inspectField": "選取已接納的欄位，即可檢視確切值與來源。",
     "results.inventoryOnly": "僅列清單",
     "results.item": "結果",
@@ -16465,6 +16476,7 @@ element('native-function').addEventListener('change', async () => {
       if (['VAR_KEYWORD', 'VAR_POSITIONAL'].includes(spec.parameter_kind)) continue;
       nativeView.fields.push(nativeField(spec));
     }
+    nativeArgumentVisibility();
     element('native-parameters').hidden = !element('native-fields').childElementCount;
     element('native-input-heading').hidden = !element('native-inputs').childElementCount;
     nativeRefreshSources(); nativeView.ready = true; nativeAvailability();
@@ -16501,6 +16513,10 @@ function nativeField(spec) {
   row.append(identity, editorGroup);
   const mode = document.createElement('select'); nativeArgumentLabel(mode, "native.argumentInputType", spec.name);
   for (const [value, name] of [['value', 'native.parameterValue'], ['null', 'native.nullOption'], ['anndata', 'native.h5adAnndata'], ['r_matrix', 'native.h5adRMatrix'], ['dataframe', 'native.csvTsvDataframe'], ['column', 'native.csvTsvColumnList'], ['matrix', 'native.csvTsvMatrix'], ['array', 'native.numericArray'], ['sparse', 'native.sparseMatrix'], ['numpy', 'native.numpyArrayFile'], ['file', 'native.nativeFileInput'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','native.uploadedCheckpointStateDictionary'], ['library_state_dict','native.libraryCheckpointStateDictionary']] : []), ['accepted', 'native.acceptedResult'], ['output', 'native.managedOutputFilename']]) mode.append(nativeMessageOption(value, name));
+  if (element('native-package').value === 'Agent') {
+    const allowed = spec.input_kind === 'file' ? ['file', 'accepted'] : ['value'];
+    for (const option of [...mode.options]) if (!allowed.includes(option.value)) option.remove();
+  }
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   const construction = {model:'native.modelFromLibrary',seam_model:'native.seamCheckpointFromLibrary',dataloader:'native.nativeDataloader',train_dataloader:'native.nativeDataloader',self:'native.epizooTrainer'};
   const modelInput = ['model', 'seam_model'].includes(spec.name);
@@ -16705,17 +16721,34 @@ function nativeField(spec) {
   for (const control of [source, upload, modelChoice, genomeChoice, accepted, goOntology, goAnnotation, goOptions]) control.classList.add('native-wide');
   controls.append(goOntology, goAnnotation, goOptions, genomeChoice, mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, enabled, mode, value, upload, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
+  return {spec, row, enabled, mode, value, upload, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
+function nativeArgumentVisibility() {
+  const operands = new Map(nativeView.fields.map(field => [field.spec.name, field]));
+  const valueFor = name => {
+    const field = operands.get(name);
+    return field?.enabled.checked ? nativeValue(field) : field?.spec.default;
+  };
+  for (const field of nativeView.fields) {
+    const conditions = Object.entries(field.spec.show_when || {});
+    field.row.hidden = conditions.some(([name, values]) => !values.includes(valueFor(name)));
+  }
+  for (const field of nativeView.fields) {
+    const operand = operands.get(field.spec.hide_when_supplied);
+    if (operand && !operand.row.hidden && operand.enabled.checked) field.row.hidden = true;
+  }
+}
+element('native-form').addEventListener('change', nativeArgumentVisibility);
 function nativeRefreshSources() {
   for (const row of nativeView.fields) {
     const previous = row.source.value;
     row.source.replaceChildren(nativeMessageOption('', 'native.chooseAnUploadedFile'), ...nativeView.resources.map(r => nativeOption(r.resource_id, r.label)));
     row.source.value = previous;
     const selected = row.accepted.value;
+    const packageName = element('native-package').value;
     const language = element('native-package').selectedOptions[0]?.dataset.language;
     const choices = (nativeView.session?.calls || []).flatMap((call, i) => (call.outputs || [])
-      .filter(output => output.encoding !== 'r' || language === 'R').map(output => {
+      .filter(output => packageName === 'Agent' ? output.dataset : !output.dataset && (output.encoding !== 'r' || language === 'R')).map(output => {
         const option = nativeOption(JSON.stringify({revision_id:call.revision_id, output:output.key}), '');
         return bindLocaleText(option, nativeLanguage(), locale => {
           const key = output.key.startsWith('modified:') ? uiMessage(locale, "native.modifiedArgument", {name: output.key.slice(9)})
@@ -16743,7 +16776,7 @@ element('native-form').addEventListener('submit', async event => {
   const body = {call_id:crypto.randomUUID(), expected_generation:nativeView.session.generation, package:element('native-package').value, function:element('native-function').value, inputs:{}, parameters:{}, outputs:{}};
   try {
     for (const row of nativeView.fields) {
-      if (!row.enabled.checked) continue;
+      if (!row.enabled.checked || row.row.hidden) continue;
       field = row;
       const key = row.spec.name, mode = row.mode.value;
       editor = row.value;

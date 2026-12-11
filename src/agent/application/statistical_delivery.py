@@ -59,7 +59,8 @@ def create_statistical_export(source_stream, destination_stream, manifest, *, so
                               source_size_bytes, manifest_sha256, max_bytes):
     from agent.tools.analysis.peak_h5ad import inspect
     from .native_delivery import definitions
-    native_h5ad = any(name == manifest['tool_name'] and spec.h5ad_roles for name, spec in definitions())
+    native_h5ad = any(name == manifest['tool_name'] and (spec.h5ad_roles or spec.dynamic_h5ad)
+                      for name, spec in definitions())
     matrix._reject(manifest['tool_name'] not in TOOLS and not native_h5ad or not 0 < max_bytes <= delivery_policy.current().delivered_bytes)
     require_matrix = manifest['tool_name'] == 'build_replicate_pseudobulk'
     destination_stream.seek(0, 2)

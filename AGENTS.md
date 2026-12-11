@@ -12,6 +12,24 @@ Current annotation uses SnapATAC2 Gene Activity, gene annotation and the managed
 unified Marker reference. Historical MAESTRO milestone records describe the
 retired integration.
 
+# General dataset exploration and partitioning (DE-1 + DS-2)
+
+The Lab implementation extends `inspect_scATAC` and
+`summarize_cell_observations` with stored AnnData metadata, descriptive
+statistics, categorical evidence and optional figures. `split_cells` uses
+native sklearn allocation and the shared AnnData row-slicing owner. Each
+published subset has an exact, independently selectable dataset identity in
+Scientific Inventory and Current Focus. Native Functions uses the same
+registered operations through the structured zero-Provider route.
+
+The researcher accepted DE-1 and DS-2 in Lab Web, including shared multilingual
+parameter grounding and JSON declaration member patterns. The
+[dataset guide](docs/guides/dataset-exploration-and-partitioning.md) describes
+the contracts. The [Lab engineering report](../agent-data/acceptance/data-subsetting/de-1-ds-2/REPORT.md)
+and [manual grounding report](../agent-data/acceptance/data-subsetting/de-1-ds-2/manual-grounding-correction/REPORT.md)
+record the verification. The researcher approved publication and source-only A100
+synchronization using its existing environment and scientific resources.
+
 # General-purpose GWAS enrichment (FMI-4B2-B3)
 
 The researcher independently accepted FMI-4B2-B3, including the R2 Catalog

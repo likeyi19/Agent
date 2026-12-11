@@ -319,9 +319,13 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, prediction_evaluation, tf_target_enrichment, variant_prioritization
 
-from agent.tools.analysis import observation_statistics
+from agent.tools.analysis import cell_partition, observation_statistics
 
 _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
+    cell_partition.TOOL: _ToolProjection(frozenset(cell_partition.RESULT_FIELDS),
+        cell_partition.FACT_FIELDS, cell_partition.POLICY, (
+        _ArtifactProjection('manifest_path', 'cell_partition_manifest', ('native_completion', 'artifact_integrity'),
+                            digest_field='manifest_sha256'),)),
     observation_statistics.TOOL: _ToolProjection(frozenset(observation_statistics.RESULT_FIELDS),
         observation_statistics.FACT_FIELDS, observation_statistics.POLICY, (
         _ArtifactProjection('manifest_path', 'observation_statistics_manifest', ('native_completion', 'artifact_integrity'),
@@ -753,6 +757,9 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
 
 def tool_projection(tool_name, result):
     projection = _TOOL_PROJECTIONS.get(tool_name)
+    if tool_name == 'inspect_scATAC' and projection is not None:
+        return replace(projection, fact_fields=(*projection.fact_fields, *(field for field in
+            ('structures', 'obs_metadata', 'var_metadata', 'obs_relationships') if field in result)))
     if tool_name == 'predict_regulatory_sequences':
         version = result.get('contract_version')
         if version in ('epizoo-sequence-prediction.v1', 'epizoo-genomic-track.v1'):

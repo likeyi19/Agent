@@ -508,6 +508,18 @@ class AnalysisSessions:
             locators.append(OutputLocator(selection.name, run.run_id, step.step_id,
                                            selection.output_key, digest(step.to_dict())))
         names = {selection.name for selection in turn.selections} | {output.name for output in turn.retained_outputs}
+        for step_id in dict.fromkeys(locator.step_id for locator in locators):
+            step = steps[step_id]
+            spec = self._application.registry.get(step.tool_name)
+            for label, port in spec.collection_members(step.result):
+                name = label
+                while name in names:
+                    name += ' · ' + step_id
+                names.add(name)
+                field = port.members[0].field_name
+                if field not in step.result:
+                    raise SessionError('Collection output does not locate an accepted result member.')
+                locators.append(OutputLocator(name, run.run_id, step.step_id, field, digest(step.to_dict())))
         for search in sorted(searches):
             if any(output.step_id == search and output.output_key == 'matrix_path' for output in locators):
                 continue

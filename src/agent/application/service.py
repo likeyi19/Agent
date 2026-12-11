@@ -440,7 +440,10 @@ class ResearchAgentApplication:
             from agent.schemas.orchestration import _serialize
             with self._workspace.composition_lease(run):
                 path = run.evidence / 'native-preview.json'
-                preview = _serialize(run_result.steps[0].result['preview'])
+                step = run_result.steps[0]
+                from .native_functions import DATASET_OPERATIONS, dataset_preview
+                preview = (dataset_preview(step.result) if step.tool_name in DATASET_OPERATIONS
+                           else _serialize(step.result['preview']))
                 if not path.exists():
                     write(path, preview)
                 elif json.loads(path.read_text()) != preview:

@@ -11,6 +11,96 @@ from .session_state import OutputSelection
 from agent.orchestration.run_store import RunNotFoundError
 from .shared_resources import scientific_resource_scope
 
+DATASET_OPERATIONS = ('split_cells', 'summarize_cell_observations')
+
+
+def discover(registry, package, function=None):
+    if package != 'Agent':
+        return owner.discover(package, function)
+    if function is not None and function not in DATASET_OPERATIONS:
+        raise ValueError('Unknown structured dataset operation')
+    functions = []
+    for name in (DATASET_OPERATIONS if function is None else (function,)):
+        spec = registry.get(name)
+        parameters = [dict(name='input_path', required=True, default_known=False, kind='string',
+                           annotation='Path', input_kind='file', description='Source AnnData H5AD.')]
+        for key, argument in spec.optional_arguments.items():
+            if key in ('input_sha256', 'selections'):
+                continue
+            kinds = {int: 'integer', str: 'string'}
+            kind = kinds.get(argument.accepted_types[0], 'value')
+            defaults = {'method': 'random', 'seed': 42, 'axis': 'obs'}
+            visibility = {}
+            if name == 'split_cells':
+                if key in ('field', 'groups'):
+                    visibility['show_when'] = dict(method=['groupwise'] if key == 'groups' else ['stratified', 'groupwise'])
+                if key in ('seed', 'counts', 'proportions'):
+                    visibility['hide_when_supplied'] = 'groups'
+            parameters.append(dict(name=key, required=False, default_known=key in defaults,
+                default=defaults.get(key), annotation=kind, kind=kind, choices=list(argument.choices),
+                description=argument.planning.description, **visibility))
+        functions.append(dict(name=name, limitation=None, parameters=parameters,
+                              description=spec.planning.description))
+    return dict(package=package, version=None, functions=functions)
+
+
+def dataset_preview(result):
+    data = _serialize(result)
+    compact = {key: data[key] for key in ('n_cells', 'n_features', 'n_groups', 'parameters') if key in data}
+    if 'subsets' in data:
+        compact['subsets'] = [{key: subset[key] for key in ('name', 'n_cells', 'allocation_units')}
+                              for subset in data['subsets'][:12]]
+    return dict(return_value=dict(encoding='json', type='dict', value=compact),
+                modified_inputs={}, produced_files=[])
+
+
+def _bind_dataset(app, session_id, state, payload):
+    from agent.orchestration.prior_outputs import binding_for_locator
+    from agent.schemas import PriorOutputRef
+
+    function = payload['function']
+    if function not in DATASET_OPERATIONS or set(payload.get('inputs', {})) != {'input_path'} or payload.get('outputs'):
+        raise ValueError('Select one source H5AD for the dataset operation.')
+    entry = payload['inputs']['input_path']
+    parameters = payload.get('parameters', {})
+    registry = app._application.registry
+    spec = registry.get(function)
+    if set(parameters) - (set(spec.optional_arguments) - {'selections', 'input_sha256'}):
+        raise ValueError('Unknown structured dataset parameter.')
+    if entry.get('adapter') == 'accepted' and set(entry) == {'adapter', 'revision_id', 'output'}:
+        revision = next((r for r in state.revisions if r.revision_id == entry['revision_id']), None)
+        output = None if revision is None else next((o for o in revision.outputs if o.name == entry['output']), None)
+        if output is None:
+            raise ValueError('Select an accepted dataset from this Native Functions Session.')
+        binding = binding_for_locator(output, app._application.run_store, registry)
+        if binding.semantic_type not in spec.semantic_planning.consumer_ports[0].accepted_upstream_types:
+            raise ValueError('Select an accepted H5AD dataset.')
+        source = PriorOutputRef(binding, output.output_key)
+        identity = {'accepted': binding.to_dict(), 'output_key': output.output_key}
+    elif entry.get('adapter') in ('file', 'anndata') and set(entry) == {'adapter', 'resource_id'}:
+        record = app.resources.load(entry['resource_id'])
+        if record.session_id != session_id:
+            raise ValueError('Input belongs to another workspace Session')
+        source = record.source_path
+        identity = dict(resource_id=record.resource_id, sha256=record.source_sha256)
+        parameters = dict(parameters, input_sha256=record.source_sha256)
+    else:
+        raise ValueError('Select a managed H5AD file.')
+    groups = parameters.get('groups')
+    if function == 'split_cells' and isinstance(groups, dict) and groups and all(isinstance(v, list) for v in groups.values()):
+        parameters = dict(parameters)
+        if 'names' not in parameters:
+            parameters['names'] = list(groups)
+        parameters['groups'] = {f'group_{i}_{j}': value
+            for i, values in enumerate(groups.values(), 1) for j, value in enumerate(values, 1)}
+    request_id = 'native-' + digest(dict(session=session_id, call=payload['call_id']))
+    request = AgentRequest(request_id, None, dict(package='Agent', function_name=function,
+        inputs={'input_path': identity}, parameters=parameters, outputs={}))
+    _, run = app._application._prepare_request(request)
+    args = dict(parameters, input_path=source, output_dir=str(run.scientific / 'native'))
+    plan = AgentPlan(request_id + ':native', request_id, 'structured-native', (PlanStep('native', function, args),))
+    return request, plan
+
 
 def catalog(library=None):
     models = [] if library is None else [dict(id=e['id'],label=e['label'],kind=e['kind'],package='epizoo' if e['kind'] in ('seam', 'sequence_predictor') else e['resource']['method'])
@@ -25,7 +115,7 @@ def catalog(library=None):
         dict(id=e['id'], label=e['label'], assembly=e['resource']['assembly'])
         for e in library.entries() if e['kind'] == 'genome'
     ]
-    return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE, owner.msbio.PACKAGE) else 'Python') for name in owner.packages()
+    return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name='Agent', language='Python')] + [dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE, owner.msbio.PACKAGE) else 'Python') for name in owner.packages()
         if name != owner.msbio.PACKAGE or library is not None and owner.msbio.entries(library)])
 
 
@@ -68,6 +158,8 @@ def bind(app, session_id, payload):
     """Resolve client identities to immutable input bytes before reserving science."""
     state = app._application.sessions.load(session_id)
     package, function = payload['package'], payload['function']
+    if package == 'Agent':
+        return _bind_dataset(app, session_id, state, payload)
     with scientific_resource_scope(app.resources.library):
         metadata = owner.discover(package, function)
     if len(metadata['functions']) != 1: raise ValueError('Unknown installed public function')
@@ -355,12 +447,24 @@ def history(app, session_id):
             if failure.is_file():
                 row['native_error'] = owner.read(failure)
         if turn.revision_id:
-            revision, manifest = _accepted(app, session_id, turn.revision_id)
-            row['preview'] = manifest['result']['preview']
-            row['outputs'] = [dict(key=k, type=v['type'], encoding=v['encoding'], shape=v.get('shape'))
-                for k, v in _descriptors(manifest).items() if v.get('restorable') is not False
-                and not (v['encoding'] == 'json' and v['value'] is None)]
-            from .native_delivery import accepted_artifacts
-            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, revision.outputs[0])]
+            from .native_delivery import _publication, accepted_artifacts
+            if run.request.inputs['package'] == 'Agent':
+                revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
+                output = next(o for o in revision.outputs if o.name == 'native_result')
+                manifest = _publication(app, revision, turn, output)[7]
+                summary = manifest['result']
+                row['preview'] = dataset_preview(summary)
+                spec = app._application.registry.get(run.request.inputs['function_name'])
+                fields = {port.members[0].field_name for _, port in spec.collection_members(summary)}
+                row['outputs'] = [dict(key=o.name, type='AnnData', encoding='file', dataset=True)
+                                  for o in revision.outputs if o.output_key in fields]
+            else:
+                revision, manifest = _accepted(app, session_id, turn.revision_id)
+                output = revision.outputs[0]
+                row['preview'] = manifest['result']['preview']
+                row['outputs'] = [dict(key=k, type=v['type'], encoding=v['encoding'], shape=v.get('shape'))
+                    for k, v in _descriptors(manifest).items() if v.get('restorable') is not False
+                    and not (v['encoding'] == 'json' and v['value'] is None)]
+            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, output)]
         calls.append(row)
     return dict(session_id=session_id, generation=state.generation, calls=calls)

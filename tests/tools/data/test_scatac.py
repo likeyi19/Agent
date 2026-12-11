@@ -62,28 +62,16 @@ def test_result_is_json_serializable(sparse_h5ad: Path) -> None:
     assert json.loads(json.dumps(result)) == result
 
 
-def test_inspection_uses_backed_read_and_never_densifies(
-    sparse_h5ad: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_inspection_never_reads_anndata_matrix_values(sparse_h5ad, monkeypatch):
     import agent.tools.data.scatac as module
 
-    original_read_h5ad = module.ad.read_h5ad
-    backed_modes: list[str | None] = []
+    def fail_matrix_read(*args, **kwargs):
+        raise AssertionError("Inspection attempted to load or densify the matrix.")
 
-    def tracked_read_h5ad(path, *, backed=None):
-        backed_modes.append(backed)
-        return original_read_h5ad(path, backed=backed)
-
-    def fail_dense_conversion(*args, **kwargs):
-        raise AssertionError("Inspection attempted to densify a sparse matrix.")
-
-    monkeypatch.setattr(module.ad, "read_h5ad", tracked_read_h5ad)
-    monkeypatch.setattr(sp.csr_matrix, "toarray", fail_dense_conversion)
-    monkeypatch.setattr(sp.csc_matrix, "toarray", fail_dense_conversion)
-
+    monkeypatch.setattr(module.ad, "read_h5ad", fail_matrix_read)
+    monkeypatch.setattr(sp.csr_matrix, "toarray", fail_matrix_read)
+    monkeypatch.setattr(sp.csc_matrix, "toarray", fail_matrix_read)
     result = inspect_scATAC(sparse_h5ad)
-
-    assert backed_modes == ["r"]
     assert result["x_is_sparse"] is True
     assert result["nnz"] == 6
 

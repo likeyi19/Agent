@@ -709,6 +709,11 @@ class ScientificDeliverySpec:
     produced_files: Callable | None = None
     complete_output: tuple[str, str] | None = None
     produced_file_definition: Callable | None = None
+    dynamic_h5ad: bool = False
+
+    def is_h5ad(self, role):
+        return role in self.h5ad_roles or (self.dynamic_h5ad and isinstance(role, str)
+            and role.endswith('.h5ad') and self.produced_file_definition(role) is not None)
 
     def file_definitions(self, manifest=None):
         return dict(self.files) if self.produced_files is None or manifest is None else {
@@ -794,6 +799,26 @@ class ToolSpec:
     annotation_children: frozenset[str] = field(default_factory=frozenset)
     # Package used by a composed operation without a selected native callable.
     implementation_package: str | None = None
+    # An accepted publication may contain an ordered collection of outputs of
+    # one semantic type. Members become selectable only after execution.
+    collection_port: SemanticProducerPortSpec | None = None
+
+    def collection_member(self, name):
+        template = self.collection_port
+        if template is None:
+            return None
+        prefix, _, ordinal = name.rpartition('_')
+        if prefix != template.name or not ordinal.isascii() or not ordinal.isdecimal() or ordinal.startswith('0'):
+            return None
+        from dataclasses import replace
+        return replace(template, name=name, members=tuple(
+            replace(member, field_name=f'{name}_{member.field_name}') for member in template.members))
+
+    def collection_members(self, result):
+        if self.collection_port is None:
+            return ()
+        return tuple((label, self.collection_member(f'{self.collection_port.name}_{index}'))
+                     for index, label in enumerate(result['output_collection'], 1))
 
     def selected_scientific_contract(self, arguments):
         from .scientific_inputs import ScientificContract
@@ -1879,7 +1904,7 @@ def build_default_tool_registry() -> ToolRegistry:
         recovery_policy_version="inspect-scatac-v2",
         planning=_tool_planning(
             PlanningToolRole.INSPECTION,
-            "Inspect one raw scATAC dataset without producing embeddings or analysis.",
+            "Explore one AnnData dataset, including stored slots, actual low-cardinality labels and counts, missingness, unique counts and numerical metadata summaries. Supports compact embeddings without X.",
             capability_ids=('processed_inspection',),
         ),
         semantic_planning=SemanticToolSpec(
@@ -1889,7 +1914,7 @@ def build_default_tool_registry() -> ToolRegistry:
                     (_semantic_member("dataset", "path"),),
                     True,
                     accepted_upstream_types=(
-                        "raw_scatac_dataset.v1", "scatac_matrix_h5ad.v1", "hierarchical_annotation_h5ad.v1", "native_matrix_h5ad.v1"
+                        "raw_scatac_dataset.v1", "scatac_matrix_h5ad.v1", "hierarchical_annotation_h5ad.v1", "native_matrix_h5ad.v1", "cell_embedding_h5ad.v1"
                     ),
                     request_sources=(
                         _semantic_request('source_path', _semantic_request_member('dataset', 'source_path')),
@@ -2921,6 +2946,7 @@ def build_default_tool_registry() -> ToolRegistry:
     from .native_table_registry import tool_specs as native_table_tool_specs
     from .native_matrix_registry import tool_specs as native_matrix_tool_specs
     from .subset_registry import tool_spec as subset_tool_spec
+    from .partition_registry import tool_spec as partition_tool_spec
     from .observation_statistics_registry import tool_spec as observation_statistics_spec
     from .chromap_registry import tool_spec as chromap_native_tool_spec
     from .chromvar_native_registry import tool_spec as chromvar_native_tool_spec
@@ -2950,6 +2976,7 @@ def build_default_tool_registry() -> ToolRegistry:
         chromvar_native_tool_spec(),
         *native_matrix_tool_specs(),
         subset_tool_spec(),
+        partition_tool_spec(),
         observation_statistics_spec(),
         chromap_native_tool_spec(),
         *native_table_tool_specs(),

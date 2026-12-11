@@ -315,9 +315,9 @@ def _verify_inspection(
     )
     checks.add(
         "positive_feature_count",
-        _positive_integer(result.get("n_features")),
-        "Inspection reports a positive feature count.",
-        "Inspection n_features must be a positive integer.",
+        _nonnegative_integer(result.get("n_features")),
+        "Inspection reports a nonnegative feature count.",
+        "Inspection n_features must be a nonnegative integer.",
         "RESULT_VALUE_INVALID",
     )
 

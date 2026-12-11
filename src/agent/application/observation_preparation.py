@@ -37,10 +37,10 @@ def field_question(argument, fields, arguments, *, member=None, numerical=False)
         bindings=arguments)
 
 
-def grouping_field(observed, *, requested=None, value=None):
+def grouping_field(observed, *, requested=None, value=None, include_numeric=False):
     """Pick a compatible actual grouping field or return the plausible choices."""
     checked_file(observed.path, observed.sha256)
-    names = fields(observed.path)
+    names = fields(observed.path, include_numeric=include_numeric)
     if requested in names:
         return requested, ()
     names = [name for name in names if not (_unsafe_fact_field(name) or _unsafe_fact_value(name))]

@@ -63,10 +63,15 @@ def result_reference(sessions, state, identity):
                     and o.accepted_step_sha256 == identity['accepted_step_sha256']), None)
     if locator is None:
         return None
+    from .responses import conversation_language
     label = locator.name
     try:
         step = stored_step(sessions, locator)
-        semantic = sessions._application.registry.get(step.tool_name).semantic_planning
+        spec = sessions._application.registry.get(step.tool_name)
+        if any(port.members[0].field_name == locator.output_key for _, port in spec.collection_members(step.result)):
+            return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,
+                language=conversation_language(state.interactions, through_turn=revision.turn_id, historical_controls=True))
+        semantic = spec.semantic_planning
         fields = set()
         for port in semantic.producer_ports if semantic else ():
             members = {member.field_name for member in port.members}
@@ -84,7 +89,6 @@ def result_reference(sessions, state, identity):
             label = filename
     except (RuntimeError, ValueError, LookupError, OSError):
         pass
-    from .responses import conversation_language
     return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,
                 language=conversation_language(state.interactions, through_turn=revision.turn_id, historical_controls=True))
 
@@ -100,6 +104,8 @@ def result_groups(captured, state):
             raise IntentError('unavailable_context')
         locator = locators[0]
         key = (revision.revision_id, locator.run_id, locator.step_id, locator.accepted_step_sha256)
+        if locator.output_key.startswith('dataset_') and locator.output_key.endswith('_path'):
+            key += (locator.output_key,)
         grouped.setdefault(key, []).append((item, locator))
     groups = []
     for members in grouped.values():
@@ -187,6 +193,11 @@ def result_descriptions(sessions, state, captured):
         from agent.tools.analysis.categorical import fields
         observed_fields = []
         file = (capability.get('file') or {}).get('path') if capability else None
+        collection = next((dict(name=name, ordinal=index)
+            for index, (name, port) in enumerate(spec.collection_members(step.result), 1)
+            if port.members[0].field_name == locator.output_key and not _unsafe_fact_value(name)), None)
+        if collection is not None:
+            file = step.result[locator.output_key]
         if file is None and spec.semantic_planning:
             file = next((step.result[member.field_name] for port in spec.semantic_planning.producer_ports
                          if port.name == 'dataset' for member in port.members
@@ -237,6 +248,7 @@ def result_descriptions(sessions, state, captured):
                 **({'obs_fields': observed_fields} if observed_fields else {})),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
             parameters=values, **({'observation_choices': observed} if observed else {}),
+            **({'collection_member': collection} if collection is not None else {}),
             derived_from=[g['handle'] for g in groups
                 if (locators[g['handle']].run_id, locators[g['handle']].step_id) in dependencies]))
     return result

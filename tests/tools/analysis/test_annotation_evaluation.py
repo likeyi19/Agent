@@ -53,17 +53,20 @@ def test_distinct_accepted_fields_use_scoped_question(tmp_path):
     assert owner.prepare_operation(dict(args, prediction_label=filtered), context())['prediction_label'] == filtered
 
 
-def test_quoted_figure_name_uses_registry_choice(tmp_path):
-    path = h5ad(tmp_path / 'labels.h5ad', {'prediction': ['T cell'], 'truth': ['T cell']}, ['a'])
-    args = dict(input_path=path, reference_label='truth', prediction_label='prediction',
-                evaluation='classification', classification_figures='桑基图')
-    with pytest.raises(ScientificInputRequired) as failure:
-        owner.prepare_operation(args, context())
-    requirement, = failure.value.requirements
-    assert requirement.argument == 'classification_figure'
-    assert requirement.choices == ('composition', 'sankey', 'umap')
-    prepared = owner.prepare_operation(dict(args, classification_figure='sankey'), context())
-    assert classification.requested_figures(prepared) == ('sankey',)
+def test_retired_figure_selection_is_read_only():
+    from agent.orchestration import build_default_tool_registry
+    from agent.tools.analysis import observation_statistics
+
+    registry = build_default_tool_registry()
+    assert not {'classification_figure', 'classification_figures'} & registry.get(owner.TOOL).optional_arguments.keys()
+    summary = registry.get(observation_statistics.TOOL).optional_arguments
+    assert summary['figure'].choices == ('plot', 'proportion')
+    assert 'sankey_stages' not in summary
+    manifest = dict(profile=owner.digest([owner.KIND, 3]), result={'evaluation': 'classification'},
+                    arguments={'classification_figure': 'sankey'})
+    assert set(owner.SANKEY_FILES) <= set(owner.evaluation_files(manifest))
+    assert 'composition.png' not in owner.evaluation_files(manifest)
+    assert set(owner.SANKEY_FILES) <= set(observation_statistics.files({'arguments': {'figure': 'sankey'}}))
 
 
 @pytest.mark.parametrize('suffix', ('tsv', 'attachment'))
@@ -84,8 +87,7 @@ def test_ordered_label_table_and_all_denominators(tmp_path, monkeypatch, suffix)
     assert owner.prepare_operation(args, context())['reference_label'] == 'truth'
     result = owner._execute(dict(input_path=source, reference_path=str(reference), output_dir=str(root),
         evaluation='classification', prediction_label='predicted', reference_label='truth',
-        reference_cell_id_column='barcode', prediction_abstentions=['opt out'],
-        classification_figures=['composition', 'umap']), None)
+        reference_cell_id_column='barcode', prediction_abstentions=['opt out']), None)
     assert result['n_cells'] == 6
     metrics = json.loads((root / 'metrics.json').read_text())
     assert metrics['annotation_coverage'] == 4 / 6
@@ -116,7 +118,26 @@ def test_ordered_label_table_and_all_denominators(tmp_path, monkeypatch, suffix)
     assert evidence.loc[3, 'prediction_status'] == 'abstained'
     assert evidence.loc[2, 'reference_status'] == 'missing'
     assert (root / 'umap-comparison.png').read_bytes().startswith(b'\x89PNG')
-    assert not (root / 'sankey.png').exists()
+    assert metrics['n_correct'] == sum(a == b for a, b in zip(truth, prediction))
+    assert all((root / name).read_bytes().startswith(b'\x89PNG') for name in owner.CLASSIFICATION_FIGURES)
+    assert (root / 'sankey.svg').read_text().startswith('<svg')
+    flow = pd.read_csv(root / 'sankey.tsv', sep='\t').set_index(['from_label', 'to_label']).cells.to_dict()
+    from collections import Counter
+    assert flow == Counter(zip(truth, prediction))
+
+
+
+def test_default_umap_uses_a_compatible_existing_source(tmp_path):
+    predictions = h5ad(tmp_path / 'prediction.h5ad', {'assignment': ['B', 'T']},
+                       ['a', 'b'], umap=[[0, 1], [0, np.nan]])
+    reference = h5ad(tmp_path / 'reference.h5ad', {'truth': ['T', 'B', 'T']},
+                     ['b', 'a', 'extra'], umap=[[1, 2], [3, 4], [5, 6]])
+    root = tmp_path / 'evaluation'
+    owner._execute(dict(input_path=predictions, reference_path=reference, output_dir=str(root),
+        evaluation='classification', prediction_label='assignment', reference_label='truth'), None)
+    metrics = json.loads((root / 'metrics.json').read_text())
+    assert metrics['umap'] == dict(slot='X_umap', source_sha256=file_sha256(reference), n_cells=2)
+    assert (root / 'umap-comparison.png').is_file()
 
 
 def test_hierarchy_uses_exact_is_a_and_scoped_identity_overrides(tmp_path, monkeypatch):
@@ -157,6 +178,9 @@ def test_hierarchy_uses_exact_is_a_and_scoped_identity_overrides(tmp_path, monke
     records = pd.read_csv(root / 'cell-comparison.tsv', sep='\t', keep_default_na=False)
     assert records.loc[1, 'is_a_path'] == 'CL:2 > CL:1'
     assert records.loc[3, 'prediction_mapping_source'] == 'researcher'
+    assert (root / 'sankey.png').is_file()
+    assert (root / 'composition.png').is_file()
+    assert not (root / 'umap-comparison.png').exists()
     assert records.loc[6, 'relationship_source'] == 'researcher'
 
 
@@ -166,9 +190,9 @@ def test_mismatched_identifiers_never_fall_back_to_positions():
 
 
 def test_flow_accepts_ordered_json_array_from_exact_text_declaration():
-    from agent.tools.analysis.observation_statistics import flow_stages
-    args = dict(sankey_stages='["reference type","comparison.assignment","dataset.cluster_level"]')
-    assert flow_stages(args) == [('dataset', 'reference type'), ('comparison', 'assignment'),
+    from agent.tools.analysis.categorical_flow import flow_stages
+    args = dict(label_stages='["reference type","reference.assignment","dataset.cluster_level"]')
+    assert flow_stages(args) == [('dataset', 'reference type'), ('reference', 'assignment'),
                                  ('dataset', 'cluster_level')]
 
 
@@ -176,9 +200,6 @@ def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path):
     pytest.importorskip('plotly')
     pytest.importorskip('kaleido')
     from agent.application.local_resources import RegisteredInputGroup
-    from agent.orchestration.observation_statistics_registry import prepare_operation
-    from agent.tools.analysis.observation_statistics import _execute
-
     members = []
     for i in range(5):
         order = ['c', 'a', 'b'] if i else ['a', 'b', 'c']
@@ -193,10 +214,10 @@ def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path):
         'registered_input': group.attribution(), 'execution_inputs': {}}}})
     output = tmp_path / 'output'
     stages = [f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)]
-    args = prepare_operation(dict(input_path=members[0]['source_path'], output_dir=str(output),
-                                  figure='sankey', sankey_stages=stages), selected)
-    assert len(args['sankey_sources']) == 5
-    _execute(args, None)
+    args = owner.prepare_operation(dict(input_path=members[0]['source_path'], output_dir=str(output),
+                                       evaluation='label_correspondence', label_stages=stages), selected)
+    assert len(args['stage_sources']) == 5
+    owner._execute(args, None)
     manifest = json.loads((output / 'manifest.json').read_text())
     assert len(manifest['sources']) == 5
     figure = json.loads((output / 'sankey.json').read_text())

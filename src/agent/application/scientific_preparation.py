@@ -165,6 +165,14 @@ def _field_object(tool, port, arguments, selected, registry, store, *, retained_
     return observed, overwritten
 
 
+def _matches_observation_input(source, observed):
+    if source is None or observed is None:
+        return False
+    path, sha, binding = source
+    return path == observed.path and (observed.sha256 == sha if sha is not None else
+                                     binding is not None and binding == observed.accepted_binding)
+
+
 def source_field_path(tool, argument, arguments, selected, registry=None, *, store=None):
     spec = tool.required_arguments.get(argument, tool.optional_arguments.get(argument))
     if spec is None or spec.planning is None or spec.planning.observation_source is None:
@@ -353,6 +361,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     answers_by_step = {} if record is None else records.resource_bindings(state.interactions, record)
     from .local_resources import ResourceAdmissionError
 
+    from .result_reading import observation_input
+    from .source_observations import existing_object
+
+    retained_observations = [row for row in admitted.get('retained_parameters', ()) if 'observation' in row]
+
     def resolve_ports(tool, port, arguments, *, step_id, required):
         answer = answers_by_step.get(step_id, {}).get(port.members[0].field_name)
         if answer is not None and 'accepted_binding' not in answer:
@@ -360,6 +373,31 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         optional_current = (port.name == 'model' and admitted.get('context') == 'current'
                             and arguments.get('model_resource_id') is None
                             and all(p.name != 'model' for p in tool.semantic_planning.producer_ports))
+        if (answer is None and admitted.get('context') == 'current' and retained_observations
+                and sum(step.tool_name == tool.name for step in candidate.steps) == 1):
+            # Retained field references can disambiguate the consumed source, even
+            # when the previous operation used one accepted file on two ports.
+            sources = []
+            for row in retained_observations:
+                choice = row['observation']
+                if row['tool'] != tool.name or 'revision_id' in choice:
+                    continue
+                name = row['observation_argument']
+                spec = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+                if spec.planning.observation_source == port.name:
+                    source = observation_input(app.run_store, app.registry, choice,
+                                               axis=spec.planning.observation_axis)
+                    if source is not None:
+                        sources.append(source)
+            if sources:
+                matches = []
+                for _, values, offer, _ in view.choices(tool, port, arguments, needs=required):
+                    observed = existing_object(values[port.members[0].field_name], {}, app.registry,
+                                               store=app.run_store)
+                    if all(_matches_observation_input(source, observed) for source in sources):
+                        matches.append(offer)
+                if len(matches) == 1:
+                    answer = matches[0]
         if not required and not optional_current and answer is None:
             return {}
         values, offers = view.bind(tool, port, arguments, answer, needs=required)
@@ -490,11 +528,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     'PRIOR_OUTPUT_INVALID', 'The original accepted input is unavailable or changed.'), None
             admitted = dict(admitted, **receipts)
             observation_reuse = {}
-            for row in admitted.get('retained_parameters', ()):
-                if 'observation' in row:
-                    matches = [op.step_id for op in analysis.operations if op.tool_name == row['tool']]
-                    if len(matches) == 1:
-                        observation_reuse.setdefault(matches[0], []).append(row)
+            for row in retained_observations:
+                matches = [op.step_id for op in analysis.operations if op.tool_name == row['tool']]
+                if len(matches) == 1:
+                    observation_reuse.setdefault(matches[0], []).append(row)
             def resolve(tool, arguments, selected, *, step_id):
                 original = dict(arguments)
                 arguments.update(admitted.get('uploaded_reference_bindings', {}).get(step_id, {}))
@@ -546,7 +583,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 try:
                     from pathlib import Path
                     from agent.tools.analysis.categorical import has_field
-                    from .result_reading import observation_choices
                     for row in observation_reuse.get(step_id, ()):
                         name, choice = row['observation_argument'], row['observation']
                         if name in arguments:
@@ -557,19 +593,23 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
                                                                app.run_store, retained_obs=True)
                         binding = None if observed is None else observed.accepted_binding
-                        if binding is None:
-                            continue
                         if 'revision_id' in choice:
+                            if binding is None:
+                                continue
                             scoped_revision = next(r for r in state.revisions if r.revision_id == choice['revision_id'])
+                            producer = app.registry.get(binding.tool_name)
+                            member = producer.collection_member(binding.source_port)
                             exact = any(output.name == choice['output_name']
                                 and (output.run_id, output.step_id, output.accepted_step_sha256) ==
                                 (binding.run_id, binding.step_id, choice['accepted_step_sha256'])
+                                and (member is None or output.output_key == member.members[0].field_name)
                                 for output in scoped_revision.outputs)
                         else:
-                            exact = choice in observation_choices(app.run_store, app.registry,
-                                                                 binding.run_id, binding.step_id)
+                            source = observation_input(app.run_store, app.registry, choice,
+                                                       axis=spec.planning.observation_axis)
+                            exact = _matches_observation_input(source, observed)
                         if (exact and choice['field'] not in overwritten
-                                and has_field(observed.path, choice['field'], axis='obs')):
+                                and has_field(observed.path, choice['field'], axis=spec.planning.observation_axis)):
                             arguments[name] = choice['field']
                     for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
                         plan = spec.planning

@@ -146,3 +146,32 @@ def test_registry_rejects_observation_metadata_without_one_owned_dataset(mutatio
 def test_observation_source_requires_bounded_direct_scientific_metadata(change):
     planning = build_default_tool_registry().get('evaluate_cell_clustering').required_arguments['label_key'].planning
     with pytest.raises(ValueError): replace(planning, **change)
+
+
+def test_retained_grouping_field_is_qualified_on_the_consumed_dataset(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.application import result_reading
+    from agent.application.scientific_preparation import _matches_observation_input
+    from agent.application.source_observations import existing_object
+    from agent.tools._file_identity import file_closure
+    from agent.tools.analysis.categorical import has_field
+
+    registry = build_default_tool_registry()
+    first = dataset(tmp_path/'observations.h5ad', ['donor_group', 'batch'])
+    replacement = dataset(tmp_path/'replacement.h5ad', ['donor_group', 'batch'])
+    choice = dict(tool='summarize_cell_observations', argument='groupby', field='donor_group',
+                  role=None, run_id='accepted-summary', step_id='group-counts')
+    stored = SimpleNamespace(tool_name=choice['tool'], resolved_arguments={
+        'groupby': 'donor_group', 'input_path': str(first)}, result={},
+        verification=SimpleNamespace(artifact_authority={'historical_sources': file_closure([first])}))
+    planned = SimpleNamespace(arguments={})
+    monkeypatch.setattr(result_reading, '_accepted_step', lambda store, run, step: (stored, planned, None))
+
+    source = result_reading.observation_input(None, registry, choice, axis='obs')
+    assert _matches_observation_input(source, existing_object(first, {}, registry))
+    assert has_field(replacement, 'donor_group')
+    assert not _matches_observation_input(source, existing_object(replacement, {}, registry))
+    dataset(first, ['donor_group', 'changed'])
+    assert not _matches_observation_input(source, existing_object(first, {}, registry))
+    assert result_reading.observation_input(None, registry, choice, axis='var') is None

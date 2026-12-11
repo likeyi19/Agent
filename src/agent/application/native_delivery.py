@@ -67,7 +67,8 @@ def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=Non
         app, revision, origin, output, step_id)
     items = []
     definitions = spec.file_definitions(manifest)
-    for pin in manifest['files']:
+    figure_order = {name: index for index, (name, _) in enumerate(spec.figures)}
+    for pin in sorted(manifest['files'], key=lambda row: figure_order.get(Path(row['path']).name, -1)):
         path = Path(pin['path']); name = path.name; path.relative_to(root)
         if name not in definitions:
             continue

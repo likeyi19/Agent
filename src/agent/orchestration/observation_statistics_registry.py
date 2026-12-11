@@ -1,6 +1,5 @@
 """AI Research registration for grouped numerical observation summaries."""
 
-from collections.abc import Mapping
 from pathlib import Path
 
 from agent.application.observation_preparation import field_question, numerical_field, prepare_grouping_field
@@ -18,44 +17,6 @@ from .scientific_inputs import ScientificContract, ScientificDiagnostic, Scienti
 
 def prepare_operation(arguments, context):
     if 'input_path' not in arguments:
-        return arguments
-    if arguments.get('figure') == 'sankey':
-        from agent.tools.analysis.categorical import has_field
-        missing = []
-        try:
-            stages = owner.flow_stages(arguments)
-        except ValueError as error:
-            raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE', str(error)) from error
-        captured = {role for role, _ in stages if role not in owner.FLOW_SOURCES}
-        if captured:
-            from agent.application.dialogue_execution import captured_input_group
-            from agent.tools._file_identity import checked_file
-            group = captured_input_group(context.interaction)
-            sources = {}
-            for role in sorted(captured):
-                index = int(role.removeprefix('source.'))
-                if group is None or index >= len(group.members) or group.members[index]['input_type'] != 'h5ad':
-                    raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE',
-                        f'Select a captured H5AD for Sankey stage source {role}.')
-                source = group.members[index]
-                sources[role] = dict(path=source['source_path'], sha256=source['source_sha256'])
-                checked_file(source['source_path'], source['source_sha256'])
-            arguments = dict(arguments, sankey_sources=sources)
-        for role, field in stages:
-            if role in captured:
-                if not has_field(sources[role]['path'], field):
-                    raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE', f'{role} has no observation field {field}.')
-                continue
-            key = owner.FLOW_SOURCES[role]
-            if key not in arguments:
-                missing.append(key)
-                continue
-            observed = context.existing(arguments[key])
-            if observed is not None:
-                if not has_field(observed.path, field):
-                    raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE', f'{role} has no observation field {field}.')
-        if missing:
-            raise ScientificInputRequired(*parameter_requirements(context.tool, tuple(dict.fromkeys(missing))), bindings=arguments)
         return arguments
     if any(key in arguments for key in ('analysis', 'axis', 'fields', 'metrics')):
         observed = context.existing(arguments['input_path'])
@@ -90,7 +51,6 @@ def prepare_operation(arguments, context):
 
 def tool_spec():
     pub = owner.publication
-    file_ports = dict(dataset='input_path', comparison='comparison_path', additional='additional_path')
     upstream = ('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1',
                 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1', 'cell_annotation.v1')
     return ToolSpec(name=owner.TOOL, function=owner.summarize_cell_observations, implementation_package='pandas',
@@ -112,18 +72,12 @@ def tool_spec():
                        scientific_parameter=True, conversational_exact_string=True),
             metrics=arg((str, list, tuple), 'One or several statistics. Omit for the default numerical distribution summary.',
                         scientific_parameter=True, conversational_exact_string=True),
-            figure=arg((str,), 'Draw the requested analysis. Use sankey for ordered categorical correspondence or proportion for a category proportion plot.', choices=('plot', 'proportion', 'sankey'),
+            figure=arg((str,), 'Draw a statistical plot or a category proportion plot.', choices=('plot', 'proportion'),
                        scientific_parameter=True, planner_choice=True),
-            sankey_stages=arg((str,list,tuple), 'Ordered exact observation fields for Sankey. Use source.N:field for a file in the captured attachment list, or an unqualified field on the selected primary dataset.',
-                              scientific_parameter=True, conversational_exact_string=True),
-            sankey_sources=arg((Mapping,), 'Exact path and digest of each selected captured stage source.'),
-            **{key: arg((str,Path), 'Selected additional H5AD containing categorical stages.',
-                        artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-               for role, key in file_ports.items() if role != 'dataset'},
             input_sha256=arg((str,), 'Exact source checksum.')),
-        application_inputs=frozenset(('input_sha256', 'value_field', 'sankey_sources')),
-        source_encodings={role: ('h5ad',) for role in file_ports}, source_input_types={role: ('h5ad',) for role in file_ports},
-        scientific_contract=lambda _: ScientificContract(inputs={role: {'format': 'h5ad'} for role in file_ports},
+        application_inputs=frozenset(('input_sha256', 'value_field')),
+        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        scientific_contract=lambda _: ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
                                                           effects={'dataset_focus': 'preserve'}),
         preparation_owner=prepare_operation, recovery_policy_version=owner.POLICY,
         durable_hooks=DurableToolHooks(owner.execute, pub.recover), exception_classifier=classify,
@@ -139,12 +93,12 @@ def tool_spec():
         planning=_tool_planning(PlanningToolRole.OPERATION, 'Explore actual AnnData obs or var values using descriptive statistics, category counts, grouped composition and paired field comparisons.',
             'For counts or summary, provide one or several exact fields if known. For donor-by-cell-type composition use counts with groupby. For label correspondence and literal agreement use comparison with one or several fields and the comparison field as groupby.',
             'Use numerical for overall or grouped distributions. The existing groupby, value_field and statistic interface also supports single grouped numerical summaries. Request a figure only when wanted.',
-            'For Sankey, set figure=sankey and supply ordered sankey_stages. Captured attachments can supply stages via exact source.N:field values, aligned to the primary dataset by cell IDs.',
             'Read the actual dataset to answer metadata questions. The complete statistics table records counts and denominators.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(
-            *(Consumer(role, (member('dataset', key),), role == 'dataset',
-                request_sources=(request(key, rm('dataset', key)),), accepted_upstream_types=upstream,
-                upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)) for role, key in file_ports.items()),
-            scalar('output_dir', required=True), *(scalar(k, required=False) for k in ('groupby', 'value_field', 'statistic', 'axis', 'analysis', 'fields', 'metrics', 'figure', 'sankey_stages'))),
+            Consumer('dataset', (member('dataset', 'input_path'),), True,
+                request_sources=(request('input_path', rm('dataset', 'input_path')),),
+                accepted_upstream_types=upstream,
+                upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)),
+            scalar('output_dir', required=True), *(scalar(k, required=False) for k in ('groupby', 'value_field', 'statistic', 'axis', 'analysis', 'fields', 'metrics', 'figure'))),
             producer_ports=(Producer('statistics', owner.CONTRACT,
                 (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),)))

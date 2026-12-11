@@ -92,6 +92,34 @@ def observation_choices(store, registry, run_id, step_id):
     return choices
 
 
+def observation_input(store, registry, choice, *, axis):
+    '''Locate the exact source of a recorded observation argument.'''
+    from .structured_parameters import operation_arguments
+
+    stored, planned, state = _accepted_step(store, choice['run_id'], choice['step_id'])
+    if stored.tool_name != choice['tool']:
+        return None
+    tool = registry.get(stored.tool_name)
+    name = choice['argument']
+    spec = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+    plan = None if spec is None else spec.planning
+    args = operation_arguments(stored)
+    if (plan is None or plan.observation_source is None or plan.observation_axis != axis
+            or plan.provenance_role != choice['role'] or args.get(name) != choice['field']):
+        return None
+    port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
+    source = port.members[0].field_name
+    path = args.get(source)
+    if not path:
+        return None
+    proof = stored.verification.artifact_authority or {}
+    sha = next((pin['sha256'] for pin in proof.get('historical_sources', ()) if pin['path'] == path), None)
+    if sha is None:
+        sha = next((args.get(m.field_name) for m in port.members if m.name in ('sha256', 'manifest_sha256')), None)
+    previous = _input_step(state, stored, planned, source).arguments.get(source)
+    return str(path), sha, previous.binding if isinstance(previous, PriorOutputRef) else None
+
+
 def original_source(store, run_id, step_id, *, cell_axis=False):
     """Follow only exact accepted source identities."""
     run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]

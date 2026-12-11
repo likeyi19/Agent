@@ -170,3 +170,42 @@ def test_planning_result_projection_includes_recorded_dependencies_without_unrel
     assert payload['results'][0]['reusable_inputs'] == []
     with pytest.raises(ValueError, match='unoffered'):
         context.binding('g1')
+
+
+@pytest.mark.parametrize(('tool', 'name', 'literal', 'value'), [
+    ('evaluate_cell_predictions', 'classification_figure', 'Sankey', 'sankey'),
+    ('summarize_cell_observations', 'sankey_stages', '["donor","batch"]', None),
+])
+def test_saved_evaluation_declarations_replay_without_returning_to_active_registry(tool, name, literal, value):
+    from types import SimpleNamespace
+
+    from agent.application.dialogue_execution import _validate_argument_record
+    from agent.application.session_state import SessionError
+    from agent.orchestration.registry import build_default_tool_registry
+
+    argument = dict(tool=tool, argument=name, literal=literal, start=0, end=len(literal))
+    if value is not None:
+        argument['value'] = value
+    admitted = dict(kind='execute', operation='plan', arguments=[argument], inputs={name: value or literal})
+    interaction = SimpleNamespace(utterance=literal, preparation=None, snapshot={},
+                                  submission={'execution_inputs': {}}, admitted=admitted)
+    _validate_argument_record(interaction)
+    from agent.orchestration.executor import PlanExecutor, _TraceRecorder
+    from agent.orchestration.historical_evaluation import recorded_registry
+    from agent.schemas import PlanStep
+
+    registry = build_default_tool_registry()
+    assert name not in registry.get(tool).optional_arguments
+    arguments = dict(admitted['inputs'], input_path='/accepted/source.h5ad', output_dir='/accepted/result')
+    if name == 'sankey_stages':
+        arguments['figure'] = 'sankey'
+    else:
+        arguments['evaluation'] = 'classification'
+    recorded = PlanStep(step_id='accepted', tool_name=tool, arguments=arguments)
+    reader = recorded_registry(registry, recorded)
+    assert PlanExecutor(reader).resolve_unit((recorded,), {}, _TraceRecorder()) == arguments
+    with pytest.raises(RuntimeError, match='read-only'):
+        reader.get(tool).function(**arguments)
+    admitted['inputs'][name] = 'unrecorded'
+    with pytest.raises(SessionError, match='Invalid persisted scientific arguments'):
+        _validate_argument_record(interaction)

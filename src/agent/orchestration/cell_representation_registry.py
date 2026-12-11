@@ -1,4 +1,5 @@
 """Representation learning operations and their typed dataset/model dependencies."""
+from collections.abc import Mapping
 from pathlib import Path
 from functools import partial
 from agent.tools.analysis import cell_representation as owner
@@ -438,10 +439,10 @@ def cross_species_spec(operation):
 
 def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
-    from agent.tools.analysis.annotation_evaluation import EXTRA_FIGURES, MODES
+    from agent.tools.analysis.annotation_evaluation import MODES
     required = dict(output_dir=arg((str,Path),'Managed evaluation output directory.'),
-        evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals.',
-                       choices=('classification','imputation','perturbation_response'),scientific_parameter=True,conversational_choice=True))
+        evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals, or analyze ordered label correspondence.',
+                       choices=('classification','label_correspondence','imputation','perturbation_response'),scientific_parameter=True,conversational_choice=True,planner_choice=True))
     ports = []
     inputs = {}
     for port, key in [('predictions','input_path'),('reference','reference_path')]:
@@ -472,11 +473,9 @@ def evaluation_spec():
                            scientific_parameter=True, conversational_json_object=True),
         incompatible_pairs=arg((dict,), 'Researcher-supplied incompatibility evidence for this hierarchical evaluation; maps exact prediction labels to exact reference labels.',
                                scientific_parameter=True, conversational_json_object=True),
-        classification_figure=arg((str,), 'Requested extra classification figure. Confusion and per-class figures are standard.',
-                                  choices=EXTRA_FIGURES, scientific_parameter=True,
-                                  conversational_choice=True, planner_choice=True),
-        classification_figures=arg((str,list,tuple), 'Explicit list of canonical figure identifiers: composition, sankey, or umap.',
-                                   scientific_parameter=True, conversational_exact_string=True),
+        label_stages=arg((str,list,tuple), 'Ordered exact observation fields for label correspondence. Use an unqualified field on the primary H5AD, reference.field on the selected reference H5AD, or source.N:field on a captured H5AD.',
+                         scientific_parameter=True, conversational_exact_string=True),
+        stage_sources=arg((Mapping,), 'Exact file identities for selected captured stages.'),
         umap_slot=arg((str,), 'Exact existing UMAP coordinate slot. Defaults to X_umap.',
                       scientific_parameter=True, conversational_exact_string=True),
         coordinates_path=arg((str,Path), 'Optional separate H5AD with shared UMAP coordinates for the aligned cells.',
@@ -495,12 +494,15 @@ def evaluation_spec():
             optional[side + '_' + field] = arg((str,list,tuple), description,
                 scientific_parameter=True, conversational_exact_string=True)
     ports.extend(scalar(k,required=k in required) for k in ('output_dir','evaluation',*optional)
-                 if k not in ('reference_path', 'coordinates_path'))
+                 if k not in ('reference_path', 'coordinates_path', 'stage_sources'))
     pub = ev.publication
     output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
     return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
-        preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_matrix_semantics', 'reference_model_resource_id')),
+        preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_path', 'reference_matrix_semantics', 'reference_model_resource_id', 'stage_sources')),
         scientific_contract=lambda args: ScientificContract(effects={'dataset_focus': 'preserve'}) if args.get('evaluation') == 'classification'
+            else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
+                                    effects={'dataset_focus': 'preserve'}, parameters={'required_ports': ('label_stages',)})
+            if args.get('evaluation') == 'label_correspondence'
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
                                     parameters={'required_ports': ('reference',)}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
@@ -514,6 +516,7 @@ def evaluation_spec():
             independent_active_publications=True),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation or single-gene perturbation response predictions against measured reference data.',
             'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
-            'When requested, compare annotations on existing UMAP coordinates in either label dataset or an exact separate coordinate dataset. Classification statistics do not require coordinates.',
+            'Classification delivers confusion matrices, per-class metrics, composition, Sankey and a comparison on any suitable existing UMAP coordinates. Coordinates are optional.',
+            'Use label_correspondence with ordered label_stages to compare categorical stages aligned by cell IDs independently of classification metrics.',
             'For PT, match cCREs and experimental populations by target and context. Compare mean signals and direction accuracy without paired cells. For classification and imputation align individual cells.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

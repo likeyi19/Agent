@@ -11,7 +11,6 @@ from agent.tools._file_identity import checked_file
 from .categorical import annotation_fields, fields, has_field, is_label_table, label_table, matching_positions, selected_observations, table_fields
 
 MODES = ('original', 'standardized', 'hierarchical')
-EXTRA_FIGURES = ('composition', 'sankey', 'umap')
 SIDES = ('prediction', 'reference')
 PATHS = dict(prediction='input_path', reference='reference_path')
 STATUS = dict(missing='Missing label', abstained='Abstained')
@@ -23,8 +22,8 @@ def resolve_fields(values, context=None):
     from agent.orchestration.scientific_inputs import (
         ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement)
     args = dict(values)
-    if args.get('reference_path') is None:
-        args['reference_path'] = args['input_path']
+    reference = args.get('reference_path') or args['input_path']
+    args['reference_path'] = reference
 
     def question(argument, options, text, *, source=True):
         if context is None:
@@ -47,7 +46,7 @@ def resolve_fields(values, context=None):
         if table:
             id_key = side + '_cell_id_column'
             names = table_fields(path)
-            if args.get(id_key) is None and args['input_path'] == args['reference_path']:
+            if args.get(id_key) is None and args['input_path'] == reference:
                 other = 'reference' if side == 'prediction' else 'prediction'
                 if args.get(other + '_cell_id_column') in names:
                     args[id_key] = args[other + '_cell_id_column']
@@ -66,7 +65,7 @@ def resolve_fields(values, context=None):
             candidates = list(roles) or names
         else:
             candidates = [name for name in names if name not in roles] or names
-        if args['input_path'] == args['reference_path']:
+        if args['input_path'] == reference:
             other = 'reference' if side == 'prediction' else 'prediction'
             candidates = [name for name in candidates if name != args.get(other + '_label')]
         if requested is None and len(candidates) == 1:
@@ -79,18 +78,6 @@ def resolve_fields(values, context=None):
                                        f'The selected {side} source has no available label field.')
         else:
             raise ValueError(f'The selected {side} source has no available label field.')
-    try:
-        figures = requested_figures(args)
-    except ValueError:
-        question('classification_figure', EXTRA_FIGURES, 'Select the additional classification figure.', source=False)
-    if context is not None and 'umap' in figures:
-        if args.get('coordinates_path') is None:
-            sources = [context.existing(args[PATHS[side]]) for side in SIDES]
-            slot = args.get('umap_slot', 'X_umap')
-            if all(source is not None for source in sources) and not any(
-                    has_field(source.path, slot, axis='obsm') for source in sources):
-                from agent.orchestration.scientific_inputs import parameter_requirements
-                raise ScientificInputRequired(*parameter_requirements(context.tool, ('coordinates_path',)), bindings=args)
     return args
 
 
@@ -296,7 +283,7 @@ def classification_statistics(keys, display):
     metrics.update(accuracy=metrics['acc'], cohen_kappa=metrics['kappa'], label_set=names,
                    reference_label_set=[names[i] for i in sorted(set(truth))],
                    prediction_label_set=[names[i] for i in sorted(set(prediction))],
-                   n_cells=len(truth), undefined=dict(per_class='zero', confusion_zero_reference_row='zero',
+                   n_cells=len(truth), n_correct=int(counts.trace()), undefined=dict(per_class='zero', confusion_zero_reference_row='zero',
                                                      undefined_kappa=None))
     return metrics, per_class, counts, normalized
 
@@ -411,52 +398,40 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
     if root is not None:
         table(comparison, root / 'cell-comparison.tsv')
         if source_pins is not None:
-            scores.update(optional_figures(root, args, data, keys, titles, source_pins))
+            scores.update(evaluation_figures(root, args, data, keys, titles, source_pins))
     return scores, resource_pin
 
 
-def requested_figures(args):
-    selected = args.get('classification_figure')
-    figures = args.get('classification_figures', ())
-    if isinstance(figures, str):
-        # A confirmed structured choice resolves a previously quoted figure name.
-        figures = () if selected and figures not in EXTRA_FIGURES else (figures,)
-    figures = (*figures, *([selected] if selected else []))
-    if any(figure not in EXTRA_FIGURES for figure in figures):
-        raise ValueError('Select composition, sankey or umap.')
-    return tuple(dict.fromkeys(figures))
-
-
-def optional_figures(root, args, data, keys, titles, source_pins):
+def evaluation_figures(root, args, data, keys, titles, source_pins):
     from agent.tools.models.scientific_figures import composition, save
-    figures = requested_figures(args)
-    plotted = {side.capitalize(): [titles[key] for key in keys[side]] for side in reversed(SIDES)}
-    evidence = {}
-    if 'composition' in figures:
-        composition(plotted, root, 'composition.png', 'Reference and predicted label composition')
-    if 'sankey' in figures:
-        from .categorical_flow import sankey
-        stages = [(side, args[side + '_label']) for side in ('reference', 'prediction')]
-        vectors = [pd.Series(values) for values in plotted.values()]
-        pins = [source_pins[args[PATHS[side]]] for side, _ in stages]
-        sankey(data['prediction'].index, [column for _, column in stages], vectors, pins, root)
-    if 'umap' in figures:
+    from .categorical_flow import sankey
+
+    order = ('reference', 'prediction')
+    plotted = {side.capitalize(): [titles[key] for key in keys[side]] for side in order}
+    composition(plotted, root, 'composition.png', 'Reference and predicted label composition')
+    ids = data['prediction'].index
+    sankey(ids, [args[side + '_label'] for side in order],
+           [pd.Series(values) for values in plotted.values()],
+           [source_pins[args[PATHS[side]]] for side in order], root,
+           stage_titles=('Reference labels', 'Predicted labels'))
+
+    from .categorical import coordinates
+    slot = args.get('umap_slot', 'X_umap')
+    paths = (args['coordinates_path'],) if args.get('coordinates_path') else (args[PATHS[side]] for side in SIDES)
+    for path in dict.fromkeys(paths):
+        try:
+            if not has_field(path, slot, axis='obsm'):
+                continue
+            coordinate_ids, xy = coordinates(path, source_pins[path]['sha256'], slot)
+            xy = xy[matching_positions(ids, coordinate_ids, source='UMAP')]
+        except (ValueError, KeyError, OSError):
+            continue
         from matplotlib.figure import Figure
         from agent.report.annotation_visualization import label_umap
-        from .categorical import coordinates
-        slot = args.get('umap_slot', 'X_umap')
-        # The prediction dataset is the population owner. Use reference
-        # coordinates only when that exact slot is absent from the predictions.
-        path = args.get('coordinates_path') or next((args[PATHS[side]] for side in SIDES
-                    if has_field(args[PATHS[side]], slot, axis='obsm')), None)
-        if path is None:
-            raise ValueError('No selected dataset contains the requested UMAP coordinates.')
-        ids, xy = coordinates(path, source_pins[path]['sha256'], slot)
-        xy = xy[matching_positions(data['prediction'].index, ids, source='UMAP')]
         palette = sorted(set().union(*map(set, plotted.values())))
         fig = Figure(figsize=(12, 5))
         label_umap(fig, xy, plotted['Reference'], palette, 'Reference labels',
                    adjacent=(xy, 'Predicted labels'), adjacent_labels=plotted['Prediction'])
         save(fig, root, 'umap-comparison.png')
-        evidence['umap'] = dict(slot=slot, source_sha256=source_pins[path]['sha256'], n_cells=len(xy))
-    return evidence
+        return dict(umap=dict(slot=slot, source_sha256=source_pins[path]['sha256'], n_cells=len(xy)))
+    return {}

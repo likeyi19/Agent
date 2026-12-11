@@ -367,7 +367,7 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
 
 
 def test_sankey_compiles_five_exact_captured_sources(tmp_path):
-    tool = 'summarize_cell_observations'
+    tool = 'evaluate_cell_predictions'
     stages = json.dumps([f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)])
     utterance = 'Create a Sankey for ' + stages
 
@@ -376,15 +376,19 @@ def test_sankey_compiles_five_exact_captured_sources(tmp_path):
             payload = json.loads(prompt)
             if 'turn_schema_version' in payload:
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target=tool,
-                    roles=[dict(tool=tool, port='dataset', source='source.0')],
-                    arguments=[dict(tool=tool, argument='sankey_stages', literal=stages,
+                    roles=[dict(tool=tool, port='predictions', source='source.0')],
+                    arguments=[dict(tool=tool, argument='label_stages', literal=stages,
                                     start=utterance.index(stages), end=len(utterance))])))
             if 'semantic_prompt_version' in payload:
                 selectors = [dict(target=port, source=dict(kind='input', input=argument))
-                             for port, argument in [('dataset', 'input_path'), ('sankey_stages', 'sankey_stages')]]
-                selectors.append(dict(target='figure', source=dict(kind='registered_choice', choice='sankey')))
+                             for port, argument in [('predictions', 'input_path'), ('label_stages', 'label_stages')]]
+                selectors.append(dict(target='evaluation', source=dict(kind='registered_choice', choice='label_correspondence')))
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[dict(
                     step_id='sankey', tool=tool, sources=selectors, control_dependencies=[])])))
+            if 'output_selection_schema_version' in payload:
+                outputs = [dict(name='Label correspondence', step_id='sankey', output_key='manifest_path')]
+                return json.dumps(dict(outputs=outputs, **({'retain': []}
+                    if payload['output_selection_schema_version'] == 2 else {})))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     app, executor = setup(tmp_path, Candidate(tool=tool))
@@ -398,6 +402,6 @@ def test_sankey_compiles_five_exact_captured_sources(tmp_path):
     outcome = app.submit_turn('session', 'task', utterance, expected_generation=0, registered_input=group)
     assert outcome.error and outcome.error.code == 'TEST_SCIENCE_WITHHELD', outcome.to_dict()
     args = executor.plans[0].steps[0].arguments
-    assert args['sankey_sources'] == {
+    assert args['stage_sources'] == {
         f'source.{i}': {'path': source.source_path, 'sha256': source.source_sha256}
         for i, source in enumerate(sources)}

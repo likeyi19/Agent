@@ -30,9 +30,17 @@ _STRUCTURED = ('metrics', 'evaluation', 'evaluation_metrics', 'study_metrics',
 _PROPORTIONS = {'assignment_rate', 'mapped_fraction', 'retained_proportion'}
 
 
+_CLASSIFICATION_SUMMARY = ('accuracy', 'macro_f1', 'n_cells', 'n_correct', 'balanced_accuracy', 'cohen_kappa')
+_CLASSIFICATION_LABELS = {
+    'accuracy': 'Accuracy', 'macro_f1': 'Macro-F1', 'n_cells': 'Evaluated cells',
+    'n_correct': 'Correct predictions', 'balanced_accuracy': 'Balanced accuracy', 'cohen_kappa': "Cohen’s kappa",
+}
+
+
 def candidates(evidence):
     facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
     parameters = facts.get('parameters') or {}
+    classification = facts.get('evaluation') == 'classification'
     slots = facts.get('result_slots') or ()
     compact = facts.get('n_features') == 0 and facts.get('x_storage_type') in (None, 'absent', 'none') and (
         any(str(slot).startswith(('obsm.', 'obsp.', 'obs.')) for slot in slots)
@@ -73,6 +81,11 @@ def candidates(evidence):
                 return
             name = 'match_status'
         label = labels.get(path) or _FIELD_LABELS.get(name, name.replace('_', ' ').capitalize())
+        if classification and depth == 1 and path.startswith('metrics.') and last in _CLASSIFICATION_SUMMARY:
+            priority = _CLASSIFICATION_SUMMARY.index(last) - len(_CLASSIFICATION_SUMMARY)
+            label = _CLASSIFICATION_LABELS[last]
+            if last == 'n_cells':
+                name = 'n_evaluated_cells'
         row = dict(field=path, key=name, label=label, value=value)
         if key in EXECUTION_DURATION_FIELDS:
             row['format'] = 'duration'
@@ -151,7 +164,8 @@ def revision_summary(groups, retained, selected):
                  and (row['field'].startswith('parameters.parameter_selection.')
                       or row['field'] == 'parameters.effective_native_parameters.resolution')]
     fallback = [(name, row) for name, row in fallback if name not in dependencies]
-    rows = inherited + (requested or fallback)
+    essential = [(name, row) for name, options in offered.items() for row, score in options if score < -2]
+    rows = essential + inherited + (requested or fallback)
     by_key = {}
     labels = {g['canonical_output']: g['label'] for g in visible}
     tools = {g['canonical_output']: g.get('tool') for g in visible}

@@ -1,0 +1,74 @@
+"""Read retired declarations in saved Session and accepted Run records."""
+from collections.abc import Mapping
+from dataclasses import replace
+from functools import lru_cache
+from pathlib import Path
+
+from agent.orchestration.registry import (
+    ArtifactSemanticKind, PlanningSourceEligibility, SemanticConsumerPortSpec, ToolRegistry,
+    _planning_argument, _semantic_argument_port, _semantic_member, _semantic_request,
+    _semantic_request_member, build_default_tool_registry,
+)
+
+
+def _read_only(**arguments):
+    raise RuntimeError('Historical evaluation declarations are read-only.')
+
+
+def _argument(types, **semantics):
+    spec = _planning_argument(types, 'Historical evaluation declaration.', **semantics)
+    return replace(spec, planning=replace(spec.planning, default_when_omitted=None))
+
+
+@lru_cache(maxsize=4)
+def declaration_registry(current=None):
+    """Supply saved declaration types and source aliases without a runnable tool."""
+    current = build_default_tool_registry() if current is None else current
+    historical = {}
+    replay_only = dict(function=_read_only, preparation_owner=None, durable_hooks=None)
+    if current.contains('evaluate_cell_predictions'):
+        evaluation = current.get('evaluate_cell_predictions')
+        figures = {
+            'classification_figure': _argument((str,), scientific_parameter=True, conversational_choice=True,
+                                               choices=('composition', 'sankey', 'umap')),
+            'classification_figures': _argument((str, list, tuple), scientific_parameter=True,
+                                                conversational_exact_string=True),
+        }
+        evaluation = replace(evaluation, **replay_only, optional_arguments={**evaluation.optional_arguments, **figures},
+            semantic_planning=replace(evaluation.semantic_planning, consumer_ports=(
+                *evaluation.semantic_planning.consumer_ports,
+                *(_semantic_argument_port(name, required=False) for name in figures))))
+        historical[evaluation.name] = evaluation
+    if current.contains('summarize_cell_observations'):
+        statistics = current.get('summarize_cell_observations')
+        figure = statistics.optional_arguments['figure']
+        sources = {'comparison': 'comparison_path', 'additional': 'additional_path'}
+        options = dict(statistics.optional_arguments,
+            figure=replace(figure, choices=(*figure.choices, 'sankey')),
+            sankey_stages=_argument((str, list, tuple), scientific_parameter=True, conversational_exact_string=True))
+        options['sankey_sources'] = _argument((Mapping,))
+        dataset = statistics.semantic_planning.consumer_ports[0]
+        ports = []
+        for role, name in sources.items():
+            options[name] = _argument((str, Path), artifacts=(ArtifactSemanticKind.RAW_SCATAC,),
+                                      source=PlanningSourceEligibility.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+            ports.append(SemanticConsumerPortSpec(role, (_semantic_member('dataset', name),), False,
+                request_sources=(_semantic_request(name, _semantic_request_member('dataset', name)),),
+                accepted_upstream_types=dataset.accepted_upstream_types, upstream_member_names=dataset.upstream_member_names))
+        statistics = replace(statistics, **replay_only, optional_arguments=options,
+            source_input_types=dict(statistics.source_input_types, **dict.fromkeys(sources, ('h5ad',))),
+            source_encodings=dict(statistics.source_encodings, **dict.fromkeys(sources, ('h5ad',))),
+            semantic_planning=replace(statistics.semantic_planning, consumer_ports=(
+                *statistics.semantic_planning.consumer_ports, *ports, _semantic_argument_port('sankey_stages', required=False))))
+        historical[statistics.name] = statistics
+    return ToolRegistry(tuple(historical.get(name) or current.get(name) for name in current.names()))
+
+
+def recorded_registry(registry, step):
+    """Select the declaration reader only for a retired input on an accepted step."""
+    args = step.arguments
+    if (step.tool_name == 'evaluate_cell_predictions' and
+            ('classification_figure' in args or 'classification_figures' in args)
+            or step.tool_name == 'summarize_cell_observations' and args.get('figure') == 'sankey'):
+        return declaration_registry(registry)
+    return registry

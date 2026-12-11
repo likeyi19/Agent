@@ -14,15 +14,12 @@ KIND = 'cell_prediction_evaluation'
 CONTRACT = KIND+'.v1'
 VERIFIER = dict(id='agent.'+KIND, compatibility_version='1')
 DELIVERY_FILES = {'metrics.json': ('Evaluation metrics and coverage','application/json')}
-FIGURES = (('confusion.png','classification_confusion'),('correlations.png','imputation_correlations'))
-DELIVERY_FILES.update({'confusion.png':('Classification confusion matrix','image/png'),
-                       'correlations.png':('Pearson correlation distributions','image/png')})
+DELIVERY_FILES['correlations.png'] = ('Pearson correlation distributions', 'image/png')
 PT_FIGURES = {
     'pt-means.png': 'Predicted and measured mean accessibility at measured DA cCREs',
     'pt-direction.png': 'Direction accuracy by measured accessibility change',
     'pt-changes.png': 'Measured and predicted accessibility changes',
 }
-FIGURES += tuple((name, Path(name).stem) for name in PT_FIGURES)
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in PT_FIGURES.items()})
 DELIVERY_FILES['pt-da.tsv.gz'] = ('Measured and predicted changes by cCRE', 'application/gzip')
 CLASSIFICATION_TABLES = {
@@ -38,13 +35,25 @@ CLASSIFICATION_FIGURES = {
     'sankey.png': 'Aligned categorical label flows',
     'umap-comparison.png': 'Reference and predicted labels on shared UMAP coordinates',
 }
-FIGURES += tuple((name, Path(name).stem) for name in CLASSIFICATION_FIGURES if name != 'confusion.png')
+FIGURES = (
+    ('confusion.png', 'classification_confusion'),
+    ('confusion-reference-normalized.png', 'classification_confusion_normalized'),
+    ('per-class.png', 'classification_per_class'),
+    ('composition.png', 'classification_composition'),
+    ('sankey.png', 'categorical_sankey'),
+    ('umap-comparison.png', 'classification_umap'),
+    ('correlations.png', 'imputation_correlations'),
+    *((name, Path(name).stem) for name in PT_FIGURES),
+)
+SANKEY_FILES = ('sankey.png', 'sankey.tsv', 'sankey.json')
+CLASSIFICATION_PROFILE = digest([KIND, 4])
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in CLASSIFICATION_FIGURES.items()})
 DELIVERY_FILES.update({name: (title, 'text/tab-separated-values; charset=utf-8')
     for name, title in {**CLASSIFICATION_TABLES, **{'standardized-' + name: 'Standardized ' + title
         for name, title in CLASSIFICATION_TABLES.items()}, 'cell-comparison.tsv': 'Cell-aligned label comparison',
         'label-mappings.tsv': 'Scoped biological identity mappings', 'sankey.tsv': 'Exact categorical flow counts'}.items()})
 DELIVERY_FILES['sankey.json'] = ('Ordered stages and categorical flow evidence', 'application/json')
+DELIVERY_FILES['sankey.svg'] = ('Label correspondence (vector figure)', 'image/svg+xml')
 
 
 def evaluation_files(value):
@@ -54,28 +63,41 @@ def evaluation_files(value):
         return ('metrics.json',)
     if value['profile']==digest([KIND,1]):
         return ('metrics.json',)
-    if value['result']['evaluation'] == 'classification' and value['profile'] == digest([KIND,3]):
+    vector = ('sankey.svg',) if any(Path(pin['path']).name == 'sankey.svg' for pin in value.get('files', ())) else ()
+    if value['result']['evaluation'] == 'label_correspondence':
+        return ('metrics.json', *SANKEY_FILES, *vector)
+    if value['result']['evaluation'] == 'classification' and value['profile'] in (CLASSIFICATION_PROFILE, digest([KIND, 3])):
         args = value['arguments']
         files = ['metrics.json', *CLASSIFICATION_TABLES, 'cell-comparison.tsv',
                  'confusion.png', 'confusion-reference-normalized.png', 'per-class.png']
         if args.get('classification_mode', 'original') != 'original':
             files += ['label-mappings.tsv', *('standardized-' + name for name in CLASSIFICATION_TABLES)]
-        from .annotation_evaluation import requested_figures
-        figures = requested_figures(args)
-        if 'composition' in figures:
-            files.append('composition.png')
-        if 'sankey' in figures:
-            files += ['sankey.png', 'sankey.tsv', 'sankey.json']
-        if 'umap' in figures:
-            files.append('umap-comparison.png')
+        if value['profile'] == CLASSIFICATION_PROFILE:
+            files += ['composition.png', *SANKEY_FILES, *vector]
+            if value['has_umap']:
+                files.append('umap-comparison.png')
+        else:
+            files.extend(_historical_classification_figures(args))
         return tuple(files)
     return ('metrics.json','confusion.png' if value['result']['evaluation']=='classification' else 'correlations.png')
+
+
+def _historical_classification_figures(args):
+    # Profile 3 recorded explicit figure selections. Preserve its saved closure.
+    selected = args.get('classification_figure')
+    figures = args.get('classification_figures', ())
+    extra = {'composition': ('composition.png',), 'sankey': SANKEY_FILES, 'umap': ('umap-comparison.png',)}
+    if isinstance(figures, str):
+        figures = () if selected and figures not in extra else (figures,)
+    return tuple(name for figure in dict.fromkeys((*figures, *([selected] if selected else [])))
+                 for name in extra[figure])
+
 
 FACT_FIELDS = ('evaluation','n_cells')
 RESULT_FIELDS = dict(status=(str,), evaluation=(str,), n_cells=(int,), manifest_path=(str,), manifest_sha256=(str,),
                      metrics_path=(str,), metrics_sha256=(str,))
-publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND,3]),
-    historical_profiles=(digest([KIND,1]), digest([KIND,2])),
+publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=CLASSIFICATION_PROFILE,
+    historical_profiles=tuple(digest([KIND, version]) for version in (1, 2, 3)),
     verifier=VERIFIER, files=evaluation_files, arguments=_serialize,outputs={'metrics':'metrics.json'})
 arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
 
@@ -84,6 +106,9 @@ def prepare_operation(arguments, context):
     if arguments.get('evaluation') == 'classification' and arguments.get('input_path') is not None:
         from .annotation_evaluation import resolve_fields
         return resolve_fields(arguments, context)
+    if arguments.get('evaluation') == 'label_correspondence' and 'label_stages' in arguments:
+        from .categorical_flow import prepare_stages
+        return prepare_stages(arguments, context)
     # PT derives preprocessing from the prediction in prepare_pt_reference.
     # Imputation still requires independent provenance for measured native TF-IDF.
     if arguments.get('evaluation') in ('imputation', 'perturbation_response') and arguments.get('reference_model_resource_id'):
@@ -133,13 +158,12 @@ def prepare_operation(arguments, context):
 def evaluate_cell_predictions(input_path, reference_path=None, *, output_dir, evaluation, reference_label=None,
                               prediction_label=None, reference_model_resource_id=None, control_label=None,
                               context_column=None, reference_matrix_semantics=None, reference_assembly=None,
-                              classification_mode=None, label_mappings=None, classification_figures=None,
-                              classification_figure=None, incompatible_pairs=None,
+                              classification_mode=None, label_mappings=None, incompatible_pairs=None,
                               prediction_cell_id_column=None, reference_cell_id_column=None,
                               prediction_status_column=None, reference_status_column=None,
                               prediction_abstentions=None, reference_abstentions=None,
                               prediction_abstention_statuses=None, reference_abstention_statuses=None,
-                              umap_slot=None, coordinates_path=None):
+                              umap_slot=None, coordinates_path=None, label_stages=None, stage_sources=None):
     values = locals().copy()
     return execute({key: value for key, value in values.items() if value is not None})
 
@@ -264,10 +288,17 @@ def _execute(args, execution_identity):
         raise ValueError('Evaluation requires an empty result directory')
     classification = args['evaluation'] == 'classification'
     paths = {args['input_path'], args.get('reference_path') or args['input_path']}
+    correspondence = args['evaluation'] == 'label_correspondence'
+    stages = args.get('stage_sources', {}) if correspondence else {}
+    paths.update(source['path'] for source in stages.values())
     if classification and args.get('coordinates_path'):
         paths.add(args['coordinates_path'])
     before = snapshots(paths)
     sources = file_closure(paths)
+    if stages:
+        checksums = {pin['path']: pin['sha256'] for pin in sources}
+        if any(checksums[source['path']] != source['sha256'] for source in stages.values()):
+            raise ValueError('Selected categorical stage source changed.')
     backed = 'r' if args['evaluation'] == 'perturbation_response' else None
     if classification:
         from .annotation_evaluation import aligned_observations, evaluate_frames, resolve_fields
@@ -281,12 +312,19 @@ def _execute(args, execution_identity):
                 raise ValueError('Evaluation identity reference changed')
             sources = sorted([*sources, *pinned], key=lambda row: row['path'])
         n_cells = scores['n_cells']
+    elif correspondence:
+        from .categorical_flow import aligned_sankey
+        flow = aligned_sankey(args, sources, root)
+        n_cells = flow['n_cells']
+        scores = dict(n_cells=n_cells, n_stages=len(flow['stages']))
     else:
         scores, n_cells, sources = _evaluate_matrices(args, root, sources, paths, backed)
     write(root/'metrics.json',scores)
     output = dict(status='success',evaluation=args['evaluation'],n_cells=n_cells)
     manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
         contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
+    if classification:
+        manifest['has_umap'] = 'umap' in scores
     if backed:
         manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
     unchanged(before)

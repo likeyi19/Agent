@@ -357,6 +357,7 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
     from agent.schemas import StepOutputRef
     from .verification_authority import _accepted_step
     from .executor import PlanExecutor, _TraceRecorder
+    from .historical_evaluation import recorded_registry
     from agent.schemas.verification_authority import digest
     found, visited, walking = {}, set(), set()
     executor = PlanExecutor(registry)
@@ -382,8 +383,10 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
             walking.remove(key)
             visited.add(key)
             return
-        validate_step_references(unit[0], registry, integrity=False)
-        resolved = executor.resolve_unit(unit,
+        recorded = recorded_registry(registry, unit[0])
+        validate_step_references(unit[0], recorded, integrity=False)
+        reader = executor if recorded is registry else PlanExecutor(recorded)
+        resolved = reader.resolve_unit(unit,
             {s.step_id: s.result for s in state.steps if s.result is not None}, _TraceRecorder())
         if digest(resolved) != digest(stored.resolved_arguments):
             raise AuthorityError('Accepted argument lineage differs from resolved source identity.')
@@ -420,6 +423,7 @@ def validate_active_outputs(locators, store, registry):
     from agent.schemas.verification_authority import digest
     from .verification_authority import _accepted, _accepted_step, _load_context
     from .executor import PlanExecutor, _TraceRecorder
+    from .historical_evaluation import recorded_registry
     context = VerificationContext()
     active = {}
     selected = []
@@ -496,7 +500,8 @@ def validate_active_outputs(locators, store, registry):
         stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
         unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
         step = unit[0]
-        validate_step_references(step, registry)
+        recorded = recorded_registry(registry, step)
+        validate_step_references(step, recorded)
         for name, argument in step.arguments.items():
             if isinstance(argument, PriorOutputRef):
                 if step.tool_name == 'annotate_scATAC_cell_types' and name == 'previous_annotation_path':
@@ -511,7 +516,8 @@ def validate_active_outputs(locators, store, registry):
                 if binding is not None:
                     checked_binding(binding)
                 walk_step(run_id, argument.step_id)
-        resolved = executor.resolve_unit(unit,
+        reader = executor if recorded is registry else PlanExecutor(recorded)
+        resolved = reader.resolve_unit(unit,
             {source.step_id: source.result for source in state.steps if source.result is not None},
             _TraceRecorder())
         if digest(resolved) != digest(stored.resolved_arguments):

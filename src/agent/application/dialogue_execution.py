@@ -379,7 +379,7 @@ def _research_intent(interaction, decision):
         if len(candidates) != 1:
             raise IntentError('unavailable_context')
         if (row['tool'], reference.argument, candidates[0].get('native_function')) in explicit:
-            raise IntentError('ambiguous_parameter')
+            continue
         retained.append(dict(result=reference.result, tool=row['tool'], **_serialize(candidates[0])))
     return {k:v for k,v in dict(input_results=input_results, references=references, delivery=delivery,
                                unfulfilled=list(unfulfilled), retained_parameters=retained,
@@ -637,15 +637,15 @@ def _validate_argument_record(interaction):
             if 'roles' not in admitted:
                 raise SessionError('Missing persisted scientific argument declaration.')
             try:
-                from agent.orchestration.registry import build_default_tool_registry
-                if _replay_initial_inputs(build_default_tool_registry(), interaction, ()) != _serialize(admitted['inputs']):
+                from agent.orchestration.historical_evaluation import declaration_registry
+                if _replay_initial_inputs(declaration_registry(), interaction, ()) != _serialize(admitted['inputs']):
                     raise ValueError('Role binding changed inputs.')
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 raise SessionError('Invalid persisted scientific input roles.') from exc
         return
     try:
-        from agent.orchestration.registry import build_default_tool_registry
-        registry = build_default_tool_registry()
+        from agent.orchestration.historical_evaluation import declaration_registry
+        registry = declaration_registry()
         if admitted.get('kind') != 'execute' or admitted.get('operation') != 'plan':
             raise ValueError('Scientific declarations require an admitted execution.')
         declarations = _scientific_arguments(_serialize(admitted.get('arguments', ())))
@@ -709,12 +709,12 @@ def _validate_input_role_record(interaction):
             raise SessionError('Scientific input roles require admitted planning.')
         return
     try:
-        from agent.orchestration.registry import build_default_tool_registry
+        from agent.orchestration.historical_evaluation import declaration_registry
         roles = _input_roles(_serialize(admitted.get('roles', [])))
         if not grouped or not roles and not received.get('attachment_candidates'):
             raise ValueError('Missing captured scientific input roles.')
         declarations = _scientific_arguments(_serialize(admitted.get('arguments', [])))
-        expected = _replay_initial_inputs(build_default_tool_registry(), interaction, declarations)
+        expected = _replay_initial_inputs(declaration_registry(), interaction, declarations)
         if expected != _serialize(admitted['inputs']):
             raise ValueError('Scientific role inputs differ from captured source identities.')
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -904,8 +904,8 @@ def request_parameters(sessions, interaction, admitted, names):
 
 def _validate_parameter_prerequisite(interaction, preceding):
     from .session_state import SessionError
-    from agent.orchestration.registry import build_default_tool_registry
-    registry = build_default_tool_registry()
+    from agent.orchestration.historical_evaluation import declaration_registry
+    registry = declaration_registry()
     reference = interaction.snapshot.get('prerequisite')
     pending = interaction.prerequisite
     admitted = interaction.admitted or {}
@@ -1336,8 +1336,8 @@ def _role_completion(registry, origin, source, interaction, roles, declarations)
 def _validate_role_prerequisite(interaction, preceding):
     """Check durable pending role bindings using captured bytes only."""
     from .session_state import SessionError
-    from agent.orchestration.registry import build_default_tool_registry
-    registry = build_default_tool_registry()
+    from agent.orchestration.historical_evaluation import declaration_registry
+    registry = declaration_registry()
     admitted = interaction.admitted or {}
     pending = interaction.prerequisite if (interaction.prerequisite or {}).get('field') == 'roles' else None
     reference = interaction.snapshot.get('prerequisite')

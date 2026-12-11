@@ -16,9 +16,25 @@ Original evaluation compares the labels as stored and requires no ontology. Stan
 
 Missing and explicitly abstained labels remain in the selected cell population. The report records their status by side, coverage, and the denominators for the metrics. Status fields and explicit abstention declarations identify abstentions. Text such as `UNK` and `Unknown` remains a literal category unless the selected data or the researcher declares its status.
 
-The publication includes overall and per-class metrics, both confusion matrices, a cell-aligned table, and the requested identity evidence. Count and reference-normalized confusion heatmaps and per-class precision, recall and F1 are default figures. Optional composition, Sankey and UMAP figures use the same selected population. Both UMAP panels use one existing coordinate slot. An exact separate UMAP artifact can supply it.
+Classification publishes Accuracy, Macro-F1, Micro-F1, Weighted-F1, balanced accuracy,
+Cohen’s kappa, evaluated and correct cell counts, coverage, and per-class precision, recall,
+F1 and support. The default figures are the count and reference-normalized confusion
+matrices, per-class metrics, reference versus prediction composition, and a Sankey diagram
+of aligned label correspondence. When valid existing UMAP coordinates cover the selected
+cells, both annotation panels use that same layout. A separate exact coordinate artifact
+can supply it. The evaluator skips the UMAP comparison when no suitable layout is available.
+Downloads include the cell-aligned table, both confusion matrices, exact flow data, and
+any applicable identity mapping and hierarchy evidence.
 
-For general categorical Sankey plots, `summarize_cell_observations` accepts an ordered list of stages. Unqualified fields come from the primary H5AD. To address a captured attachment, use its zero-based handle and field, for example `source.3:cell_type`. Stages can revisit a file. The primary H5AD defines the cells, and every stage joins those cells by exact ID. Uploads use the shared attachment capacity. Previously bound scalar sources can still use `dataset.field`, `comparison.field`, or `additional.field`. The TSV and JSON retain each intermediate contingency and its actual cell counts. The managed Lab runtime renders the optional PNG with Plotly and Kaleido from [evaluation-figures.txt](../../requirements/evaluation-figures.txt).
+Use the same operation with `evaluation=label_correspondence` for general ordered
+categorical stages. Pass the ordered `label_stages` fields as a list. Unqualified fields
+come from the primary H5AD, `reference.field` addresses a selected reference H5AD, and
+`source.3:field` addresses the fourth captured attachment. Stages can revisit a source.
+Every stage joins the primary population by exact cell ID. The TSV and JSON preserve
+each adjacent correspondence and its counts. Plotly and Kaleido export the figure as
+PNG and SVG in the
+[managed runtime](../../requirements/evaluation-figures.txt). Historical observation
+statistics Sankey publications remain available from their original results.
 
 EpiAgent and EpiZoo classifiers publish quantitative progress through the existing native inference observer. The counter updates after the native loop has collected each batch on the host, including the final partial batch. The same attempt-scoped progress and cancellation state feeds the Web panel.
 

@@ -92,3 +92,15 @@ def test_summary_preserves_semantic_order_and_marks_known_proportions_for_displa
     rows = revision_summary([scored], set(), selected)
     assert [row['key'] for row in rows] == ['assignment_rate', 'ami', 'ari']
     assert rows[0]['format'] == 'percentage' and rows[0]['value'] == .85
+
+
+def test_classification_metrics_remain_visible_with_selected_summary_facts():
+    from agent.application.result_summary import revision_summary
+
+    group = summary_group('eval', dict(evaluation='classification', n_cells=12,
+        metrics=dict(accuracy=5/6, macro_f1=.8286, n_cells=12, n_correct=10, balanced_accuracy=5/6)))
+    selected = [{'output': 'eval', 'field': 'metrics.balanced_accuracy'}]
+    summary = revision_summary([group], set(), selected)
+    assert [(r['key'], r['value']) for r in summary] == [
+        ('accuracy', 5/6), ('macro_f1', .8286), ('n_evaluated_cells', 12), ('n_correct', 10),
+        ('balanced_accuracy', 5/6)]

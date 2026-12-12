@@ -1,4 +1,5 @@
 """Planner method choices use existing scalar ports; no live provider or PBMC data."""
+from hashlib import sha256
 from pathlib import Path
 import pytest
 from agent.orchestration import AgentRequest, build_default_tool_registry
@@ -78,20 +79,21 @@ def test_compiled_native_kwargs_preserve_user_method():
 
 
 @pytest.mark.parametrize('reverse', [False, True])
-def test_explicit_native_function_keeps_omitted_defaults(reverse):
+def test_explicit_native_function_keeps_omitted_defaults(reverse, sample):
     registry = build_default_tool_registry()
     contract = build_semantic_compiler_contract(registry)
-    request = AgentRequest('explicit-native', 'Call pp.make_peak_matrix with native defaults.',
-        dict(input_path='/captured/native', output_dir='/managed/result', function_name=FUNCTION))
+    request = AgentRequest('explicit-native', 'Use pp.make_peak_matrix for the analysis.',
+        dict(input_path='/captured/native', output_dir='/managed/result', function_name=FUNCTION,
+             peaks_path=str(sample.peaks), peaks_sha256=sha256(sample.peaks.read_bytes()).hexdigest()))
     def compile_sources(sources):
         return compile_semantic_plan(request, SemanticPlanCandidate((
             SemanticPlanStep('matrix', TOOL, tuple(reversed(sources)) if reverse else sources),
         )), registry, contract)
-    sources = (Input('function_name', 'function_name'),)
+    sources = (Input('function_name', 'function_name'), Input('peaks', 'peaks_path'))
     step, = compile_sources(sources).steps
     assert SNAPATAC2.native_arguments(dict(step.arguments)) == {}
-    with pytest.raises(SemanticPlanCompileError, match='retains omitted native defaults'):
-        compile_sources((*sources, Choice('counting_strategy', 'fragment')))
+    selected, = compile_sources((*sources, Choice('counting_strategy', 'fragment'))).steps
+    assert SNAPATAC2.native_arguments(dict(selected.arguments)) == {'counting_strategy': 'fragment'}
 
 
 def test_user_counting_declaration_uses_existing_function_scope():

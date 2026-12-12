@@ -16,6 +16,20 @@ def function_choices(tool):
     return tuple(spec.choices) if spec and spec.planning and spec.planning.planner_choice else ()
 
 
+def kwarg_functions(tool, members):
+    """Return the registered native consumers of this member set."""
+    if tool.native_functions is None:
+        return ()
+    return tuple(function for function, allowed in tool.native_functions.functions
+                 if members <= set(allowed))
+
+
+def kwarg_scope_id(row):
+    """Identify one unqualified member across exact Preparation answers."""
+    from agent.schemas.verification_authority import digest
+    return '@scope:' + digest(row)
+
+
 def request_source_applies(tool, selector, function):
     """A registered function-qualified scalar belongs only to that function.
 
@@ -87,6 +101,10 @@ def parameter_matches(steps, row, registry, admitted):
                 for source in port.request_sources} if tool.native_functions is not None else set()
     supported = {function for function in function_choices(tool)
                  if input_name(tool.name, function, row['argument']) in declared}
+    if row['argument'] == 'kwargs' and tool.native_functions is not None and row.get('value'):
+        supported = set(kwarg_functions(tool, set(row['value'])))
+        if not supported:
+            return []
     selected = [s for s in steps if s.tool_name == row['tool']
                 and (not supported or s.arguments.get('function_name') in supported)
                 and (row.get('native_function') is None or s.arguments.get('function_name') == row['native_function'])]

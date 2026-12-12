@@ -317,7 +317,7 @@
   "error.h5adSpeciesRequired": "Declare the dataset species for target-model inference.",
   "error.httpOperation": "The requested HTTP operation is unavailable.",
   "error.incompleteIndex": "The paired index transfer is incomplete.",
-  "error.intentBinding": "The interpreted request could not be matched to the offered data or results. No new analysis was started.",
+  "error.intentBinding": "Some parts of the interpreted request could not be validated. No new analysis was started.",
   "error.interruptedRecovery": "This interaction stopped before a response was saved. Submit a new message to continue. Scientific execution has not been resumed.",
   "error.invalidHttp": "The HTTP request is invalid.",
   "error.invalidInput": "The interactive request is invalid.",

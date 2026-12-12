@@ -48,6 +48,168 @@ def test_scoped_native_sources_compile_with_exact_upstream_h5ad(tmp_path):
     assert plan.steps[1].arguments['input_path'].step_id=='pca'
 
 
+def test_flat_native_members_use_the_same_composed_plan_binding(tmp_path):
+    from agent.application.turn_decisions import parse_decision
+
+    registry = build_default_tool_registry()
+    utterance = 'Use n_comps=8 for spectral and n_neighbors=12 for the graph.'
+    arguments = [
+        dict(tool='run_snapatac2', native_function='tl.spectral', argument='n_comps',
+             literal='8', evidence='n_comps=8'),
+        dict(tool='run_snapatac2', native_function='pp.knn', argument='n_neighbors',
+             literal='12', evidence='n_neighbors=12'),
+    ]
+    payload = dict(turn_schema_version=1, decision=dict(
+        kind='execute_plan', target='run_snapatac2', arguments=arguments))
+    decision = parse_decision(json.dumps(payload), utterance=utterance)
+    inputs = _bind_arguments(registry, utterance, {}, decision.arguments)
+    assert inputs == {
+        'run_snapatac2__tl_spectral__kwargs': {'n_comps': 8},
+        'run_snapatac2__pp_knn__kwargs': {'n_neighbors': 12},
+    }
+    admitted = dict(inputs=inputs, arguments=[asdict(row) for row in decision.arguments])
+    _check_parameter_plan(registry, compile_scoped_functions(tmp_path), admitted, ())
+
+
+@pytest.mark.parametrize('name,function,value,result', [
+    ('min_dist', 'tl.umap', 0.2, 'accepted'),
+    ('min_dist', 'pp.neighbors', 0.2, 'invalid_parameter_value'),
+    ('unregistered_kwarg', 'tl.umap', 0.2, 'invalid_parameter_value'),
+])
+def test_flat_native_member_accepts_only_registered_consumers(name, function, value, result):
+    from agent.application.turn_decisions import parse_decision
+
+    registry = build_default_tool_registry()
+    utterance = f'{name}={value}'
+    payload = dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy',
+        arguments=[dict(tool='run_scanpy', native_function=function, argument=name,
+                        literal=str(value), evidence=utterance)]))
+    decision = parse_decision(json.dumps(payload), utterance=utterance)
+    if result == 'accepted':
+        assert _bind_arguments(registry, utterance, {}, decision.arguments) == {
+            'run_scanpy__tl_umap__kwargs': {name: value}}
+    else:
+        with pytest.raises(IntentError, match=result):
+            _bind_arguments(registry, utterance, {}, decision.arguments)
+
+
+def test_structured_unknown_parameter_uses_the_same_admission_error():
+    from agent.application.turn_decisions import ExplicitArgument
+    registry = build_default_tool_registry()
+    declaration = ExplicitArgument(tool='run_scanpy', native_function='pp.pca',
+                                   argument='unregistered_member', value=2)
+    with pytest.raises(IntentError, match='invalid_parameter_value') as failure:
+        _bind_arguments(registry, '', {}, (declaration,))
+    assert failure.value.diagnostic_reason == 'unregistered_parameter'
+    assert failure.value.parameters == ('run_scanpy.unregistered_member',)
+
+
+@pytest.mark.parametrize('repeated_pca', [False, True])
+def test_composed_unscoped_members_resolve_individually(tmp_path, repeated_pca):
+    from agent.application import preparation_state as records
+    from agent.application.session_state import Interaction
+    from agent.application.structured_parameters import parameter_projection
+    from agent.application.turn_decisions import parse_decision
+    from agent.orchestration.active_context import ActivePlanningContext, planning_context
+    from agent.orchestration.semantic_compiler import (
+        SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource,
+        SemanticRequestInputSource, SemanticStepOutputSource, analyze_candidate,
+    )
+    from agent.schemas.orchestration import _serialize
+
+    registry = build_default_tool_registry()
+    utterance = 'Scale using layer=counts, then run PCA with n_comps=12.'
+    payload = dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy',
+        arguments=[dict(tool='run_scanpy', argument=name, literal=value, evidence=f'{name}={value}')
+                   for name, value in (('layer', 'counts'), ('n_comps', '12'))]))
+    decision = parse_decision(json.dumps(payload), utterance=utterance)
+    inputs = _bind_arguments(registry, utterance, dict(input_path=str(tmp_path / 'source.h5ad'),
+        output_dir=str(tmp_path / 'out')), decision.arguments)
+    admitted = dict(kind='execute', tool='run_scanpy', inputs=inputs,
+                    arguments=[asdict(item) for item in decision.arguments])
+    first = Interaction('first', utterance, None, 0, {}, admitted=admitted)
+    methods = [('scale', 'pp.scale'), ('pca', 'pp.pca')]
+    if repeated_pca:
+        methods.append(('other_pca', 'pp.pca'))
+    candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(step, 'run_scanpy', (
+        SemanticRegisteredChoiceSource('function_name', function),
+        SemanticRequestInputSource('output_dir', 'output_dir'),
+        SemanticRequestInputSource('dataset', 'input_path') if step == 'scale'
+        else SemanticStepOutputSource('dataset', 'scale', 'dataset'))) for step, function in methods))
+    request = AgentRequest('composed', utterance, inputs)
+
+    def analyze(interactions, current):
+        settings = parameter_projection(current.admitted, interactions, registry, interaction=current)
+        scope = ActivePlanningContext('session', None, 0, (), task={'parameter_overrides': settings})
+        with planning_context(scope):
+            return analyze_candidate(request, candidate, registry)
+
+    analysis = analyze((first,), first)
+    if repeated_pca:
+        assert analysis.disposition.value == 'NEEDS_INPUT', analysis.error
+        requirement, = analysis.requirements
+        assert requirement.member == 'n_comps' and requirement.choices == ('pca', 'other_pca')
+        task = records.start('session', first, utterance, candidate=candidate)
+        first = replace(first, preparation=task, admitted=dict(admitted,
+            preparation_result=records.question(task, first, analysis.requirements)))
+        answer = replace(first, turn_id='answer', admitted=None, preparation=None)
+        answered = records.record_answers(first, answer, {requirement.requirement_id: 'other_pca'},
+                                          provenance='exact_submission')
+        continuation = records.continued_admission((first,), answered, 'continued')
+        answer = replace(answer, preparation=answered, admitted=continuation)
+        assert continuation['arguments'] == _serialize(admitted['arguments'])
+        analysis = analyze((first, answer), answer)
+    assert analysis.disposition.value == 'COMPLETE', analysis.error
+    kwargs = {step.step_id: step.arguments.get('kwargs', {}) for step in analysis.operations}
+    assert kwargs['scale'] == {'layer': 'counts'}
+    if repeated_pca:
+        assert kwargs['pca'] == {} and kwargs['other_pca'] == {'n_comps': 12}
+    else:
+        assert kwargs['pca'] == {'n_comps': 12}
+
+
+def test_unscoped_native_member_resolves_after_method_selection(tmp_path):
+    from agent.application.turn_decisions import parse_decision
+    from agent.orchestration.active_context import ActivePlanningContext, planning_context
+    from agent.orchestration.native_parameters import bind_structured_parameters
+    from agent.orchestration.semantic_compiler import (
+        SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource, SemanticRequestInputSource,
+        analyze_candidate,
+    )
+
+    registry = build_default_tool_registry()
+    utterance = 'Use random_state=11.'
+    payload = dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy',
+        arguments=[dict(tool='run_scanpy', argument='random_state', native_function=None,
+                        literal='11', evidence='random_state=11')]))
+    decision = parse_decision(json.dumps(payload), utterance=utterance)
+    inputs = _bind_arguments(registry, utterance, {}, decision.arguments)
+    assert inputs == {'kwargs': {'random_state': 11}}
+    rows = [dict(tool='run_scanpy', argument='kwargs', value=inputs['kwargs'])]
+    operations = dict(scale=('run_scanpy', dict(function_name='pp.scale')),
+                      layout=('run_scanpy', dict(function_name='tl.umap')))
+    bound, _, ambiguous = bind_structured_parameters(operations, rows, registry, inputs)
+    assert not ambiguous and 'kwargs' not in bound['scale'][1]
+    assert bound['layout'][1]['kwargs'] == {'random_state': 11}
+    operations['other_layout'] = operations['layout']
+    pending, _, ambiguous = bind_structured_parameters(operations, rows, registry, inputs)
+    assert ambiguous and pending == operations
+    candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(step, 'run_scanpy', (
+        SemanticRegisteredChoiceSource('function_name', 'tl.umap'),
+        SemanticRequestInputSource('dataset', 'input_path'),
+        SemanticRequestInputSource('output_dir', 'output_dir')))
+        for step in ('layout', 'other_layout')))
+    request = AgentRequest('scope-request', utterance, dict(inputs,
+        input_path=str(tmp_path / 'source.h5ad'), output_dir=str(tmp_path / 'out')))
+    context = ActivePlanningContext('scope-session', None, 0, (), task={
+        'parameter_overrides': [dict(rows[0], input_name='kwargs')]})
+    with planning_context(context):
+        analysis = analyze_candidate(request, candidate, registry)
+    assert analysis.disposition.value == 'NEEDS_INPUT'
+    scope, = [requirement for requirement in analysis.requirements if requirement.kind == 'scope']
+    assert scope.member == 'random_state' and scope.choices == ('layout', 'other_layout')
+
+
 def test_task_function_choice_is_registry_owned_and_explicit_function_is_protected(tmp_path):
     from agent.orchestration.semantic_compiler import SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource
     registry=build_default_tool_registry()

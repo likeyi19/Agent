@@ -258,13 +258,17 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
     """Shared effective request rows; literal declarations retain their owners."""
     rows=bound_records(admitted,interactions,registry,interaction=interaction,
         current_utterance=None if interaction is None else interaction.utterance)
+    member_scopes = {}
     if interaction is not None and interaction.preparation is not None:
         from .preparation_state import active_answers, candidate_for
         record = interaction.preparation
+        answers = active_answers(interactions, record)
+        member_scopes = {requirement['step_id']: answer['value'] for answer, requirement in answers
+                         if answer['kind'] == 'scope' and answer['member'] is not None}
         correction_turns = {i.turn_id for i in interactions if (i.submission or {}).get(
             'clarification_choice', {}).get('handle', '').endswith('.correct')}
         replacements = {(answer['step_id'], requirement['tool_name'], answer['argument'], requirement['native_function'])
-                        for answer, requirement in active_answers(interactions, record)
+                        for answer, requirement in answers
                         if answer['kind'] == 'scalar' and (
                             requirement.get('applicability', {}).get('incompatible_method')
                             or requirement.get('applicability', {}).get('coordinate_conflict')
@@ -280,12 +284,24 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
                 return (step_id, row['tool'], row['argument'], row.get('native_function')) in replacements
             rows = [row for row in rows if not replaced(row)]
     from agent.tools.data.scatac_reference import canonical_species
+    from agent.orchestration.native_parameters import kwarg_scope_id
     projected = []
     for row in rows:
         value = effective_value(row, rows, admitted['inputs'], registry)
         if row['tool'] == 'annotate_scATAC_cell_types' and row['argument'] == 'species':
             value = canonical_species(value) or value
-        projected.append(dict(row, input_name=input_key(registry, row), value=value))
+        entry = dict(row, input_name=input_key(registry, row), value=value)
+        if (row['argument'] == 'kwargs' and registry.get(row['tool']).native_functions is not None
+                and not row.get('native_function') and not row.get('step_id') and value):
+            # The request input may contain members owned by separate calls.
+            # Give each member the same exact-consumer binding as a scalar.
+            for member, item in value.items():
+                setting = dict(entry, value={member: item})
+                if (step := member_scopes.get(kwarg_scope_id(setting))) is not None:
+                    setting['step_id'] = step
+                projected.append(setting)
+        else:
+            projected.append(entry)
     return tuple(projected)
 
 

@@ -126,8 +126,6 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
     if outcome.kind == 'navigate':
         return replace(outcome, text='')
     if outcome.kind == 'execute' and outcome.status in {'activated', 'stale'}:
-        if interaction is not None and (interaction.admitted or {}).get('result_edit'):
-            return replace(outcome, text='')
         return dialogue.completion(sessions, session_id, turn_id, outcome, model=model)
     if outcome.kind == 'execute' and outcome.status == 'failed' and outcome.error is None:
         turn = next((t for t in state.turns if t.turn_id == turn_id), None)

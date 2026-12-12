@@ -269,8 +269,11 @@ def revision_focus(sessions, state, revision):
         current_data = [value for (step_id, _), value in derivatives.items() if step_id not in ancestors]
         changes['dataset'] = current_data
         for role in ('representation', 'grouping'):
-            if role in changes:
-                changes[role] = [ref for ref in changes[role] if ref in current_data]
+            retained = [ref for ref in changes.get(role, ()) if ref in current_data]
+            if retained:
+                changes[role] = retained
+            else:
+                changes.pop(role, None)
     elif preserve_dataset_focus and state.scientific_focus.get('dataset'):
         # The selected operand scopes this presentation, not the working data.
         for role in ('dataset', 'representation', 'grouping'):

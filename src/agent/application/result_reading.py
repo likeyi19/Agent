@@ -493,19 +493,23 @@ def _selected_output(sessions, state, interaction, purpose):
     """Resolve an explicit output purpose without tool/order inference."""
     from dataclasses import asdict
     from .session_state import selection_uses
+    from .dialogue_execution import delivery_source
     turn = state.turn(interaction.turn_id)
-    selected = [s for s in turn.selections if purpose in selection_uses(s)]
+    source, _ = delivery_source(state, interaction)
+    selected = [s for s in state.turn(source.turn_id).selections if purpose in selection_uses(s)]
     if len(selected) != 1:
         raise ValueError('Select exactly one new result for the requested purpose.')
-    run = sessions._application.run_store.load(turn.run_id)
-    outputs = [o for o in sessions._locators(turn, run) if o.name == selected[0].name]
+    revisions = [r for r in state.revisions if r.revision_id == turn.revision_id
+                 and r.turn_id == interaction.turn_id and r.run_id == turn.run_id]
+    if len(revisions) != 1:
+        raise ValueError('The requested new result has not been accepted.')
+    choice = selected[0]
+    outputs = [o for o in revisions[0].outputs if (o.name, o.step_id, o.output_key)
+               == (choice.name, choice.step_id, choice.output_key)]
     if len(outputs) != 1:
         raise ValueError('The selected result is unavailable.')
     output = outputs[0]
-    revisions = [r for r in state.revisions if r.revision_id == turn.revision_id
-                 and r.turn_id == interaction.turn_id and r.run_id == turn.run_id]
-    if len(revisions) != 1 or output not in revisions[0].outputs:
-        raise ValueError('The requested new result has not been accepted.')
+    sessions._validate_locator(output)
     return dict(asdict(output), revision_id=revisions[0].revision_id)
 
 
@@ -544,10 +548,10 @@ def comparison_inputs(sessions, session_id, interaction):
     This selects sources only. Existing evidence readers still own scientific
     field eligibility, population correspondence and ordered-axis checks.
     """
-    from .dialogue_execution import _received_origin
+    from .dialogue_execution import delivery_source
     from agent.schemas.orchestration import _serialize
     state = sessions.load(session_id)
-    origin = _received_origin(interaction, state.interactions)
+    _, origin = delivery_source(state, interaction)
     request = (origin.admitted or {}).get('comparison')
     if request is None:
         return None
@@ -561,9 +565,9 @@ def comparison_inputs(sessions, session_id, interaction):
 
 def visualization_inputs(sessions, session_id, interaction):
     """Resolve one precise request against its accepted outputs and capture."""
-    from .dialogue_execution import _received_origin
+    from .dialogue_execution import delivery_source
     state = sessions.load(session_id)
-    origin = _received_origin(interaction, state.interactions)
+    _, origin = delivery_source(state, interaction)
     drawing = (origin.admitted or {}).get('visualization')
     if drawing is None:
         return None
@@ -583,12 +587,12 @@ def visualization_inputs(sessions, session_id, interaction):
 
 def coordinate_plot_request(sessions, session_id, interaction):
     """Bind the captured plot request to the exact accepted science turn."""
-    from .dialogue_execution import _received_origin
+    from .dialogue_execution import delivery_source
     state = sessions.load(session_id)
     continuation = (interaction.admitted or {}).get('visualization_continuation')
     source_turn = (interaction if continuation is None else
                    next(i for i in state.interactions if i.turn_id == continuation['source_turn_id']))
-    origin = _received_origin(source_turn, state.interactions)
+    _, origin = delivery_source(state, source_turn)
     drawing = (origin.admitted or {}).get('visualization')
     if drawing is None or drawing.get('kind') != 'coordinate_plot':
         return None

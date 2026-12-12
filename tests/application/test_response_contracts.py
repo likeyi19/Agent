@@ -102,12 +102,20 @@ def test_provider_failure_never_recurses_and_preserves_original_error():
     assert not model.calls and result.error==provider.error
 
 
-def test_generated_answer_and_exact_result_edit_do_not_generate_again():
+def test_saved_answer_is_reused_and_result_edit_uses_shared_completion(monkeypatch):
     sessions,interaction=outcome_session();model=OutcomeModel()
     generated=TurnOutcome('answer','answered',text='已有回答',scientific=object())
     assert summarize(sessions,'s','q',generated,model=model) is generated
     interaction.admitted={'result_edit':True}
-    assert summarize(sessions,'s','q',TurnOutcome('execute','activated'),model=model).text==''
+    terminal = TurnOutcome('execute', 'activated')
+    completed = replace(terminal, text='Accepted edited result')
+    calls = []
+    def completion(*args, **kwargs):
+        calls.append((args, kwargs))
+        return completed
+    monkeypatch.setattr(sd, 'completion', completion)
+    assert summarize(sessions,'s','q',terminal,model=model) is completed
+    assert calls == [((sessions, 's', 'q', terminal), {'model': model})]
     assert not model.calls
 
 

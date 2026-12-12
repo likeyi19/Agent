@@ -354,3 +354,39 @@ def test_plot_focus_only_advances_with_new_science_in_the_same_run(monkeypatch, 
     monkeypatch.setattr(scientific_context, 'role_for', lambda *_: 'dataset')
     assert scientific_context.revision_focus(sessions, state, revision)['dataset'] == (
         [scientific_context.accepted(dataset)] if advance else previous)
+
+
+def test_maximal_coordinate_output_does_not_record_an_empty_grouping_role(monkeypatch):
+    from types import SimpleNamespace as View
+    from agent.application import scientific_context
+    from agent.orchestration.registry import build_default_tool_registry
+
+    def binding(step):
+        return View(run_id='run', step_id=step, source_port='dataset', tool_name='run_scanpy',
+                    to_dict=lambda: dict(run_id='run', step_id=step))
+
+    grouping, coordinates = binding('leiden'), binding('umap')
+    registry = build_default_tool_registry()
+    steps = {
+        'leiden': ('tl.leiden', 'obs.leiden', ()),
+        'umap': ('tl.umap', 'obsm.X_umap', ('leiden',)),
+    }
+    run = View(
+        steps=[View(step_id=step, tool_name='run_scanpy', resolved_arguments={'function_name': function},
+                    result=dict(contract_version='native-scanpy-matrix.v1', function_name='scanpy.' + function,
+                                result_slots=[slot], matrix_path=step + '.h5ad'))
+               for step, (function, slot, _) in steps.items()],
+        plan=View(steps=[View(step_id=step, tool_name='run_scanpy', depends_on=dependencies, arguments={})
+                         for step, (_, _, dependencies) in steps.items()]))
+    sessions = View(_application=View(registry=registry, run_store=View(load=lambda _: run)))
+    revision = View(run_id='run', turn_id='turn')
+    state = View(interactions=[], scientific_focus={
+        'dataset': [{'resource_id': 'old'}], 'grouping': [{'resource_id': 'old'}]})
+    publications = [(View(run_id='run'), (item, (item,))) for item in (grouping, coordinates)]
+    monkeypatch.setattr(scientific_context, 'accepted_objects', lambda *_: View(items=lambda: publications))
+    monkeypatch.setattr(scientific_context, 'role_for',
+                        lambda ref, *_: 'grouping' if ref is grouping else 'representation')
+
+    focus = scientific_context.revision_focus(sessions, state, revision)
+    assert focus == {role: [scientific_context.accepted(coordinates)]
+                     for role in ('dataset', 'representation')}

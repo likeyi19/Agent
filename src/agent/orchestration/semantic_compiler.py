@@ -1396,9 +1396,8 @@ def _analyze_candidate(
                         raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency cannot be published by this function.')
             state.arguments = prepared
         if tool.native_functions is not None:
-            # Check after request binding so source order cannot hide explicit
-            # native function intent or kwargs. Omitted native defaults stay
-            # omitted when the researcher selected the function itself.
+            # Check conflicts with explicit kwargs after request binding,
+            # independent of source order.
             choices = {
                 next(port.members[0].field_name for port in tool.semantic_planning.consumer_ports
                      if port.name == source.target_port): source.choice
@@ -1407,9 +1406,6 @@ def _analyze_candidate(
             for name, value in choices.items():
                 if name == 'function_name' or name in explicit_arguments.get(step.step_id, ()) or name not in state.arguments:
                     continue
-                if 'function_name' not in choices:
-                    _raise_compile('EXPLICIT_PARAMETER_CONFLICT',
-                        'An explicit native function retains omitted native defaults; use supplied parameter sources.')
                 kwargs = state.arguments.get('kwargs', {})
                 if name in kwargs and kwargs[name] != value:
                     _raise_compile('EXPLICIT_PARAMETER_CONFLICT',
@@ -1454,14 +1450,18 @@ def _analyze_candidate(
         if step_requirements:
             blocked_checks.append((step.step_id + ':complete_arguments', step_requirements))
     if deferred_preparation:
+        from .native_parameters import kwarg_scope_id, parameter_matches
         for index, row in enumerate(settings):
-            from .native_parameters import parameter_matches
             matches = parameter_matches(tuple(AnalyzedOperation(step.step_id, step.tool_name,
                 states[step.step_id].arguments, ()) for step in candidate.steps), row, registry,
                 {} if context is None else context.task.get('parameter_sources', {}))
             if len(matches) > 1:
-                requirements.append(ScientificRequirement(candidate_id, '@scope:' + str(index), row['tool'],
-                    row.get('native_function'), row['argument'], row['argument'], 'scope',
+                member = (next(iter(row['value'])) if row['argument'] == 'kwargs'
+                          and row.get('native_function') is None and len(row['value']) == 1
+                          and registry.get(row['tool']).native_functions is not None else None)
+                scope = kwarg_scope_id(row) if member is not None else '@scope:' + str(index)
+                requirements.append(ScientificRequirement(candidate_id, scope, row['tool'],
+                    row.get('native_function'), row['argument'], row['argument'], 'scope', member=member,
                     choices=tuple(step.step_id for step in matches)))
     for consumer, target, producer, port in blocked_lineages:
         dependencies = tuple(r.requirement_id for r in requirements if r.step_id == producer and r.port == port)

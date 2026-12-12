@@ -522,19 +522,29 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
     declarations = _scientific_arguments(shadowed_arguments(
         [asdict(d) for d in declarations if not isinstance(d, ExplicitArgument)],
         [asdict(d) for d in explicit])) + explicit
-    from agent.orchestration.native_parameters import declaration_input
-    explicit_names = {declaration_input(registry, d, _parameter_input(registry, d.tool, d.argument)[0])
-                      for d in declarations if isinstance(d, ExplicitArgument)}
-    for declaration in sorted(declarations, key=lambda d: isinstance(d, ExplicitArgument)):
-        name, specification = _parameter_input(registry, declaration.tool, declaration.argument)
+    from agent.orchestration.native_parameters import declaration_input, kwarg_functions
+    resolved = []
+    for declaration in declarations:
+        parameter = declaration.tool + '.' + declaration.argument
+        try:
+            name, specification = _parameter_input(registry, declaration.tool, declaration.argument)
+        except IntentError as exc:
+            if exc.reason != 'unsupported_intent' or declaration.tool not in registry.names():
+                raise
+            raise IntentError('invalid_parameter_value', diagnostic_reason='unregistered_parameter',
+                              parameters=(parameter,)) from exc
+        try:
+            name = declaration_input(registry, declaration, name)
+        except ValueError as exc:
+            raise IntentError('invalid_parameter_value', parameters=(parameter,)) from exc
+        resolved.append((declaration, name, specification, parameter))
+    explicit_names = {name for declaration, name, _, _ in resolved
+                      if isinstance(declaration, ExplicitArgument)}
+    for declaration, name, specification, parameter in resolved:
         column = specification.planning.observation_source is not None
         if not isinstance(declaration, ExplicitArgument) and not column and specification.planning.conversational_choice != isinstance(declaration, ScalarChoiceArgument):
             raise IntentError('unsupported_intent', diagnostic_reason='parameter_form_mismatch',
                               operand='parameter.form')
-        try:
-            name = declaration_input(registry, declaration, name)
-        except ValueError as exc:
-            raise IntentError('invalid_parameter_value') from exc
         try:
             if isinstance(declaration, ExplicitArgument):
                 value = _serialize(declaration.value)
@@ -547,14 +557,17 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
                     recorded_value=None if recorded_inputs is None else recorded_inputs.get(name))
         except IntentError as exc:
             raise IntentError(exc.reason, diagnostic_reason=exc.diagnostic_reason,
-                operand=exc.operand, parameters=(declaration.tool + '.' + declaration.argument,)) from exc
+                operand=exc.operand, parameters=(parameter,)) from exc
         if declaration.argument == 'kwargs' and replace_existing:
             value = {**values.get(name, {}), **value}
-        native = registry.get(declaration.tool).native_functions
+        tool = registry.get(declaration.tool)
         function = getattr(declaration, 'native_function', None)
-        if native is not None and function is not None and declaration.argument == 'kwargs':
-            if set(value) - set(dict(native.functions)[function]):
-                raise IntentError('invalid_parameter_value')
+        if tool.native_functions is not None and declaration.argument == 'kwargs' and value:
+            supported = (function in kwarg_functions(tool, set(value)) if function is not None
+                         else all(kwarg_functions(tool, {member}) for member in value))
+            if not supported:
+                raise IntentError('invalid_parameter_value', diagnostic_reason='unsupported_native_member',
+                                  parameters=(parameter,))
         if declaration.argument == 'function_name' and getattr(declaration, 'native_function', None) not in (None, value):
             raise IntentError('conflicting_scientific_parameter')
         # The flat request input supplies the planning port. The scoped
@@ -753,7 +766,8 @@ def admit_parameter_correction(sessions, interaction, raw, inputs):
             and source_kind(interaction.submission) is None):
         raise IntentError('invalid_prerequisite')
     registry = sessions._application.registry
-    from .turn_decisions import parse_decision, DeclarationGroundingError, ground_registered_argument, Execute
+    from .turn_decisions import (parse_decision, DeclarationGroundingError,
+                                 ground_registered_argument, normalize_native_declarations, Execute)
     from .structured_parameters import shadowed_arguments, resolve_sources
     try:
         parse_decision(raw, utterance=interaction.utterance)
@@ -765,7 +779,8 @@ def admit_parameter_correction(sessions, interaction, raw, inputs):
     explicit = resolve_sources((interaction.submission or {}).get('parameter_overrides', ()),
                                captured_input_group(interaction))
     good, missing = [], []
-    for item in shadowed_arguments(value.get('arguments', []), explicit,
+    arguments = normalize_native_declarations(value.get('arguments', []), registry)
+    for item in shadowed_arguments(arguments, explicit,
             utterance=interaction.utterance if value['kind'] == 'execute_plan' else None):
         scope = {k: item[k] for k in ('tool', 'argument', 'native_function', 'source', 'port') if item.get(k) is not None}
         _parameter_input(registry, item['tool'], item['argument'])
@@ -1116,7 +1131,7 @@ def parameter_record_owners(admitted, interactions, *, interaction=None):
             record = saved_admission(linked, interactions[:interactions.index(linked)]) or {}
         if linked is not None and linked.preparation is not None:
             for answer in linked.preparation['answers']:
-                if answer['kind'] != 'scope' or answer['step_id'].startswith('@request:'):
+                if answer['kind'] != 'scope' or answer['member'] is not None or answer['step_id'].startswith('@request:'):
                     continue
                 previous = by_id[answer['question_turn_id']]
                 from .preparation_state import observation
@@ -1757,6 +1772,17 @@ def _execution_objective(interaction, interactions):
     return origin.admitted['objective'] if 'result_edit' in (origin.admitted or {}) else origin.utterance
 
 
+def delivery_source(state, interaction):
+    """Return the execution and received request that own the delivery intent."""
+    by_id = {row.turn_id: row for row in state.interactions}
+    revisions = {row.revision_id: row for row in state.revisions}
+    origin = _received_origin(interaction, by_id)
+    while (edit := (origin.admitted or {}).get('result_edit')) is not None:
+        interaction = by_id[revisions[edit['revision_id']].turn_id]
+        origin = _received_origin(interaction, by_id)
+    return interaction, origin
+
+
 def planning_task(interaction, state, registry=None):
     """Keep the original task through prerequisites; rebind only exact groups."""
     origin = _received_origin(interaction, state.interactions)
@@ -2236,10 +2262,11 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     from .shared_resources import scientific_resource_scope
     reference_owner = getattr(sessions, '_reference_resources', None)
     from .annotation_preparation import preparer
+    delivery = delivery_source(state, interaction)[1].admitted or {}
     with scientific_resource_scope(None if reference_owner is None else reference_owner.library), execution_input_guard(guard), input_preparation(preparer(sessions, interaction, admitted)), planning_context(context) if context is not None else nullcontext():
         execution_app = ResearchAgentApplication(app.workspace_root,
             planner=_AdmittedPlanner(delegate, accept), registry=app.registry, executor=app.runtime.executor,
-            automatic_coordinates=automatic_coordinate_figures(admitted))
+            automatic_coordinates=automatic_coordinate_figures(delivery))
         result = execution_app.run(request)
     state = sessions.load(sid)
     if any(t.turn_id == interaction.turn_id for t in state.turns):
@@ -2291,9 +2318,8 @@ def completion_outcome(state, turn_id, *, error=None):
     from .turns import TurnOutcome
     turn = state.turn(turn_id)
     status = turn.status
-    active = status == 'activated' and state.active_revision_id == turn.revision_id
     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
-    origin = None if interaction is None else _received_origin(interaction, state.interactions)
+    origin = None if interaction is None else delivery_source(state, interaction)[1]
     delivery = () if origin is None else (origin.admitted or {}).get('delivery', ())
     limitation = ((' Requested post-run ' + ', '.join(delivery)
         + ' is recorded but is not fulfilled by this execution response.') if delivery else '')

@@ -970,9 +970,61 @@ def _numeric_token_span(text, start, end):
     return True
 
 
+_NUMBER_TOKEN = r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?'
+
+
+def _native_member_declaration(item, registry):
+    """Lower a flat literal to the Registry's existing native kwargs form."""
+    from agent.orchestration.native_parameters import kwarg_functions
+    if (not isinstance(item, dict) or 'evidence' not in item or set(item) - {
+            'tool', 'argument', 'literal', 'evidence', 'native_function', 'port', 'source'}):
+        return item
+    tool_name, name = item.get('tool'), item.get('argument')
+    if tool_name not in registry.names():
+        return item
+    tool = registry.get(tool_name)
+    if not isinstance(name, str) or name in tool.required_arguments or name in tool.optional_arguments:
+        return item
+    functions = kwarg_functions(tool, {name})
+    if not functions:
+        return item
+    function = item.get('native_function')
+    literal = item['literal']
+    if type(literal) is not str:
+        raise IntentError('invalid_decision')
+    if re.fullmatch(_NUMBER_TOKEN, literal):
+        kind = 'number'
+    elif literal.casefold() in ('true', 'false'):
+        kind = 'boolean'
+    elif literal.startswith(('[', '{')) or literal == 'null':
+        kind = 'json'
+    else:
+        kind = 'string'
+    return {k: v for k, v in item.items() if k not in ('literal', 'evidence')} | dict(
+        argument='kwargs', native_function=function or (functions[0] if len(functions) == 1 else None),
+        members=[dict(name=name, kind=kind, literal=literal, evidence=item['evidence'])])
+
+
+def normalize_native_declarations(arguments, registry):
+    """Keep one member declaration per already identified native parameter scope."""
+    declarations = {}
+    for index, item in enumerate(arguments):
+        row = _native_member_declaration(item, registry)
+        if row.get('members') and row['argument'] == 'kwargs' and 'literal' not in row:
+            key = tuple(row.get(k) for k in ('tool', 'argument', 'native_function', 'port', 'source'))
+            if key in declarations:
+                declarations[key]['members'] = [*declarations[key]['members'], *row['members']]
+            else:
+                declarations[key] = dict(row)
+        else:
+            declarations[index] = row
+    return tuple(declarations.values())
+
+
 def ground_registered_argument(item, utterance, registry):
     """Use the same registry operand semantics during initial capture and partial correction."""
     from .dialogue_execution import _parameter_input
+    item = _native_member_declaration(item, registry)
     try:
         _, spec = _parameter_input(registry, item['tool'], item['argument'])
     except IntentError:
@@ -1048,7 +1100,7 @@ def _ground_declaration(value, utterance, *, _string_literal=False,
     numeric = (re.fullmatch(
         r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?' + suffix, literal) is not None)
     origin = unique(utterance, evidence, numeric=numeric and evidence == literal)
-    number_pattern = r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:/[+-]?\d+)?' + suffix
+    number_pattern = _NUMBER_TOKEN + suffix
     if quoted and (numeric or _kind == 'number'):
         tokens = [m for m in re.finditer(number_pattern, evidence)
                   if _numeric_token_span(evidence, *m.span())]
@@ -1150,13 +1202,14 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                 raise IntentError('invalid_decision')
             failure = None
             failed_parameters = []
+            from agent.orchestration.registry import build_default_tool_registry
+            registry = build_default_tool_registry()
             def ground(item):
                 nonlocal failure
                 try:
                     if item.get('step_id') is not None:
                         raise IntentError('invalid_decision')  # Only a captured plan selection may add this.
-                    from agent.orchestration.registry import build_default_tool_registry
-                    return ground_registered_argument(item, utterance, build_default_tool_registry())
+                    return ground_registered_argument(item, utterance, registry)
                 except IntentError as exc:
                     if exc.reason not in {'ungrounded_operand', 'ambiguous_parameter'}:
                         raise
@@ -1177,7 +1230,8 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                 if type(value['arguments']) is not list or len(value['arguments']) > MAX_SCIENTIFIC_ARGUMENTS:
                     raise IntentError('invalid_decision')
                 from .structured_parameters import shadowed_arguments
-                value['arguments'] = [ground(item) for item in shadowed_arguments(value['arguments'], authoritative,
+                arguments = normalize_native_declarations(value['arguments'], registry)
+                value['arguments'] = [ground(item) for item in shadowed_arguments(arguments, authoritative,
                     utterance=utterance if value.get('kind') == 'execute_plan' else None)]
             for field in ('fastq', 'bam', 'fragments'):
                 declared = value.get(field)
@@ -1839,6 +1893,7 @@ def _intent_instructions():
         'For annotation, capture an explicitly requested GA-F or GA-X in annotation.activity_method. Put any exact accepted result explicitly selected for Gene Activity in input_results. For a pending annotation tissue scope, use answer_resources with the exact offered choice, including ALL when the researcher says they do not know the tissue or want unrestricted markers.',
         'The execute_plan target suggests an implementation. Supply implementation_evidence only for a package or registered tool the researcher explicitly asks to use, by copying its exact offered name and selecting the corresponding target. Omit it for an unspecified implementation, examples, alternatives or exclusions. A package alone is not a single-function request. Capture only explicitly requested scientific methods, never internal workflow decisions. Every explicit native function_name declaration uses value=<registered function> AND native_function=<same registered function>, with verbatim researcher literal/evidence. Include the function declaration when the researcher specifies both a package and a method. A bare method name leaves implementation selection to the Planner. Scope each native parameter and kwargs member to its explicit function. Example: PCA then neighbors uses separate pp.pca and pp.neighbors scopes, not two unscoped function_name values. The Planner assigns step IDs and dependencies; do not attach original-file scope to downstream consumers of derived outputs.',
         'arguments contains only explicit tool/argument declarations. Capture settings for every explicitly constrained operation in a composed objective, including prerequisites with a tool or function different from the execute_plan target. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. For an explicit assignment such as steps=8, use an argument with literal="8", evidence="steps=8", native_function=null. An explicitly quantified training budget belongs in arguments. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Where the offered parameter accepts percentages, keep the percent sign in the literal. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
+        'Native function keywords belong in argument=kwargs with the keyword as a member. Use the exact registered native function if known. If the composition must establish which operation consumes the keyword, leave native_function=null and keep the grounded member so the Planner and Preparation can resolve its consumer.',
         'For filtering cells by observation metadata, target subset_cells with the exact selected dataset or context=current. '
         'For prose, emit one arguments entry {tool:subset_cells, argument:criteria, native_function:null, members:[...]} holding every requested criterion. '
         'Each member has name, kind, literal and evidence. A prose sentence belongs in member evidence. The criteria-level literal form requires an actual JSON object quoted from the request. '

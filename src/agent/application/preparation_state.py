@@ -735,6 +735,10 @@ def continued_admission(interactions, record, request_id):
         if answer['kind'] != 'scope':
             continue
         req = requirements[answer['requirement_id']]
+        if req.get('member') is not None and req['step_id'].startswith('@scope:'):
+            # The answer selects one native keyword. Keep the original kwargs
+            # declaration whole and project the answer through the task ledger.
+            continue
         if req['step_id'].startswith('@request:'):
             index = int(req['step_id'].split(':')[1])
             row = admitted['requested_parameters'][index]

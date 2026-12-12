@@ -1501,12 +1501,13 @@ def _figure_relationships(state, figures, matching=()):
 
 def _completion_task_context(state, admitted, labels):
     """Use captured declarations and bindings as context for both language calls."""
-    from .dialogue_execution import _received_origin
+    from .dialogue_execution import _received_origin, delivery_source
     from .dialogue_evidence import _unsafe_fact_value
 
     interactions = {i.turn_id: i for i in state.interactions}
     current = interactions[admitted['presentation_turn_id']]
-    origin = _received_origin(current, state.interactions)
+    _, origin = delivery_source(state, current)
+    amendment = _received_origin(current, interactions).admitted or {}
     declarations, bindings, choices = [], [], []
     selected = {(item['identity']['run_id'], item['identity']['step_id']) for item in labels}
     selected_runs = {run_id for run_id, _ in selected}
@@ -1539,8 +1540,16 @@ def _completion_task_context(state, admitted, labels):
                 bindings.append(dict(run_id=turn.run_id, **{
                     key: row[key] for key in ('step_id', 'port', 'resource', 'sha256', 'species', 'assembly', 'reason')
                     if key in row}))
+    edits = [dict(step_id=row['step_id'], argument=row['argument'], value=_serialize(row['value']))
+             for row in amendment.get('arguments', ()) if 'result_edit' in amendment
+             and not _unsafe_fact_value(row['value'])]
     return dict(researcher_request=dict(turn_id=origin.turn_id, text=origin.utterance),
         researcher_declarations=declarations, bound_resources=bindings,
+        **({'researcher_parameter_edits': edits,
+            'edit_meaning': 'The researcher changed the earlier settings using the result editor. '
+                            'Use the original request for the scientific goal and delivery. '
+                            'Use the accepted run evidence for the settings and outcome of this execution.'}
+           if 'result_edit' in amendment else {}),
         **({'subsequent_researcher_choices': choices,
             'choice_meaning': 'These later explicit choices amend the original request for the identified steps. '
                               'The selected operands have already been used. Explain the accepted result and do not repeat resolved prerequisites.'} if choices else {}),
@@ -1558,13 +1567,13 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     """
     from dataclasses import replace
     from .turn_context import revision_results
-    from .dialogue_execution import _received_origin
+    from .dialogue_execution import delivery_source
     state = sessions.load(session_id)
     turn = state.turn(turn_id)
     revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
     presenter = presentation if presentation is not None else interaction
-    origin = None if interaction is None else _received_origin(interaction, state.interactions)
+    origin = None if interaction is None else delivery_source(state, interaction)[1]
     intent = {} if origin is None else origin.admitted or {}
     requested = intent.get('delivery', ())
     limitations = []

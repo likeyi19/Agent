@@ -480,9 +480,10 @@ class AnalysisSessions:
         if turn.status != 'run_succeeded':
             return state
         run = self._run(turn)
-        from .dialogue_execution import automatic_coordinate_figures
+        from .dialogue_execution import automatic_coordinate_figures, delivery_source
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
-        automatic = None if interaction is None else automatic_coordinate_figures(interaction.admitted or {})
+        automatic = (None if interaction is None else
+                     automatic_coordinate_figures(delivery_source(state, interaction)[1].admitted or {}))
         result = self._application._complete(run.to_run_result(),
             self._application._workspace.run_paths(turn.run_id), automatic_coordinates=automatic)
         self._record_result(session_id, turn_id, result)

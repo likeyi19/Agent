@@ -79,8 +79,9 @@ def _context(sessions, interaction, admitted):
     else:
         context, _ = sessions.execution_context_for_interaction(sessions._interaction_session_id,
                                                               interaction.turn_id, admitted=admitted)
-        context = (replace(context, task=task) if context is not None else ActivePlanningContext(
-            sessions._interaction_session_id, interaction.base_revision_id, interaction.base_generation, (), task=task))
+        context = context or ActivePlanningContext(sessions._interaction_session_id,
+            interaction.base_revision_id, interaction.base_generation, ())
+        context = replace(context, task=task, parameter_utterance=objective)
     return state, current, context, objective
 
 
@@ -802,11 +803,21 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 diagnostics=(dict(code=exc.code),))
             return dict(admitted, preparation_result=result), None, ClientError(exc.code, exc.message), None
         plan = compile_analysis(prepared, analysis, app.registry, planner_name=app.runtime.planner.name)
-        from .dialogue_execution import _check_parameter_plan
+        from .dialogue_execution import _check_parameter_plan, execution_submission
         from .turn_decisions import IntentError
+        current = replace(current, preparation=record, admitted=admitted)
         try:
             _check_parameter_plan(app.registry, plan, admitted, state.interactions,
-                                  interaction=replace(current, preparation=record, admitted=admitted))
+                                  interaction=current)
+            submission = execution_submission(current)
+            if submission and 'registered_input' in submission:
+                from .local_resources import LocalResourceAdmission
+                LocalResourceAdmission(app._workspace, registry=app.registry).validate_plan(
+                    submission, plan, verify_source=False)
+        except ResourceAdmissionError as exc:
+            result = records.question(record, interaction, (), status='INVALID',
+                                      diagnostics=(dict(code=exc.code),))
+            return dict(admitted, preparation_result=result), None, exc.error, None
         except IntentError as exc:
             error = (ClientError('AMBIGUOUS_PARAMETER_SCOPE',
                                 'Please identify one unambiguous operation for the scoped scientific parameters.')

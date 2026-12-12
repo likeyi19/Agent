@@ -91,6 +91,7 @@ DELIVERY_FILES = {
     'native-receipt.json': ('Installed native function completion and versions', 'application/json'),
 }
 PAGA_FIGURE = {'paga.png': ('PAGA inferred group connectivity', 'image/png')}
+FILTER_GENES_THRESHOLDS = ('min_cells', 'max_cells', 'min_counts', 'max_counts')
 LIMITATIONS = ('Independent native invocation, not a completed analysis workflow or biological validation. '
     'Source annotations are supplied metadata. Matrix transformations, feature masks and embeddings have distinct meanings. '
     'Native feature names such as genes do not establish biological feature identity. No inferred filtering, genome conversion or upstream rerun. Omitted native arguments retain installed defaults; '
@@ -390,6 +391,8 @@ class MatrixPackage:
         if function == 'tl.dpt':
             output['obs.dpt_pseudotime'] = True
         if function=='tl.dpt':parameters['root']={'alternatives':('root_cell','uns.iroot'),'diffmap':'native_if_missing'}
+        if self.package == 'scanpy' and function == 'pp.filter_genes':
+            parameters['minimum_cell_proportion'] = dict(required_threshold=FILTER_GENES_THRESHOLDS, bounds=(0, 1))
         if self.package=='episcanpy' and function=='pp.lsi':
             layer=kwargs.get('tf_idf_layer','tf-idf')
             parameters['tf_idf_layer']={'default':'tf-idf','string_axis':'layers'}
@@ -799,7 +802,7 @@ class MatrixPackage:
                 raise ValueError('Minimum cell proportion requires Scanpy pp.filter_genes')
             if type(proportion) not in (int, float) or not 0 <= proportion <= 1:
                 raise ValueError('Minimum cell proportion must be between zero and one inclusive')
-            if any(kwargs.get(key) is not None for key in ('min_cells', 'max_cells', 'min_counts', 'max_counts')):
+            if any(kwargs.get(key) is not None for key in FILTER_GENES_THRESHOLDS):
                 raise ValueError('Choose either minimum cell proportion or one native threshold')
         grouping_path = args.get('grouping_path')
         if args.get('group_column') is not None and grouping_path is None:

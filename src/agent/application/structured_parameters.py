@@ -87,13 +87,15 @@ def validate_slot_answers(slots, arguments):
             raise IntentError('invalid_reference')
 
 
-def shadowed_arguments(arguments, explicit):
-    """Discard model duplicates before grounding; exact UI input owns the value."""
+def shadowed_arguments(arguments, explicit, *, utterance=None):
+    """Discard model duplicates while preserving a grounded numeric disagreement."""
     remaining = []
     for row in arguments:
         matches = [s for s in explicit if all(row.get(k) == s.get(k)
                    for k in ('tool', 'argument', 'native_function', 'port', 'source'))]
         if not matches:
+            remaining.append(row)
+        elif utterance is not None and _grounded_numeric_conflict(row, matches, utterance):
             remaining.append(row)
         elif row.get('members'):
             keys = {k for s in matches for k in s['value']} if row['argument'] == 'kwargs' else set()
@@ -101,6 +103,23 @@ def shadowed_arguments(arguments, explicit):
             if members:
                 remaining.append(dict(row, members=members))
     return remaining
+
+
+def _grounded_numeric_conflict(row, settings, utterance):
+    from agent.orchestration.registry import build_default_tool_registry
+    from .dialogue_execution import _parameter_input
+    from .turn_decisions import _scientific_arguments, admit_scientific_argument, ground_registered_argument
+    registry = build_default_tool_registry()
+    try:
+        _, spec = _parameter_input(registry, row['tool'], row['argument'])
+        if not spec.planning.is_direct_scientific_parameter or not set(spec.accepted_types) & {int, float}:
+            return False
+        grounded = ground_registered_argument(row, utterance, registry)
+        declaration, = _scientific_arguments([grounded])
+        value = admit_scientific_argument(declaration, utterance, spec)
+    except IntentError:
+        return False
+    return any(value != setting['value'] for setting in settings)
 
 
 def declarations(rows, registry):
@@ -195,7 +214,9 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
     from .dialogue_execution import parameter_record_owners, _parameter_input
     from .turn_decisions import _scientific_arguments, admit_scientific_argument
     rows = explicit_records(admitted, interactions, interaction=interaction)
-    found = {tuple(row.get(k) for k in ('tool','argument','native_function','port','source','step_id')) for row in rows}
+    fields = ('tool', 'argument', 'native_function', 'port', 'source', 'step_id')
+    explicit = {tuple(row.get(k) for k in fields): row['value'] for row in rows}
+    found = set()
     for record, original in parameter_record_owners(admitted, interactions, interaction=interaction):
         from .preparation_state import argument_origin
         original = argument_origin(interactions, original)
@@ -213,8 +234,9 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
             _, spec = _parameter_input(registry, declaration.tool, declaration.argument)
             if scope.get('source') and not scope.get('port'):
                 scope['port'] = spec.planning.observation_source
-            identity = tuple(scope.get(k) for k in ('tool','argument','native_function','port','source','step_id'))
-            if identity in found:
+            identity = tuple(scope.get(k) for k in fields)
+            if identity in found or (identity in explicit and (
+                    not spec.planning.is_direct_scientific_parameter or not set(spec.accepted_types) & {int, float})):
                 continue
             utterance = original.utterance if original is not None else current_utterance
             if utterance is None:
@@ -226,8 +248,9 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
             else:
                 recorded = record.get('inputs', {}).get(input_key(registry, scope | {'value': None}))
                 value = admit_scientific_argument(declaration, utterance, spec, recorded_value=recorded)
-            rows.append(scope | {'value': _serialize(value)})
             found.add(identity)
+            if identity not in explicit or value != explicit[identity]:
+                rows.append(scope | {'value': _serialize(value)})
     return rows
 
 

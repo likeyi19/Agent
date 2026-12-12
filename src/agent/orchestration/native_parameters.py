@@ -4,6 +4,7 @@ Function names are reviewed choices, not arbitrary callables or step identifiers
 The ordinary compiler binds these request sources; admission checks their consumers.
 """
 from dataclasses import replace
+from itertools import chain
 
 
 def input_name(tool, function, argument):
@@ -173,7 +174,45 @@ def assert_native_parameter_scopes(steps, rows, registry, admitted):
             raise IntentError('ambiguous_parameter')
 
 
-def bind_structured_parameters(selected, settings, registry, request_inputs):
+def accepts_parameter_quote(tool, port):
+    if len(port.members) != 1 or not port.request_sources:
+        return False
+    name = port.members[0].field_name
+    spec = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+    return bool(spec and spec.planning and spec.planning.is_direct_scientific_parameter
+                and set(spec.accepted_types) & {int, float} and not port.accepted_upstream_types)
+
+
+def quoted_parameters(candidate, selected, registry, context):
+    """Validate the Planner's declared operand and reuse the literal admission owner."""
+    from agent.application.turn_decisions import (IntentError, _scientific_arguments,
+        admit_scientific_argument, ground_registered_argument)
+    from .semantic_compiler import SemanticQuotedParameter
+    rows = []
+    for step in candidate.steps:
+        tool = registry.get(step.tool_name)
+        for source in step.sources:
+            if not isinstance(source, SemanticQuotedParameter):
+                continue
+            port = next(p for p in tool.semantic_planning.consumer_ports if p.name == source.target_port)
+            if context is None or context.parameter_utterance is None or not accepts_parameter_quote(tool, port):
+                raise ValueError('Parameter quote has no authorized research text or scalar port.')
+            name = port.members[0].field_name
+            spec = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+            function = selected[step.step_id][1].get('function_name')
+            row = dict(tool=tool.name, argument=name, native_function=function)
+            try:
+                grounded = ground_registered_argument(dict(row, literal=source.literal, evidence=source.evidence),
+                                                     context.parameter_utterance, registry)
+                declaration, = _scientific_arguments([grounded])
+                value = admit_scientific_argument(declaration, context.parameter_utterance, spec)
+            except IntentError:
+                value = None
+            rows.append(dict(row, step_id=step.step_id, value=value))
+    return tuple(rows)
+
+
+def bind_structured_parameters(selected, settings, registry, request_inputs, *, quotes=(), questions=None):
     """Bind captured scalar values before selected-method input preparation.
 
     This edits arguments of already selected operations, never selects operations.
@@ -182,12 +221,15 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
     """
     bound = {step: (tool, dict(arguments)) for step, (tool, arguments) in selected.items()}
     applied, ambiguous = {}, False
+    questions = {} if questions is None else questions
     from .semantic_compiler import AnalyzedOperation
     from .active_context import current_context
     context=current_context()
     scope={} if context is None else context.task.get('parameter_sources',{})
     prepared=() if context is None else context.task.get('prepared_parameter_values',())
-    for row in settings:
+    supplied = {}
+    absent = object()
+    for row, quoted in chain(((row, False) for row in settings), ((row, True) for row in quotes)):
         operations = tuple(AnalyzedOperation(step, tool, args, ()) for step, (tool, args) in bound.items())
         candidates = [op.step_id for op in parameter_matches(operations, row, registry, scope)]
         if len(candidates) != 1:
@@ -196,7 +238,8 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Explicit parameter has no selected consumer.')
             ambiguous = True
             continue
-        operation, effective = resolved_parameter(operations,row,registry,scope,row['value'],prepared_values=() if context is None else context.task.get('prepared_parameter_values',()))
+        operation, effective = resolved_parameter(operations, row, registry, scope, row['value'],
+                                                  prepared_values=prepared)
         step = operation.step_id
         tool_name, arguments = bound[step]
         tool = registry.get(tool_name)
@@ -208,8 +251,31 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
             raise ValueError('Structured values require a registered scalar port.')
         from agent.schemas.orchestration import _serialize
         value = effective
+        if quoted and value is None:
+            if name not in arguments:
+                questions.setdefault((step, name, None), ())
+            continue
+        proposed = dict(value) if name == 'kwargs' else {None: value}
+        for member, item in tuple(proposed.items()):
+            key = (step, name, member)
+            previous = supplied.get(key, absent)
+            if quoted and key not in supplied and name in arguments:
+                previous = arguments[name]
+            if previous is not absent and previous != item:
+                choices = list(questions.get(key, ()))
+                for option in (previous, item):
+                    if option not in choices:
+                        choices.append(option)
+                questions[key] = tuple(choices)
+                proposed.pop(member)
+            else:
+                supplied[key] = item
+                if key in questions and not questions[key]:
+                    questions.pop(key)
+        if name != 'kwargs' and not proposed:
+            continue
         if name == 'kwargs':
-            value = {**_serialize(arguments.get(name, {})), **value}
+            value = {**_serialize(arguments.get(name, {})), **proposed}
             for key in value:
                 scalar = tool.optional_arguments.get(key)
                 explicit = key in request_inputs or input_name(tool_name, row.get('native_function') or '', key) in request_inputs
@@ -222,10 +288,32 @@ def bind_structured_parameters(selected, settings, registry, request_inputs):
             spec.validate(name, value)
             arguments[name] = value
         applied.setdefault(step, set()).add(name)
-    if (settings or prepared) and not ambiguous:
+    if (settings or prepared) and not ambiguous and not questions:
         operations=tuple(AnalyzedOperation(step,tool,args,()) for step,(tool,args) in bound.items())
         assert_native_parameter_scopes(operations,(*settings,*prepared),registry,scope)
     return bound, applied, ambiguous
+
+
+def required_thresholds(tool, arguments):
+    """Require exactly one threshold from the selected function's registered alternatives."""
+    from collections.abc import Mapping
+    from .scientific_inputs import ScientificDiagnostic
+    if tool.native_functions is None:
+        return ()
+    missing = []
+    for name, spec in tool.selected_scientific_contract(arguments).parameters.items():
+        if not isinstance(spec, Mapping) or not (alternatives := spec.get('required_threshold')):
+            continue
+        value = arguments.get(name)
+        native = arguments.get('kwargs', {})
+        supplied = int(value is not None) + sum(native.get(key) is not None for key in alternatives)
+        lower, upper = spec['bounds']
+        if supplied > 1 or value is not None and not lower <= value <= upper:
+            raise ScientificDiagnostic('INVALID_COMPILED_ARGUMENTS',
+                'Choose one threshold and supply the bound within its registered range.')
+        if not supplied:
+            missing.append(name)
+    return missing
 
 
 def select_native_parameters(tool, arguments):

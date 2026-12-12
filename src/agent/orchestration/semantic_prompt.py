@@ -403,6 +403,17 @@ def build_semantic_planning_prompt(
     active = current_context()
     if active is not None:
         payload['research_context'] = active.public_research_context()
+        if active.parameter_utterance is not None:
+            payload['wire_v4']['source_kinds']['parameter_quote'] = ('kind', 'literal', 'evidence')
+            payload['instructions'] += (
+                'Inspect each selected operation, including upstream steps, for explicit scientific parameters in user_request. '
+                'Use supplied scoped settings and available inputs. For an explicit numeric setting without a supplied input, '
+                'use the offered parameter_quote on the operation and target port it describes. Copy the numeric token including '
+                'any percentage sign as literal and a verbatim clause containing it as evidence. Use separate quotes for '
+                'independently scoped parameters. Technique, comparison and scope must follow the request. Omit unresolved '
+                'values and native defaults. Never supply a number inferred from a step label, metadata, prior result or example. '
+                'If a separately stated current value genuinely contradicts an already supplied value for the same operation, '
+                'quote the conflicting value for confirmation.',)
         if active.task.get('requested_parameters'):
             payload['instructions'] += ('Return a candidate plan for the supported scientific objective now. '
                 'task.requested_parameters identifies exact fields the researcher will select in the parameter form. '

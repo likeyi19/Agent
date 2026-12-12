@@ -1634,6 +1634,44 @@ class LocalResourceAdmission:
 
 
 
+    def _group_consumers(self, binding, steps):
+        """Complete roles for direct reuse of an already selected source."""
+        registry = self._group_registry()
+        roles = list(binding.roles)
+        explicit_ports = {(role['tool'], role['port']) for role in roles}
+
+        def purpose(tool, name):
+            _, source, argument = _group_port(registry, tool, name)
+            lineage = source.lineage or argument.planning.provenance_role
+            return name, lineage
+
+        selected = {}
+        for role in roles:
+            member = binding.members[int(role['source'].split('.')[1])]
+            selected.setdefault(member['source_path'], set()).add(
+                (purpose(role['tool'], role['port']), role['source']))
+        for step in steps:
+            spec = registry.get(step.tool_name)
+            for name, types in spec.source_input_types.items():
+                if (step.tool_name, name) in explicit_ports:
+                    continue
+                port, _, _ = _group_port(registry, step.tool_name, name)
+                path = step.arguments.get(port.members[0].field_name)
+                if type(path) is not str:
+                    continue
+                matches = [source for role, source in selected.get(path, ())
+                           if role == purpose(step.tool_name, name)]
+                if len(matches) != 1:
+                    continue
+                member = binding.members[int(matches[0].split('.')[1])]
+                if (member['input_type'] not in types and not
+                        (binding.attachment_candidates and member['input_type'] == 'attachment')):
+                    continue
+                role = dict(tool=step.tool_name, port=name, source=matches[0])
+                if role not in roles:
+                    roles.append(role)
+        return self.bind_group(binding, roles) if len(roles) != len(binding.roles) else binding
+
     def _validate_group_consumption(self, binding, steps, *, resolved=False, plan=None):
         from agent.orchestration.executor import PlanExecutor
         from agent.schemas.orchestration import StepOutputRef
@@ -1798,7 +1836,7 @@ class LocalResourceAdmission:
             if any(k not in values or arguments.get(a) != values[k] for a, k in pairs.items()):
                 raise _fail('LOCAL_RESOURCE_CONSUMPTION_MISMATCH')
 
-    def validate_plan(self, submission, plan):
+    def validate_plan(self, submission, plan, *, verify_source=True):
         """Check exact registered-source/resource consumption before execution.
 
         The existing compiler owns semantic handoffs. This guard only checks
@@ -1806,15 +1844,16 @@ class LocalResourceAdmission:
         """
         from agent.schemas.orchestration import StepOutputRef
         binding = self._submission_binding(submission)
-        values = self.validate_binding(binding)
+        values = self.validate_binding(binding, verify_source=verify_source)
         if binding.composition == _NATIVE_COMPOSITION:
             self._validate_native_consumption(binding, plan.steps)
             return
         self._validate_resource_choice_consumption(binding, plan.steps)
         self._validate_neutral_h5ad(binding, plan.steps)
         if type(binding) is RegisteredInputGroup:
+            binding = self._group_consumers(binding, plan.steps)
             self._validate_group_consumption(binding, plan.steps)
-            return
+            return binding
         if type(binding) is not RegisteredInput or binding.tool_name != 'inspect_scATAC':
             return
         by_id = {step.step_id: step for step in plan.steps}
@@ -1861,6 +1900,8 @@ class LocalResourceAdmission:
             # after owner verification/presentation too; terminal history reads
             # never call this guard and may outlive source availability.
             self.validate_binding(binding, verify_source=True)
+            if plan is not None:
+                binding = self._group_consumers(binding, plan.steps)
             self._validate_group_consumption(binding, steps, resolved=True, plan=plan)
             return
         values = self.validate_binding(binding)

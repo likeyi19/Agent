@@ -184,7 +184,7 @@ def test_first_acceptance_uses_inspection_source_from_execution_unit_entry(selec
     owner.validate_plan(submission(bound), plan)
     owner.validate_result(submission(bound), resolved, plan=plan)
 
-    unbound_entry = replace(entry, arguments={'input_path': source}, depends_on=())
+    unbound_entry = replace(entry, arguments={'input_path': records[1].source_path}, depends_on=())
     changed = replace(plan, steps=(inspection, unbound_entry, terminal))
     with pytest.raises(ResourceAdmissionError, match='exact selected inputs'):
         owner.validate_result(submission(bound), resolved, plan=changed)
@@ -220,6 +220,38 @@ def test_one_exact_source_can_be_explicitly_bound_to_inspection_and_pca(
     with pytest.raises(ResourceAdmissionError) as rejected:
         owner.validate_plan(submission(bound), SimpleNamespace(steps=(pca,)))
     assert rejected.value.code == 'MULTI_INPUT_SOURCE_MISMATCH'
+
+
+def test_plan_reuses_selected_source_only_for_compatible_direct_consumers(selection):
+    from agent.orchestration import PlanStep
+    owner, records, _ = selection
+    group = owner.compose_group([record.resource_id for record in records], attachment_candidates=True)
+    bound = owner.bind_group(group, [dict(tool='run_scanpy', port='dataset', source='source.0')])
+    captured = submission(bound)
+    original, unused = (record.source_path for record in records)
+    first = PlanStep('filter', 'run_scanpy', dict(input_path=original))
+    second = PlanStep('embedding', 'mock_embed_cells', dict(input_path=original))
+    workflow = SimpleNamespace(steps=(first, second))
+    effective = owner.validate_plan(captured, workflow)
+    assert _serialize(effective.roles) == [
+        dict(tool='mock_embed_cells', port='dataset', source='source.0'),
+        dict(tool='run_scanpy', port='dataset', source='source.0'),
+    ]
+    assert _serialize(bound.roles) == captured['registered_input']['roles']
+    assert effective.members == bound.members
+
+    for other in (
+        replace(second, arguments={'input_path': unused}),
+        PlanStep('evaluate', 'evaluate_cell_clustering', dict(reference_h5ad_path=original)),
+    ):
+        with pytest.raises(ResourceAdmissionError) as rejected:
+            owner.validate_plan(captured, SimpleNamespace(steps=(first, other)))
+        assert rejected.value.code == 'MULTI_INPUT_SOURCE_MISMATCH'
+
+    owner.validate_group_consumer(submission(effective), second, second.arguments)
+    Path(original).write_bytes(b'Changed bytes after plan admission')
+    with pytest.raises(ResourceAdmissionError):
+        owner.validate_group_consumer(submission(effective), second, second.arguments)
 
 
 @pytest.mark.parametrize('variant', ['different_sources', 'duplicate_consumer'])

@@ -765,7 +765,8 @@ def admit_parameter_correction(sessions, interaction, raw, inputs):
     explicit = resolve_sources((interaction.submission or {}).get('parameter_overrides', ()),
                                captured_input_group(interaction))
     good, missing = [], []
-    for item in shadowed_arguments(value.get('arguments', []), explicit):
+    for item in shadowed_arguments(value.get('arguments', []), explicit,
+            utterance=interaction.utterance if value['kind'] == 'execute_plan' else None):
         scope = {k: item[k] for k in ('tool', 'argument', 'native_function', 'source', 'port') if item.get(k) is not None}
         _parameter_input(registry, item['tool'], item['argument'])
         pieces = [dict(item, members=[member]) for member in item['members']] if item.get('members') else [item]
@@ -1958,6 +1959,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     registered = interaction.submission is not None and 'registered_input' in interaction.submission
     resources = LocalResourceAdmission(app._workspace, registry=app.registry) if registered else None
     resource_failure = None
+    group_submission = None
     def select_outputs(plan):
         if 'cluster_confirmation' in admitted:
             from agent.tools.analysis import ccre_evolution as evo
@@ -2128,7 +2130,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
 
     def accept(effective, plan, *, reserve=True):
         """Validate the prepared plan; reservation also selects scientific outputs."""
-        nonlocal resource_failure
+        nonlocal resource_failure, group_submission
         if type(reserve) is not bool:
             raise TypeError("Plan reservation policy must be boolean.")
         if prepared_plan is None:
@@ -2161,7 +2163,10 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 verify_registered_selection(resources or LocalResourceAdmission(app._workspace),
                                             sid, admitted.get('scientific_selection', {}), checked_sources)
                 if registered:
-                    resources.validate_plan(interaction.submission, plan)
+                    binding = resources.validate_plan(interaction.submission, plan)
+                    if binding is not None:
+                        group_submission = dict(registered_input=binding.attribution(),
+                                                execution_inputs=binding.execution_inputs)
                 if registered and any(effective.inputs.get(key) != value
                        for key, value in interaction.submission['execution_inputs'].items()):
                     raise ResourceAdmissionError('LOCAL_RESOURCE_BINDING_INVALID')
@@ -2227,7 +2232,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     grouped = (registered and interaction.submission['registered_input'].get('composition')
         == 'scientific-role-selection.v1')
     guard = (lambda step, arguments: resources.validate_group_consumer(
-        interaction.submission, step, arguments)) if grouped else None
+        group_submission, step, arguments)) if grouped else None
     from .shared_resources import scientific_resource_scope
     reference_owner = getattr(sessions, '_reference_resources', None)
     from .annotation_preparation import preparer

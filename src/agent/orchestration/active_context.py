@@ -28,6 +28,7 @@ class ActivePlanningContext:
     items: tuple[ActiveContextItem, ...]
     results: tuple = ()
     task: object = None
+    parameter_utterance: str | None = None
 
     def __post_init__(self):
         if (type(self.session_id) is not str or not self.session_id

@@ -29,6 +29,7 @@ from .semantic_compiler import (
     SemanticRegisteredChoiceSource,
     SemanticPlanCandidate,
     SemanticPlanStep,
+    SemanticQuotedParameter,
     SemanticRequestInputSource,
     SemanticStepOutputSource,
 )
@@ -198,7 +199,12 @@ def build_semantic_wire_v4_schema(
         ),
     }
     from .active_context import current_context
+    from .native_parameters import accepts_parameter_quote
     active = current_context()
+    if active is not None and active.parameter_utterance is not None:
+        definitions['parameter_quote'] = _closed_object_schema({
+            'kind': {'type': 'string', 'enum': ('parameter_quote',)},
+            'literal': {'type': 'string'}, 'evidence': {'type': 'string'}})
     step_variants: list[JsonValue] = []
     for tool_name in tool_names:
         tool = registry.get(tool_name)
@@ -238,6 +244,8 @@ def build_semantic_wire_v4_schema(
                 variants.append(_closed_object_schema({
                     'kind': {'type':'string','enum':('registered_choice',)},
                     'choice': {'type':'string','enum':argument.choices}}))
+            if 'parameter_quote' in definitions and accepts_parameter_quote(tool, port):
+                variants.append({'$ref': '#/$defs/parameter_quote'})
             if variants:
                 selectors.append(_closed_object_schema({
                     'target': {'type':'string','enum':(port.name,)},
@@ -308,7 +316,7 @@ def _parse_source(
     context: str,
     step_index: int,
     step_id: str,
-) -> SemanticRequestInputSource | SemanticStepOutputSource | SemanticContextSource:
+) -> SemanticRequestInputSource | SemanticStepOutputSource | SemanticContextSource | SemanticQuotedParameter:
     if not isinstance(raw_source, dict):
         raise _invalid_output(f"{context} must be an object.")
     if "source" in raw_source:
@@ -324,6 +332,12 @@ def _parse_source(
         # flat v4 payloads. Both representations pass the same strict validation.
         raw_source = {"target": raw_source["target"], **source_value}
     kind = raw_source.get("kind")
+    if kind == 'parameter_quote':
+        _require_fields(raw_source, required=frozenset({'kind', 'target', 'literal', 'evidence'}), context=context)
+        return SemanticQuotedParameter(
+            _bounded_string(raw_source['target'], field_name=f'{context}.target'),
+            _bounded_string(raw_source['literal'], field_name=f'{context}.literal', maximum=4096),
+            _bounded_string(raw_source['evidence'], field_name=f'{context}.evidence', maximum=4096))
     if kind == 'registered_choice':
         _require_fields(raw_source, required=frozenset({'kind','target','choice'}), context=context)
         return SemanticRegisteredChoiceSource(
@@ -470,7 +484,8 @@ def _parse_steps(
             for source_index, source in enumerate(raw_sources)
         )
 
-        semantic = registry.get(tool_name).semantic_planning
+        tool = registry.get(tool_name)
+        semantic = tool.semantic_planning
         assert semantic is not None  # Validated by _planner_visible_tool_names.
         target_names = frozenset(port.name for port in semantic.consumer_ports)
         for source in sources:
@@ -487,6 +502,13 @@ def _parse_steps(
                         "target_port": source.target_port,
                     },
                 )
+            if isinstance(source, SemanticQuotedParameter):
+                from .active_context import current_context
+                from .native_parameters import accepts_parameter_quote
+                active = current_context()
+                port = next(port for port in semantic.consumer_ports if port.name == source.target_port)
+                if active is None or active.parameter_utterance is None or not accepts_parameter_quote(tool, port):
+                    raise _invalid_output('Parameter quote is outside the offered scalar port and research text.')
 
         raw_control = raw_step["control_dependencies"]
         if not isinstance(raw_control, list):

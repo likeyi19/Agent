@@ -101,6 +101,21 @@ class SemanticRegisteredChoiceSource:
 
 
 @dataclass(frozen=True)
+class SemanticQuotedParameter:
+    """A Planner-scoped declaration grounded in the researcher's own text."""
+
+    target_port: str
+    literal: str
+    evidence: str
+
+    def __post_init__(self):
+        _nonempty(self.target_port, 'target_port')
+        for name in ('literal', 'evidence'):
+            if len(_nonempty(getattr(self, name), name)) > 4096:
+                raise ValueError('Scientific parameter quote exceeds the utterance limit.')
+
+
+@dataclass(frozen=True)
 class SemanticContextSource:
     target_port: str
     handle: str | None = None
@@ -116,6 +131,7 @@ class SemanticContextSource:
 
 SemanticSourceSelection: TypeAlias = (
     SemanticRequestInputSource | SemanticStepOutputSource | SemanticContextSource | SemanticRegisteredChoiceSource
+    | SemanticQuotedParameter
 )
 
 
@@ -134,7 +150,8 @@ class SemanticPlanStep:
         if not isinstance(self.sources, tuple) or not all(
             isinstance(
                 source,
-                (SemanticRequestInputSource, SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource),
+                (SemanticRequestInputSource, SemanticStepOutputSource, SemanticContextSource,
+                 SemanticRegisteredChoiceSource, SemanticQuotedParameter),
             )
             for source in self.sources
         ):
@@ -255,7 +272,7 @@ def candidate_from_record(record):
     if any(set(row) != {'step_id','tool_name','sources','control_dependencies'} for row in record['steps']):
         raise ValueError('Invalid canonical candidate step.')
     kinds = {kind.__name__: kind for kind in (SemanticRequestInputSource,
-        SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource)}
+        SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource, SemanticQuotedParameter)}
     def read_source(source):
         fields = {k: v for k, v in source.items() if k != 'kind'}
         if source['kind'] == 'SemanticContextSource' and 'binding' in fields:
@@ -799,6 +816,8 @@ def _analyze_candidate(
                         "target_port": source.target_port,
                     },
                 )
+            if isinstance(source, SemanticQuotedParameter):
+                continue  # Ground after the selected function and request sources are known.
             if isinstance(source, SemanticRegisteredChoiceSource):
                 port = next(p for p in tool.semantic_planning.consumer_ports if p.name == source.target_port)
                 argument = (dict(tool.required_arguments) | dict(tool.optional_arguments)).get(port.members[0].field_name)
@@ -1152,11 +1171,13 @@ def _analyze_candidate(
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Selected sources name conflicting native functions.')
             arguments.setdefault('function_name', next(iter(functions)))
 
-    from .native_parameters import bind_structured_parameters
+    from .native_parameters import bind_structured_parameters, quoted_parameters, required_thresholds
+    parameter_questions = {}
     try:
+        selected = {step.step_id: (step.tool_name, states[step.step_id].arguments) for step in candidate.steps}
+        quotes = quoted_parameters(candidate, selected, registry, context)
         selected, explicit_arguments, deferred_preparation = bind_structured_parameters(
-            {step.step_id: (step.tool_name, states[step.step_id].arguments) for step in candidate.steps},
-            settings, registry, original_inputs)
+            selected, settings, registry, original_inputs, quotes=quotes, questions=parameter_questions)
     except SemanticPlanCompileError:
         raise
     except ValueError as exc:
@@ -1415,6 +1436,20 @@ def _analyze_candidate(
         for condition in missing_clustering_parameters(tool, state.arguments):
             requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
                 condition['native_function'], condition['argument'], condition['argument'], 'scalar', member=condition['member']))
+        try:
+            missing_thresholds = required_thresholds(tool, state.arguments)
+        except ScientificDiagnostic as exc:
+            raise SemanticPlanCompileError(exc.code, str(exc),
+                diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name)) from exc
+        for name in missing_thresholds:
+            parameter_questions.setdefault((step.step_id, name, None), ())
+        for (consumer, name, member), choices in parameter_questions.items():
+            if consumer == step.step_id:
+                requirement = ScientificRequirement(candidate_id, step.step_id, step.tool_name,
+                    state.arguments.get('function_name'), name, name, 'scalar', member=member,
+                    choices=tuple(choices))
+                if not any(row.requirement_id == requirement.requirement_id for row in requirements):
+                    requirements.append(requirement)
         step_requirements = tuple(r.requirement_id for r in requirements if r.step_id == step.step_id)
         if step_requirements:
             blocked_checks.append((step.step_id + ':complete_arguments', step_requirements))

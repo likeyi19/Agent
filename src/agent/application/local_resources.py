@@ -27,8 +27,6 @@ MAX_RECORD_BYTES = 16_384
 MAX_INPUT_BYTES = 65_536
 MAX_COLLECTION_MEMBERS = 128
 MAX_COLLECTION_BYTES = 32_768
-MAX_DISCOVERY_RECORDS = 1024
-MAX_DISCOVERY_CHOICES = 128
 MAX_GROUP_MEMBERS = 8
 _GROUP_COMPOSITION = 'scientific-role-selection.v1'
 def source_ports(registry=None):
@@ -1091,16 +1089,15 @@ class LocalResourceAdmission:
                 records.append(record)
         return tuple(records)
 
-    def list_records(self, *, source_root, limit=MAX_DISCOVERY_CHOICES, listing='all'):
-        """Bounded durable discovery beneath an explicitly selected source root.
+    def list_records(self, *, source_root, listing='all'):
+        """List durable registrations beneath an explicitly selected source root.
 
         Records establish registration only. Listing neither reads source bytes
         nor confers readability/readiness, and does not discover arbitrary files.
         The caller must project ``record.public()`` before crossing a client boundary.
         """
-        if (type(limit) is not int or not 1 <= limit <= MAX_DISCOVERY_CHOICES
-                or listing not in ('all', 'choices', 'fastq_members')):
-            raise _fail('LOCAL_RESOURCE_DISCOVERY_LIMIT')
+        if listing not in ('all', 'choices', 'fastq_members'):
+            raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
         try:
             selected = Path(source_root).absolute()
             if (selected != selected.resolve(strict=True) or not selected.is_dir()
@@ -1112,14 +1109,11 @@ class LocalResourceAdmission:
                 if exc.code == 'LOCAL_RESOURCE_UNAVAILABLE':
                     return ()
                 raise
-            records, inspected = [], 0
+            records = []
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if not entry.name.endswith('.json'):
                         continue
-                    inspected += 1
-                    if inspected > MAX_DISCOVERY_RECORDS:
-                        raise _fail('LOCAL_RESOURCE_DISCOVERY_LIMIT')
                     record = self.load(entry.name[:-5])
                     is_member = type(record) is LocalResourceRecord and record.input_type == 'fastq'
                     if listing == 'choices' and is_member or listing == 'fastq_members' and not is_member:
@@ -1128,8 +1122,6 @@ class LocalResourceAdmission:
                                if type(record) is LocalResourceCollectionRecord else (record,))
                     if all(Path(source.source_path).is_relative_to(selected) for source in sources):
                         records.append(record)
-                        if len(records) > limit:
-                            raise _fail('LOCAL_RESOURCE_DISCOVERY_LIMIT')
             return tuple(sorted(records, key=lambda record: record.resource_id))
         except ResourceAdmissionError:
             raise

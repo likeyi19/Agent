@@ -21,6 +21,12 @@ def canonical(value):
                       allow_nan=False).encode('utf-8')
 
 
+def submission_payload_size(submission):
+    # Server-captured registration identities count toward the Session storage budget.
+    return len(canonical(_serialize({key: value for key, value in submission.items()
+                                     if key != 'scientific_source_inventory'})))
+
+
 def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
@@ -250,7 +256,7 @@ class Interaction:
                 raise SessionError('Candidate references require an answered guidance interaction.')
         if self.submission is not None:
             frozen = freeze_json_mapping(self.submission, 'interaction.submission')
-            if len(canonical(_serialize(frozen))) > 65536:
+            if submission_payload_size(frozen) > 65536:
                 raise SessionError('Interaction submission storage limit exceeded.')
             object.__setattr__(self, 'submission', frozen)
         if self.prerequisite is not None:

@@ -1,4 +1,5 @@
 """Existing InputSet continuation binds a target model without replacing H5AD."""
+from dataclasses import replace
 import json
 
 from fastapi.testclient import TestClient
@@ -65,3 +66,15 @@ def test_target_catalog_does_not_change_legacy_resource_selection():
     assert [row['input_set_id'] for row in catalog((legacy, target))] == ['target']
     assert offers(dict(registered_input={'composition': 'h5ad-science.v1'}), (legacy, target)) == [
         dict(handle='resource.target', label=target.label)]
+
+
+def test_resource_continuation_catalog_keeps_all_qualified_choices():
+    target = ScientificInputSet('model', 'Model', {'trained_model_path': '/operator/model.h5ad'},
+                                h5ad_companion=True)
+    choices = tuple(replace(target, input_set_id=f'model-{i}', label=f'Model {i}')
+                    for i in range(129))
+    assert [row['input_set_id'] for row in catalog(choices)] == [
+        choice.input_set_id for choice in choices]
+    assert [row['handle'] for row in offers(
+        dict(registered_input={'composition': 'h5ad-science.v1'}), choices)] == [
+        f'resource.{choice.input_set_id}' for choice in choices]

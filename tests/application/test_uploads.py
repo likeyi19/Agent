@@ -1,4 +1,4 @@
-"""Completed byte transport, existing UA1 ownership, and bounded durable discovery."""
+"""Completed byte transport, existing UA1 ownership, and durable discovery."""
 import asyncio
 import errno
 import io
@@ -380,25 +380,15 @@ def test_unsafe_completed_destination_and_root_are_rejected(uploads, tmp_path):
         H5ADUploadAdmission(uploads.resources, tmp_path)
 
 
-def test_completed_and_inflight_file_count_is_bounded(uploads, monkeypatch):
-    import agent.application.uploads as module
-    monkeypatch.setattr(module, 'MAX_UPLOAD_FILES', 1)
-    record = receive(uploads)
-    assert receive(uploads) == record  # Exact retries consume no extra staging file.
-    with pytest.raises(UploadError) as error:
-        receive(uploads, key='second')
-    assert error.value.code == 'UPLOAD_STORAGE_LIMIT'
-    assert uploads.choices() == (record.public(),)
-
-
-def test_record_discovery_bounds_never_silently_truncate(uploads, monkeypatch):
-    import agent.application.local_resources as module
-    receive(uploads, key='first')
-    receive(uploads, key='second')
-    with pytest.raises(ResourceAdmissionError) as error:
-        uploads.resources.list_records(source_root=uploads.completed, limit=1)
-    assert error.value.code == 'LOCAL_RESOURCE_DISCOVERY_LIMIT'
-    monkeypatch.setattr(module, 'MAX_DISCOVERY_RECORDS', 1)
-    with pytest.raises(ResourceAdmissionError) as error:
-        uploads.choices()
-    assert error.value.code == 'LOCAL_RESOURCE_DISCOVERY_LIMIT'
+def test_record_discovery_lists_all_registered_sources_and_respects_root_scope(uploads):
+    source = uploads.root / 'catalog-source.h5ad'
+    source.write_bytes(b'registered scientific bytes')
+    records = tuple(uploads.resources.register(f'source-{i}', source,
+        input_type='h5ad', label=f'Source {i}', attribution='Fixture')
+        for i in range(1025))
+    assert {record.resource_id for record in uploads.resources.list_records(
+        source_root=uploads.root)} == {record.resource_id for record in records}
+    uploaded = tuple(receive(uploads, key=f'upload-{i}', label=f'Upload {i}.h5ad')
+                     for i in range(129))
+    assert {record['resource_id'] for record in uploads.choices()} == {
+        record.resource_id for record in uploaded}

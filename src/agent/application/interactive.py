@@ -29,7 +29,7 @@ from .interactive_schemas import (
     SessionView, StepView, TurnView, EvidenceView, ArtifactContent, ScientificArtifactHandle,
 )
 from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
-from .session_state import SessionConflictError, SessionError, canonical, digest
+from .session_state import SessionConflictError, SessionError, canonical, digest, submission_payload_size
 from .session_store import completion_explanation_failed
 from .matrix_delivery import MatrixDeliveryError, MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
@@ -966,7 +966,7 @@ class InteractiveAgentApplication:
         if attachments:
             submission['attachments'] = attachments
         try:
-            if len(canonical(submission)) > 65536:
+            if submission_payload_size(submission) > 65536:
                 raise ValueError('Submission bound exceeded.')
         except (ValueError, TypeError, UnicodeError) as exc:
             raise _fail('INTERACTIVE_INPUT_INVALID') from exc
@@ -1035,7 +1035,7 @@ class InteractiveAgentApplication:
                     candidates = self.resources.compose_group(offered,
                         attachment_candidates=True, verify_source=False)
                     submission['candidate_input' if single_h5ad else 'available_input'] = candidates.attribution()
-        if len(canonical(submission)) > 65536:
+        if submission_payload_size(submission) > 65536:
             raise _fail('INTERACTIVE_INPUT_INVALID')
         duplicate = self._duplicate(state, turn_id, utterance, submission)
         if not duplicate and state.generation != expected_generation:

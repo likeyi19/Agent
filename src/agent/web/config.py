@@ -65,10 +65,10 @@ class WebConfiguration:
         for label in labels.values():
             _label(label)
         object.__setattr__(self, "display_labels", MappingProxyType(labels))
-        if (type(self.input_sets) is not tuple or len(self.input_sets) > 64
+        if (type(self.input_sets) is not tuple
                 or any(not isinstance(s, ScientificInputSet) for s in self.input_sets)
                 or len({s.input_set_id for s in self.input_sets}) != len(self.input_sets)):
-            raise WebConfigurationError("Input sets must have bounded unique identities.")
+            raise WebConfigurationError("Input sets must be a tuple with unique identities.")
         for item in self.input_sets:
             keys = set(item.inputs())
             if (keys in ({'annotation_spec_path', 'annotation_spec_sha256'},
@@ -155,8 +155,8 @@ def load_web_configuration(path):
             if "display_label" in item:
                 labels[profile.profile_id] = _label(item["display_label"])
         input_values = value.get("input_sets", [])
-        if type(input_values) is not list or len(input_values) > 64:
-            raise WebConfigurationError("Operator input sets must be a bounded list.")
+        if type(input_values) is not list:
+            raise WebConfigurationError("Operator input sets must be a list.")
         input_sets = []
         for item in input_values:
             if (type(item) is not dict or set(item) - {"input_set_id", "label", "execution_inputs", "h5ad_companion",

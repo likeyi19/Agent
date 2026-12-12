@@ -169,16 +169,6 @@ def test_index_change_before_registration_fails_existing_owner_identity_check(up
     assert uploads.choices() == ()
 
 
-def test_pair_counts_both_files_against_the_existing_shared_capacity(uploads, monkeypatch):
-    import agent.application.uploads as module
-    monkeypatch.setattr(module, 'MAX_UPLOAD_FILES', 1)
-    with pytest.raises(UploadError) as error:
-        receive(uploads)
-    assert error.value.code == 'UPLOAD_STORAGE_LIMIT'
-    assert uploads.choices() == ()
-    assert not tuple(uploads.completed.iterdir()) and not tuple(uploads.staging.iterdir())
-
-
 def test_fragments_cannot_accept_h5ad_resource_selection_failure(uploads):
     record = receive(uploads, index=None)
     with pytest.raises(ResourceAdmissionError) as error:

@@ -165,9 +165,8 @@ def test_maximum_existing_collection_members_do_not_exhaust_separate_choice_list
     assert len(collection.members) == 128
     assert admission.list_records(source_root=tmp_path, listing='choices') == (collection,)
     assert len(admission.list_records(source_root=tmp_path, listing='fastq_members')) == 128
-    with pytest.raises(ResourceAdmissionError) as error:
-        admission.list_records(source_root=tmp_path)
-    assert error.value.code == 'LOCAL_RESOURCE_DISCOVERY_LIMIT'
+    assert set(record.resource_id for record in admission.list_records(source_root=tmp_path)) == {
+        record.resource_id for record in (*records, collection)}
     # Filtering never bypasses corruption in another catalog record.
     admission._path(records[0].resource_id).write_bytes(b'corrupt')
     with pytest.raises(ResourceAdmissionError):

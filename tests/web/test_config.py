@@ -49,6 +49,15 @@ def test_operator_load_preserves_profiles_paths_and_private_inputs(tmp_path):
         config.display_labels["primary"] = "Changed"
 
 
+def test_operator_load_preserves_all_input_sets(tmp_path):
+    value = configuration_json()
+    template, = value["input_sets"]
+    ids = [f"dataset-{index}" for index in range(129)]
+    value["input_sets"] = [dict(template, input_set_id=identity) for identity in ids]
+    config = load_web_configuration(write_configuration(tmp_path, value))
+    assert [item.input_set_id for item in config.input_sets] == ids
+
+
 @pytest.mark.parametrize("model_id,prices", [
     ("openai/gpt-5.6-sol:floor", None),
     ("openai/gpt-5.6-sol", {"prompt": 4, "completion": 20, "request": 0}),

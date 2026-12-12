@@ -193,7 +193,7 @@ def _offered(submission, input_sets):
 
 
 def catalog(input_sets):
-    if (type(input_sets) is not tuple or len(input_sets) > 64
+    if (type(input_sets) is not tuple
             or any(not isinstance(s, ScientificInputSet) for s in input_sets)
             or len({s.input_set_id for s in input_sets}) != len(input_sets)):
         raise IntentError('invalid_prerequisite')

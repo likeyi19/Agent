@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+import anndata as ad
 import pytest
 
 from helpers import ScriptedModel, submission, wait_turn
@@ -122,6 +123,50 @@ def test_candidate_bound_never_silently_truncates_history(chat, reuse_model):
         'session', 'next', 'Which file?', expected_generation=2)
     assert offered['available_input_overflow'] is True and 'available_input' not in offered
     assert len(backend.science_calls) == 2
+
+
+def test_large_session_resource_inventory_discovers_and_binds_early_and_late_uploads(chat, tmp_path):
+    client, backend, uploads = chat
+    smaller = tmp_path / 'one-cell.h5ad'
+    ad.read_h5ad(backend.source)[:1].write_h5ad(smaller)
+    ids = []
+    for index in range(401):
+        if index in (0, 400):
+            path = backend.source if index == 0 else smaller
+            name, data, kind = f'matrix-{index}.h5ad', path.read_bytes(), 'h5ad'
+        else:
+            name, data, kind = f'note-{index}.txt', b'note', 'attachment'
+        response = upload(client, name, data, token=str(index), kind=kind)
+        assert response.status_code == 201, response.text
+        ids.append(response.json()['resource_id'])
+    response = client.get('/api/v1/sessions/session/attachments?available_only=true')
+    assert response.status_code == 200, response.text
+    assert {row['resource_id'] for row in response.json()['choices']} == set(ids)
+    assert not client.get('/api/v1/sessions/other/attachments?available_only=true').json()['choices']
+
+    for generation, (rid, cells) in enumerate(((ids[0], 2), (ids[-1], 1))):
+        result, _ = send(client, f'inspect-{generation}', 'Inspect my selected matrix.',
+                         generation, attachment_ids=[rid])
+        assert result['status'] == 'succeeded', result
+        state = backend.service._application.sessions.load('session')
+        current = state.interactions[-1]
+        inventory = current.submission['scientific_source_inventory']
+        assert {row['resource_id'] for row in inventory} == set(ids)
+        assert current.submission['available_input_overflow'] is True
+        step = backend.service._application.run_store.load(result['run_id']).steps[0]
+        assert step.resolved_arguments['path'] == uploads.resources.load(rid).source_path
+        assert step.result['n_cells'] == cells
+
+    question, _ = send(client, 'question', 'Inspect my matrix again.', 2)
+    assert question['status'] == 'clarification', question
+    choices = {choice['label']: choice['handle'] for choice in question['clarification_choices']}
+    assert set(choices) == {'matrix-0.h5ad', 'matrix-400.h5ad'}
+    continued, _ = send(client, 'continue', '', 2, clarification_choice=dict(
+        question_turn_id='question', handle=choices['matrix-400.h5ad']))
+    assert continued['status'] == 'succeeded', continued
+    step = backend.service._application.run_store.load(continued['run_id']).steps[0]
+    assert step.resolved_arguments['path'] == uploads.resources.load(ids[-1]).source_path
+    assert backend.science_calls == ['inspect_scATAC'] * 3
 
 
 def test_missing_unselected_source_does_not_block_evidence_answer(chat, reuse_model):

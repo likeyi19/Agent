@@ -28,7 +28,6 @@ DEFAULT_UPLOAD_BYTES = 256 * 1024 * 1024
 # representability bound. Streaming never allocates that configured size.
 MAX_UPLOAD_BYTES = (1 << 53) - 1
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-MAX_UPLOAD_FILES = 128
 _UPLOAD_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _ATTACHMENT_NAME = re.compile(r'[0-9a-f]{64}\.attachment')
 _ATTACHMENT_ATTRIBUTION = 'Browser-supplied attachment; format, role and scientific eligibility unverified.'
@@ -52,7 +51,6 @@ _STATUS = {
     'UPLOAD_BUSY': 503,
     'UPLOAD_STORAGE_INVALID': 500,
     'UPLOAD_STORAGE_EXHAUSTED': 507,
-    'UPLOAD_STORAGE_LIMIT': 413,
 }
 
 
@@ -142,23 +140,8 @@ class H5ADUploadAdmission:
             raise
 
     def _stage(self, token):
-        # A short shared admission lock includes in-flight staging files in the
-        # bound. It creates no durable work record or resource reservation.
-        lease = self._lease('admission.lock')
-        try:
-            count = 0
-            for directory in (self.completed, self.staging):
-                with os.scandir(directory) as entries:
-                    for entry in entries:
-                        if not entry.is_file(follow_symlinks=False):
-                            raise UploadError('UPLOAD_STORAGE_INVALID')
-                        count += 1
-                        if count >= MAX_UPLOAD_FILES:
-                            raise UploadError('UPLOAD_STORAGE_LIMIT')
-            descriptor, name = tempfile.mkstemp(prefix=token + '-', suffix='.part', dir=self.staging)
-            return os.fdopen(descriptor, 'wb'), Path(name)
-        finally:
-            os.close(lease)
+        descriptor, name = tempfile.mkstemp(prefix=token + '-', suffix='.part', dir=self.staging)
+        return os.fdopen(descriptor, 'wb'), Path(name)
 
     def _owned(self, record):
         if isinstance(record, LocalResourceCollectionRecord):

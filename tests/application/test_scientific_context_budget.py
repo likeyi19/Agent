@@ -107,3 +107,24 @@ def test_actual_provider_context_rejection_is_not_called_an_evidence_binding_fai
     result=ask(guarded,'answer','Explain.',model)
     assert result.status=='unavailable' and 'provider rejected' in result.text and 'too large' in result.text
     assert 'binding' not in result.text and 'private transport' not in result.text and len(model.calls)==2
+
+
+def test_reference_count_follows_offered_claims_and_preserves_both_operands():
+    from agent.application.interactive import _present
+    from agent.application.turns import TurnOutcome
+    from agent.application.interactive_schemas import PresentedResponse
+    claims = tuple(sd.ScientificClaim(f'c{i}', 't0', None, f'field{i}', i,
+        dict(pointer=f'/facts/{i}', evidence_sha256='a'*64)) for i in range(96))
+    public = dict(scope='accepted_persisted_summary', limitations=[],
+                  comparison=dict(pairs=[dict(id='pair', left='c0', right='c95')]))
+    refs = [c.claim_id for c in claims]
+    answer = dict(support='supported', paragraphs=[dict(kind='finding', text='Observed.',
+                  citations=refs, comparisons=['pair'])])
+    response = sd.render_response(answer, public, claims)
+    stored = _present(TurnOutcome('answer', 'answered', text=response.explanation, scientific=response))
+    assert [row['claim_id'] for row in stored.scientific['citations']] == refs
+    assert PresentedResponse.from_dict(stored.to_dict()) == stored
+    for invalid in (refs[:-1], refs + ['c0'], refs + ['forged']):
+        answer['paragraphs'][0]['citations'] = invalid
+        with pytest.raises(sd._AnswerFailure):
+            sd.render_response(answer, public, claims)

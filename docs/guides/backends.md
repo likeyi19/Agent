@@ -254,7 +254,7 @@ Set the optional positive integer `ot_max_iterations` to change POT's
 Increasing the solver budget does not guarantee convergence.
 
 The parameter applies to OSP and PT training, RDI integration, cell-state
-reference construction and the Wasserstein evaluations in OSP prediction
+reference construction and Wasserstein distance in OSP response evaluation
 and experimental cCRE knockout evaluation. The native OSP and RDI AnnData
 functions expose the same option. PT prediction evaluation does not use OT.
 Step details show the effective budget and available stage status. Progress
@@ -297,16 +297,42 @@ defaults to the training value and can be changed within the rank capacity
 
 The primary H5AD stores continuous decoder outputs in X, including negative
 values, and trained-encoder CLS representations in `obsm/X_epiagent_osp`
-(with PER) and `obsm/X_epiagent_resting` (without PER). Joint UMAP coordinates,
-state labels and ordered source IDs are in `uns/osp_state_projection`. With
-truth, `uns/observed_stimulated_embeddings` contains the unconditioned truth
-vectors in that state's recorded order. The figure compares latent states and
-predicted TF-IDF changes. Available evaluation uses pooled Query groups and
-reports fitted mean R², directional DA accuracy and Euclidean Wasserstein
-distance. External native TF-IDF requires finite nonnegative values and the
-exact ordered cCRE axis. Supplied preprocessing identities are checked for
-conflicts. Missing declarations remain unverified. Raw measured inputs still
-use the installed preprocessing resources.
+(with PER) and `obsm/X_epiagent_resting` (without PER). Prediction uses only resting
+cells. It publishes signal and change distributions and, when available, a
+joint projection of resting and predicted states in `uns/osp_state_projection`.
+`uns/osp_prediction` identifies the model, source, measured input, feature
+resources and contrast. An entirely resting Query is sufficient.
+
+Use `evaluate_cell_predictions` with `evaluation=perturbation_response` and the
+fixed prediction as `input_path`. The OSP measurement and provenance distinguish
+it from PT. Use the original mixed Query or explicitly select another compatible
+`reference_path`. Specify `reference_label` for the condition column,
+`control_label` for resting cells and `stimulated_label` for stimulated cells.
+Preparation reuses the original contrast only on the matching source and field.
+The measured populations need no pairing with one another. Original resting
+IDs must match the prediction. External measured data use the same preprocessing
+resources and cCRE identities. Native TF-IDF must be finite and nonnegative.
+Missing external frequency declarations remain unverified.
+
+The independent evaluation fits observed on predicted population means with
+an intercept. It repeats this fit after subtracting the same measured resting
+mean on both sides. Each R² covers all cCREs or the 1,000 highest-ranked measured
+DA cCREs. The latter space also defines the Euclidean Wasserstein distance.
+`ot_max_iterations` defaults independently to 2,000,000. Fewer than 1,000 DA
+features leave those top-set metrics unavailable. At each requested N, direction
+accuracy reports available upward and downward counts and their pooled fraction
+correct. A missing direction has no score and partial sets are marked incomplete.
+
+Set `visualize_states=true` for a joint UMAP of all three states. This reuses
+both prediction embeddings and compatible observed stimulated embeddings in
+historical predictions. Otherwise only observed stimulated cells are encoded
+with the original trained encoder. With a separate reference, the plot shows
+the original Query resting and predicted states alongside measured stimulated
+reference cells. The measured resting reference supplies the common numerical
+baseline for changes. Population sizes may differ. Signal evaluation does not
+load weights.
+An evaluation can follow prediction in the same plan or use an existing result.
+If evaluation fails, the verified prediction can supply a subsequent evaluation.
 
 Check `training.json` for optimizer updates and skipped AMP iterations, and
 `training_metrics.json` for per-iteration losses. A short budget can end before
@@ -327,9 +353,9 @@ uses the existing representation visualization workflow.
 
 RDI shows the three representation-specific UMAPs by batch and, with suitable
 annotations, by cell type. Integration metrics remain in the structured results.
-OSP publishes separate signal, change and available joint state plots. Observed
-stimulated truth enables the mean-fit, direction and DA plots when their evidence
-exists. Each published PNG has its own preview and download in the result gallery.
+OSP prediction publishes separate signal, change and available joint state plots.
+Independent evaluation publishes signal and change fits, available direction
+accuracy, a measured DA table and an optional three-state plot. Each published PNG has its own preview and download in the result gallery.
 
 ### Train and reuse a human PT model
 

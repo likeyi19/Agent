@@ -635,7 +635,7 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
     # Catalog-only guidance already admits an explicit empty evidence set. It
     # grants no scientific facts; scientific answers/completion still need one.
     minimum_targets = 0 if admitted.get('intent') == 'guidance' else 1
-    if evidence_targets is not None and not minimum_targets <= len(targets) <= 32:
+    if evidence_targets is not None and len(targets) < minimum_targets:
         raise IntentError('unavailable_context')
     # Completion places the explicitly requested pair first, followed by other
     # accepted execution summaries. Both paths use the same two-source reader.
@@ -1130,9 +1130,8 @@ def response_schema(public, claims):
     """Natural statements carry references, never model-authored evidence values."""
     def references(ids):
         ids = list(ids)
-        return {'type': 'array', 'maxItems': 64,
-                'items': {'type': 'string', 'enum': list(ids)} if ids else {'type': 'string'},
-                **({} if ids else {'maxItems': 0})}
+        return {'type': 'array', 'maxItems': len(ids),
+                'items': {'type': 'string', 'enum': ids} if ids else {'type': 'string'}}
     citations = references(c.claim_id for c in claims)
     def paragraph(kinds, citation_schema):
         return _object(dict(text={'type': 'string', 'minLength': 1, 'maxLength': 2000},
@@ -1213,7 +1212,7 @@ def render_response(result, public, claims):
             raise ValueError('Invalid statement.')
         for field, offered in (('citations', by_id), ('comparisons', pairs)):
             refs = row[field]
-            if (type(refs) is not list or len(refs) > 64
+            if (type(refs) is not list
                     or any(type(key) is not str or key not in offered for key in refs)
                     or len(set(refs)) != len(refs)):
                 raise _AnswerFailure('evidence_binding', 'invalid_reference')
@@ -1637,9 +1636,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
                                   for o in r.outputs if o.name == target['output_name'])
                     return source.run_id, source.step_id, source.accepted_step_sha256, target['subject']
                 selected.extend(t for t in targets if identity(t) not in {identity(s) for s in selected})
-                if len(selected) > 32:
-                    limitations.append('Additional accepted execution summaries were omitted from the bounded comparison context.')
-                targets = tuple(selected[:32])
+                targets = tuple(selected)
                 admitted.update(target=left, comparison=right, detail=detail)
             except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
                 delivery['comparison'] = dict(status='unavailable', reason='accepted_comparison_inputs_unavailable')

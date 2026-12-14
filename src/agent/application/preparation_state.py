@@ -382,15 +382,12 @@ def grouped_requirements(interaction):
 
     def eligible(row):
         details = row.get('applicability', {})
-        if any(details.get(k) for k in ('source_input_types', 'reference_upload', 'starting_population',
-                                         'indexed_selection', 'selection_builder', 'incompatible_method')):
+        if any(details.get(k) for k in ('source_input_types', 'reference_upload', 'incompatible_method')):
             return False
         if row['kind'] == 'resource':
-            return bool(row.get('offers')) and all(
-                'source_field' in o or set(o.get('parameter_change', {})) == {row['argument']}
-                for o in row['offers'])
-        return row['kind'] == 'scalar' and (row.get('choices') or details.get('inline_parameter')
-            or details.get('multiple_selection') or details.get('selection_mapping'))
+            return bool(row.get('offers'))
+        return row['kind'] == 'scalar' and (row.get('choices') or any(details.get(key) for key in (
+            'inline_parameter', 'multiple_selection', 'selection_mapping', 'selection_builder', 'indexed_selection')))
     rows = tuple(row for row in result['requirements'] if eligible(row))
     return rows if len(rows) > 1 and rows[0] == first else ()
 

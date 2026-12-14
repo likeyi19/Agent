@@ -1,14 +1,13 @@
 """Bind a single EpiAgent stimulation contrast to its model and measured cells."""
 from importlib import metadata
-from pathlib import Path
 
 import anndata as ad
 import h5py
 import numpy as np
-import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
+from agent.tools.analysis.cell_representation import OSP_MEASUREMENT as MEASUREMENT
 from agent.tools.analysis.sequence_prediction import write
 from . import epiagent
 from .epiagent_rdi import prepare_sentences
@@ -16,7 +15,6 @@ from .epiagent_rdi import prepare_sentences
 
 ARCHITECTURE = dict(vocab_size=1355449, embedding_dim=512, num_layers=18,
                     num_attention_heads=8, max_rank_embeddings=8192)
-MEASUREMENT = 'osp_predicted_tfidf'
 
 
 def load_model(checkpoint, config, device, *, from_backbone):
@@ -147,6 +145,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
 
 
 def predict(data, checkpoint, frequency, root, options, provenance, bindings, saved):
+    from agent.tools.training_progress import observe_batch_writes, phase
     from epiagent.dataset import TestCellDatasetForOSP, collate_fn_for_OSP_test
     from epiagent.inference import infer_reconstructed_signals
     if saved['model_class'] != 'EpiAgent_OSP' or saved['architecture'] != ARCHITECTURE:
@@ -171,8 +170,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             raise ValueError('Identify the resting population and exact Query labels for the trained contrast')
         selected = data.obs[column].isin(labels)
         if not selected.all():
-            if not (options['query_resting_label'] and options['query_stimulated_label']):
-                raise ValueError('Explicitly identify both Query condition labels to select a subset of the file')
             provenance['excluded_condition_cells'] = int((~selected).sum())
             data = data[selected]
         resting = (data.obs[column] == labels[0]).to_numpy()
@@ -193,7 +190,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
                         annotated_prediction_cells=prediction_annotated, unannotated_prediction_cells=query.n_obs-prediction_annotated,
                         seen_types=seen, unseen_types=others if reference_complete else [],
                         unverified_types=[] if reference_complete else others)
-    truth_types, truth_annotated = _annotations(data.obs.loc[~resting], type_column)
     tfidf, sentences = _signals(query, frequency, options, provenance, bindings)
     device = options['device']
     model = load_model(checkpoint, saved['architecture'], device, from_backbone=False)
@@ -204,8 +200,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         trained_manifest_sha256=options['trained_model_sha256'], base_checkpoint_sha256=saved['checkpoint_sha256'],
         parent_optimizer_updates=saved['optimizer_updates'], representation='X_epiagent_osp',
         embedding_semantics='Trained OSP encoder CLS for resting sentences with additive PER',
-        evaluation_scope='pooled_query_populations', truth_types=truth_types, annotated_truth_cells=truth_annotated,
-        predicted_cells=query.n_obs, truth_cells=int((~resting).sum()), measurement=MEASUREMENT)
+        predicted_cells=query.n_obs, observed_stimulated_cells=int((~resting).sum()), measurement=MEASUREMENT)
     path = root/'predicted.h5ad'
     ad.AnnData(obs=query.obs.copy(), var=query.var.copy()).write_h5ad(path)
     conditioned = []
@@ -213,7 +208,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     with h5py.File(path, 'r+') as handle:
         output = handle.create_dataset('X', (query.n_obs, data.n_vars), dtype='f4', chunks=True)
         output.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
-        for start in range(0, query.n_obs, options['batch_size']):
+        size = options['batch_size']
+        for start in observe_batch_writes(range(0, query.n_obs, size), total=query.n_obs,
+                cell_count=lambda i: min(size, query.n_obs-i), phase='conditional_response'):
             batch = sentences[start:start+options['batch_size']]
             dataset = TestCellDatasetForOSP(batch, perturbation_labels=labels, max_length=options['max_length'], is_random=False)
             loader = DataLoader(dataset, batch_size=len(batch), collate_fn=collate_fn_for_OSP_test)
@@ -227,55 +224,25 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     mean /= query.n_obs
     conditioned = np.concatenate(conditioned)
     embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
-    baseline = epiagent.embed(model, sentences, **embed_options).astype(np.float32)
+    baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32)
     state_vectors = [baseline, conditioned]
     states = ['Observed resting'] * query.n_obs + ['Predicted stimulated'] * query.n_obs
     cell_ids = list(query.obs_names) * 2
     rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel()
-    truth_mean = None
-    features = pd.DataFrame()
-    evaluation = dict(status='unavailable', reason='No true stimulated Query cells supplied')
-    if (~resting).any():
-        truth, truth_sentences = _signals(data[~resting], frequency, options, provenance, bindings)
-        state_vectors.append(epiagent.embed(model, truth_sentences, **embed_options).astype(np.float32))
-        states.extend(['Observed stimulated'] * truth.n_obs)
-        cell_ids.extend(truth.obs_names)
-        truth_mean = np.asarray(truth.X.mean(axis=0, dtype=np.float64)).ravel()
-        evaluation, features = evaluate(tfidf, truth, path, mean, root, rest_mean, truth_mean,
-                                        options.get('ot_max_iterations', 2_000_000))
-        evaluation.update(evaluation_scope=provenance['evaluation_scope'], query_resting_label=labels[0],
-                          query_stimulated_label=labels[1], trained_manifest_sha256=options['trained_model_sha256'],
-                          measurement=MEASUREMENT)
-        write(root/'metrics.json', evaluation)
     del model
-    from .osp_figure import state_projection, draw
+    from .osp_figure import state_projection, draw_prediction, draw_states
+    phase('joint_states')
     projection = state_projection(state_vectors, states, cell_ids, options['seed'])
-    draw(root, projection, mean, rest_mean, truth_mean, features, evaluation)
-    provenance.update(evaluation=evaluation, evaluation_status=evaluation['status'],
-                      state_projection=projection['method'])
+    draw_states(root, projection)
+    draw_prediction(root, mean, rest_mean)
+    provenance['state_projection'] = projection['method']
+    phase('saving_result')
     from anndata.io import write_elem
     with h5py.File(path, 'r+') as handle:
         write_elem(handle['obsm'], 'X_epiagent_osp', conditioned)
         write_elem(handle['obsm'], 'X_epiagent_resting', baseline)
-        if truth_mean is not None:
-            write_elem(handle['uns'], 'observed_stimulated_embeddings', state_vectors[-1])
         write_elem(handle['uns'], 'osp_state_projection', projection)
         write_elem(handle['uns'], 'matrix_semantics', MEASUREMENT)
         write_elem(handle['uns'], 'assembly', 'hg38')
         write_elem(handle['uns'], 'osp_prediction', provenance)
     return query.n_obs
-
-
-def evaluate(rest, truth, path, predicted_mean, root, rest_mean, true_mean, ot_max_iterations=2_000_000):
-    from agent.tools.training_progress import observe_ot
-    from agent.tools.analysis.response_evaluation import rank_measured_features
-    from epiagent.utils import osp_response_metrics
-    indices, scores = rank_measured_features(rest, truth)
-    with h5py.File(path, 'r') as h:
-        metrics, features = osp_response_metrics(predicted_mean, rest_mean, true_mean,
-            h['X'], truth.X, indices, scores, ot_max_iterations, _observe=observe_ot)
-    metrics['ot_max_iterations'] = ot_max_iterations
-    if len(features):
-        features.insert(0, 'ccre', rest.var_names[features['feature_index']])
-        features.to_csv(root/'da_ccres.tsv.gz', sep='\t', index=False)
-    return metrics, features

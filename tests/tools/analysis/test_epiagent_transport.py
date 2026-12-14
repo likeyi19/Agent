@@ -27,9 +27,10 @@ def fixture():
 
 
 def test_managed_ot_contracts():
-    for tool in (owner.OSP_TRAIN, owner.PT_TRAIN, owner.RDI, owner.OSP_PREDICT,
+    for tool in (owner.OSP_TRAIN, owner.PT_TRAIN, owner.RDI,
                  owner.ko.REFERENCE, owner.ko.EVALUATE):
         assert signature(getattr(owner, tool)).parameters['ot_max_iterations'].default == 2_000_000
+    assert 'ot_max_iterations' not in signature(owner.predict_osp_response).parameters
     for fn in (utils.generate_adata_for_OSP, utils.generate_adata_for_RDI):
         spec = metadata('utils.'+fn.__name__, fn)
         assert 'ot_max_iterations' in spec['signature'] and '_observe' not in spec['signature']

@@ -31,7 +31,8 @@ OSP_TRAIN = 'train_osp_model'
 OSP_PREDICT = 'predict_osp_response'
 PT_TRAIN = 'train_pt_model'
 PT_PREDICT = 'predict_pt_response'
-OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, OSP_PREDICT, ko.REFERENCE, ko.EVALUATE)
+OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, ko.REFERENCE, ko.EVALUATE)
+OSP_MEASUREMENT = 'osp_predicted_tfidf'
 DEFAULT_OT_ITERATIONS = 2_000_000
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
@@ -474,7 +475,7 @@ def _prepare_osp_query(arguments, training, context):
             return
         if population == 'by_condition' or arguments.get('condition_column'):
             raise ScientificInputRequired(ScientificInputRequirement('condition_column','condition_column','scalar',
-                messages=('Select the column distinguishing resting inputs and evaluation truth.',)), bindings=arguments)
+                messages=('Select the column identifying resting inputs.',)), bindings=arguments)
         raise ScientificInputRequired(ScientificInputRequirement('query_population','query_population','scalar',
             choices=('resting_only','by_condition'), messages=('Is the whole file resting, or should a condition column select resting cells?',)), bindings=arguments)
     observed = context.existing(source)
@@ -487,18 +488,13 @@ def _prepare_osp_query(arguments, training, context):
     with h5py.File(observed.path) as handle:
         values = set(read_elem(handle['obs'][column]))
     checked_file(observed.path, observed.sha256)
-    roles = ('resting', 'stimulated')
-    labels = {role: arguments.get('query_'+role+'_label') or training[role+'_label'] for role in roles}
-    for role in roles:
-        if role == 'stimulated' and (population == 'resting_only' or values <= {labels['resting']}):
-            continue
-        if labels[role] not in values or (values - set(labels.values()) and not arguments.get('query_'+role+'_label') and population != 'resting_only'):
-            key = 'query_'+role+'_label'
-            other = labels['stimulated' if role == 'resting' else 'resting']
-            choices = tuple(sorted(v for v in values if isinstance(v, str) and v != other))
-            if choices:
-                raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar', choices=choices,
-                    messages=(f'Which Query value represents the trained {role} condition {training[role+"_label"]}?',)), bindings=arguments)
+    resting = arguments.get('query_resting_label') or training['resting_label']
+    if resting not in values:
+        choices = tuple(sorted(v for v in values if isinstance(v, str) and v.strip()))
+        raise ScientificInputRequired(ScientificInputRequirement('query_resting_label', 'query_resting_label',
+            'scalar', choices=choices,
+            messages=(f"Which Query value represents the trained resting condition {training['resting_label']}?",)),
+            bindings=arguments)
 
 
 def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False,
@@ -653,7 +649,8 @@ def _owner(tool):
     if tool in HISTORICAL_FIGURES:
         figures += (HISTORICAL_FIGURES[tool],)
     old_profile = digest([kind, 'upstream representation learning v1'])
-    profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
+    figures_profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
+    profile = digest([kind, 'prediction only v3']) if tool == OSP_PREDICT else figures_profile
     def publication_files(value):
         if tool == TRAIN and cancer.is_cancer(value['training']):
             return {'model.pth', 'training.json', 'training.csv', 'training.png', *value['output_files']}
@@ -706,6 +703,8 @@ def _owner(tool):
                 required.extend(['osp-signal.png','osp-change.png'])
                 if value['provenance']['state_projection'] == 'Joint UMAP':
                     required.append('osp-states.png')
+                if value['profile'] == profile:
+                    return required
                 if value['provenance']['truth_cells']:
                     required.append('osp-fitting.png')
                     if 'da_ccres.tsv.gz' in value['output_files']:
@@ -739,7 +738,8 @@ def _owner(tool):
         return value['output_files']
 
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
-        profile=profile, historical_profiles=(old_profile,) if titles and tool not in ko.TOOLS else (),
+        profile=profile, historical_profiles=(old_profile, figures_profile) if tool == OSP_PREDICT else
+            (old_profile,) if titles and tool not in ko.TOOLS else (),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=publication_files,
         arguments=_serialize, outputs=outputs)
     result_fields = dict(status=(str,), method=(str,), species=(str,), n_cells=(int,), runtime_seconds=(float,),
@@ -867,8 +867,7 @@ def predict_osp_response(input_path, output_dir, method, species, assembly, trai
                          trained_model_sha256, *, cell_type_column=None, condition_column=None,
                          query_population=None, query_resting_label=None, query_stimulated_label=None,
                          model_resource_id=None, matrix_semantics=None, batch_size=None, max_length=None,
-                         seed=None, device=None,
-                         ot_max_iterations=DEFAULT_OT_ITERATIONS):
+                         seed=None, device=None):
     return execute(OSP_PREDICT, locals())
 
 
@@ -958,7 +957,7 @@ def _execute(tool, args, execution_identity, *, prior=None):
     owner = OWNERS[tool]
     training = tool in TRAINERS
     from agent.tools.training_progress import phase, observe_trainer
-    if training or tool in (EMBED, PREDICT, IMPUTE): phase('preparing_data')
+    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('preparing_data')
     function = globals()[tool]
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
@@ -1215,7 +1214,7 @@ def _execute(tool, args, execution_identity, *, prior=None):
             if official:
                 classes = encoded_classes
     n_cells = data.n_obs if data is not None else 0
-    if training or tool in (EMBED, PREDICT, IMPUTE): phase('loading_model')
+    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('loading_model')
     if tool in ko.TOOLS:
         provenance['setting_sources'] = {
             k: ('execution_argument' if args.get(k) is not None else
@@ -1416,7 +1415,7 @@ def _execute(tool, args, execution_identity, *, prior=None):
                    uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
-    if training or tool in (EMBED, PREDICT, IMPUTE): phase('verifying_publication')
+    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_closure(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,

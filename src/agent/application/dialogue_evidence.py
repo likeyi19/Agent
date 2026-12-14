@@ -1423,7 +1423,8 @@ def field_semantics(registry, tool, field, *, function=None):
                              description=descriptions[tool])
     if tool == 'evaluate_cell_predictions' and (field == 'metrics' or field.startswith('metrics.')):
         semantics.update(kind='prediction_evaluation', description_source='accepted_prediction_metrics',
-            description='For perturbation_response, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. '
+            description='For PT, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. For OSP, fitted R² compares mean stimulated signals or their changes from the same measured resting baseline, across all or the top 1000 measured DA cCREs. Wasserstein uses the latter space. '
+            'OSP joint plots show the prediction Query resting and predicted cells with measured stimulated cells. A separate reference supplies its own resting mean for both changes. '
             'DA ranks use measured populations. Direction accuracy compares the signs after subtracting the measured control mean.')
         parts = field.split('.')
         dimension = metric_dimension_label(tool, field if len(parts) <= 2 else field.rsplit('.', 1)[0])

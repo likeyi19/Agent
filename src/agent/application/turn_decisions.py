@@ -296,7 +296,10 @@ def argument_identity(item):
 
 
 def _validate_arguments(arguments):
-    if (type(arguments) is not tuple or len(arguments) > MAX_SCIENTIFIC_ARGUMENTS
+    # The interpreter budget applies to its own proposals. Structured entries
+    # are already scoped by the submitted form and request byte budget.
+    if (type(arguments) is not tuple
+            or sum(isinstance(item, ScopedArgument) for item in arguments) > MAX_SCIENTIFIC_ARGUMENTS
             or any(not isinstance(item, (ScopedArgument, ExplicitArgument)) for item in arguments)):
         raise ValueError('Invalid bounded scientific arguments.')
     identities = [argument_identity(item) for item in arguments]
@@ -861,7 +864,8 @@ def _shape(value, keys):
 
 
 def _scientific_arguments(value):
-    if type(value) is not list or len(value) > MAX_SCIENTIFIC_ARGUMENTS:
+    if (type(value) is not list or
+            sum(item.get('origin') != 'structured' for item in value) > MAX_SCIENTIFIC_ARGUMENTS):
         raise IntentError('invalid_decision')
     result = []
     for item in value:

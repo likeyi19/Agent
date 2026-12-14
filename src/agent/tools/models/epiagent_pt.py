@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from agent.tools.analysis.cell_representation import selected_genes
 from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, hgnc_resource, identities, selected_symbols, vocabulary
 from agent.tools.analysis.sequence_prediction import write
-from agent.tools.training_progress import observe_trainer, phase
+from agent.tools.training_progress import observe_trainer, phase, observe_batch_writes
 from . import epiagent
 from .cell_prediction import imputation_features
 from .epiagent_osp import ARCHITECTURE, _signals
@@ -266,7 +266,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     device = options['device']
     model = load_model(checkpoint, graph, len(axis), device, from_backbone=False).eval()
     common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
-    resting = epiagent.embed(model, sentences, **common).astype('f4')
+    resting = epiagent.embed(model, sentences, phase='resting_embeddings', **common).astype('f4')
     rows = []
     for gene in requested:
         obs = data.obs.copy()
@@ -293,21 +293,23 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         X = h.create_dataset('X', shape=(len(obs),len(axis)),dtype='f4',chunks=True)
         X.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
         start = 0
-        for gene in requested:
-            for batch in loader:
-                stop = start + len(batch)
-                result = model(batch.to(device), cls_condition_cached=genes[graph['genes'].index(gene)].expand(len(batch),-1),
-                               return_SD_output=True)
-                signal = result['predicted_signals'].float().cpu().numpy()
-                if not np.isfinite(signal).all():
-                    raise ValueError('Nonfinite PT decoder output')
-                X[start:stop] = signal
-                conditioned[start:stop] = result['transformer_outputs'][:,0].float().cpu().numpy()
-                start = stop
+        batches = ((gene, batch) for gene in requested for batch in loader)
+        for gene, batch in observe_batch_writes(batches, total=len(obs), cell_count=lambda item: len(item[1]),
+                                                phase='conditional_response'):
+            stop = start + len(batch)
+            result = model(batch.to(device), cls_condition_cached=genes[graph['genes'].index(gene)].expand(len(batch),-1),
+                           return_SD_output=True)
+            signal = result['predicted_signals'].float().cpu().numpy()
+            if not np.isfinite(signal).all():
+                raise ValueError('Nonfinite PT decoder output')
+            X[start:stop] = signal
+            conditioned[start:stop] = result['transformer_outputs'][:,0].float().cpu().numpy()
+            start = stop
         summarize_query(X, tfidf.X[:, axis], frozen.ccre, requested, graph, data.obs, context, root)
         write_elem(h['obsm'],'X_epiagent_pt',conditioned)
         write_elem(h['obsm'],'X_epiagent_control',np.tile(resting,(len(requested),1)))
         groups = ['Control']*len(resting) + list(obs.target_gene)
+        phase('joint_states')
         projection = state_projection([resting,conditioned],groups,list(data.obs_names)+list(obs.query_cell_id),options['seed'])
         write_elem(h['uns'],'pt_state_projection',projection)
         if 'coordinates' in projection:

@@ -774,6 +774,24 @@ class AnalysisSessions:
                 *(b for b in focused if b in inventory),
                 *(b for output in revision.outputs for b in sources[output]),
                 *(b for output in order for b in sources[output]))))
+            # Scope failed-step operands to the previous scientific turn on
+            # this captured base. They never become selected Revision outputs.
+            if selected_outputs is None:
+                from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
+                preceding = {i.turn_id for i in state.interactions[:state.interactions.index(matches[0])]}
+                previous = next((t for t in reversed(state.turns) if t.turn_id in preceding), None)
+                if (previous and previous.status == 'failed' and previous.run_id
+                        and previous.base_revision_id == revision.revision_id
+                        and previous.base_generation == interaction.base_generation):
+                    registry = self._application.registry
+                    try:
+                        ports = failed_step_inputs(self._run(previous), registry)
+                    except RunNotFoundError:
+                        ports = {}
+                    for step_id, port in ports:
+                        binding = bind_output(self._application.run_store, registry, previous.run_id, step_id, port)
+                        labels[binding] = f'Verified input of the previous failed step · {binding.tool_name} · {port}'
+                        bindings[binding] = []
             for binding in preferred:
                 bindings[binding] = []
             for output in revision.outputs:

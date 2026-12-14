@@ -36,13 +36,13 @@ def prepare(data, frequency_path, *, continuous=False):
     return (tfidf if continuous else counts), tfidf.obs['cell_sentences'].tolist()
 
 
-def embed(model, sentences, *, device, batch_size, max_length, is_random=True):
+def embed(model, sentences, *, device, batch_size, max_length, is_random=True, phase='embedding_inference'):
     from epiagent.dataset import CellDataset, collate_fn
     from epiagent.inference import infer_cell_embeddings
     from agent.tools.training_progress import observe_inference
     dataset = CellDataset(sentences, max_length=max_length, is_random=is_random)
     loader = DataLoader(dataset, batch_size=batch_size, collate_fn=collate_fn)
-    return infer_cell_embeddings(model, device, observe_inference(loader, phase='embedding_inference'))
+    return infer_cell_embeddings(model, device, observe_inference(loader, phase=phase))
 
 
 def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size,

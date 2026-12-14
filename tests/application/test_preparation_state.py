@@ -625,3 +625,37 @@ def test_observation_statistic_collects_independent_dimensions_and_measure(tmp_p
         'groupby': ('arm', 'site'), 'value_field': ('x', 'y')}
     assert prepare_operation(dict(input_path=str(path), statistic='mean', groupby='site',
                                   value_field='x'), context)['input_sha256'] == obj.sha256
+
+
+def test_mixed_requirements_share_one_version_and_submission(store):
+    origin, base = pending(store)
+    def row(key, choices=(), **details):
+        return dict(replace(base, port=key, argument=key, choices=choices).to_dict(), applicability=details)
+
+    rows = [row('first', ('A',)), row('second', ('B',)), row('column', ('day', 'wave')),
+            row('steps', inline_parameter=True), row('description', inline_parameter=True),
+            row('members', multiple_selection=[dict(value='id', label='ID')], select_all=False),
+            row('blocks', selection_builder=dict(items=[dict(value='a', label='A')])),
+            row('traits', indexed_selection=dict(label='Search'))]
+    origin = replace(origin, admitted=dict(preparation_result=owner.question(origin.preparation, origin, rows)))
+    group = owner.grouped_requirements(origin)
+    assert [owner.question_mode(r) for r in group] == [
+        'confirm', 'confirm', 'select', 'provide', 'provide', 'select', 'select', 'select']
+    selected = {c['requirement_id']: c['handle'] for c in owner.choices(origin)}
+    assert set(owner.selected_handles(origin, dict(handles=list(selected.values())))) == set(selected)
+    assert len(selected) == len(rows)
+
+
+def test_large_structured_group_is_independent_of_interpreter_proposal_budget():
+    from agent.web.app import SubmitTurn
+    from agent.application.turn_decisions import _scientific_arguments, _validate_arguments
+
+    rows = [dict(tool='call_scATAC_peaks', step_id=f'peaks{i}', argument='effective_genome_size',
+                 value=100, origin='structured') for i in range(40)]
+    submitted = SubmitTurn(turn_id='reply', expected_generation=1, parameter_overrides=rows,
+        clarification_choice=dict(question_turn_id='question', handles=[f'option{i}' for i in range(len(rows))]))
+    values = _scientific_arguments(submitted.parameter_overrides)
+    _validate_arguments(values)
+    assert len(values) == len(rows)
+    with pytest.raises(ValueError, match='Duplicate'):
+        _validate_arguments(values + values[:1])

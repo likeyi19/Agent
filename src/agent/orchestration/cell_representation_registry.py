@@ -51,7 +51,9 @@ def matrix_contract(name, args):
                         'representations':('X_epiagent_pt','X_epiagent_control'), 'produced_representation':'X_epiagent_pt',
                         'obsm.X_epiagent_pt':True, 'obsm.X_epiagent_control':True})
     elif name == owner.OSP_PREDICT:
-        dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp',), 'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True})
+        dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp', 'X_epiagent_resting'),
+                        'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True,
+                        'obsm.X_epiagent_resting': True})
     elif name == owner.IMPUTE:
         dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'count_values.X':False})
         inputs['feature_axis'] = {'format': 'h5ad'}
@@ -385,6 +387,7 @@ def tool_specs():
             scientific_contract=partial(matrix_contract, name),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
+                tables=(('da_ccres.tsv.gz', 'tsv.gz'),) if name == owner.OSP_PREDICT else (),
                 h5ad_roles=(owner.DATA_FILES[name],'population.h5ad') if name in (ko.REFERENCE,ko.SIMULATE) else ('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
@@ -403,7 +406,7 @@ def tool_specs():
                  owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Select supervised genes; all other measured genes are held out entirely.',
                  owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
                  owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
-                 owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Optional stimulated Query rows in the same H5AD supply independent evaluation only.',
+                 owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Only resting cells enter inference. For requested evaluation compose evaluate_cell_predictions with perturbation_response and the measured mixed Query or another selected reference.',
                  owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
                  owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
                  owner.TRAIN:'Fine-tune on observed accessibility. For EpiZooCancer select model_type=epizoo_cancer and human hg38 cells. Use an actual cancer observation field and selected labels. Start from official pretrained EpiZoo or reuse a selected accepted EpiZooCancer checkpoint and its label mapping. Leave unknown selections to Preparation.',
@@ -462,6 +465,14 @@ def cross_species_spec(operation):
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
 
+def _prediction_reference(args):
+    from agent.schemas import PriorOutputRef
+    source = args.get('input_path')
+    return args.get('evaluation') == 'imputation' or (
+        args.get('evaluation') == 'perturbation_response' and isinstance(source, PriorOutputRef)
+        and source.binding.tool_name == owner.OSP_PREDICT)
+
+
 def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
     from agent.tools.analysis.annotation_evaluation import MODES
@@ -480,7 +491,7 @@ def evaluation_spec():
             upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)))
     required['input_path'] = inputs['input_path']
     optional = dict(reference_path=inputs['reference_path'],
-        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.',
+        reference_label=arg((str,), 'Measured labels or OSP stimulation condition column. For PT, select the column containing the control and single-gene perturbation labels.',
                            operand_message='preparation.referenceAnnotationField', scientific_parameter=True, conversational_exact_string=True, observation_source='reference',
                            provenance=PlanningProvenanceRole.REFERENCE),
         prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).',
@@ -491,9 +502,15 @@ def evaluation_spec():
         choices=(*owner.MEASUREMENTS, 'native_tfidf'), scientific_parameter=True, conversational_choice=True),
         reference_assembly=arg((str,), 'Assembly of the measured reference.', choices=('hg38', 'mm10'),
         scientific_parameter=True, conversational_choice=True),
-        control_label=arg((str,), 'Exact measured control label for PT evaluation.',
+        control_label=arg((str,), 'Exact measured control or resting label for population evaluation.',
         category_field='reference_label', operand_message='preparation.controlCategory',
         scientific_parameter=True, conversational_exact_string=True),
+        stimulated_label=arg((str,), 'Exact measured stimulated label for OSP evaluation.',
+            category_field='reference_label', operand_message='preparation.stimulatedCategory',
+            scientific_parameter=True, conversational_exact_string=True),
+        ot_max_iterations=arg((int,), 'OSP evaluation only. Maximum POT iterations for Wasserstein distance, default 2000000.',
+            minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations'),
+        visualize_states=arg((bool,), 'Request joint measured and predicted OSP cell-state UMAP.', scientific_parameter=True),
         context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.', operand_message='preparation.contextField',
         scientific_parameter=True, conversational_exact_string=True, observation_source='reference'))
     optional.update(classification_mode=arg((str,), 'Original label metrics by default. Standardized adds verified identities. Hierarchical also adds directional CL relationships.',
@@ -529,7 +546,7 @@ def evaluation_spec():
     pub = ev.publication
     output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
     return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
-        preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_path', 'reference_matrix_semantics', 'reference_model_resource_id', 'stage_sources')),
+        preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_path', 'reference_matrix_semantics', 'reference_model_resource_id', 'stage_sources', 'ot_max_iterations', 'reference_label', 'control_label', 'stimulated_label', 'reference_assembly')),
         scientific_contract=lambda args: ScientificContract(effects={'dataset_focus': 'preserve'}) if args.get('evaluation') == 'classification'
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
                                     effects={'dataset_focus': 'preserve'}, parameters={'required_ports': ('label_stages',)})
@@ -538,22 +555,23 @@ def evaluation_spec():
                                     effects={'dataset_focus': 'preserve'} if args.get('evaluation') == 'imputation' else {},
                                     parameters={'required_ports': ('reference',),
                                         **({'reference_lineage': {'reference': 'predictions'}}
-                                           if args.get('evaluation') == 'imputation' else {})}),
+                                           if _prediction_reference(args) else {})}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
         source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
         scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES,
             tables=tuple((prefix + role, 'tsv') for prefix in ('', 'standardized-')
-                         for role in ev.CLASSIFICATION_TABLES) + (('sankey.tsv', 'tsv'),)),
+                         for role in ev.CLASSIFICATION_TABLES) + (('sankey.tsv', 'tsv'), ('da_ccres.tsv.gz', 'tsv.gz'), ('pt-da.tsv.gz', 'tsv.gz'))),
         result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('evaluation',),describe=pub.describe,
             publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
             independent_active_publications=True),
-        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation or single-gene perturbation response predictions against measured reference data.',
+        planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation, OSP stimulation or PT single-gene perturbation response predictions against measured reference data.',
             'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
             'Classification delivers confusion matrices, per-class metrics, composition, Sankey and a comparison on any suitable existing UMAP coordinates. Coordinates are optional.',
             'Use label_correspondence with ordered label_stages to compare categorical stages aligned by cell IDs independently of classification metrics.',
             'Imputation assessment produces native Pearson correlations for fixed reconstructed and measured cell profiles and cCREs. It selects the exact original measured source when available. Cell-type labels are optional and add a comparison to measured cell-type means. Keep PCA and clustering independent.',
+            'Use perturbation_response for fixed OSP or PT predictions. OSP uses pooled measured resting and stimulated populations, fitted mean and change R², direction accuracy and Wasserstein distance. Use visualize_states for a requested joint UMAP. Reuse the original mixed Query contrast unless a different measured reference is selected.',
             'For PT, match cCREs and experimental populations by target and context. Compare mean signals and direction accuracy without paired cells. For classification and imputation align individual cells.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))

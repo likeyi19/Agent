@@ -115,13 +115,59 @@ def bind_output(store, registry, run_id, step_id, port_name):
     return _bound_output(store, registry, run_id, step_id, port_name)[0]
 
 
+def failed_step_inputs(state, registry):
+    """Only independent publications actually consumed by a failed step.
+
+    This selects candidate ports, never a successful Run. Binding still verifies
+    the recorded execution identity, step anchor and scientific authority.
+    """
+    from agent.schemas import StepOutputRef, StepStatus
+    from agent.tools.scientific_authority import qualified_port
+
+    if state.lifecycle_status is not RunLifecycleStatus.FAILED or state.plan is None:
+        return {}
+    steps = {s.step_id: s for s in state.steps}
+    inputs = {}
+    for planned in state.plan.steps:
+        failed = steps.get(planned.step_id)
+        if (failed is None or failed.status is not StepStatus.FAILED
+                or failed.tool_name != planned.tool_name or not failed.resolved_arguments):
+            continue
+        for key, ref in planned.arguments.items():
+            if not isinstance(ref, StepOutputRef) or ref.step_id not in planned.depends_on:
+                continue
+            source = steps.get(ref.step_id)
+            if (source is None or source.status is not StepStatus.SUCCEEDED or not source.result
+                    or source.result.get(ref.output_key) is None
+                    or failed.resolved_arguments.get(key) != source.result[ref.output_key]):
+                continue
+            verification = source.verification
+            if (not verification or not verification.passed
+                    or (verification.artifact_authority or {}).get('schema_version') != 2):
+                continue
+            spec = registry.get(source.tool_name)
+            hooks = spec.scientific_authority
+            if hooks is None or not hooks.independent_active_publications:
+                continue
+            ports = _publication_ports(spec, source.result, ref.output_key)
+            if len(ports) != 1:
+                continue
+            port = ports[0]
+            if (port.accepted_file_sha256_field is None and qualified_port(source.tool_name, port.name, registry)
+                    and ref.output_key == port.members[0].field_name
+                    and all(source.result.get(m.field_name) is not None for m in port.members)):
+                inputs[source.step_id, port.name] = ref.output_key
+    return inputs
+
+
 def _bound_output(store, registry, run_id, step_id, port_name):
     """Resolve the port and retain its already checked immutable step locally."""
     from .verification_authority import _accepted, _accepted_step
     state = store.load(run_id)
     if state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
         from .annotation_runs import allows_prerequisite
-        if not allows_prerequisite(store, run_id, step_id, _LOADING.get()):
+        if ((step_id, port_name) not in failed_step_inputs(state, registry)
+                and not allows_prerequisite(store, run_id, step_id, _LOADING.get())):
             raise AuthorityError('Historical source run is not terminal successful.')
     stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
     spec = registry.get(stored.tool_name)
@@ -308,7 +354,9 @@ def _optional_member_binding(run_id, step_id, output_key, anchor, store, registr
     """
     from .verification_authority import _accepted, _accepted_step, _qualified_records
     state = store.load(run_id)
-    if state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
+    if (state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED
+            and not any(sid == step_id and key == output_key
+                        for (sid, _), key in failed_step_inputs(state, registry).items())):
         raise AuthorityError('Historical source run is not terminal successful.')
     stored, _, _ = _accepted_step(store, run_id, step_id)
     if accepted_step_digest(stored) != anchor or output_key not in stored.result:

@@ -140,3 +140,38 @@ def test_nested_axes_and_unrelated_populations_are_distinct():
     assert {(row['label'], tuple(row['sources'])) for row in summary} == {
         ('Integrated / Asw · Mean', ('left',)), ('Raw / Asw · Mean', ('left',)),
         ('Cells', ('left',)), ('Cells', ('right',))}
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_response_fit_summary_distinguishes_measurement_and_change(legacy):
+    from agent.application.result_summary import revision_summary
+    signal = dict(measurement='osp_predicted_tfidf', r2_all=0., r2_top1000=.3, wasserstein_top1000=2.,
+                  truth_cells=7, predicted_cells=8, evaluation_scope='pooled_query_populations')
+    if legacy:
+        facts = dict(evaluation=signal)
+    else:
+        signal.update(change_r2_all=.4, change_r2_top1000=.6)
+        facts = dict(evaluation='perturbation_response', metrics=signal)
+    rows = revision_summary([summary_group('output', facts)], (), [])
+    assert [row['key'] for row in rows] == [
+        'r2_all', 'r2_top1000', *([] if legacy else ['change_r2_all', 'change_r2_top1000']),
+        'wasserstein_top1000', 'predicted_cells', *(['truth_cells'] if legacy else [])]
+    assert rows[0]['value'] == 0.
+
+
+def test_compound_summary_keeps_primary_outcomes_with_requested_supporting_facts():
+    from agent.application.result_summary import revision_summary
+    prediction = summary_group('fixed', dict(predicted_cells=8, n_cells=8, observed_stimulated_cells=7,
+        measurement='osp_predicted_tfidf', n_features=1000))
+    scores = dict(predicted_cells=8, truth_cells=7, resting_cells=6, direction_accuracy={'100': {'up': .5}},
+                  change_r2_top1000=.2, r2_all=.1, wasserstein_top1000=1., r2_top1000=.8, change_r2_all=.3)
+    evaluation = summary_group('score', dict(metrics=scores), parents=('fixed',))
+    selected = [dict(output='fixed', field=field) for field in
+                ('predicted_cells', 'observed_stimulated_cells', 'measurement', 'n_features')]
+    selected += [dict(output='score', field='metrics.' + field) for field in ('truth_cells', 'resting_cells')]
+    rows = revision_summary([prediction, evaluation], (), selected)
+    assert [row['key'] for row in rows] == ['r2_all', 'r2_top1000', 'change_r2_all',
+        'change_r2_top1000', 'wasserstein_top1000', 'predicted_cells']
+    assert rows[0]['label'].startswith('Mean accessibility')
+    assert rows[2]['label'].startswith('Mean change')
+    assert rows[4]['label'].startswith('Wasserstein distance')

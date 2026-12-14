@@ -14,9 +14,10 @@ TRAINING_FUNCTIONS = {
     'epizoo': {'train.EpiZooFinetuneTrainer.train', 'train.EpiZooAnnotationTrainer.train','train.EpiZooXPostTrainer.train',
                'train.EpiZooSeqTrainer.train', 'train.EpiZooCancerTrainer.train'},
 }
-_INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction'}
+_INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction',
+                     'resting_embeddings', 'conditional_response', 'stimulated_embeddings'}
 _PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
-                              'saving_checkpoint', 'evaluating_reference', 'verifying_publication', 'saving_result'}
+                              'saving_checkpoint', 'evaluating_reference', 'joint_states', 'response_metrics', 'verifying_publication', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
 _INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))
 
@@ -29,8 +30,10 @@ def target(tool, args):
     if tool == 'invoke_native_function':
         return (args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
                 or native_ot(args.get('package'), args.get('function_name')))
+    if tool == 'evaluate_cell_predictions':
+        return args.get('evaluation') == 'perturbation_response'
     return tool in _INFERENCE or tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
-                    'integrate_reference_data', 'train_osp_model', 'predict_osp_response',
+                    'integrate_reference_data', 'train_osp_model', 'predict_osp_response', 'predict_pt_response',
                     'build_cell_state_reference', 'evaluate_ccre_knockout', 'train_pt_model', 'train_regulatory_sequence_model')
 
 
@@ -109,7 +112,7 @@ def _set_phase(value, name):
                 evidence.setdefault(key, item)
     except (OSError, ValueError, KeyError):
         obs = {}
-    if name in ('preparing_ot', 'training'):
+    if name in ('preparing_ot', 'training', 'joint_states', 'response_metrics'):
         obs = {}
     _write(value, dict(obs, phase=name))
 
@@ -206,7 +209,7 @@ def view(run, step):
         if obs['phase'] not in _PHASES:
             return None
         elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(step.started_at)
-        inference = step.tool_name in _INFERENCE
+        inference = step.tool_name in _INFERENCE or obs['phase'] in _INFERENCE_PHASES
         result = dict(phase=obs['phase'], elapsed_seconds=max(0, int(elapsed.total_seconds())))
         done, total = obs.get('completed'), obs.get('total')
         if type(done) is int and type(total) is int and total > 0 and 0 <= done <= total:

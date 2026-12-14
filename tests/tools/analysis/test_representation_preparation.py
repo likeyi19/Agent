@@ -251,16 +251,16 @@ def test_ot_preparation_owns_only_registered_budgets():
 
     registry = build_default_tool_registry()
     assert {name for name in registry.names()
-            if 'ot_max_iterations' in registry.get(name).application_inputs} == set(owner.OT_TOOLS)
+            if 'ot_max_iterations' in registry.get(name).application_inputs} == {*owner.OT_TOOLS, 'evaluate_cell_predictions'}
 
 
 @pytest.mark.parametrize('settings, expected', [({}, 2_000_000), ({'ot_max_iterations': 10_000_000}, 10_000_000)])
 def test_osp_budget_survives_species_clarification(monkeypatch, settings, expected):
     from agent.orchestration import build_default_tool_registry
 
-    tool = build_default_tool_registry().get(owner.OSP_PREDICT)
+    tool = build_default_tool_registry().get(owner.OSP_TRAIN)
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: []))
-    args = dict(method='epiagent', query_population='by_condition', **settings)
+    args = dict(method='epiagent', **settings)
     with pytest.raises(ScientificInputRequired) as question:
         tool.preparation_owner(args, prepared_context())
     assert question.value.requirements[0].argument == 'species'

@@ -98,7 +98,7 @@ class SubmitTurn(_Body):
     clarification_choice: ClarificationChoice | ClarificationBatch | None = None
     rerun_revision_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     resume_task_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
-    parameter_overrides: list[dict] = Field(default_factory=list, max_length=32)
+    parameter_overrides: list[dict] = Field(default_factory=list)
     candidate_selection: dict[str, str] | None = None
     selected_results: list[dict] = Field(default_factory=list, max_length=32)
 

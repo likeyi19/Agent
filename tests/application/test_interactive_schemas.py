@@ -276,3 +276,37 @@ def test_native_step_function_comes_from_result_resolved_arguments_or_its_plan()
     assert _step_function(step,run)=='snapatac2.pp.filter_cells'
     step.step_id='other';step.result={};step.resolved_arguments={}
     assert _step_function(step,run) is None
+
+
+def test_reference_metadata_survives_large_complete_presentation():
+    # Metadata is pinned to evidence, independently of the size of generated prose.
+    targets = [dict(revision_id='rev', output_name=f'output{i}', subject=None) for i in range(72)]
+    citations = [dict(claim_id=f'c{i}', field=f'metrics.field{i}',
+                      source=dict(evidence_sha256='a'*64, pointer='/'+'p'*700)) for i in range(400)]
+    pins = [dict(presentation_pin(), artifact_id=f'{i:064x}') for i in range(37)]
+    response = PresentedResponse('execute', 'activated', 'Results', version=3, artifacts=pins,
+        scientific=dict(support='supported', availability='generated', evidence_scope='accepted_persisted_summary',
+                        limitations=['Available by group.']*129, targets=targets, citations=citations))
+    encoded = json.dumps(response.to_dict())
+    assert len(encoded.encode()) > 262_144
+    assert PresentedResponse.from_dict(json.loads(encoded)) == response
+    for key, expected in [('targets', targets), ('citations', citations)]:
+        assert response.to_dict()['scientific'][key] == expected
+    with pytest.raises(ValueError, match='Duplicate scientific'):
+        PresentedResponse.from_dict(response.to_dict() | {
+            'scientific': dict(response.scientific, targets=targets + targets[:1])})
+
+
+def test_result_inventory_keeps_all_groups_and_scientific_files(monkeypatch):
+    from agent.application import native_delivery
+    definitions = native_delivery.definitions()
+    monkeypatch.setattr(native_delivery, 'definitions', lambda: definitions)
+    outputs = tuple(f'o{i}' for i in range(1001))
+    groups = tuple(dict(canonical_output=name, outputs=[dict(name=name)]) for name in outputs)
+    files = tuple(ScientificArtifactHandle(f'{i:064x}', 'scientific_analysis', 'b'*64, 'rev', 'turn',
+        1, 'analysis.h5ad', 'Embeddings and UMAP — safe export') for i in range(len(outputs)))
+    view = RevisionView('rev', None, 'turn', True, outputs, evidence_outputs=outputs,
+                        scientific_artifacts=files, result_groups=groups)
+    assert len(view.result_groups) == len(view.scientific_artifacts) == len(view.evidence_outputs) == 1001
+    with pytest.raises(ValueError, match='Duplicate interactive'):
+        RevisionView('rev', None, 'turn', True, outputs, scientific_artifacts=files + files[:1])

@@ -26,6 +26,22 @@ for metric, title in CORRELATION_TITLES.items():
     DELIVERY_FILES[name + '.png'] = (title, 'image/png')
     DELIVERY_FILES[name + '.svg'] = (title + ' (vector figure)', 'image/svg+xml')
 
+# Display order shared by historical inline and independent evaluations.
+RESPONSE_FIT_TITLES = {
+    'r2_all': 'Mean accessibility · fitted R² · all cCREs',
+    'r2_top1000': 'Mean accessibility · fitted R² · top 1,000 DA cCREs',
+    'change_r2_all': 'Mean change · fitted R² · all cCREs',
+    'change_r2_top1000': 'Mean change · fitted R² · top 1,000 DA cCREs',
+    'wasserstein_top1000': 'Wasserstein distance · top 1,000 DA cCREs',
+}
+OSP_FIGURES = {
+    'osp-fitting.png': 'Fitted mean accessibility across cCREs',
+    'osp-change-fitting.png': 'Fitted accessibility change relative to measured resting cells',
+    'osp-direction.png': 'Direction accuracy at measured differential cCREs',
+    'osp-states.png': 'Joint UMAP of Query resting and predicted cells with measured stimulated cells',
+}
+DELIVERY_FILES.update({name: (title, 'image/png') for name, title in OSP_FIGURES.items()})
+DELIVERY_FILES['da_ccres.tsv.gz'] = ('Measured differential cCREs and predicted changes', 'application/gzip')
 PT_FIGURES = {
     'pt-means.png': 'Predicted and measured mean accessibility at measured DA cCREs',
     'pt-direction.png': 'Direction accuracy by measured accessibility change',
@@ -55,7 +71,7 @@ FIGURES = (
     ('umap-comparison.png', 'classification_umap'),
     ('correlations.png', 'imputation_correlations'),
     *((metric.replace('_', '-') + '.png', metric) for metric in CORRELATION_TITLES),
-    *((name, Path(name).stem) for name in PT_FIGURES),
+    *((name, Path(name).stem) for name in (*PT_FIGURES, *OSP_FIGURES)),
 )
 SANKEY_FILES = ('sankey.png', 'sankey.tsv', 'sankey.json')
 CLASSIFICATION_PROFILE = digest([KIND, 4])
@@ -70,6 +86,15 @@ DELIVERY_FILES['sankey.svg'] = ('Label correspondence (vector figure)', 'image/s
 
 def evaluation_files(value):
     if value['result']['evaluation'] == 'perturbation_response':
+        if value.get('response_model') == 'OSP':
+            files = ['metrics.json', 'osp-fitting.png', 'osp-change-fitting.png']
+            if value['has_measured_da']:
+                files.append('da_ccres.tsv.gz')
+            if value['has_direction']:
+                files.append('osp-direction.png')
+            if value['has_states']:
+                files.append('osp-states.png')
+            return tuple(files)
         if value['has_measured_da']:
             return ('metrics.json', 'pt-da.tsv.gz', *PT_FIGURES)
         return ('metrics.json',)
@@ -179,6 +204,8 @@ def prepare_operation(arguments, context):
     from agent.tools._file_identity import checked_file
 
     source = context.existing(arguments.get('reference_path'))
+    arguments = dict(arguments)
+    osp = _prepare_osp_contrast(arguments, context, source)
     column = arguments.get('reference_label')
     choices = ()
     if source is not None:
@@ -195,9 +222,18 @@ def prepare_operation(arguments, context):
     if not column:
         raise ScientificInputRequired(ScientificInputRequirement('reference_label', 'reference_label',
             'scalar', choices=choices, messages=('Select the measured condition column.',)), bindings=arguments)
-    if not arguments.get('control_label') or choices and arguments['control_label'] not in choices:
-        raise ScientificInputRequired(ScientificInputRequirement('control_label', 'control_label',
-            'scalar', choices=choices, messages=('Select the measured control condition.',)), bindings=arguments)
+    roles = [('control_label', 'control')]
+    if osp:
+        roles.append(('stimulated_label', 'stimulated'))
+    missing = [ScientificInputRequirement(key, key, 'scalar', choices=choices,
+                messages=(f'Select the measured {role} condition.',))
+               for key, role in roles if not arguments.get(key) or choices and arguments[key] not in choices]
+    if osp and not missing and arguments['control_label'] == arguments['stimulated_label']:
+        missing.append(ScientificInputRequirement('stimulated_label', 'stimulated_label', 'scalar',
+            choices=tuple(value for value in choices if value != arguments['control_label']),
+            messages=('Select a stimulated condition distinct from the resting condition.',)))
+    if missing:
+        raise ScientificInputRequired(*missing, bindings=arguments)
     from .cell_representation import _prepare_measurement
     result = _prepare_measurement(arguments, context, dict(arguments), native_tfidf=True,
                                   input_key='reference_path', measurement_key='reference_matrix_semantics')
@@ -208,6 +244,75 @@ def prepare_operation(arguments, context):
                     'scalar', choices=('hg38',), messages=('Identify the assembly of the measured reference.',)),
                     bindings=result)
     return result
+
+
+def _prepare_osp_contrast(arguments, context, source):
+    """Inherit a contrast only when the measured operand is the original Query."""
+    import h5py
+    from anndata.io import read_elem
+    from agent.tools._file_identity import checked_file
+    from .cell_representation import DEFAULT_OT_ITERATIONS, OSP_PREDICT, OSP_MEASUREMENT
+    from .peak_h5ad import metadata_item, inspect
+    from agent.schemas import PriorOutputRef, StepOutputRef
+    operand = arguments.get('input_path')
+    original = False
+    osp = False
+    if isinstance(operand, StepOutputRef) and operand.step_id in context.selected:
+        producer, declaration = context.selected[operand.step_id]
+        osp = producer == OSP_PREDICT
+        original = osp and declaration.get('input_path') == arguments.get('reference_path')
+        if original:
+            from .cell_representation import MODEL_SOURCE, OWNERS
+            training = {}
+            model = declaration.get('trained_model_path')
+            if isinstance(model, StepOutputRef):
+                training = context.selected[model.step_id][1]
+            elif model is not None:
+                selected = context.existing(model)
+                if selected:
+                    training = OWNERS[MODEL_SOURCE[producer]].load(selected.path, selected.sha256)[0]['training']
+            declaration = dict(declaration, input_measurement=declaration.get('matrix_semantics'),
+                condition_column=declaration.get('condition_column') or training.get('condition_column'),
+                **{'query_'+key: declaration.get('query_'+key) or training.get(key)
+                   for key in ('resting_label','stimulated_label')})
+    elif isinstance(operand, PriorOutputRef):
+        osp = operand.binding.tool_name == OSP_PREDICT
+        if osp and context.observe_existing:
+            # The verified manifest already owns this metadata. Avoid scanning
+            # the full decoder matrix again just to ask about the contrast.
+            from .cell_representation import OWNERS
+            prediction = context.existing(operand)
+            manifest = Path(prediction.path).parent / 'manifest.json'
+            saved, _ = OWNERS[OSP_PREDICT].load(manifest, operand.binding.manifest_sha256)
+            declaration = saved['provenance']
+            original = source is not None and source.sha256 == declaration['source_sha256']
+    elif operand is not None and (prediction := context.existing(operand)):
+        with h5py.File(checked_file(prediction.path, prediction.sha256)) as h:
+            key = 'uns/matrix_semantics'
+            if metadata_item(h, key) is not None:
+                inspect(h, require_matrix=False, metadata_paths=(key,))
+                osp = read_elem(h[key]) == OSP_MEASUREMENT
+            if osp:
+                fields = ('source_sha256', 'input_measurement', 'assembly', 'condition_column',
+                          'query_resting_label', 'query_stimulated_label')
+                keys = {k: 'uns/osp_prediction/' + k for k in fields}
+                keys = {k: v for k, v in keys.items() if metadata_item(h, v) is not None}
+                inspect(h, require_matrix=False, metadata_paths=tuple(keys.values()))
+                declaration = {k: read_elem(h[v]) for k, v in keys.items()}
+                original = source is not None and source.sha256 == declaration['source_sha256']
+        checked_file(prediction.path, prediction.sha256)
+    if osp:
+        arguments.setdefault('ot_max_iterations', DEFAULT_OT_ITERATIONS)
+        if original:
+            for key, field in (('reference_label','condition_column'), ('reference_assembly','assembly'),
+                               ('reference_matrix_semantics','input_measurement')):
+                if declaration.get(field):
+                    arguments.setdefault(key, declaration[field])
+            if arguments.get('reference_label') == declaration.get('condition_column'):
+                for role, key in [('resting','control_label'), ('stimulated','stimulated_label')]:
+                    if value := declaration.get('query_'+role+'_label'):
+                        arguments.setdefault(key, value)
+    return osp
 
 
 def _reference_label(path, requested, *, context=None, arguments=None):
@@ -234,6 +339,7 @@ def _reference_label(path, requested, *, context=None, arguments=None):
 
 def evaluate_cell_predictions(input_path, reference_path=None, *, output_dir, evaluation, reference_label=None,
                               prediction_label=None, reference_model_resource_id=None, control_label=None,
+                              stimulated_label=None, ot_max_iterations=None, visualize_states=None,
                               context_column=None, reference_matrix_semantics=None, reference_assembly=None,
                               classification_mode=None, label_mappings=None, incompatible_pairs=None,
                               prediction_cell_id_column=None, reference_cell_id_column=None,
@@ -332,7 +438,9 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
     from agent.tools._file_identity import checked_file
     from agent.tools.data.model_ccre_matrix import MEASUREMENTS, measured_input
 
-    provenance = predicted.uns.get('pt_prediction' if pt else 'imputation', {})
+    from .cell_representation import OSP_MEASUREMENT
+    osp = predicted.uns.get('matrix_semantics') == OSP_MEASUREMENT
+    provenance = predicted.uns.get('osp_prediction' if osp else 'pt_prediction' if pt else 'imputation', {})
     original = not pt and checksum == provenance.get('source_sha256')
     resource_id = provenance.get('model_resource')
     explicit = args.get('reference_model_resource_id')
@@ -377,6 +485,18 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
     preprocessing = {role + '_sha256': item['sha256'] for role, item in bindings.items()}
 
     if measurement == 'native_tfidf':
+        if osp:
+            from agent.tools.data.model_ccre_matrix import _vocabulary
+            if (reference.uns.get('model_resource', entry['id']) != entry['id']
+                    or any(reference.uns.get(key, expected) != expected for key, expected in preprocessing.items())
+                    or reference.uns.get('preprocessing', 'epiagent.preprocessing.global_TFIDF') != 'epiagent.preprocessing.global_TFIDF'
+                    or not np.issubdtype(reference.X.dtype, np.floating)
+                    or not predicted.var_names.equals(_vocabulary(bindings['vocabulary']['path'])[1])):
+                raise ValueError('Native TF-IDF differs from the OSP preprocessing identity')
+            frequency_confirmed = 'frequency_sha256' in reference.uns
+            reference.uns.update(matrix_semantics=measurement, assembly=assembly)
+            return reference, dict(route='supplied_native_tfidf', source_sha256=checksum, model_resource=entry['id'],
+                frequency_confirmed=frequency_confirmed, **preprocessing), pins
         if (recorded != 'native_tfidf' or reference.uns.get('model_resource') != entry['id']
                 or any(reference.uns.get(key, expected) != expected for key, expected in preprocessing.items())):
             raise ValueError('Select native TF-IDF with matching recorded preprocessing')
@@ -460,7 +580,10 @@ def _execute(args, execution_identity):
         manifest['has_umap'] = 'umap' in scores
     if args['evaluation'] == 'imputation':
         manifest['imputation_metrics'] = [metric for metric in CORRELATION_TITLES if metric in scores]
-    if backed:
+    if scores.get('response_model') == 'OSP':
+        manifest.update(response_model='OSP', has_measured_da=(root/'da_ccres.tsv.gz').exists(),
+                        has_direction=(root/'osp-direction.png').exists(), has_states=(root/'osp-states.png').exists())
+    elif backed:
         manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
     unchanged(before)
     path = root/'manifest.json'
@@ -497,7 +620,15 @@ def _evaluate_matrices(args, root, sources, paths, backed):
                     resource = model['files'][role]
                     if pins.get(resource['path']) != resource['sha256']:
                         raise ValueError(f'Accepted imputation used different {role} preprocessing')
-        if backed:
+        from .cell_representation import OSP_MEASUREMENT
+        if backed and predicted.uns.get('matrix_semantics') == OSP_MEASUREMENT:
+            from .response_evaluation import evaluate_osp
+            from agent.tools.training_progress import phase
+            phase('preparing_data')
+            reference, preparation, pins = _prepare_native_reference(predicted, reference, args, checksum, catalog)
+            scores = evaluate_osp(predicted, reference, args, root, preparation, pins)
+            phase('verifying_publication')
+        elif backed:
             from .perturbation_panel import hgnc_resource, vocabulary
             from .response_evaluation import evaluate_populations
             hgnc = hgnc_resource(catalog)

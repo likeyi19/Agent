@@ -809,6 +809,9 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
 @pytest.mark.parametrize('tool,phase,label', [
     ('impute_accessibility', 'signal_reconstruction', '可及性信号重建'),
     ('predict_cell_types', 'classification_inference', None),
+    ('predict_osp_response', 'resting_embeddings', '提取静息或对照细胞表征'),
+    ('predict_pt_response', 'conditional_response', '预测条件响应'),
+    ('evaluate_cell_predictions', 'stimulated_embeddings', '提取实测刺激细胞表征'),
 ])
 def test_inference_progress_preserves_counts_and_reports_the_native_phase(tool, phase, label):
     step = dict(tool_name=tool, status='RUNNING', elapsed_seconds=10, attempts=1, model_name='EpiAgent',

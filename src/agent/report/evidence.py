@@ -1238,7 +1238,7 @@ def _prepare_evidence(
                 elif step.tool_name == representation.PT_PREDICT:
                     facts.update({k:manifest['provenance'][k] for k in ('target_genes','predicted_cells','query_controls','decoder_features','query_contexts','training_contexts','measurement')})
                 elif step.tool_name == representation.OSP_PREDICT:
-                    facts.update({k:manifest['provenance'][k] for k in ('predicted_cells', 'truth_cells',
+                    facts.update({k:manifest['provenance'][k] for k in ('predicted_cells', 'truth_cells', 'observed_stimulated_cells',
                                  'measurement', 'reference_type_relationship', 'evaluation_scope', 'representation',
                                  'parent_optimizer_updates', 'query_population', 'query_resting_label', 'query_stimulated_label',
                                  'resting_label', 'stimulated_label', 'evaluation', 'held_out_type') if k in manifest['provenance']})

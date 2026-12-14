@@ -45,7 +45,11 @@ def test_scoped_context_private_identity_never_enters_prompts():
     for value in (b,json.dumps(schema)):
         for private in ('PRIVATE', 'private-session', 'private-revision', '1'*64, '2'*64, '3'*64):
             assert private not in value
-    assert len(b.encode()) < 13000  # Current native function catalog, with all privacy checks retained.
+    prompt = json.loads(b)
+    assert set(prompt['catalog']['tools']) == {'run_scanpy'}
+    assert prompt['active_outputs'] == [dict(handle='ctx.0', producer_tool='run_scanpy',
+        semantic_type='native_matrix_h5ad.v1', source_port='dataset', verification_mode='scientific-authority.v2')]
+
     def context_handles(value):
         if isinstance(value, dict):
             if value.get('properties', {}).get('kind', {}).get('enum') == ('context',):
@@ -144,3 +148,37 @@ def test_unicode_step_anchor_matches_existing_session_locator_contract():
     step = StepExecutionResult('检查', 'inspect_scATAC', StepStatus.SUCCEEDED,
         result={'path': '/数据/样本.h5ad'}, resolved_arguments={'input_path': '/数据/样本.h5ad'})
     assert accepted_step_digest(step) == locator_digest(step.to_dict())
+
+
+def test_failed_step_offers_only_its_verified_independent_input_port():
+    from types import SimpleNamespace
+    from agent.schemas import StepOutputRef, StepStatus
+    from agent.schemas.run_state import RunLifecycleStatus
+    from agent.orchestration.prior_outputs import failed_step_inputs
+
+    registry = build_default_tool_registry()
+    source = SimpleNamespace(step_id='first', tool_name='run_scanpy', status=StepStatus.SUCCEEDED,
+        verification=SimpleNamespace(passed=True, artifact_authority={'schema_version': 2}),
+        result=dict(matrix_path='/data/a', matrix_sha256='a'*64, manifest_path='/data/m', manifest_sha256='b'*64))
+    failed = SimpleNamespace(step_id='next', tool_name='run_scanpy', status=StepStatus.FAILED,
+                             resolved_arguments={'input_path': '/data/a'})
+    planned = SimpleNamespace(step_id='next', tool_name='run_scanpy', depends_on=('first',),
+                              arguments={'input_path': StepOutputRef('first', 'matrix_path')})
+    state = SimpleNamespace(lifecycle_status=RunLifecycleStatus.FAILED, plan=SimpleNamespace(steps=[planned]),
+                            steps=[source, failed])
+    assert failed_step_inputs(state, registry) == {('first', 'dataset'): 'matrix_path'}
+    for item, key, value in (
+        (state, 'lifecycle_status', RunLifecycleStatus.RUNNING),
+        (failed, 'resolved_arguments', {'input_path': '/data/other'}),
+        (planned, 'arguments', {'input_path': '/data/a'}),
+        (planned, 'depends_on', ()),
+        (source, 'status', StepStatus.FAILED),
+        (source.verification, 'passed', False),
+        (source.verification, 'artifact_authority', None),
+        (source.verification, 'artifact_authority', {'schema_version': 1}),
+        (source, 'result', dict(matrix_path='/data/a')),
+    ):
+        previous = getattr(item, key)
+        setattr(item, key, value)
+        assert failed_step_inputs(state, registry) == {}
+        setattr(item, key, previous)

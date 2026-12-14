@@ -213,3 +213,151 @@ def _draw(changes, results, root, column):
         if ax.lines and len(results) <= 12:
             ax.legend(fontsize=8)
     save(fig, root, 'pt-direction.png')
+
+
+def osp_metrics(predicted_mean, resting_mean, observed_mean, predictions, measured, indices, scores, budget):
+    """Extend the native fitted scores without changing the OT/matching source identity."""
+    from epiagent.utils import osp_response_metrics
+    from sklearn.linear_model import LinearRegression
+    from agent.tools.training_progress import observe_ot
+
+    metrics, features = osp_response_metrics(predicted_mean, resting_mean, observed_mean, predictions,
+        measured, indices, scores, budget, _observe=observe_ot)
+    change = predicted_mean - resting_mean
+    observed = observed_mean - resting_mean
+    top = features.loc[features.top1000, 'feature_index'].to_numpy()
+    for scope, subset in [('all', slice(None)), ('top1000', top)]:
+        if 'r2_' + scope in metrics:
+            x, y = change[subset, None], observed[subset]
+            metrics['change_r2_' + scope] = (float(LinearRegression().fit(x, y).score(x, y))
+                                              if np.ptp(y) else None)
+    # Native OSP returns the selected union, including non-directional top DA
+    # features. Preserve its stable tie order and count each direction separately.
+    for side, sign in [('up', 1), ('down', -1)]:
+        ordered = np.argsort(-sign * scores, kind='stable')
+        rows = indices[ordered[(sign * scores[ordered] > 0) & (sign * observed[indices[ordered]] > 0)]]
+        for n, entry in metrics['direction_accuracy'].items():
+            chosen = rows[:int(n)]
+            hits = int((sign * change[chosen] > 0).sum())
+            entry[side] = hits / len(chosen) if len(chosen) else None
+            entry[side + '_count'] = len(chosen)
+            entry[side + '_correct'] = hits
+    for n, entry in metrics['direction_accuracy'].items():
+        total = entry['up_count'] + entry['down_count']
+        hits = entry['up_correct'] + entry['down_correct']
+        if 'unavailable' in entry:
+            entry['incomplete_reason'] = entry['unavailable']
+            if total:
+                del entry['unavailable']
+        entry.update(complete=total == 2 * int(n),
+                     combined=hits / total if total else None, combined_count=total, combined_correct=hits)
+    features['resting_mean'] = resting_mean[features.feature_index]
+    features['predicted_mean'] = predicted_mean[features.feature_index]
+    features['observed_mean'] = observed_mean[features.feature_index]
+    return metrics, features
+
+
+def _observed_embeddings(predicted, truth, args, original, pins):
+    from agent.tools.models import epiagent, epiagent_osp
+    from agent.tools.models.epiagent_rdi import prepare_sentences
+    from .cell_representation import OWNERS, OSP_PREDICT, OSP_TRAIN
+    provenance = predicted.uns['osp_prediction']
+    cached = predicted.uns.get('observed_stimulated_embeddings')
+    if original and cached is not None:
+        projection = predicted.uns['osp_state_projection']
+        ids = np.asarray(projection['cell_ids'])[np.asarray(projection['states']) == 'Observed stimulated']
+        if len(cached) == len(ids) and np.array_equal(ids, truth.obs_names):
+            return cached, 'accepted_prediction'
+    # Follow the verified prediction publication, never a path in user-supplied uns.
+    path = Path(args['input_path']).parent / 'manifest.json'
+    owner = OWNERS[OSP_PREDICT].publication
+    manifest, sha = owner.load(path)
+    output = owner.verify_publication(path, expected_sha256=sha)
+    if output['analysis_path'] != args['input_path']:
+        raise ValueError('Joint projection requires the accepted OSP prediction')
+    parent = manifest['arguments']['trained_model_path']
+    pin = manifest['arguments']['trained_model_sha256']
+    trained = OWNERS[OSP_TRAIN].publication.verify_publication(parent, expected_sha256=pin)
+    if pin != provenance['trained_manifest_sha256'] or trained['model_sha256'] != provenance['checkpoint_sha256']:
+        raise ValueError('Observed embeddings require the exact trained prediction encoder')
+    pins.update({str(path): sha, parent: pin, trained['model_path']: trained['model_sha256']})
+    _, sentences = prepare_sentences(truth, None, dict(preparation='ordered_native_tfidf'))
+    device = provenance['device']
+    model = epiagent_osp.load_model(trained['model_path'], epiagent_osp.ARCHITECTURE, device, from_backbone=False)
+    values = epiagent.embed(model, sentences, device=device, batch_size=int(provenance['batch_size']),
+        max_length=int(provenance['max_length']), is_random=False, phase='stimulated_embeddings')
+    return values.astype('f4'), 'trained_encoder'
+
+
+def evaluate_osp(predicted, reference, args, root, preparation, pins):
+    from agent.tools.models.osp_figure import draw_evaluation, draw_states, state_projection
+    from agent.tools.training_progress import phase
+    from .cell_representation import DEFAULT_OT_ITERATIONS
+
+    provenance = predicted.uns['osp_prediction']
+    original = preparation['source_sha256'] == provenance['source_sha256']
+    budget = args.get('ot_max_iterations', DEFAULT_OT_ITERATIONS)
+    if type(budget) is not int or budget < 1:
+        raise ValueError('ot_max_iterations must be a positive integer')
+    column = args.get('reference_label') or (original and provenance.get('condition_column'))
+    control = args.get('control_label')
+    stimulus = args.get('stimulated_label')
+    if original and column == provenance.get('condition_column'):
+        control = control or provenance['query_resting_label']
+        stimulus = stimulus or provenance['query_stimulated_label']
+    if not column or column not in reference.obs or not control or not stimulus or control == stimulus:
+        raise ValueError('Select a condition field and distinct resting and stimulated labels')
+    if (predicted.uns.get('assembly') != 'hg38' or provenance.get('measurement') != predicted.uns['matrix_semantics']
+            or any(not axis.is_unique for data in (predicted, reference) for axis in (data.obs_names, data.var_names))
+            or any(preparation[key] != provenance[key] for key in ('frequency_sha256', 'vocabulary_sha256'))):
+        raise ValueError('Select compatible OSP predictions and measured cells with unique identities')
+    cols = reference.var_names.get_indexer(predicted.var_names)
+    if (cols < 0).any() or len(cols) != reference.n_vars:
+        raise ValueError('Measured cCREs must match the prediction decoder')
+    labels = reference.obs[column]
+    groups = [np.flatnonzero(labels.eq(label).fillna(False)) for label in (control, stimulus)]
+    if not all(map(len, groups)):
+        raise ValueError('Evaluation needs measured resting and stimulated populations')
+    rest, truth = (_measured(reference, rows, cols, predicted.var_names) for rows in groups)
+    if original and not rest.obs_names.equals(predicted.obs_names):
+        raise ValueError('Original resting population differs from the predicted cell identities')
+    phase('response_metrics')
+    means = [_mean_prediction(predicted, np.arange(predicted.n_obs)),
+             *(np.asarray(data.X.mean(axis=0, dtype=np.float64)).ravel() for data in (rest, truth))]
+    indices, scores = rank_measured_features(rest, truth)
+    metrics, features = osp_metrics(*means, predicted.X, truth.X, indices, scores, budget)
+    metrics.update(response_model='OSP', reference_preparation=preparation,
+        ot_max_iterations=budget, evaluation_scope='pooled_query_populations', resting_cells=rest.n_obs,
+        reference_label=column, control_label=control, stimulated_label=stimulus,
+        measurement=provenance['measurement'], trained_manifest_sha256=provenance['trained_manifest_sha256'],
+        r2_definition='Linear regression with intercept of measured on predicted per-cCRE means',
+        change_baseline='Subtract measured resting mean from both stimulated means before fitting change R²',
+        direction_denominator='Available up and down cCREs per requested N. Combined accuracy pools correct calls.')
+    if not original:
+        metrics.update(prediction_source_sha256=provenance['source_sha256'],
+            prediction_resting_cells=predicted.n_obs,
+            change_baseline='Both changes subtract the measured reference resting mean. '
+                            'The prediction uses resting cells from the original Query.')
+    if len(features):
+        features.insert(0, 'ccre', predicted.var_names[features.feature_index])
+        features.to_csv(root/'da_ccres.tsv.gz', sep='\t', index=False)
+    draw_evaluation(root, *means, features, metrics)
+    if args.get('visualize_states'):
+        if preparation['route'] == 'supplied_native_tfidf' and 'cell_sentences' in reference.obs:
+            truth.obs['cell_sentences'] = reference.obs['cell_sentences'].iloc[groups[1]]
+        observed, source = _observed_embeddings(predicted, truth, args, original, pins)
+        phase('joint_states')
+        vectors = [predicted.obsm['X_epiagent_resting'], predicted.obsm['X_epiagent_osp'], observed]
+        labels = (('Observed resting', 'Predicted stimulated', 'Observed stimulated') if original else
+                  ('Query resting', 'Query predicted stimulated', 'Reference observed stimulated'))
+        states = [label for vector, label in zip(vectors, labels) for _ in range(len(vector))]
+        projection = state_projection(vectors, states, list(predicted.obs_names)*2 + list(truth.obs_names),
+                                      int(provenance['seed']))
+        metrics.update(observed_embeddings=source, state_projection=projection['method'])
+        if 'reason' in projection:
+            metrics['projection_unavailable'] = projection['reason']
+        if not original:
+            projection['title'] = 'Joint cell-state UMAP\nChanges use the separate reference resting mean'
+            metrics['state_populations'] = list(labels)
+        draw_states(root, projection)
+    return metrics

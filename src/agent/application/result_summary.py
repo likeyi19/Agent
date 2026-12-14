@@ -2,12 +2,23 @@
 
 from collections.abc import Mapping
 
+from agent.tools.analysis.prediction_evaluation import RESPONSE_FIT_TITLES
+
 from .dialogue_evidence import (EXECUTION_DURATION_FIELDS, METHOD_FIELDS, _unsafe_fact_field,
                                 _unsafe_fact_value, metric_dimension_label)
 
 # These are scientific roles shared by result contracts. A path under a
 # structured fact refers to the existing accepted value, including zero.
+# Primary outcomes precede requested supporting facts in compound results.
+_PRIMARY = -10
 _OUTCOMES = {
+    **{f'{root}.{key}': _PRIMARY + rank
+       for root in ('metrics', 'evaluation')
+       for rank, key in enumerate(RESPONSE_FIT_TITLES, -len(RESPONSE_FIT_TITLES))},
+    **{f'{root}.{key}': rank for root in ('metrics', 'evaluation')
+       for rank, key in enumerate(('predicted_cells', 'truth_cells', 'resting_cells'), -5)},
+    'predicted_cells': -4,
+    'observed_stimulated_cells': -3,
     'parameter_selection.actual_count': 0,
     'grouping_summary.n_groups': 1,
     'effective_native_parameters.resolution': 2,
@@ -69,8 +80,12 @@ def candidates(evidence):
             priority = 6
         if isinstance(value, Mapping):
             if depth < 4 and (path.split('.')[0] in _STRUCTURED or _metric_root(path)):
+                # A declared metric summary excludes its provenance and raw sub-tables.
+                declared = _metric_root(path) and any(
+                    _OUTCOMES.get(path + '.' + part, 0) < _PRIMARY for part in value)
                 for part, item in value.items():
-                    yield from collect(path + '.' + part, item, depth=depth + 1)
+                    if not declared or path + '.' + part in _OUTCOMES:
+                        yield from collect(path + '.' + part, item, depth=depth + 1)
             return
         if (not isinstance(value, (str, int, float, bool)) or isinstance(value, str) and len(value) > 100
                 or _unsafe_fact_value(value) or priority is None and
@@ -93,7 +108,7 @@ def candidates(evidence):
             if type(parameters.get('parameter_selection', {}).get('matched')) is bool:
                 return
             name = 'match_status'
-        label = labels.get(path) or _label(name, _FIELD_LABELS)
+        label = labels.get(path) or RESPONSE_FIT_TITLES.get(name) or _label(name, _FIELD_LABELS)
         if metric and depth > 1:
             parent = path.rsplit('.', 1)[0]
             context = labels.get(parent) or metric_dimension_label(tool, parent) or ' / '.join(
@@ -114,6 +129,8 @@ def candidates(evidence):
 
     rows = []
     for key, value in facts.items():
+        if key == 'n_cells' and value == facts.get('predicted_cells'):
+            continue
         if key == 'measurement' and value == 'unspecified_retained_measurement':
             continue
         if key == 'n_features' and compact:
@@ -182,9 +199,10 @@ def revision_summary(groups, retained, selected):
             if row['field'] == ref['field']:
                 requested.append((ref['output'], row))
                 break
-    fallback = [(name, row) for _, _, _, name, row in sorted(
+    ordered = sorted(
         ((score, index, -rank[name], name, row) for name, options in offered.items()
-         for index, (row, score) in enumerate(options)), key=lambda item: item[:3])]
+         for index, (row, score) in enumerate(options)), key=lambda item: item[:3])
+    fallback = [(name, row) for _, _, _, name, row in ordered]
     # An execution's final dataset may carry coordinates while its accepted
     # dependency owns the fitted scientific outcome.
     dependencies = {g['canonical_output'] for g in visible if g.get('dependency')}
@@ -192,9 +210,11 @@ def revision_summary(groups, retained, selected):
                  and (row['field'].startswith('parameters.parameter_selection.')
                       or row['field'] == 'parameters.effective_native_parameters.resolution')]
     fallback = [(name, row) for name, row in fallback if name not in dependencies]
-    essential = [(name, row) for name, options in offered.items() for row, score in options if score < -2]
-    rows = ((essential + inherited)[:max(0, 6 - len(requested))] + requested
-            if requested else essential + inherited + fallback)
+    essential = [(name, row) for score, _, _, name, row in ordered if score < -2]
+    rows = essential + inherited + fallback
+    if requested:
+        primary = sum(score < _PRIMARY for score, *_ in ordered)
+        rows = (essential + inherited)[:max(primary, 6 - len(requested))] + requested
     by_key = {}
     labels = {g['canonical_output']: g['label'] for g in visible}
     tools = {g['canonical_output']: g.get('tool') for g in visible}

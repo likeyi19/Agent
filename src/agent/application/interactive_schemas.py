@@ -19,8 +19,6 @@ MAX_IDENTIFIER_LENGTH = 256
 MAX_UTTERANCE_LENGTH = 16_384
 MAX_PRESENTATION_LENGTH = 131_072
 MAX_PRESENTATION_BYTES = 262_144
-MAX_HISTORY_ITEMS = 1_000
-MAX_PRESENTATION_ARTIFACTS = 32
 
 
 def _text(value, name, maximum, *, empty=False):
@@ -61,15 +59,15 @@ def _shape(value, keys, name):
         raise ValueError(f'Invalid interactive {name} fields.')
 
 
-def _strings(value, name, *, maximum=128):
-    if not isinstance(value, (tuple, list)) or len(value) > maximum:
+def _strings(value, name):
+    if not isinstance(value, (tuple, list)):
         raise ValueError(f'Invalid interactive {name}.')
     for item in value:
         _text(item, name, 4_096)
 
 
 def _collection(values, cls, key, name):
-    if type(values) is not tuple or len(values) > MAX_HISTORY_ITEMS:
+    if type(values) is not tuple:
         raise ValueError(f'Invalid interactive {name}.')
     if any(not isinstance(value, cls) for value in values):
         raise TypeError(f'Invalid interactive {name} item.')
@@ -100,7 +98,7 @@ def _scientific(value, *, version=1):
     _identifier(value['evidence_scope'], 'evidence_scope')
     if 'targets' in value:
         targets = value['targets']
-        if not isinstance(targets, (tuple, list)) or len(targets) > 64:
+        if not isinstance(targets, (tuple, list)):
             raise ValueError('Invalid scientific presentation targets.')
         identities = []
         for target in targets:
@@ -115,7 +113,7 @@ def _scientific(value, *, version=1):
         if value['availability'] not in ('generated', 'deterministic', 'unavailable'):
             raise ValueError('Invalid scientific explanation availability.')
         citations = value['citations']
-        if not isinstance(citations, (tuple, list)) or len(citations) > 64:
+        if not isinstance(citations, (tuple, list)):
             raise ValueError('Invalid scientific citations.')
         for citation in citations:
             _shape(citation, ('claim_id', 'field', 'source'), 'scientific citation')
@@ -157,7 +155,7 @@ def _guidance(value):
                 raise ValueError('Invalid persisted candidate readiness.')
             for name in ('accepted_evidence_handles', 'required_ports_without_supplied_request_source',
                          'required_scientific_parameters', 'explicit_request_source_choices'):
-                _strings(readiness[name], name, maximum=128)
+                _strings(readiness[name], name)
     if (len({item['candidate_id'] for item in candidates}) != len(candidates)
             or len({item['option'] for item in candidates}) != len(candidates)):
         raise ValueError('Duplicate interactive guidance candidate.')
@@ -250,7 +248,7 @@ class PresentedResponse(_JsonModel):
                     validator(value)
                 object.__setattr__(self, name, freeze_json_mapping(value, name))
         if self.summary_refs is not None:
-            if self.kind != 'execute' or not isinstance(self.summary_refs, (tuple, list)) or len(self.summary_refs) > 6:
+            if self.kind != 'execute' or not isinstance(self.summary_refs, (tuple, list)):
                 raise ValueError('Invalid summary references.')
             for row in self.summary_refs:
                 _shape(row, ('output', 'field'), 'summary reference')
@@ -290,8 +288,7 @@ class PresentedResponse(_JsonModel):
                         _text(label, 'choice label', 4096)
             object.__setattr__(self, 'preparation_labels', freeze_json_mapping(labels, 'Preparation labels'))
         if self.version == 3:
-            if (not isinstance(self.artifacts, (tuple, list))
-                    or not 1 <= len(self.artifacts) <= MAX_PRESENTATION_ARTIFACTS):
+            if not isinstance(self.artifacts, (tuple, list)) or not self.artifacts:
                 raise ValueError('Invalid interactive presentation artifacts.')
             pins = []
             for artifact in self.artifacts:
@@ -322,9 +319,10 @@ class PresentedResponse(_JsonModel):
             if type(review['generation']) is not int or review['generation'] < 0:
                 raise ValueError('Invalid refinement generation.')
             object.__setattr__(self, 'cluster_refinement', freeze_json_mapping(review, 'cluster refinement'))
-        encoded = json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False).encode('utf-8')
-        if len(encoded) > MAX_PRESENTATION_BYTES:
-            raise ValueError('Interactive presentation exceeds its byte limit.')
+        # Bound generated prose independently of exact reference metadata.
+        # SessionStore bounds the full encoded record, including every source.
+        if len(self.text.encode('utf-8')) > MAX_PRESENTATION_BYTES:
+            raise ValueError('Interactive presentation text exceeds its byte limit.')
 
     @classmethod
     def failure(cls, error, language):
@@ -433,7 +431,7 @@ class TurnView(_JsonModel):
 
     def __post_init__(self):
         if self.submitted_references is not None:
-            if type(self.submitted_references) is not tuple or len(self.submitted_references) > 56:
+            if type(self.submitted_references) is not tuple:
                 raise ValueError('Invalid submitted references.')
             for reference in self.submitted_references:
                 if 'resource_id' in reference:
@@ -528,7 +526,7 @@ class RevisionView(_JsonModel):
         _optional_identifier(self.parent_revision_id, 'parent_revision_id')
         _identifier(self.turn_id, 'turn_id')
         _boolean(self.is_active, 'is_active')
-        if type(self.outputs) is not tuple or len(self.outputs) > MAX_HISTORY_ITEMS:
+        if type(self.outputs) is not tuple:
             raise ValueError('Invalid interactive revision outputs.')
         for name in self.outputs:
             _identifier(name, 'output name')
@@ -542,7 +540,7 @@ class RevisionView(_JsonModel):
             _identifier(self.status, 'revision status')
         for name in ('retained_outputs', 'evidence_outputs'):
             values = getattr(self, name)
-            if type(values) is not tuple or len(values) > MAX_HISTORY_ITEMS or len(set(values)) != len(values):
+            if type(values) is not tuple or len(set(values)) != len(values):
                 raise ValueError('Invalid interactive revision output inventory.')
             for value in values:
                 _identifier(value, name)
@@ -563,7 +561,7 @@ class RevisionView(_JsonModel):
         if any(a.revision_id != self.revision_id or a.turn_id != self.turn_id
                for a in self.scientific_artifacts):
             raise ValueError('Scientific artifact inventory belongs to a different revision.')
-        if type(self.result_groups) is not tuple or len(self.result_groups) > 32:
+        if type(self.result_groups) is not tuple:
             raise ValueError('Invalid revision result groups.')
         for group in self.result_groups:
             if group['canonical_output'] not in self.outputs or any(o['name'] not in self.outputs for o in group['outputs']):
@@ -791,8 +789,8 @@ class EvidenceView(DialogueEvidence):
             raise TypeError('Invalid interactive evidence source.')
         for name in ('facts', 'coverage', 'detail'):
             _collection(getattr(self, name), EvidenceFact, 'field', name)
-        _strings(self.unselected_fields, 'unselected_fields', maximum=128)
-        _strings(self.limitations, 'limitations', maximum=128)
+        _strings(self.unselected_fields, 'unselected_fields')
+        _strings(self.limitations, 'limitations')
         supported = detail_sections(self.source.tool_name) if self.source else ()
         if (type(self.supported_details) is not tuple or len(self.supported_details) > 5
                 or len(set(self.supported_details)) != len(self.supported_details)
@@ -841,7 +839,7 @@ class ArtifactContent:
             raise ValueError('Artifact delivery digest mismatch.')
         if self.presentation == 'accepted_png' and self.content_sha256 != self.reference.sha256:
             raise ValueError('Accepted figure delivery changed its pinned bytes.')
-        _strings(self.limitations, 'artifact limitations', maximum=32)
+        _strings(self.limitations, 'artifact limitations')
 
 
 __all__ = ['ArtifactHandle', 'ScientificArtifactHandle', 'ArtifactContent', 'EvidenceView', 'ClientError', 'ModelChoice', 'PresentedResponse',

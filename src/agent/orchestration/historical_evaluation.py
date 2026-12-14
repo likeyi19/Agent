@@ -26,6 +26,15 @@ def declaration_registry(current=None):
     current = build_default_tool_registry() if current is None else current
     historical = {}
     replay_only = dict(function=_read_only, preparation_owner=None, durable_hooks=None)
+    if current.contains('predict_osp_response'):
+        prediction = current.get('predict_osp_response')
+        historical[prediction.name] = replace(prediction, **replay_only,
+            optional_arguments=dict(prediction.optional_arguments,
+                ot_max_iterations=_argument((int,), minimum=1, scientific_parameter=True)),
+            application_inputs=prediction.application_inputs | {'ot_max_iterations'},
+            semantic_planning=replace(prediction.semantic_planning, consumer_ports=(
+                *prediction.semantic_planning.consumer_ports,
+                _semantic_argument_port('ot_max_iterations', required=False))))
     if current.contains('evaluate_cell_predictions'):
         evaluation = current.get('evaluate_cell_predictions')
         figures = {
@@ -67,7 +76,8 @@ def declaration_registry(current=None):
 def recorded_registry(registry, step):
     """Select the declaration reader only for a retired input on an accepted step."""
     args = step.arguments
-    if (step.tool_name == 'evaluate_cell_predictions' and
+    if (step.tool_name == 'predict_osp_response' and 'ot_max_iterations' in args
+            or step.tool_name == 'evaluate_cell_predictions' and
             ('classification_figure' in args or 'classification_figures' in args)
             or step.tool_name == 'summarize_cell_observations' and args.get('figure') == 'sankey'):
         return declaration_registry(registry)

@@ -19,6 +19,7 @@ POLICY = 'cell-partition-v1'
 VERIFIER = dict(id='agent.cell_partition', compatibility_version='1')
 METHODS = ('random', 'stratified', 'groupwise')
 NAME_MEMBER_PATTERN = r'name_[1-9][0-9]*'
+GROUP_MEMBER_PATTERN = r'(?:group_[1-9][0-9]*_[1-9][0-9]*|remainder_[1-9][0-9]*)'
 DELIVERY_FILES = {
     'assignments.tsv': ('Complete cell-to-subset assignments', 'text/tab-separated-values; charset=utf-8'),
     'metadata.json': ('Partition configuration, subset statistics and source provenance', 'application/json'),
@@ -144,11 +145,23 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
             raise ValueError('Assign observed groups to at least two subsets.')
         lookup = {typed(label): code for code, label in enumerate(uniques)}
         chosen = []
+        complement = None
         for values in groups:
+            if values is None:
+                if complement is not None:
+                    raise ValueError('Declare at most one complement.')
+                complement = []
+                chosen.append(complement)
+                continue
             if not values or any(typed(value) not in lookup for value in values):
                 raise ValueError(f'Explicit assignments must use groups observed in {field}.')
             chosen.append([lookup[typed(value)] for value in values])
         flattened = [code for row in chosen for code in row]
+        if complement is not None:
+            complement.extend(sorted(set(range(len(uniques))) - set(flattened)))
+            if not complement:
+                raise ValueError('The complement must contain at least one observed group.')
+            flattened.extend(complement)
         if sorted(flattened) != list(range(len(uniques))):
             raise ValueError('Assign every observed group exactly once across all subsets.')
         memberships = [np.flatnonzero(np.isin(codes, row)) for row in chosen]
@@ -198,14 +211,25 @@ def _explicit_groups(args):
         return None
     if not isinstance(groups, Mapping) or not groups:
         raise ValueError('Explicit group assignments require a subset-to-observed-groups mapping.')
-    if all(re.fullmatch(r'group_[1-9][0-9]*_[1-9][0-9]*', name) for name in groups):
+    if all(re.fullmatch(GROUP_MEMBER_PATTERN, name) for name in groups):
         indexed = {}
+        remainder = None
         for key, value in groups.items():
+            if key.startswith('remainder_'):
+                if remainder is not None or not isinstance(value, str) or not value.strip():
+                    raise ValueError('Declare at most one complement with a nonempty description.')
+                remainder = int(key.split('_')[1])
+                continue
             i, j = (int(number) for number in key.split('_')[1:])
             indexed.setdefault(i, {})[j] = value
-        if set(indexed) != set(range(1, max(indexed) + 1)):
+        if remainder is not None:
+            if not indexed or remainder in indexed:
+                raise ValueError('The complement needs its own subset alongside explicit groups.')
+            indexed[remainder] = None
+        if set(indexed) != set(range(1, len(indexed) + 1)):
             raise ValueError('Assign groups to consecutively ordered subsets.')
-        return [[value for _, value in sorted(indexed[i].items())] for i in sorted(indexed)]
+        return [None if i == remainder else [value for _, value in sorted(indexed[i].items())]
+                for i in sorted(indexed)]
     if not all(isinstance(value, (list, tuple)) for value in groups.values()):
         raise ValueError('Each named subset requires a list of observed groups.')
     names = args.get('names')

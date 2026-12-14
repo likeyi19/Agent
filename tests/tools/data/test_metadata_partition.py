@@ -115,14 +115,46 @@ def dataset(tmp_path, observations):
     return source, path
 
 
-def test_partition_publishes_exact_h5ad_slices_and_assignments(dataset, tmp_path, monkeypatch):
+def test_explicit_complement_resolves_after_observed_choices(dataset):
+    from agent.orchestration.partition_registry import prepare_operation
+    from agent.orchestration.registry import build_default_tool_registry
+    from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificDiagnostic
+    from agent.tools.analysis.cell_partition import _explicit_groups
+
+    source, path = dataset
+    registry = build_default_tool_registry()
+    tool = registry.get('split_cells')
+    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None, {})
+    args = dict(input_path=str(path), method='groupwise', field='label')
+    groups = dict(group_1_1='red', remainder_2='all unassigned colors', group_3_1='green')
+    tool.optional_arguments['groups'].validate('groups', groups)
+    prepared = prepare_operation(dict(args, groups=groups, selections={'1': ['"blue"']}), context)
+    positions, summary = partition(source.obs, method='groupwise', field='label', groups=_explicit_groups(prepared))
+    assert [row['name'] for row in summary] == ['Subset 1', 'Subset 2', 'Subset 3']
+    for label, rows in zip(['blue', 'red', 'green'], positions):
+        assert rows == np.flatnonzero(source.obs.label == label).tolist()
+    with pytest.raises(ScientificDiagnostic, match='distinct printable name'):
+        prepare_operation(dict(args, groups={'group_1_1': 'red'}, names=['East', 'West']), context)
+    for invalid in (dict(groups, remainder_4='rest'), dict(groups, group_2_1='blue'),
+                    dict(groups, group_1_2='blue'), {'remainder_1': 'all'}):
+        with pytest.raises(ScientificDiagnostic, match='complement'):
+            prepare_operation(dict(args, groups=invalid), context)
+    with pytest.raises(ValueError, match='exactly once'):
+        partition(source.obs, method='groupwise', field='label', groups=[['red'], ['red'], None])
+
+
+@pytest.mark.parametrize('options', [
+    dict(groups={'left': ['d1', 'd6'], 'right': ['d2', 'd3', 'd4', 'd5']}),
+    dict(groups={'group_1_1': 'd1', 'group_1_2': 'd6', 'remainder_2': 'all others'},
+         names={'name_1': 'left', 'name_2': 'right'}),
+])
+def test_partition_publishes_exact_h5ad_slices_and_assignments(dataset, tmp_path, monkeypatch, options):
     from agent.tools import _native_process
     from agent.tools._file_identity import file_sha256
 
     monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
     source, path = dataset
-    result = split_cells(path, tmp_path / 'split', method='groupwise', field='donor',
-                         groups={'left': ['d1', 'd6'], 'right': ['d2', 'd3', 'd4', 'd5']})
+    result = split_cells(path, tmp_path / 'split', method='groupwise', field='donor', **options)
     assert result['source_identity']['sha256'] == file_sha256(path)
     assert result['output_collection'] == ['left', 'right']
     assert result['parameters']['seed'] is None
@@ -131,6 +163,7 @@ def test_partition_publishes_exact_h5ad_slices_and_assignments(dataset, tmp_path
     membership = pd.read_csv(tmp_path / 'split/assignments.tsv', sep='\t')
     assert membership.cell_id.tolist() == source.obs_names.tolist()
     assert membership.position.is_unique
+    assert membership.subset_name.tolist() == np.where(source.obs.donor.isin(['d1', 'd6']), 'left', 'right').tolist()
     for ordinal in (1, 2):
         actual = ad.read_h5ad(result[f'dataset_{ordinal}_path'])
         indices = membership.loc[membership.subset_ordinal.eq(ordinal), 'position'].to_numpy()
@@ -167,11 +200,12 @@ def test_compact_and_metadata_axes(dataset, tmp_path, monkeypatch):
                                          fields=['family'], figure='proportion')
     assert result['parameters']['n_entities'] == 4
     assert {row['category']: row['count'] for row in result['statistics']} == {'p': 2, 'q': 2}
-    comparison = summarize_cell_observations(path, tmp_path / 'cross', analysis='comparison',
-                                              fields=['label'], groupby='donor', figure='plot')
     expected = pd.crosstab(source.obs.donor, source.obs.label)
-    actual = pd.DataFrame(comparison['statistics']).pivot(index='group', columns='category', values='count')
-    assert np.array_equal(actual.sort_index().sort_index(axis=1), expected.sort_index().sort_index(axis=1))
+    for mode in ('counts', 'comparison'):
+        result = summarize_cell_observations(path, tmp_path / mode, analysis=mode,
+                                             fields='label', groupby='donor', figure='plot')
+        actual = pd.DataFrame(result['statistics']).pivot(index='group', columns='category', values='count')
+        assert np.array_equal(actual.sort_index().sort_index(axis=1), expected.sort_index().sort_index(axis=1))
 
 
 def test_missing_and_finite_numerical_values(dataset, tmp_path, monkeypatch):

@@ -74,6 +74,33 @@ def test_generic_numeric_spans_reject_truncation_and_units(registry, utterance, 
             registry.get('call_scATAC_peaks').optional_arguments['qvalue'])
 
 
+def test_joint_counts_bind_both_offered_dimensions_and_expose_partition_members(registry):
+    from agent.application.dialogue_execution import _bind_arguments, scientific_capabilities, scientific_parameters
+    from agent.application.preparation_state import field_operand_message
+    from agent.application.turn_decisions import _interpretation_public
+
+    tool = 'summarize_cell_observations'
+    utterance = 'Count colors by site.'
+    dialogue = dict(outputs=[], tools=[tool, 'split_cells'], capabilities=scientific_capabilities(registry),
+                    scientific_parameters=scientific_parameters(registry))
+    visible = _interpretation_public(dict(dialogue=dialogue), utterance)['dialogue']['capabilities']
+    assert all(key in visible[tool]['description'] for key in ('analysis=counts', 'fields', 'groupby', 'missing_parameters'))
+    assert 'remainder_I' in visible['split_cells']['parameters']['groups']['description']
+    fields = {'fields': ('colors', 'shade'), 'groupby': ('site', 'location')}
+    arguments = [dict(tool=tool, argument='analysis', literal='Count', value='counts', evidence=utterance)]
+    for arg, (phrase, field) in fields.items():
+        assert visible[tool]['parameters'][arg]['observation_source'] == 'dataset'
+        arguments.append(dict(tool=tool, argument=arg, literal=phrase, value=field,
+                              source='source.0', mode='offered', evidence=utterance))
+    decision = parse_decision(wire(dict(kind='execute_plan', target=tool, arguments=arguments)), utterance=utterance)
+    requirement = dict(applicability=dict(observation_field=dict(reference=False)))
+    assert field_operand_message(dict(requirement, argument='fields')) == 'preparation.sourceField'
+    assert field_operand_message(dict(requirement, argument='groupby')) == 'preparation.groupingField'
+    offers = {(tool, arg): ('location', 'shade') for arg in fields}
+    assert _bind_arguments(registry, utterance, {}, decision.arguments, field_choices=offers) == {
+        'analysis': 'counts', 'fields': 'shade', 'groupby': 'location'}
+
+
 def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
     from agent.application.dialogue_execution import _bind_arguments
 

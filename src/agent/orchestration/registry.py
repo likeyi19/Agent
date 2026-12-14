@@ -967,7 +967,7 @@ class ToolSpec:
                 continue
             ports = (() if self.semantic_planning is None else
                      tuple(port for port in self.semantic_planning.consumer_ports if port.name == source))
-            if (argument.accepted_types != (str,) or argument.choices
+            if (argument.accepted_types not in ((str,), (str, list, tuple)) or argument.choices
                     or len(ports) != 1 or len(ports[0].members) not in (1,2)
                     or len(ports[0].members)==2 and tuple(m.name for m in ports[0].members) not in (("path","sha256"),("dataset","sha256"))):
                 raise ValueError(f"Tool {self.name!r} observation parameter {name!r} requires one dataset port.")

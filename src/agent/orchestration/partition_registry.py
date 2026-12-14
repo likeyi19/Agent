@@ -70,16 +70,19 @@ def prepare_operation(args, context):
         with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
             counts = observed_values(selected_observations(handle, (field,))[field])
         options = {_token(label): (label, count) for label, count in counts}
+        has_complement = None in declared
         taken = set()
         selections = selected.get('selections', {})
         for ordinal, name in enumerate(names, 1):
             values = declared[ordinal-1]
+            if values is None:
+                continue  # Resolve the complement after all explicit assignments.
             if str(ordinal) in selections:
                 values = [options[token][0] for token in selections[str(ordinal)] if token in options]
             tokens = {_token(value) for value in values}
             remaining = options.keys() - taken
             if not tokens or len(tokens) != len(values) or not tokens <= remaining or (
-                    ordinal == len(names) and tokens != remaining):
+                    ordinal == len(names) and not has_complement and tokens != remaining):
                 choices = tuple(dict(value=token, label=f'{label} ({count:,})') for token, (label, count) in
                                 options.items() if token in remaining and not _unsafe_fact_value(label))
                 raise ScientificInputRequired(ScientificInputRequirement('selections', 'selections', 'scalar',
@@ -88,13 +91,17 @@ def prepare_operation(args, context):
                     messages=(f'Select observed {field} groups for {name}. Assign each group once.',)), bindings=selected)
             declared[ordinal-1] = values
             taken.update(tokens)
+        if has_complement and taken == options.keys():
+            raise ScientificDiagnostic('CELL_PARTITION_INVALID_ASSIGNMENT',
+                'The complement must contain at least one observed group.')
         if selections:
             if named_groups:
                 keys = names if set(names) == groups.keys() else groups
                 groups = dict(groups, **dict(zip(keys, declared)))
             else:
-                groups = {f'group_{i}_{j}': value
-                          for i, row in enumerate(declared, 1) for j, value in enumerate(row, 1)}
+                groups = {key: value for key, value in groups.items() if key.startswith('remainder_')}
+                groups.update({f'group_{i}_{j}': value for i, row in enumerate(declared, 1)
+                               if row is not None for j, value in enumerate(row, 1)})
             selected = dict(selected, groups=groups)
     return selected
 
@@ -119,9 +126,9 @@ def tool_spec():
                 scientific_parameter=True, conversational_json_object=True,
                 conversational_member_pattern=owner.NAME_MEMBER_PATTERN),
             seed=arg((int,), 'Random seed, default 42; omit when assigning groups explicitly.', scientific_parameter=True, minimum=0),
-            groups=arg((dict,), 'Explicit mapping from subset name to observed group values, or flat group_I_J entries whose I and J are one-based subset and group positions. Omit seeds and sizes for this mode.',
+            groups=arg((dict,), 'Use group_I_J for label J of subset I (one-based) and remainder_I for a requested complement subset I containing all unassigned groups, with the verbatim complement phrase as its string value. Omit sizes and seed. Native calls also accept subset names mapped to complete lists of labels.',
                 scientific_parameter=True, conversational_json_object=True,
-                conversational_member_pattern=r'group_[1-9][0-9]*_[1-9][0-9]*'),
+                conversational_member_pattern=owner.GROUP_MEMBER_PATTERN),
             selections=arg((dict,), 'Exact results of the observed group selection controls.',
                 scientific_parameter=True, conversational_json_object=True),
             input_sha256=arg((str,), 'Exact source digest.')),
@@ -142,8 +149,9 @@ def tool_spec():
             'manifest_sha256': _planning_result('Exact partition manifest digest.', bindable=True),
             'subsets': _planning_result('Names, order, actual sizes and observed composition.', bindable=False)}),
         planning=_tool_planning(PlanningToolRole.OPERATION,
-            'Partition an AnnData dataset into disjoint, exhaustive reusable cell datasets.',
+            'Partition AnnData into disjoint, exhaustive cell datasets, declaring every explicit subset in groups including any requested complement (remainder_I).',
             'Use method=stratified for stratified random cell splitting. Use method=groupwise to keep whole groups together. Select proportions or counts, or explicit observed groups for groupwise.',
+            'For explicit groups declare every subset in groups, including a requested complement as remainder_I. For example group_1_1 and remainder_2 partition one label versus all others. Keep names in matching order. Never enumerate inferred labels.',
             'Leave the exact field unresolved when the researcher identified a general grouping concept and several observed fields could materially change the result. Preparation offers observed fields.',
             'The resulting named datasets retain the source feature order. Select a published subset in a subsequent request to use it independently.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(

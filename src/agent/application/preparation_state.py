@@ -218,6 +218,8 @@ _BARCODE_MESSAGES = {
 def field_operand_message(requirement):
     field = requirement.get('applicability', {}).get('observation_field')
     if field is not None:
+        if requirement['argument'] == 'groupby':
+            return 'preparation.groupingField'
         return 'preparation.referenceAnnotationField' if field['reference'] else 'preparation.sourceField'
     return None
 

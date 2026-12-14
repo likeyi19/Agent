@@ -25,7 +25,9 @@ exact grouping column on the same axis.
 
 - `analysis=summary` tabulates total, missing and distinct counts.
 - `analysis=counts` enumerates observed categories, with counts and proportions
-  of all rows and of labeled rows, either overall or per group.
+  of all rows and of labeled rows, either overall or per group. For example,
+  `fields=shade` and `groupby=location` count each shade at each location.
+  Listing both in `fields` alone gives two separate marginal distributions.
 - `analysis=numerical` describes finite values. The default includes valid
   count, mean, sample standard deviation, minimum, quartiles and maximum.
   `metrics` selects the desired statistics. The earlier `groupby`,
@@ -68,6 +70,14 @@ Use one distinct printable name per subset. Omit the argument to use
 For explicit group assignment, supply `groups` as a mapping from subset names
 to lists of observed values. Each observed group must be assigned once.
 Explicit assignments use the group-wise method and need no size or seed.
+For a complement, use the indexed form of `groups`, for example
+`{"group_1_1":"red","group_1_2":"blue","remainder_2":"all other shades"}`.
+Each `group_I_J` supplies label J for subset I. A single `remainder_I`
+reserves its own position for all observed groups left after the explicit
+assignments. Its string records the request wording. The key determines
+the operation, so a real label such as `"other"` remains an ordinary label
+when supplied as `group_I_J`. Every subset must be nonempty. The same
+one-based positions determine the order of explicit or default names.
 Missing values in a selected grouping or stratification field require an
 applicable source or field that associates every cell with a group.
 

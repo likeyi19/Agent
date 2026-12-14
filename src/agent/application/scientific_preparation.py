@@ -625,6 +625,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                     arguments[name] = field
                         if name not in arguments or spec.planning is None or spec.planning.observation_source is None:
                             continue
+                        # The metadata owner validates lists and fields on a different requested axis.
+                        if (not isinstance(arguments[name], str)
+                                or arguments.get('axis', plan.observation_axis) != plan.observation_axis):
+                            continue
                         source = source_field_path(tool, name, arguments, selected, app.registry)
                         if isinstance(source, (str, Path)) and not has_field(source, arguments[name], axis=spec.planning.observation_axis):
                             raise ScientificInputRequired(ScientificInputRequirement(

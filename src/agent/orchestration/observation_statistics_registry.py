@@ -1,4 +1,4 @@
-"""AI Research registration for grouped numerical observation summaries."""
+"""AI Research registration for AnnData metadata statistics."""
 
 from pathlib import Path
 
@@ -58,7 +58,7 @@ def tool_spec():
             artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
             output_dir=arg((str, Path), 'Managed scientific publication destination.')),
         optional_arguments=dict(
-            groupby=arg((str,), 'Exact existing categorical observation field for grouping.',
+            groupby=arg((str,), 'For grouped counts bind the grouping dimension here, even when described by its levels. Omitting groupby yields only marginal counts.',
                         scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             value_field=arg((str,), 'Exact existing real numerical observation field to summarize.',
                             scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
@@ -66,10 +66,10 @@ def tool_spec():
                           scientific_parameter=True, choices=owner.STATISTICS, conversational_choice=True, planner_choice=True),
             axis=arg((str,), 'Metadata axis. obs for cells (default), var for features.', choices=('obs', 'var'),
                      scientific_parameter=True, conversational_choice=True, planner_choice=True),
-            analysis=arg((str,), 'Summary for missing and unique counts, counts for actual categories and proportions, numerical for descriptive statistics, comparison for paired category correspondence and agreement.',
+            analysis=arg((str,), 'Use counts for category frequencies and proportions, with fields and groupby for joint counts. Use summary for missing and unique counts, numerical for descriptive statistics, comparison for paired correspondence and agreement.',
                          choices=owner.ANALYSES, scientific_parameter=True, conversational_choice=True, planner_choice=True),
-            fields=arg((str, list, tuple), 'Exact field name or list of field names to explore.',
-                       scientific_parameter=True, conversational_exact_string=True),
+            fields=arg((str, list, tuple), 'Bind the column whose categories to count within each group or whose values to summarize. Multiple fields are analyzed separately. Omit for all fields other than groupby.',
+                       scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             metrics=arg((str, list, tuple), 'One or several statistics. Omit for the default numerical distribution summary.',
                         scientific_parameter=True, conversational_exact_string=True),
             figure=arg((str,), 'Draw a statistical plot or a category proportion plot.', choices=('plot', 'proportion'),
@@ -90,8 +90,11 @@ def tool_spec():
             planning_fields={'manifest_path': _planning_result('Grouped table, counts and optional figure publication.', bindable=True),
                 'manifest_sha256': _planning_result('Exact publication checksum.', bindable=True),
                 'statistics': _planning_result('Per-group statistic and total and finite counts.', bindable=False)}),
-        planning=_tool_planning(PlanningToolRole.OPERATION, 'Explore actual AnnData obs or var values using descriptive statistics, category counts, grouped composition and paired field comparisons.',
-            'For counts or summary, provide one or several exact fields if known. For donor-by-cell-type composition use counts with groupby. For label correspondence and literal agreement use comparison with one or several fields and the comparison field as groupby.',
+        planning=_tool_planning(PlanningToolRole.OPERATION,
+            'Summarize AnnData obs or var values, using analysis=counts for categories within groups even alongside inspection '
+            'and capturing both dimensions (fields for categories, groupby for groups) by binding each to the selected source '
+            'or listing it in missing_parameters if ambiguous.',
+            'Omitting groupby gives only marginal counts. For label correspondence and literal agreement use comparison with the comparison field as groupby.',
             'Use numerical for overall or grouped distributions. The existing groupby, value_field and statistic interface also supports single grouped numerical summaries. Request a figure only when wanted.',
             'Read the actual dataset to answer metadata questions. The complete statistics table records counts and denominators.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(

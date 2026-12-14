@@ -175,3 +175,45 @@ def test_compound_summary_keeps_primary_outcomes_with_requested_supporting_facts
     assert rows[0]['label'].startswith('Mean accessibility')
     assert rows[2]['label'].startswith('Mean change')
     assert rows[4]['label'].startswith('Wasserstein distance')
+
+
+def collection_groups(sizes):
+    members = [dict(ordinal=i, name=f'Cohort {i}', n_cells=count) for i, count in enumerate(sizes, 1)]
+    groups = []
+    for i, name in enumerate(['result', *(m['name'] for m in members)]):
+        group = summary_group(name, dict(n_cells=sum(sizes), n_features=4, subsets=members))
+        group['evidence']['source'] = dict(output_locator=dict(
+            output_key=f'dataset_{i}_path' if i else 'manifest_path'))
+        groups.append(group)
+    return groups
+
+
+@pytest.mark.parametrize('sizes', [(3, 9), (6, 6), (5, 4, 3)])
+def test_collection_summary_resolves_accepted_members_and_historical_references(sizes):
+    from agent.application.result_summary import revision_summary
+    groups = collection_groups(sizes)
+    legacy = [dict(output=g['canonical_output'], field=f) for f in ('n_cells', 'n_features') for g in groups]
+    for selected in ([], legacy[:6], [dict(output='Cohort 1', field='subsets.0.n_cells')]):
+        rows = revision_summary(groups, set(), selected)
+        assert [(r.get('population'), r['value']) for r in rows if r['key'] == 'n_cells'] == [
+            (f'Cohort {i}', n) for i, n in enumerate(sizes, 1)]
+        assert [(r['key'], r['value']) for r in rows if r['key'] != 'n_cells'] == [
+            ('n_input_cells', sum(sizes)), ('n_features', 4), ('n_subsets', len(sizes))]
+
+
+def test_collection_member_never_inherits_input_dimensions_when_details_are_omitted():
+    from agent.application.result_summary import candidates
+    evidence = collection_groups((4, 8))[1]['evidence']
+    evidence['facts'][-1].update(status='omitted', value=None)
+    assert candidates(evidence) == []
+
+
+def test_independent_dataset_dimensions_keep_output_identity_and_equal_counts():
+    from agent.application.result_summary import revision_summary
+    groups = [summary_group(name, dict(n_cells=6, n_features=n)) for name, n in [('PanelA', 4), ('PanelB', 7)]]
+    for group in groups:
+        group.update(label='Dataset inspection', tool='inspect_scATAC')
+    rows = revision_summary(groups, set(), ())
+    assert {(r['population'], r['key'], r['value']) for r in rows} == {
+        ('PanelA', 'n_cells', 6), ('PanelB', 'n_cells', 6),
+        ('PanelA', 'n_features', 4), ('PanelB', 'n_features', 7)}

@@ -68,8 +68,30 @@ def candidates(evidence):
         any(str(slot).startswith(('obsm.', 'obsp.', 'obs.')) for slot in slots)
         or 'embedding_dim' in facts or 'grouping_summary' in facts)
     labels = evidence.get('field_labels', {})
-    tool = (evidence.get('source') or {}).get('tool_name')
+    source = evidence.get('source') or {}
+    tool = source.get('tool_name')
     from agent.report.analysis_report import _FIELD_LABELS
+
+    # Collection locators share the accepted step envelope. Only the matching
+    # member row describes this dataset. Never fall back to the input size
+    # when the bounded evidence view omitted the collection.
+    collection = any(f['field'] == 'subsets' for f in evidence['facts'])
+    subsets = facts.get('subsets')
+    output = source.get('output_locator', {}).get('output_key', '')
+    if collection and output.startswith('dataset_') and output.endswith('_path'):
+        rows = []
+        for index, member in enumerate(subsets or ()):
+            if output != f'dataset_{member["ordinal"]}_path':
+                continue
+            name = member['name']
+            if _unsafe_fact_value(name):
+                return []
+            for key in ('n_cells', 'n_features'):
+                if key in member:
+                    field = f'subsets.{index}.{key}'
+                    rows.append((dict(field=field, key=key, value=member[key], population=name,
+                                      label=f'{name} · {_FIELD_LABELS[key]}'), _OUTCOMES[key]))
+        return rows
 
     def collect(path, value, *, depth=0):
         key = path.removeprefix('parameters.')
@@ -128,7 +150,13 @@ def candidates(evidence):
         yield row, priority
 
     rows = []
+    if subsets:
+        rows.append((dict(field='subsets.count', key='n_subsets', label=_FIELD_LABELS['subsets'],
+                          value=len(subsets)), 10))
     for key, value in facts.items():
+        if key == 'n_cells' and collection:
+            rows.append((dict(field=key, key='n_input_cells', label='Input cells', value=value), 7))
+            continue
         if key == 'n_cells' and value == facts.get('predicted_cells'):
             continue
         if key == 'measurement' and value == 'unspecified_retained_measurement':
@@ -192,7 +220,10 @@ def revision_summary(groups, retained, selected):
     visible = [g for g in groups if g['evidence'] and not g.get('factual_report')
                and (g.get('dependency') or any(o['name'] not in retained for o in g['outputs']))]
     offered = {g['canonical_output']: candidates(g['evidence']) for g in visible}
-    rank = {g['canonical_output']: i for i, g in enumerate(visible)}
+    # Keep declared member order within collections and prefer later
+    # workflow results for independent outcomes of the same rank.
+    rank = {name: i if any('population' in row for row, _ in options) else -i
+            for i, (name, options) in enumerate(offered.items())}
     requested = []
     for ref in selected:
         for row, _ in offered.get(ref['output'], ()):
@@ -200,7 +231,7 @@ def revision_summary(groups, retained, selected):
                 requested.append((ref['output'], row))
                 break
     ordered = sorted(
-        ((score, index, -rank[name], name, row) for name, options in offered.items()
+        ((score, index, rank[name], name, row) for name, options in offered.items()
          for index, (row, score) in enumerate(options)), key=lambda item: item[:3])
     fallback = [(name, row) for _, _, _, name, row in ordered]
     # An execution's final dataset may carry coordinates while its accepted
@@ -215,6 +246,10 @@ def revision_summary(groups, retained, selected):
     if requested:
         primary = sum(score < _PRIMARY for score, *_ in ordered)
         rows = (essential + inherited)[:max(primary, 6 - len(requested))] + requested
+        # Saved references may select only the old step dimensions. Complete
+        # the collection with the newly scoped facts, within the same card cap.
+        collections = {name for name, row in fallback if row['key'] == 'n_subsets' or 'population' in row}
+        rows.extend((name, row) for name, row in fallback if name in collections)
     by_key = {}
     labels = {g['canonical_output']: g['label'] for g in visible}
     tools = {g['canonical_output']: g.get('tool') for g in visible}
@@ -237,7 +272,7 @@ def revision_summary(groups, retained, selected):
         # outputs do not identify the same scientific fact or population.
         metric = row['field'] if _metric_root(row['field']) and '.' in row['field'] else row['key']
         key = related[name][0], metric, type(row['value']), row['value']
-        if row['key'] == 'n_cells' and not requested:
+        if row['field'] == 'n_cells' and not requested:
             handle, ancestors = related[name]
             if any(row['value'] in population and (handle == other or handle in roots or other in ancestors)
                    for result, population in qc.items() for other, roots in (related[result],)):
@@ -248,4 +283,12 @@ def revision_summary(groups, retained, selected):
                 by_key[key]['source_tools'].append(tools[name])
         elif len(by_key) < 6:
             by_key[key] = dict(row, sources=[labels[name]], source_tools=[tools[name]])
+    # Independent datasets can have the same dimensions and tool title.
+    # Disambiguate only the dimensions that actually made the compact view.
+    for field in ('n_cells', 'n_features'):
+        dimensions = [(by_handle[key[0]]['canonical_output'], row) for key, row in by_key.items()
+                      if row['key'] == field and 'population' not in row]
+        if len(dimensions) > 1:
+            for name, row in dimensions:
+                row['population'] = name
     return list(by_key.values())

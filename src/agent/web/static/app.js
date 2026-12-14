@@ -1224,7 +1224,10 @@ function summaryFactLabel(fact, language) {
   const id = fact.format === "duration" ? "results.executionDuration"
     : fact.field === "parameters.parameter_selection.actual_count" ? "clustering.actualCount"
     : labels[field] || "summary.field." + summaryLocaleKey(field);
-  if (Object.hasOwn(UI_CATALOG.en, id)) return uiMessage(language, id);
+  if (Object.hasOwn(UI_CATALOG.en, id)) {
+    const label = uiMessage(language, id);
+    return fact.population ? fact.population + " · " + label : label;
+  }
   const parts = field.split(".");
   if (field !== fact.field || parts.length < 3) return fact.label;
   const separator = " · ";
@@ -3354,6 +3357,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "Ausgewertete Zellen",
     "summary.field.nFeatures": "Merkmale",
     "summary.field.nGroups": "Gruppen",
+    "summary.field.nInputCells": "Eingabezellen",
     "summary.field.nLists": "Eingereichte Listen",
     "summary.field.nNeighbors": "Nachbarn",
     "summary.field.nOriginalCells": "Zellen vor dem Filtern",
@@ -3363,6 +3367,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "Referenzklassen",
     "summary.field.nReported": "Berichtete Einträge",
     "summary.field.nSequences": "Sequenzen",
+    "summary.field.nSubsets": "Veröffentlichte Teilmengen",
     "summary.field.nTests": "Angeforderte Tests",
     "summary.field.nValidTests": "Gültige Tests",
     "summary.field.nnz": "Einträge ungleich null",
@@ -4689,6 +4694,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "Evaluated cells",
     "summary.field.nFeatures": "Features",
     "summary.field.nGroups": "Groups",
+    "summary.field.nInputCells": "Input cells",
     "summary.field.nLists": "Submitted lists",
     "summary.field.nNeighbors": "Neighbors",
     "summary.field.nOriginalCells": "Cells before filtering",
@@ -4698,6 +4704,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "Reference classes",
     "summary.field.nReported": "Reported records",
     "summary.field.nSequences": "Sequences",
+    "summary.field.nSubsets": "Published subsets",
     "summary.field.nTests": "Requested tests",
     "summary.field.nValidTests": "Valid tests",
     "summary.field.nnz": "Nonzero entries",
@@ -6024,6 +6031,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "Células evaluadas",
     "summary.field.nFeatures": "Características",
     "summary.field.nGroups": "Grupos",
+    "summary.field.nInputCells": "Células de entrada",
     "summary.field.nLists": "Listas enviadas",
     "summary.field.nNeighbors": "Vecinos",
     "summary.field.nOriginalCells": "Células antes del filtrado",
@@ -6033,6 +6041,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "Clases de referencia",
     "summary.field.nReported": "Registros informados",
     "summary.field.nSequences": "Secuencias",
+    "summary.field.nSubsets": "Subconjuntos publicados",
     "summary.field.nTests": "Pruebas solicitadas",
     "summary.field.nValidTests": "Pruebas válidas",
     "summary.field.nnz": "Entradas no nulas",
@@ -7359,6 +7368,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "Cellules évaluées",
     "summary.field.nFeatures": "Caractéristiques",
     "summary.field.nGroups": "Groupes",
+    "summary.field.nInputCells": "Cellules en entrée",
     "summary.field.nLists": "Listes soumises",
     "summary.field.nNeighbors": "Voisins",
     "summary.field.nOriginalCells": "Cellules avant filtrage",
@@ -7368,6 +7378,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "Classes de référence",
     "summary.field.nReported": "Enregistrements rapportés",
     "summary.field.nSequences": "Séquences",
+    "summary.field.nSubsets": "Sous-ensembles publiés",
     "summary.field.nTests": "Tests demandés",
     "summary.field.nValidTests": "Tests valides",
     "summary.field.nnz": "Entrées non nulles",
@@ -8694,6 +8705,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "評価対象細胞数",
     "summary.field.nFeatures": "特徴数",
     "summary.field.nGroups": "グループ数",
+    "summary.field.nInputCells": "入力細胞数",
     "summary.field.nLists": "提出されたリスト数",
     "summary.field.nNeighbors": "近傍数",
     "summary.field.nOriginalCells": "フィルタリング前の細胞数",
@@ -8703,6 +8715,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "参照クラス数",
     "summary.field.nReported": "報告されたレコード数",
     "summary.field.nSequences": "配列数",
+    "summary.field.nSubsets": "公開されたサブセット数",
     "summary.field.nTests": "指定された検定数",
     "summary.field.nValidTests": "有効な検定数",
     "summary.field.nnz": "非ゼロ要素数",
@@ -10029,6 +10042,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "평가된 세포 수",
     "summary.field.nFeatures": "특징 수",
     "summary.field.nGroups": "그룹 수",
+    "summary.field.nInputCells": "입력 세포 수",
     "summary.field.nLists": "제출한 목록 수",
     "summary.field.nNeighbors": "이웃 수",
     "summary.field.nOriginalCells": "필터링 전 세포 수",
@@ -10038,6 +10052,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "참조 클래스 수",
     "summary.field.nReported": "보고된 레코드 수",
     "summary.field.nSequences": "서열 수",
+    "summary.field.nSubsets": "게시된 하위 집합 수",
     "summary.field.nTests": "요청한 검정 수",
     "summary.field.nValidTests": "유효한 검정 수",
     "summary.field.nnz": "0이 아닌 항목 수",
@@ -11364,6 +11379,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "参与评估的细胞数",
     "summary.field.nFeatures": "特征数",
     "summary.field.nGroups": "分组数",
+    "summary.field.nInputCells": "输入细胞数",
     "summary.field.nLists": "提交的列表数",
     "summary.field.nNeighbors": "近邻数",
     "summary.field.nOriginalCells": "筛选前细胞数",
@@ -11373,6 +11389,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "参考类别数",
     "summary.field.nReported": "报告的记录数",
     "summary.field.nSequences": "序列数",
+    "summary.field.nSubsets": "子集数",
     "summary.field.nTests": "请求的检验数",
     "summary.field.nValidTests": "有效检验数",
     "summary.field.nnz": "非零项数",
@@ -12699,6 +12716,7 @@ const UI_CATALOG = {
     "summary.field.nEvaluatedCells": "參與評估的細胞數",
     "summary.field.nFeatures": "特徵數",
     "summary.field.nGroups": "分組數",
+    "summary.field.nInputCells": "輸入細胞數",
     "summary.field.nLists": "提交的清單數",
     "summary.field.nNeighbors": "近鄰數",
     "summary.field.nOriginalCells": "篩選前細胞數",
@@ -12708,6 +12726,7 @@ const UI_CATALOG = {
     "summary.field.nReferenceClasses": "參考類別數",
     "summary.field.nReported": "報告的記錄數",
     "summary.field.nSequences": "序列數",
+    "summary.field.nSubsets": "子集數",
     "summary.field.nTests": "請求的檢定數",
     "summary.field.nValidTests": "有效檢定數",
     "summary.field.nnz": "非零項數",

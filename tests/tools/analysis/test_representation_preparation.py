@@ -244,3 +244,25 @@ def test_embedding_worker_passes_method_default_or_explicit_batch(tmp_path, monk
     publication, _ = owner.OWNERS[owner.EMBED].load(result['manifest_path'])
     assert observed[0]['batch_size'] == publication['provenance']['batch_size'] == expected
     assert observed[0]['max_length'] == 8192
+
+
+def test_ot_preparation_owns_only_registered_budgets():
+    from agent.orchestration import build_default_tool_registry
+
+    registry = build_default_tool_registry()
+    assert {name for name in registry.names()
+            if 'ot_max_iterations' in registry.get(name).application_inputs} == set(owner.OT_TOOLS)
+
+
+@pytest.mark.parametrize('settings, expected', [({}, 2_000_000), ({'ot_max_iterations': 10_000_000}, 10_000_000)])
+def test_osp_budget_survives_species_clarification(monkeypatch, settings, expected):
+    from agent.orchestration import build_default_tool_registry
+
+    tool = build_default_tool_registry().get(owner.OSP_PREDICT)
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: []))
+    args = dict(method='epiagent', query_population='by_condition', **settings)
+    with pytest.raises(ScientificInputRequired) as question:
+        tool.preparation_owner(args, prepared_context())
+    assert question.value.requirements[0].argument == 'species'
+    assert question.value.bindings == dict(args, ot_max_iterations=expected)
+    assert question.value.bindings.keys() - args.keys() <= tool.application_inputs

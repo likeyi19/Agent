@@ -375,6 +375,7 @@ def tool_specs():
                 'method', 'species', 'assembly', 'model_resource_id', 'genome_resource_id', 'seam_resource_id',
                 'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',
                 'partner_matrix_semantics', 'dataset_role', 'state_b_matrix_semantics',
+                *(('ot_max_iterations',) if name in owner.OT_TOOLS else ()),
                 *(('strategy', 'reference_species') if name in (*species_models.MODELS, owner.EMBED) else ()),
                 *(('feature_mode',) if name == owner.IMPUTE else ()),
                 *(('validation_matrix_semantics',) if name == owner.CLASSIFIER else ()))) & frozenset(required.keys() | optional.keys()),

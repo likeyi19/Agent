@@ -52,11 +52,11 @@ def tool_spec():
         go_clusters=arg((str, list, tuple), 'Actual clusters from the accepted macro-cCRE result. Use all only if explicitly requested.', **exact),
         go_species=arg((str, list, tuple), 'Actual species from the accepted macro-cCRE result. Use all only if explicitly requested.', **exact),
         go_directions=arg((str, list, tuple), 'Actual paired directions. Omit for all directions in each selected group.', **exact),
-        pool=arg((bool,), 'Pool selected gene sets within species only by explicit request.', **scientific),
+        pool=arg((bool,), 'Pool selected gene sets within species only by explicit request.', operand_message='preparation.pool', **scientific),
         namespaces=arg((str,), 'GO namespaces. Pick BP (biological process), MF (molecular function), '
                        'CC (cellular component) or a listed combination. Default BP.',
                        choices=('BP', 'MF', 'CC', 'BP,MF', 'BP,CC', 'MF,CC', 'BP,MF,CC'), **choices),
-        propagate_counts=arg((bool,), 'Native propagation to ontology ancestors, default enabled.', **scientific),
+        propagate_counts=arg((bool,), 'Native propagation to ontology ancestors, default enabled.', operand_message='preparation.propagateCounts', **scientific),
         alpha=arg((float, int), 'Significance boundary on BH-adjusted P-values, default 0.05.', minimum=0, **scientific),
         ranking_metric=arg((str,), 'Figure ordering and horizontal axis, default adjusted P-value.',
                            choices=go.METRICS, **choices),

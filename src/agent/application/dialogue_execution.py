@@ -242,6 +242,8 @@ def scientific_parameters(registry):
                 item['default_when_omitted'] = _safe_registered_value(spec.planning.default_when_omitted)
             if name == 'function_name' and spec.planning.planner_choice:
                 item['native_scope'] = True
+            if spec.accepted_types == (bool,):
+                item['boolean'] = True
             if spec.planning.conversational_percentage:
                 item['accepts_percentage'] = True
             if spec.planning.conversational_choice:

@@ -150,7 +150,7 @@ def tool_specs():
             ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),True,
                 request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
                 accepted_upstream_types=tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS)))
-            optional['recompute_df'] = arg((bool,), 'Refit document frequencies to this corpus.',scientific_parameter=True)
+            optional['recompute_df'] = arg((bool,), 'Refit document frequencies to this corpus.',operand_message='preparation.recomputeDf', scientific_parameter=True)
             optional['cca_alpha'] = arg((int,float),'Native CCA sampling ratio.',scientific_parameter=True,minimum=0)
         if name in ko.TOOLS:
             for field in ('method','species','assembly'):
@@ -266,7 +266,7 @@ def tool_specs():
                         scientific_parameter=True, conversational_exact_string=True),
                     cca_alpha=arg((int,float), 'Native ratio of CCA negative to positive examples for EpiZooCancer.',
                         scientific_parameter=True, minimum=0),
-                    use_amp=arg((bool,), 'Use native CUDA AMP for EpiZooCancer.', scientific_parameter=True),
+                    use_amp=arg((bool,), 'Use native CUDA AMP for EpiZooCancer.', operand_message='preparation.useAmp', scientific_parameter=True),
                     weight_decay=arg((int,float), 'Native AdamW weight decay for EpiZooCancer.', scientific_parameter=True, minimum=0),
                     epoch_decay=arg((int,float), 'Native per-epoch learning-rate decay for EpiZooCancer.', scientific_parameter=True, minimum=0))
                 for key in ('trained_model_path','trained_model_sha256'):
@@ -333,12 +333,12 @@ def tool_specs():
                     reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
                     query_truth_label=arg((str,), 'Independent query label column for evaluation only.', observation_source='dataset',
                                           scientific_parameter=True, conversational_exact_string=True),
-                    is_random=arg((bool,), 'Random token sampling. Inherits the RDI inference setting.', scientific_parameter=True))
+                    is_random=arg((bool,), 'Random token sampling. Inherits the RDI inference setting.', operand_message='preparation.isRandom', scientific_parameter=True))
             if name in (owner.PREDICT, owner.IMPUTE):
-                optional['embeddings'] = arg((bool,), 'Retain native cell embeddings.', scientific_parameter=True)
+                optional['embeddings'] = arg((bool,), 'Retain native cell embeddings.', operand_message='preparation.embeddings', scientific_parameter=True)
             if name == owner.PREDICT:
                 optional.update(tissue_scope=arg((str,), 'Official EpiAgent tissue scope.', choices=('brain','other'), **direct_choice),
-                    filter_rare=arg((bool,), 'Apply native frequency filtering to official predictions.', scientific_parameter=True),
+                    filter_rare=arg((bool,), 'Apply native frequency filtering to official predictions.', operand_message='preparation.filterRare', scientific_parameter=True),
                     rare_threshold=arg((float,int), 'Finite rare-class frequency cutoff from 0 to 1, inclusive.',
                                        scientific_parameter=True, minimum=0))
             if name == owner.IMPUTE:
@@ -510,7 +510,7 @@ def evaluation_spec():
             scientific_parameter=True, conversational_exact_string=True),
         ot_max_iterations=arg((int,), 'OSP evaluation only. Maximum POT iterations for Wasserstein distance, default 2000000.',
             minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations'),
-        visualize_states=arg((bool,), 'Request joint measured and predicted OSP cell-state UMAP.', scientific_parameter=True),
+        visualize_states=arg((bool,), 'Request joint measured and predicted OSP cell-state UMAP.', operand_message='preparation.visualizeStates', scientific_parameter=True),
         context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.', operand_message='preparation.contextField',
         scientific_parameter=True, conversational_exact_string=True, observation_source='reference'))
     optional.update(classification_mode=arg((str,), 'Original label metrics by default. Standardized adds verified identities. Hierarchical also adds directional CL relationships.',

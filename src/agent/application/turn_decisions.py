@@ -257,6 +257,37 @@ class SelectedNativeSourceStructuredArgument(SelectedStepScope, NativeSourceStru
 
 
 @dataclass(frozen=True)
+class BooleanArgument(ScopedArgument):
+    """A complete researcher directive and the setting it explicitly acts on."""
+
+    value: bool
+    intent: str
+    subject: str
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (type(self.value) is not bool or type(self.subject) is not str
+                or self.intent not in ('enable', 'disable', 'ambiguous', 'conflicting')):
+            raise ValueError('Invalid boolean declaration.')
+
+
+@dataclass(frozen=True)
+class SourceBooleanArgument(BooleanArgument, SourceScopedArgument): pass
+@dataclass(frozen=True)
+class NativeBooleanArgument(NativeFunctionScope, BooleanArgument): pass
+@dataclass(frozen=True)
+class NativeSourceBooleanArgument(NativeFunctionScope, SourceBooleanArgument): pass
+@dataclass(frozen=True)
+class SelectedBooleanArgument(SelectedStepScope, BooleanArgument): pass
+@dataclass(frozen=True)
+class SelectedSourceBooleanArgument(SelectedStepScope, SourceBooleanArgument): pass
+@dataclass(frozen=True)
+class SelectedNativeBooleanArgument(SelectedStepScope, NativeBooleanArgument): pass
+@dataclass(frozen=True)
+class SelectedNativeSourceBooleanArgument(SelectedStepScope, NativeSourceBooleanArgument): pass
+
+
+@dataclass(frozen=True)
 class ExplicitArgument:
     """Researcher-entered value, with no invented utterance or text spans."""
 
@@ -886,7 +917,8 @@ def _scientific_arguments(value):
 def _argument_shape(value):
     cls, keys = _ordinary_argument_shape(value)
     if type(value) is dict and 'native_function' in value:
-        variants = {ScopedArgument: NativeArgument, ScalarChoiceArgument: NativeChoiceArgument,
+        variants = {BooleanArgument: NativeBooleanArgument, SourceBooleanArgument: NativeSourceBooleanArgument,
+            ScopedArgument: NativeArgument, ScalarChoiceArgument: NativeChoiceArgument,
             StructuredArgument: NativeStructuredArgument, SourceScopedArgument: NativeSourceArgument,
             SourceScopedChoiceArgument: NativeSourceChoiceArgument,
             SourceScopedStructuredArgument: NativeSourceStructuredArgument}
@@ -894,7 +926,9 @@ def _argument_shape(value):
             raise IntentError('invalid_decision')
         cls, keys = variants[cls], keys + ('native_function',)
     if type(value) is dict and 'step_id' in value:
-        variants = {ScopedArgument: SelectedArgument, ScalarChoiceArgument: SelectedChoiceArgument,
+        variants = {BooleanArgument: SelectedBooleanArgument, SourceBooleanArgument: SelectedSourceBooleanArgument,
+            NativeBooleanArgument: SelectedNativeBooleanArgument, NativeSourceBooleanArgument: SelectedNativeSourceBooleanArgument,
+            ScopedArgument: SelectedArgument, ScalarChoiceArgument: SelectedChoiceArgument,
             SourceFieldArgument: SelectedFieldArgument,
             StructuredArgument: SelectedStructuredArgument, SourceScopedArgument: SelectedSourceArgument,
             SourceScopedChoiceArgument: SelectedSourceChoiceArgument, SourceScopedStructuredArgument: SelectedSourceStructuredArgument,
@@ -916,6 +950,9 @@ def _ordinary_argument_shape(value):
         return ((SourceScopedStructuredArgument, keys + ('source', 'port')) if scoped
                 else (StructuredArgument, keys))
     keys = ('tool', 'argument', 'literal') + (('value',) if choice else ())
+    if choice and 'intent' in value:
+        keys += ('intent', 'subject')
+        return (SourceBooleanArgument, keys + ('source', 'port')) if scoped else (BooleanArgument, keys)
     if scoped:
         return (SourceScopedChoiceArgument if choice else SourceScopedArgument), keys + ('source', 'port')
     if source:
@@ -1113,7 +1150,7 @@ def _ground_declaration(value, utterance, *, _string_literal=False,
     try:
         offset = unique(evidence, literal, numeric=numeric, string=_string_literal)
     except IntentError as exc:
-        if exc.reason != 'ungrounded_operand' or not quoted:
+        if exc.reason != 'ungrounded_operand' or not quoted or issubclass(cls, BooleanArgument):
             raise
         # Recover only a single mechanically identifiable value inside the exact
         # association quote. Never search the whole request for a replacement.
@@ -1397,7 +1434,9 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
         literal=dict(text(4096), description='Verbatim substring of the current utterance, even for a normalized API choice.'),
         evidence=dict(text(4096), description='Unique verbatim utterance clause containing literal once.'))
     definitions['member'] = _object(dict(name=text(), kind=enum(('string', 'number', 'boolean', 'json')), **quote))
-    forms = [identity | quote, identity | quote | dict(value=text(80)),
+    boolean = dict(value={'type': 'boolean'}, intent=enum(('enable', 'disable', 'ambiguous', 'conflicting')),
+        subject=dict(text(4096), description='Verbatim setting or action within literal. For natural boolean intent literal is the full directive including negation.'))
+    forms = [identity | quote | boolean, identity | quote, identity | quote | dict(value=text(80)),
              identity | dict(members=array(ref('member'), 32, 1))]
     variants = []
     for form in forms:
@@ -1628,7 +1667,12 @@ def _offered_schema(schema, public, *, utterance=None):
             props['native_function'] = dict(nullable(functions), description=props['native_function']['description'])
         if 'members' in props and member_name == {'type': 'null'}:
             continue
-        if 'value' in props and 'mode' not in props:
+        if 'intent' in props:
+            booleans = [r['argument'] for r in parameter_rows if r.get('boolean')]
+            if not booleans:
+                continue
+            props['argument'] = exact('offered_boolean_argument', booleans)
+        elif 'value' in props and 'mode' not in props:
             if value == {'type': 'null'}:
                 continue
             props['value'] = value
@@ -1909,6 +1953,7 @@ def _intent_instructions():
         'Use exact typed metadata labels and retain the whole filtering and downstream objective.',
         'For an execution request based on an already available cell embedding, include embedding_evidence as the exact researcher phrase requesting that input. Capture an explicitly named slot as native kwargs.use_rep on the representation consumer, using its exact key. For an unspecified existing embedding, Preparation binds or asks for the representation on the selected scientific input.',
         'Use matrix_semantics only for a researcher declaration about an existing input measurement. Keep requested output measurements in the task objective.',
+        'For boolean parameters use the plain literal form for explicit true/false or yes/no. For explicit natural instructions use intent=enable with value=true or disable with value=false according to the registered meaning. Quote the complete directive as literal including negation and identify the exact subject inside it. A mention, related task or default implies no setting. Omit unspecified options. For uncertainty or conflicting instructions ask for clarification.',
         'For structured parameters, verbatim explicit JSON is one literal; prose assignments use members with canonical name, kind and separate literal/evidence. Do not fabricate JSON or combine conflicting JSON/prose. kind=string excludes quote delimiters and preserves Unicode/case/whitespace; number preserves tokens; boolean quotes explicit true/false, yes/no or equivalent; json quotes an actual JSON value.',
         'For normalized offered choices value is canonical, while literal and evidence remain verbatim researcher text: Chinese “用 Scanpy 构建邻居图” can use literal=构建邻居图, value=pp.neighbors, native_function=pp.neighbors; it cannot use literal=pp.neighbors unless those bytes occur in the utterance. Exact field/representation strings such as X_pca remain exact literals. Use a source-qualified field form only for a parameter with observation_source in its metadata. For an explicitly named column on a derived result with no offered observation_source, use an exact literal and leave the file association to its selected producer. Agent-produced fields are Planner/Preparation dependencies, never researcher declarations. Roles and field source must agree; never borrow another source’s field or change mode after refusal.',
         'dialogue.source_fields lists the observed field names on each exact captured source. Use the current researcher wording, the consumer parameter purpose and the selected source role together. When the researcher identifies a field by meaning and exactly one offered field clearly fits, use mode=offered with the exact field as value and the researcher’s phrase as literal. Field presence, categorical storage and list order do not establish scientific relevance. Mode=literal requires the explicitly named column. If multiple fields could serve the stated purpose, the names are insufficient, or the researcher asks to choose, leave the operand to Preparation on the selected consumer source and continue planning.',
@@ -2124,6 +2169,30 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
     if (type(utterance) is not str or end > len(utterance)
             or utterance[start:end] != literal):
         raise IntentError('ungrounded_operand')
+    if isinstance(declaration, BooleanArgument):
+        if argument_spec.accepted_types != (bool,):
+            raise IntentError('invalid_parameter_value')
+        if declaration.intent in ('ambiguous', 'conflicting'):
+            raise IntentError('ambiguous_parameter')
+        subject = declaration.subject
+        offset = literal.find(subject)
+        if (not subject.strip() or literal.count(subject) != 1
+                or not _choice_token_span(utterance, start, end)
+                or not _choice_token_span(literal, offset, offset + len(subject))
+                or not any(c.isalpha() for c in subject)
+                or literal.casefold() == declaration.argument.casefold()
+                or not any(c.isalpha() for c in literal.replace(subject, ''))
+                or declaration.value != (declaration.intent == 'enable')):
+            raise IntentError('ungrounded_operand')
+        # An explicit literal in the directive cannot be reversed by normalization.
+        for token in re.findall(r'\w+', literal.casefold()):
+            if token in BOOLEAN_LITERALS and BOOLEAN_LITERALS[token] != declaration.value:
+                raise IntentError('ambiguous_parameter')
+        try:
+            argument_spec.validate(declaration.argument, declaration.value)
+        except (ValueError, TypeError) as exc:
+            raise IntentError('invalid_parameter_value') from exc
+        return declaration.value
     if is_json_object_argument(argument_spec):
         if (str in argument_spec.accepted_types and recorded_value == literal
                 and not isinstance(declaration, StructuredArgument)):

@@ -762,6 +762,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             if req['kind'] == 'scalar' and spec and (req.get('member') or
                     spec.accepted_types in ((str,), (bool,)) or set(spec.accepted_types) <= {int, float}):
                 req['applicability'] = dict(req.get('applicability', {}), inline_parameter=True)
+                if spec.accepted_types == (bool,) and plan and plan.operand_message:
+                    req['applicability']['boolean_parameter'] = True
             if plan and plan.waiting_on:
                 req['waiting_on'] = (*req.get('waiting_on', ()), *((req['step_id'], k) for k in plan.waiting_on))
             if plan and plan.operand_message:

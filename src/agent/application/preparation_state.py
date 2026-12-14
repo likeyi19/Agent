@@ -232,6 +232,8 @@ def field_question_presentation(requirement):
     if requirement['argument'] == 'target_reference_field':
         return dict(question_message='clustering.referenceQuestion')
     if operand := field_operand_message(requirement):
+        if requirement.get('applicability', {}).get('boolean_parameter'):
+            return dict(operand_message=operand, question_message='preparation.booleanQuestion')
         if (requirement['kind'] == 'resource' and question_mode(requirement) == 'select'
                 and requirement['applicability'].get('observation_field', {}).get('reference')
                 and (purpose := task_message_id(requirement['tool_name']))):

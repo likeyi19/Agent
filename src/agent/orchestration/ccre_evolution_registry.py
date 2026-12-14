@@ -55,7 +55,7 @@ def tool_specs():
                 metric=arg((str,), 'Native neighborhood distance metric, default euclidean.', **exact),
                 resolution=arg((float, int), 'Louvain resolution, default 1.0.', minimum=0, **scientific),
                 umap_dimensions=arg((int,), 'Number of UMAP coordinates, default 2.', minimum=1, **scientific),
-                promoter_analysis=arg((bool,), 'Check shared cCRE member midpoints against upstream promoters in both species.', **scientific))
+                promoter_analysis=arg((bool,), 'Check shared cCRE member midpoints against upstream promoters in both species.', operand_message='preparation.promoterAnalysis', **scientific))
         if tool == evo.MERGE:
             required['mapping'] = arg((dict,), 'Researcher-confirmed original-to-final category mapping.',
                                       conversational_json_object=True, **scientific)

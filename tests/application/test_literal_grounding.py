@@ -162,3 +162,72 @@ def test_categorical_parameter_correction_uses_same_exact_evidence_boundary():
     decision = parse_decision(json.dumps(raw), utterance='These are human cells.')
     specification = build_default_tool_registry().get('epizoo_embed_cells').required_arguments['species']
     assert admit_scientific_argument(decision.arguments[0], 'These are human cells.', specification) == 'human'
+
+
+@pytest.mark.parametrize('tool,name,text,subject,value', [
+    ('evaluate_cell_predictions', 'visualize_states', '使用 UMAP 展示三组细胞', 'UMAP', True),
+    ('posttrain_epizoo_model', 'recompute_df', '重新计算文档频率', '文档频率', True),
+    ('predict_regulatory_sequences', 'use_amp', '不要使用自动混合精度', '自动混合精度', False),
+    ('predict_cell_types', 'filter_rare', 'filter rare predictions', 'rare predictions', True),
+    ('train_regulatory_sequence_model', 'shuffle', 'without shuffling samples', 'shuffling samples', False),
+])
+def test_boolean_directives_bind_and_replay(tool, name, text, subject, value):
+    from dataclasses import asdict
+    from agent.application.dialogue_execution import _bind_arguments
+    from agent.application.turn_decisions import _scientific_arguments
+    registry = build_default_tool_registry()
+    raw = wire(text, text, tool=tool, argument=name, value=value, subject=subject,
+               intent='enable' if value else 'disable', native_function=None)
+    decision = parse_decision(raw, utterance=text)
+    restored = _scientific_arguments([asdict(d) for d in decision.arguments])
+    assert _bind_arguments(registry, text, {}, restored)[name] is value
+    with pytest.raises(IntentError, match='ungrounded_operand'):
+        _bind_arguments(registry, 'X' + text, {}, restored)
+    assert not parse_decision(raw, utterance=text,
+        authoritative=[dict(tool=tool, argument=name, value=not value)]).arguments
+
+
+@pytest.mark.parametrize('change,reason', [
+    (dict(subject='sample'), 'ungrounded_operand'),
+    (dict(subject='shuffle samples'), 'ungrounded_operand'),
+    (dict(subject='other'), 'ungrounded_operand'),
+    (dict(value=False), 'ungrounded_operand'),
+    (dict(value=1), 'invalid_decision'),
+    (dict(intent='ambiguous'), 'ambiguous_parameter'),
+    (dict(intent='conflicting'), 'ambiguous_parameter'),
+    (dict(literal='shuffle=false', evidence='shuffle=false', subject='shuffle'), 'ambiguous_parameter'),
+    (dict(evidence='missing'), 'ungrounded_operand'),
+    (dict(argument='ot_max_iterations', tool='evaluate_cell_predictions'), 'invalid_parameter_value'),
+    (dict(argument='invented'), 'invalid_parameter_value'),
+    (dict(step_id='invented'), 'invalid_decision'),
+    (dict(native_function='pp.scale'), 'invalid_parameter_value'),
+])
+def test_boolean_proposals_require_typed_scoped_consistent_evidence(change, reason):
+    from agent.application.dialogue_execution import _bind_arguments
+    item = dict(tool='train_regulatory_sequence_model', argument='shuffle', literal='shuffle samples',
+                evidence='shuffle samples', value=True, intent='enable', subject='samples') | change
+    text = 'shuffle samples' if change.get('literal') is None else change['literal']
+    with pytest.raises(IntentError, match=reason):
+        decision = parse_decision(wire(**item), utterance=text)
+        _bind_arguments(build_default_tool_registry(), text, {}, decision.arguments)
+
+
+def test_boolean_literal_and_source_scope_preserve_authority():
+    from agent.application.local_resources import ResourceAdmissionError
+    from agent.application.dialogue_execution import _bind_arguments, _source_field_roles
+    registry = build_default_tool_registry()
+    args = dict(tool='train_regulatory_sequence_model', argument='shuffle')
+    for word, value in [('TRUE', True), ('false', False), ('关闭', False), ('yes', True)]:
+        d = parse_decision(wire(word, word, **args), utterance=word)
+        assert _bind_arguments(registry, word, {}, d.arguments)['shuffle'] is value
+    text = 'shuffle samples'
+    bare = parse_decision(wire(text, text, **args), utterance=text)
+    with pytest.raises(IntentError, match='ungrounded_operand'):
+        _bind_arguments(registry, text, {}, bare.arguments)
+    raw = wire(text, text, **args, value=True, intent='enable', subject='samples',
+               source='source.0', port='invented')
+    d = parse_decision(raw, utterance=text)
+    with pytest.raises(ResourceAdmissionError):
+        _source_field_roles(registry, (), d.arguments)
+    with pytest.raises(IntentError, match='ambiguous_parameter'):
+        parse_decision(raw, utterance=text + ', ' + text)

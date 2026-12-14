@@ -365,6 +365,7 @@ class StepView(_JsonModel):
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
+    parameter_summary: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     ot_summary: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     training_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     inference_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})

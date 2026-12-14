@@ -1123,4 +1123,38 @@ def test_exact_transport_groups_and_reuse_in_step_details():
         const [progress, , details] = stepProgress([step], 'running', true, 'zh-CN').children;
         return [progress.children[0].children[1].textContent,
           details.children[1].children[0].children[1].textContent];
-    """) == ['1/2', 'ot_max_iterations=1 · 未完成组 Beta（7 → 8） · 已复用零样本嵌入']
+    """) == ['1/2', '未完成组 Beta（7 → 8） · 已复用零样本嵌入']
+
+
+def test_step_details_render_only_projected_parameters_with_localized_labels():
+    assert _execution_progress_javascript("""
+        const step = {ot_summary:{ot_max_iterations:2000000}};
+        return [stepDetails(step, 'en'), stepDetails({...step, parameter_summary:{
+          'preparation.otMaxIterations':2000000, 'preparation.shuffle':false}}, 'zh-CN')];
+    """) == ['', '每次精确最优传输的迭代上限 · 2000000 · 打乱训练样本顺序 · 否']
+
+
+def test_step_parameter_projection_requires_exact_consumer_and_preserves_defaults():
+    from types import SimpleNamespace as NS
+    from agent.application.interactive import _step_parameters
+    from agent.orchestration import build_default_tool_registry
+    from agent.schemas import PlanStep
+    registry = build_default_tool_registry()
+    for tool, name, value, label in [
+        ('evaluate_cell_predictions', 'ot_max_iterations', 2000000, 'preparation.otMaxIterations'),
+        ('train_regulatory_sequence_model', 'shuffle', False, 'preparation.shuffle'),
+    ]:
+        args = {name: value}
+        plan = NS(steps=[PlanStep(k, tool, args) for k in ('left', 'right')])
+        run = NS(plan=plan, steps=[NS(step_id=s.step_id, resolved_arguments=dict(args), result=None)
+                                  for s in plan.steps])
+        i = NS(turn_id='t', utterance='', preparation=None, submission={},
+               admitted=dict(inputs={}, arguments=[]))
+        assert _step_parameters(run, registry, i, [i]) == {}
+        i.admitted.update(inputs=args, arguments=[dict(tool=tool, argument=name, value=value,
+                                                      origin='structured', step_id='right')])
+        assert _step_parameters(run, registry, i, [i]) == {'right': {label: value}}
+        assert all(s.resolved_arguments == {name: value} for s in run.steps)
+    run.steps[0].result = dict(parameters=dict(parameter_selection=dict(
+        parameter='resolution', origin='automatic', status='selected', selected_value=0.7)))
+    assert _step_parameters(run, registry, None, ()) == {'left': {'clustering.selectedResolution': 0.7}}

@@ -452,3 +452,19 @@ def test_selected_fmi_artifact_is_not_a_separate_preprocessing_identifier():
             interaction = SimpleNamespace(submission=dict(execution_inputs=source), utterance=request)
             result = merge_decision(decision, interaction, None)
             assert bool(result.arguments) is expected
+
+
+def test_boolean_question_and_typed_negative_answer_keep_the_selected_consumer(tmp_path):
+    setting = dict(tool='run_scanpy', native_function='pp.scale', argument='gene_activity')
+    app, executor, model, inputs = setup(tmp_path, missing=(setting,))
+    first = app.submit_turn('session', 'task', 'Scale the matrix. Ask whether it contains gene activity.',
+                            expected_generation=0, execution_inputs=inputs)
+    assert first.preparation_question['text'] == 'Do you want to treat the selected matrix as gene activity?'
+    option, = first.clarification_choices
+    model.interpret = False
+    result = app.submit_turn('session', 'reply', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='task', handle=option['handle']),
+        parameter_overrides=[dict(setting, step_id=option['step_id'], value=False)])
+    assert result.error.code == 'TEST_SCIENCE_WITHHELD'
+    assert [s.arguments.get('gene_activity') for s in executor.plans[0].steps] == [False, None]
+    assert sum('semantic_prompt_version' in call for call in model.calls) == 1

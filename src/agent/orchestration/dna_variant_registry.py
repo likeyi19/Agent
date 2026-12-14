@@ -42,11 +42,11 @@ def tool_spec():
         matrix_semantics=arg((str,), 'Observed reference accessibility measurement.', choices=rep.MEASUREMENTS,
                              conversational_choice=True, **scientific),
         maf_cancer_type=arg((str,), 'Explicit cancer or GDC project for a MAF without an observed project field.', **exact),
-        maf_deduplication=arg((bool,), 'Apply the original research MAF noncoding classes and deduplicate exact observations within cancer and classification.', **scientific),
+        maf_deduplication=arg((bool,), 'Apply the original research MAF noncoding classes and deduplicate exact observations within cancer and classification.', operand_message='preparation.mafDeduplication', **scientific),
         device=arg((str,), 'Native execution device.', **exact),
         eps=arg((float, int), 'Native log fold change pseudocount, default 1e-6.', **scientific),
-        use_amp=arg((bool,), 'Native automatic mixed precision, default enabled on CUDA.', **scientific),
-        return_predictions=arg((bool,), 'Request complete reference and alternative decoder matrices. Default false.', **scientific),
+        use_amp=arg((bool,), 'Native automatic mixed precision, default enabled on CUDA.', operand_message='preparation.useAmp', **scientific),
+        return_predictions=arg((bool,), 'Request complete reference and alternative decoder matrices. Default false.', operand_message='preparation.returnPredictions', **scientific),
     )
     for key, description, minimum in (
         ('batch_size','Reference inference DataLoader batch size.',1), ('cell_max_length','Maximum cell tokens including special tokens.',2),

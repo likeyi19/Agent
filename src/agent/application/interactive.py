@@ -434,12 +434,55 @@ def _step_implementation(step, registry, run):
     return fields
 
 
-def _step_views(store, registry, run, *, running=False, processing=None):
+def _step_parameters(run, registry, interaction, interactions):
+    """Compact, labeled scalar settings with an exact step and value owner."""
+    from .structured_parameters import matches, parameter_projection, preparation_parameter_values
+    summaries = {}
+    if not run.plan:
+        return summaries
+    steps = {s.step_id: s for s in run.steps}
+    for step in run.steps:
+        parameters = (step.result or {}).get('parameters')
+        selection = parameters.get('parameter_selection') if isinstance(parameters, Mapping) else None
+        if isinstance(selection, Mapping) and selection.get('origin') in ('automatic', 'explicit'):
+            label = {'resolution': 'clustering.selectedResolution', 'num_clusters': 'clustering.fixedCount'}.get(
+                selection.get('parameter'))
+            if label and type(selection.get('selected_value')) in (int, float):
+                summaries[step.step_id] = {label: selection['selected_value']}
+    admitted = interaction and interaction.admitted
+    if not admitted or 'inputs' not in admitted:
+        return summaries
+    try:
+        rows = parameter_projection(admitted, interactions, registry, interaction=interaction)
+        for row in (*rows, *preparation_parameter_values(interaction, interactions, registry)):
+            key, value = row['argument'], row['value']
+            if type(value) not in (bool, int, float):
+                continue
+            tool = registry.get(row['tool'])
+            spec = tool.required_arguments.get(key) or tool.optional_arguments.get(key)
+            if not spec or not spec.planning or not spec.planning.operand_message:
+                continue
+            selected = matches(run.plan, row, registry, admitted)
+            if len(selected) != 1 or selected[0].step_id not in steps:
+                continue
+            step = steps[selected[0].step_id]
+            actual = step.resolved_arguments.get(key)
+            if type(actual) is type(value) and actual == value:
+                summaries.setdefault(step.step_id, {})[spec.planning.operand_message] = value
+    except (ValueError, KeyError, UnknownToolError):
+        # Historical runs may lack current declaration metadata.
+        pass
+    return summaries
+
+
+def _step_views(store, registry, run, *, running=False, processing=None, interaction=None, interactions=()):
     from agent.orchestration.annotation_runs import progress_view
     from agent.tools.training_progress import ot_summary, step_fields
+    summaries = _step_parameters(run, registry, interaction, interactions)
     executing = _executing_unit_steps(run) if running and processing is not False else {}
     now = datetime.now(timezone.utc)
     return tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
+        parameter_summary=summaries.get(s.step_id),
         error_message=public_error_message(s.error) if s.error else None, ot_summary=ot_summary(run, s),
         error_code=s.error.code if s.error else None,
         annotation_progress=progress_view(store, run, s.step_id) if s.tool_name == 'annotate_scATAC_cell_types' else None,
@@ -456,15 +499,16 @@ def _request_steps(store, registry, state, contributors, interaction, response, 
     final_turn = interaction.turn_id if interaction else None
     rows = []
     for turn_id in dict.fromkeys((*by_turn, final_turn)):
+        presenter = interaction if turn_id == final_turn else next(
+            (i for i in state.interactions if i.turn_id == turn_id), None)
         revision = by_turn.get(turn_id)
         if revision is not None:
             try:
-                steps = own_steps if revision.run_id == own_run else _step_views(store, registry, store.load(revision.run_id))
+                steps = own_steps if revision.run_id == own_run else _step_views(
+                    store, registry, store.load(revision.run_id), interaction=presenter, interactions=state.interactions)
             except RunNotFoundError:
                 steps = ()
             rows.extend(replace(step, run_id=revision.run_id) for step in steps)
-        presenter = interaction if turn_id == final_turn else next(
-            (i for i in state.interactions if i.turn_id == turn_id), None)
         saved = response if turn_id == final_turn else presenter.presentation if presenter else None
         pins = (saved.artifacts if isinstance(saved, PresentedResponse) else (saved or {}).get('artifacts')) or ()
         if pins:
@@ -1248,7 +1292,7 @@ class InteractiveAgentApplication:
             if run is not None:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
                 steps = _step_views(self._application.run_store, self._application.registry, run, running=status == 'running',
-                                    processing=processing)
+                                    processing=processing, interaction=interaction, interactions=state.interactions)
                 if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
                 elif status == 'succeeded' and turn.status == 'failed':

@@ -47,7 +47,7 @@ def tool_spec(owner):
         optional['gene_activity'] = arg((bool,),
             'Explicitly identify existing Gene Activity/Gene Score in selected X/layer; no reconstruction or normalization. '
             'Unknown construction stays unknown; uploaded uns metadata is not accepted execution authority.',
-            scientific_parameter=True)
+            operand_message='preparation.geneActivity', scientific_parameter=True)
         optional['cell_subset'] = arg((Mapping,),
             'Internal native input adaptation for annotation-owned populations. On an exactly bound source, '
             'groupby/groups determines membership; positions may also be supplied. The owner captures source '
@@ -113,7 +113,7 @@ def tool_spec(owner):
     if owner.package == 'snapatac2':
         from agent.tools.analysis import snapatac_raw as raw
         optional['local_peaks'] = arg((bool,), 'Internal exact parent peak projection.',
-            scientific_parameter=True)
+            operand_message='preparation.localPeaks', scientific_parameter=True)
         optional['qc_thresholds'] = arg((str,),
             'Task choice for uncalled single-sample fragments: otsu retains all observed barcodes on import '
             '(min_num_fragments=0), then derives omitted filter_cells minima from native n_fragment '

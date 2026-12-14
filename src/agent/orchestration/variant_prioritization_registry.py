@@ -29,7 +29,7 @@ def _tool_spec(owner):
                              choices=('all', 'selected'), conversational_choice=True, **scientific),
         populations=arg((str, list, tuple), 'Exact recorded reference population labels.', **exact),
         mutation_cancers=arg((str, list, tuple), 'Optional exact cancer labels observed in the evaluated mutations.', **exact),
-        stratify_mutation_cancer=arg((bool,), 'Threshold mutation cancer labels independently within each reference population.', **scientific),
+        stratify_mutation_cancer=arg((bool,), 'Threshold mutation cancer labels independently within each reference population.', operand_message='preparation.stratifyMutationCancer', **scientific),
         top_fraction=arg((float, int), 'Inclusive upper directional LoA quantile fraction. Native default 0.025.',
                          minimum=0, **scientific),
         gene_annotation_id=arg((str,), 'Exact compatible installed gene annotation GTF.', **exact),

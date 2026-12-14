@@ -70,7 +70,7 @@ def tool_specs():
         window_size=number((int,), 'Size of each centered sequence window in bases. Native default 2114.', minimum=1),
         step_size=number((int,), 'Distance between window centers in bases. Native default 100.', minimum=1),
         coverage_radius=number((int,), 'Window contribution radius in bases. Native default is floor(window size / 4).'),
-        use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', scientific_parameter=True))
+        use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', operand_message='preparation.useAmp', scientific_parameter=True))
     output = argument((str,Path), 'Managed result destination.')
 
     def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract):
@@ -184,8 +184,8 @@ def tool_specs():
             choices=('feature_names','var_columns'), scientific_parameter=True, conversational_choice=True),
         specialization_value=argument((str, int, float, bool), 'Exact selected specialization annotation value.',
                                       scientific_parameter=True),
-        normalize_peaks=argument((bool,), 'Explicitly request native CREsted peak normalization.', scientific_parameter=True),
-        shuffle=argument((bool,), 'Shuffle training samples in the native DataLoader.', scientific_parameter=True),
+        normalize_peaks=argument((bool,), 'Explicitly request native CREsted peak normalization.', operand_message='preparation.normalizePeaks', scientific_parameter=True),
+        shuffle=argument((bool,), 'Shuffle training samples in the native DataLoader.', operand_message='preparation.shuffle', scientific_parameter=True),
         training_options=argument((dict,), 'Explicit advanced EpiZooSeqTrainConfig fields.',
                                   scientific_parameter=True, conversational_json_object=True))
     bound = set(measured) | set(accessibility) | set(specialization) | set(embedding) | set(model) | set(representation)

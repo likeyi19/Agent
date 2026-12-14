@@ -33,19 +33,28 @@ def prepare_operation(arguments, context):
                     f'Select exact {axis} fields. Unavailable: {", ".join(missing)}. Available: {", ".join(available)}.')
             return dict(arguments, input_sha256=observed.sha256)
         return arguments
-    bound = prepare_grouping_field(arguments, context, field_argument='groupby')
+    pending = []
+    try:
+        bound = prepare_grouping_field(arguments, context, field_argument='groupby')
+    except ScientificInputRequired as exc:
+        pending.extend(exc.requirements)
+        bound = exc.bindings
     observed = context.existing(bound['input_path'])
     if observed is not None:
         field, choices = numerical_field(observed, bound.get('value_field'))
-        if field is None:
-            if choices:
-                raise field_question('value_field', choices, bound, numerical=True)
+        if field is not None:
+            bound = dict(bound, value_field=field, input_sha256=observed.sha256)
+        elif choices:
+            pending.extend(field_question('value_field', choices, bound, numerical=True).requirements)
+        elif pending:
+            raise ScientificInputRequired(*pending, bindings=bound)
+        else:
             raise ScientificDiagnostic('OBSERVATION_NUMERIC_UNAVAILABLE',
                                        'The selected input has no eligible numerical observation field.')
-        bound = dict(bound, value_field=field, input_sha256=observed.sha256)
-    missing = tuple(k for k in ('groupby', 'value_field', 'statistic') if not bound.get(k))
-    if missing:
-        raise ScientificInputRequired(*parameter_requirements(context.tool, missing), bindings=bound)
+    missing = tuple(k for k in ('groupby', 'value_field', 'statistic')
+                    if not bound.get(k) and not any(r.argument == k for r in pending))
+    if pending or missing:
+        raise ScientificInputRequired(*pending, *parameter_requirements(context.tool, missing), bindings=bound)
     return bound
 
 
@@ -61,6 +70,7 @@ def tool_spec():
             groupby=arg((str,), 'For grouped counts bind the grouping dimension here, even when described by its levels. Omitting groupby yields only marginal counts.',
                         scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             value_field=arg((str,), 'Exact existing real numerical observation field to summarize.',
+                            operand_message='preparation.numericField',
                             scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             statistic=arg((str,), 'Requested descriptive statistic, calculated on finite values.',
                           scientific_parameter=True, choices=owner.STATISTICS, conversational_choice=True, planner_choice=True),
@@ -69,6 +79,7 @@ def tool_spec():
             analysis=arg((str,), 'Use counts for category frequencies and proportions, with fields and groupby for joint counts. Use summary for missing and unique counts, numerical for descriptive statistics, comparison for paired correspondence and agreement.',
                          choices=owner.ANALYSES, scientific_parameter=True, conversational_choice=True, planner_choice=True),
             fields=arg((str, list, tuple), 'Bind the column whose categories to count within each group or whose values to summarize. Multiple fields are analyzed separately. Omit for all fields other than groupby.',
+                       operand_message='preparation.summaryField',
                        scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
             metrics=arg((str, list, tuple), 'One or several statistics. Omit for the default numerical distribution summary.',
                         scientific_parameter=True, conversational_exact_string=True),
@@ -82,6 +93,7 @@ def tool_spec():
         preparation_owner=prepare_operation, recovery_policy_version=owner.POLICY,
         durable_hooks=DurableToolHooks(owner.execute, pub.recover), exception_classifier=classify,
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=(('statistics.png', 'grouped_observation_statistics'), ('sankey.png', 'categorical_sankey')),
+            tables=(('statistics.tsv', 'tsv'), ('sankey.tsv', 'tsv')),
             complete_output=('manifest_path', 'Metadata statistics')),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('statistics',),
             describe=pub.describe, publication_record=pub.publication_record,

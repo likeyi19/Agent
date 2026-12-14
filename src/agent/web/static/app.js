@@ -224,10 +224,23 @@ function assistantText(text, language) {
     if (start < text.length) values.push(text.slice(start).trim().replace(/\\\|/g, "|"));
     return values;
   };
-  let block = null;
+  let block = null, fence = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (!line.trim()) { block = null; continue; }
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (delimiter) {
+      if (!fence) fence = delimiter[1];
+      else if (delimiter[1].startsWith(fence) && !delimiter[2].trim()) fence = null;
+    }
+    const atx = !fence && /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(line);
+    if (atx) {
+      const heading = document.createElement("h" + atx[1].length);
+      inline(heading, atx[2].replace(/[ \t]+#+[ \t]*$/, "").trim());
+      body.append(heading);
+      block = null;
+      continue;
+    }
     const following = lines[i + 1]?.trim() || "";
     const divider = /^:?-+:?$/.test(following) ? [following]
       : /^[| :\-]+$/.test(following) ? cells(following) : null;
@@ -903,6 +916,7 @@ function resultFigureGallery(artifacts, language = null,
     }
     card.append(header, image); section.append(card);
   }
+  section.previews = nextPreview;
   return section;
 }
 
@@ -1303,7 +1317,8 @@ function renderResultSelection() {
   }
   element("result-facts").replaceChildren(...nodes);
   if (!nodes.length) element("result-facts").textContent = wording("results.missingSummary");
-  renderResultArtifacts(language);
+  const previews = renderResultArtifacts(language);
+  renderResultTables(state.revision, language, previews);
   if (!state.artifactPreview) clearArtifactView();
 }
 
@@ -1357,6 +1372,7 @@ function renderResultArtifacts(language, refresh = false) {
     scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]
       .filter(file => !file.source_step?.figure_kind || !presentedFiles.has(fileKey(file)))},
     element("artifact-inventory"), figureName);
+  return gallery?.previews;
 }
 
 function scientificArtifactPath(sessionId, revisionId, handle, turnId = null) {
@@ -1727,6 +1743,104 @@ function statusLabel(wording, status, responseKind = null, revisionId = null, ru
   return status ? readableLabel(status) : wording("status.unavailable");
 }
 
+function scientificTable(label, header, rows) {
+  const wrapper = document.createElement("div"); wrapper.className = "scientific-table";
+  wrapper.tabIndex = 0;
+  const table = document.createElement("table"); table.setAttribute("aria-label", label);
+  const head = table.createTHead().insertRow();
+  for (const value of header) {
+    const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = value; head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) cell.className = "numeric";
+    }
+  }
+  wrapper.append(table);
+  return wrapper;
+}
+
+function renderResultTables(revision, language, previews) {
+  const container = element("result-tables");
+  const files = (revision.scientific_artifacts || []).filter(file => file.source_step?.table_format);
+  container.replaceChildren();
+  if (!files.length) return;
+  const session = state.session.session_id;
+  const title = file => files.some(other => other !== file && other.label === file.label)
+    ? file.label + " · " + shortIdentity(file.handle) : file.label;
+  const heading = document.createElement("h3");
+  bindMessage(heading, "results.tables", language);
+  const selector = document.createElement("select");
+  bindMessageLabel(selector, "results.tables", language);
+  selectOptions(selector, files.map(file => [file.handle, title(file)]));
+  const view = document.createElement("div");
+  const status = document.createElement("p");
+  status.className = "muted small"; status.setAttribute("role", "status");
+  const navigation = document.createElement("div");
+  container.append(heading);
+  if (files.length > 1) container.append(selector);
+  else container.append(document.createTextNode(title(files[0])));
+  container.append(status, view, navigation);
+
+  function pager(id, index, last, change) {
+    if (!last) return;
+    const bar = document.createElement("div"); bar.className = "table-pages";
+    bindMessage(bar.appendChild(document.createElement("span")), id, language);
+    for (const [action, target] of [["results.first", 0], ["sequence.previous", index - 1],
+         ["sequence.next", index + 1], ["results.last", last]]) {
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "secondary small"; button.dataset.actionKey = action;
+      bindMessage(button, action, language);
+      button.disabled = target === index || target < 0 || target > last;
+      button.addEventListener("click", () => change(target));
+      bar.append(button);
+    }
+    navigation.append(bar);
+  }
+
+  async function load(page = 0, column = 0, focus = false) {
+    const file = files[selector.selectedIndex];
+    const path = scientificArtifactPath(session, revision.revision_id, file.handle);
+    selector.disabled = true;
+    navigation.replaceChildren();
+    bindMessage(status, "native.loading", language);
+    try {
+      // Share the gallery’s serial transfer slot, including on historical reload.
+      await previews;
+      if (!view.isConnected) return;
+      const data = await api(path + "/table?page=" + page + "&column=" + column);
+      if (!view.isConnected || state.session?.session_id !== session || state.revision?.revision_id !== revision.revision_id) return;
+      if (data.source_sha256 !== file.sha256) throw new Error();
+      const table = scientificTable(title(file), data.header, data.rows);
+      table.dataset.handle = file.handle;
+      table.dataset.sha256 = data.sha256;
+      view.replaceChildren(table);
+      const range = (start, n, total) => n === total ? String(total) : (start + 1) + "–" + (start + n) + " / " + total;
+      bindMessage(status, "results.tableRange", language, {
+        rows: range(data.page * data.height, data.rows.length, data.total_rows),
+        columns: range(data.column * data.width, data.header.length, data.total_columns)});
+      pager("results.tableRows", data.page, data.last_page, i => load(i, data.column, true));
+      pager("results.tableColumns", data.column, data.last_column, i => load(data.page, i, true));
+      if (focus) table.focus();
+    } catch (error) {
+      view.replaceChildren();
+      bindMessage(status, "status.resultUnavailable", language);
+      const retry = document.createElement("button"); retry.type = "button"; retry.className = "secondary";
+      bindMessage(retry, "attachment.retry", language);
+      retry.addEventListener("click", () => load(page, column, true));
+      navigation.append(retry);
+    } finally {
+      selector.disabled = false;
+    }
+  }
+  selector.addEventListener("change", () => { view.replaceChildren(); load(); });
+  load();
+}
+
 function scientificReportNode(text, label) {
   // Format only the deterministic report owner's headings/tables. Every value
   // uses textContent; this does not interpret model prose or execute raw HTML.
@@ -1736,24 +1850,14 @@ function scientificReportNode(text, label) {
   for (let i = 0; i < lines.length; i += 1) {
     if (!lines[i].trim()) continue;
     if (lines[i + 1] && cells(lines[i + 1]).every(value => value.trim() === "---")) {
-      const wrapper = document.createElement("div"); wrapper.className = "scientific-table";
-      wrapper.tabIndex = 0;
-      const table = document.createElement("table"); table.setAttribute("aria-label", label);
-      const head = document.createElement("thead");
-      const header = document.createElement("tr");
-      for (const value of cells(lines[i])) { const th = document.createElement("th"); th.scope = "col"; th.textContent = value; header.append(th); }
-      head.append(header); table.append(head); i += 2;
-      const body = document.createElement("tbody");
+      const header = cells(lines[i]);
+      const rows = [];
+      i += 2;
       while (i < lines.length && lines[i].trim()) {
-        const row = document.createElement("tr");
-        for (const value of cells(lines[i])) {
-          const td = document.createElement("td"); td.textContent = value;
-          if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) td.className = "numeric";
-          row.append(td);
-        }
-        body.append(row); i += 1;
+        rows.push(cells(lines[i]));
+        i += 1;
       }
-      table.append(body); wrapper.append(table); report.append(wrapper);
+      report.append(scientificTable(label, header, rows));
     } else {
       const heading = lines[i].match(/^(#{3,4}) (.*)$/);
       const node = document.createElement(heading ? (heading[1].length === 3 ? "h3" : "h4") : "p");
@@ -2451,6 +2555,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "Die Download-Kapazität ist ausgelastet. Warten Sie auf den Abschluss eines laufenden Downloads und versuchen Sie es erneut.",
     "error.epizooResourceConsumptionMismatch": "Der Plan verwendet die ausgewählte EpiZoo-Ressource und die zugehörigen Deklarationen nicht wie angegeben.",
     "error.epizooResourceRequired": "Wählen Sie das akzeptierte EpiZoo-Zielmodell für die Inferenz.",
+    "error.exactOtFailed": "Der exakte optimale Transport ergab keine gültige optimale Lösung. Prüfen Sie die Gruppendiagnose und die Iterationsgrenze.",
     "error.fastqCollectionIncomplete": "In der FASTQ-Bibliothek fehlen erforderliche Read-Rollen.",
     "error.fastqCollectionInvalid": "Die Deklarationen der FASTQ-Bibliothek widersprechen sich oder verwenden ein nicht unterstütztes Layout oder eine nicht unterstützte Rolle.",
     "error.fastqCollectionRequired": "Vervollständigen Sie die FASTQ-Bibliothek und wählen Sie sie aus, bevor Sie eine wissenschaftliche Operation für ihre Dateien anfordern.",
@@ -2803,6 +2908,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} Zellen",
     "preparation.cellGroupingField": "Feld für die Zellgruppierung",
     "preparation.cellSelectionHistory": "Bisherige Zellauswahl",
+    "preparation.cellTypeField": "Feld für den Zelltyp",
     "preparation.cellsAlreadySelectedByTheStudy": "Bereits in der Studie ausgewählte Zellen",
     "preparation.chooseOperand": "Welche Auswahl soll für „{label}“ in dieser Analyse verwendet werden?",
     "preparation.chooseOperandForTask": "Welches Feld ({label}) soll für „{purpose}“ verwendet werden?",
@@ -2811,8 +2917,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "Welche konfigurierte wissenschaftliche Ressource soll für diese Quelle verwendet werden?",
     "preparation.confirmOperand": "Bitte bestätigen Sie {value} für die Angabe {label}.",
     "preparation.contextChanged": "Der erfasste wissenschaftliche Kontext ist nicht verfügbar oder hat sich geändert.",
+    "preparation.contextField": "Feld für den experimentellen Kontext",
     "preparation.continueComposition": "Mit Clustering und Zusammensetzung fortfahren",
     "preparation.continuePairs": "Mit der cCRE-Paarung fortfahren",
+    "preparation.controlCategory": "Kontrollkategorie",
     "preparation.controlCoordinateConvention": "Koordinatenkonvention der Kontrollen",
     "preparation.controlGroupingField": "Gruppierungsfeld der Kontrollen",
     "preparation.controlPopulations": "Kontrollpopulationen",
@@ -2829,6 +2937,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "UMAP erzeugen",
     "preparation.genomeSizeQuestion": "Welche effektive Genomgröße in Basen soll MACS3 für dieses Assembly und diesen Analyseumfang verwenden?",
     "preparation.goOperands": "Wählen Sie für „{label}“ mindestens eine Option für die GO-Anreicherung.",
+    "preparation.groupPrompt": "Bestätigen Sie die Analyseeinstellungen.",
     "preparation.groupingField": "Gruppierungsfeld",
     "preparation.human": "Mensch",
     "preparation.incompatibleRepresentation": "Das gewünschte Modell {method} ist mit der gewählten Eingabe ({species}) nicht kompatibel. Stattdessen {alternative} verwenden?",
@@ -2845,17 +2954,22 @@ const UI_CATALOG = {
     "preparation.mouse": "Maus",
     "preparation.nativeTfidf": "Bereits mit nativem TF-IDF normalisierte Zugänglichkeit",
     "preparation.numberOfClusters": "Anzahl der Cluster",
+    "preparation.numericField": "auszuwertendes numerisches Feld",
     "preparation.oneBasedClosed": "Einsbasiert, geschlossen",
     "preparation.orientedGenomicWindows": "Orientierte genomische Fenster",
+    "preparation.otMaxIterations": "maximale Iterationen pro exakter optimaler Transportberechnung",
     "preparation.pairedInsertionCounts": "Zählwerte für Paired-End-Insertionen",
     "preparation.pairingDirections": "Paarungsrichtungen",
     "preparation.partnerMatrix": "Matrix der Partnerart",
     "preparation.partnerSpeciesGeneAnnotation": "Genannotation der Partnerart",
     "preparation.peakCounts": "Zählwerte pro Peak",
+    "preparation.perturbationField": "Feld für die Perturbation",
     "preparation.poolSelectedPopulations": "Ausgewählte Populationen zusammenfassen",
     "preparation.populationAnalysis": "Populationsanalyse",
     "preparation.populationCount": "{field} ({count} Zellen)",
     "preparation.populationQuestion": "Wie wurden die Zellbarcodes in dieser Quelle ausgewählt?",
+    "preparation.predictionCellId": "Zell-ID-Feld der Vorhersagetabelle",
+    "preparation.predictionField": "Vorhersagefeld",
     "preparation.predictionGenes": "Wählen Sie mindestens ein Gen für unabhängige Vorhersagen. Jede Beschriftung zeigt die Rolle des Gens beim Training.",
     "preparation.previousReferenceField": "{field} · Bereits als Referenz verwendet",
     "preparation.primaryPopulations": "Primärpopulationen",
@@ -2866,6 +2980,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "Referenzannotationsfeld",
     "preparation.referenceAnnotations": "Referenzannotationen",
+    "preparation.referenceCellId": "Zell-ID-Feld der Referenztabelle",
     "preparation.referenceGenome": "Referenzgenom",
     "preparation.referenceGroups": "Wählen Sie die zu bewertenden Referenzzellgruppen aus.",
     "preparation.referenceMatrix": "Referenzmatrix",
@@ -2873,6 +2988,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "Regulatorische Kategorie",
     "preparation.regulatoryGroups": "Regulatorische Gruppen",
     "preparation.representationMethod": "Repräsentationsmethode",
+    "preparation.restingCategory": "Kategorie für den Ruhezustand",
     "preparation.resumeUnavailable": "Für diese Analyse gibt es keine Vorbereitung, die fortgesetzt werden kann.",
     "preparation.retainedGroups": "Ausgewählte Gruppierung beibehalten (Gruppenanzahl: {before}).",
     "preparation.retainedPairs": "Ausgewählte Gruppierung beibehalten und Makro-cCRE-Paare veröffentlicht.",
@@ -2899,6 +3015,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "Wählen Sie die Ausgangszellpopulation für die Pseudotime-Analyse.",
     "preparation.startingPopulationLabel": "Ausgangszellpopulation",
     "preparation.stateBMatrix": "Matrix für Zustand B",
+    "preparation.stimulatedCategory": "Kategorie für den stimulierten Zustand",
+    "preparation.stimulationField": "Feld für die Stimulationsbedingung",
     "preparation.studyGeneIdentifierColumn": "Spalte der Studien-Genkennungen",
     "preparation.subset.exclude": "Wählen Sie einen oder mehrere Werte aus {field}, die ausgeschlossen werden sollen.",
     "preparation.subset.field": "Welches Beobachtungsfeld soll für den Filter verwendet werden?",
@@ -2906,6 +3024,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "Wählen Sie einen oder mehrere Werte aus {field}, die erhalten bleiben sollen.",
     "preparation.subset.threshold": "Geben Sie den numerischen Schwellenwert für {field} ein.",
     "preparation.subset.unmatched": "Die angeforderten Werte wurden nicht beobachtet: {values}.",
+    "preparation.summaryField": "auszuwertendes Feld",
     "preparation.summedPeakSignal": "Summiertes Zugänglichkeitssignal überlappender Peaks",
     "preparation.tissueHelp": "Die Gewebeauswahl grenzt die Suche nach möglichen Identitäten ein. Bei unbekanntem Gewebe können Sie Markerbelege aus allen Geweben verwenden.",
     "preparation.tissueQuestion": "Wählen Sie den Gewebeumfang für die Zelltypannotation.",
@@ -2914,6 +3033,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "Trainiertes Sequenzmodell",
     "preparation.trainingGenes": "Wählen Sie die Perturbationen für das Training. Die Anzahlen geben die gemessenen Zellen an. Deaktivieren Sie ein Gen, um alle Zellen mit dieser Perturbation vom Training auszuschließen.",
     "preparation.trainingGroups": "Wählen Sie die Gruppen, die sowohl zu den Einbettungen als auch zur Peak-Zugänglichkeit beitragen.",
+    "preparation.trainingSteps": "Anzahl der Trainingsschritte",
     "preparation.umapQuestion": "UMAP erzeugen? Es wurden keine kompatiblen UMAP-Koordinaten gefunden. Möchten Sie UMAP für die Visualisierung berechnen? Dadurch wird eine zusätzliche wissenschaftliche Analyse gestartet.",
     "preparation.unavailableControl": "Eine bereitgestellte Kontrolle enthält keine nutzbaren Sequenzen. Wählen Sie eine verfügbare Kontrollpopulation oder ausdrücklich nativ durchmischte Kontrollen aus. Um die Kontrolldatei zu ersetzen, hängen Sie die Ersatzdatei an eine neue Anfrage an.",
     "preparation.uncalledSample": "Eine Probe ohne vorheriges Cell Calling",
@@ -2926,11 +3046,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Fügen Sie eine wiederverwendbare Referenz im Format {format} für {species} hinzu.",
     "preparation.uploadIndexed": "Fügen Sie eine indizierte Referenz für {species} ({assembly}) hinzu.",
     "preparation.uploadRelationships": "Laden Sie eine versionierte TSV-Datei mit Genbeziehungen für {species} und {partner_species} hoch.",
+    "preparation.validationCellTypeField": "Zelltypfeld der Validierungsdaten",
     "preparation.validationMatrix": "Validierungsmatrix",
     "preparation.zeroBasedHalfOpen": "Nullbasiert, halboffen",
     "progress.alsoRunning": "Läuft ebenfalls: ",
     "progress.branch": "Zweig: ",
     "progress.childSteps": "Abgeschlossene Teilschritte: {completed_children}",
+    "progress.completedEmbeddings": "Zero-Shot-Einbettungen abgeschlossen",
+    "progress.completedMatching": "OT-Zuordnung abgeschlossen",
     "progress.elapsed": "Vergangene Zeit: {elapsed_seconds} s",
     "progress.embeddingInference": "Extraktion von Zelleinbettungen",
     "progress.evaluatingReference": "Referenz wird ausgewertet",
@@ -2947,12 +3070,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "Native Einheit aktiv",
     "progress.operationId": "Operations-ID: ",
     "progress.optimizerUpdates": "Optimiererschritte: {updates}",
+    "progress.otIncomplete": "Unvollständige Gruppe {group} ({source} → {target})",
     "progress.pending": "Ausstehend",
     "progress.pendingBranches": "Offene Zweige: {pending_branches}",
     "progress.preparingData": "Daten werden vorbereitet",
-    "progress.preparingOptimalTransport": "Optimaler Transport wird vorbereitet",
+    "progress.preparingOptimalTransport": "Abgeschlossene Gruppen für optimalen Transport",
     "progress.ready": "Bereit",
     "progress.recordedOutcome": "Erfasster Ausgang: ",
+    "progress.reusedEmbeddings": "Zero-Shot-Einbettungen wiederverwendet",
+    "progress.reusedMatching": "OT-Zuordnungen wiederverwendet",
     "progress.running": "Läuft",
     "progress.runningOperation": "Läuft: ",
     "progress.savingCheckpoint": "Prüfpunkt wird gespeichert",
@@ -3004,10 +3130,12 @@ const UI_CATALOG = {
     "results.fileData": "Wissenschaftliche Daten und Tabellen",
     "results.fileIntegrated": "Originalmesswerte mit Analyse",
     "results.fileStatistics": "Statistische Ergebnisse",
+    "results.first": "Anfang",
     "results.groupedObservationStatistics": "Gruppierte numerische Statistiken",
     "results.inspectField": "Wählen Sie ein akzeptiertes Feld aus, um seinen genauen Wert und seine Herkunft einzusehen.",
     "results.inventoryOnly": "Nur Bestandsliste",
     "results.item": "Ergebnis",
+    "results.last": "Ende",
     "results.levelsReached": "Erreichte Ebenen",
     "results.loadingResults": "Ergebnisse werden geladen…",
     "results.markerActivityDotPlot": "Punktdiagramm der Markeraktivität",
@@ -3047,6 +3175,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "Strukturierte akzeptierte Einträge",
     "results.summary": "Zusammenfassung",
     "results.summaryBounded": "In dieser Ansicht fehlt die Zusammenfassung. Der Nachweisbericht enthält die verfügbaren akzeptierten Felder.",
+    "results.tableColumns": "Spalten",
+    "results.tableRange": "Zeilen {rows} · Spalten {columns}",
+    "results.tableRows": "Zeilen",
+    "results.tables": "Tabellen",
     "results.terminalPopulations": "Terminale Populationen",
     "results.theRegisteredInput": "die registrierte Eingabe",
     "results.title": "Ergebnisse",
@@ -3718,6 +3850,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "Download capacity is busy. Let an active download finish, then retry this file.",
     "error.epizooResourceConsumptionMismatch": "The plan does not consume the selected EpiZoo resource and declarations.",
     "error.epizooResourceRequired": "Select the accepted EpiZoo target model for inference.",
+    "error.exactOtFailed": "Exact optimal transport did not yield a valid optimum. Check the group diagnostics and iteration limit.",
     "error.fastqCollectionIncomplete": "The FASTQ library is missing required read roles.",
     "error.fastqCollectionInvalid": "The FASTQ library declarations conflict or use an unsupported layout or role.",
     "error.fastqCollectionRequired": "Complete and select the FASTQ library before requesting a scientific operation on its members.",
@@ -4070,6 +4203,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} cells",
     "preparation.cellGroupingField": "cell grouping field",
     "preparation.cellSelectionHistory": "cell selection history",
+    "preparation.cellTypeField": "cell type field",
     "preparation.cellsAlreadySelectedByTheStudy": "Cells already selected by the study",
     "preparation.chooseOperand": "Which {label} should be used for this analysis?",
     "preparation.chooseOperandForTask": "Which {label} should be used for {purpose}?",
@@ -4078,8 +4212,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "Which configured scientific resource should be used for this source?",
     "preparation.confirmOperand": "Please confirm {value} for the {label}.",
     "preparation.contextChanged": "The captured scientific context is unavailable or changed.",
+    "preparation.contextField": "experimental context field",
     "preparation.continueComposition": "Continue with clustering and composition",
     "preparation.continuePairs": "Continue with cCRE pairing",
+    "preparation.controlCategory": "control category",
     "preparation.controlCoordinateConvention": "control coordinate convention",
     "preparation.controlGroupingField": "control grouping field",
     "preparation.controlPopulations": "control populations",
@@ -4096,6 +4232,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "Generate UMAP",
     "preparation.genomeSizeQuestion": "What effective genome size in bases should MACS3 use for this assembly and analysis scope?",
     "preparation.goOperands": "Select one or more {label} for GO enrichment.",
+    "preparation.groupPrompt": "Confirm these analysis settings.",
     "preparation.groupingField": "grouping field",
     "preparation.human": "Human",
     "preparation.incompatibleRepresentation": "The requested {method} model is incompatible with the selected input ({species}). Use {alternative} instead?",
@@ -4112,17 +4249,22 @@ const UI_CATALOG = {
     "preparation.mouse": "Mouse",
     "preparation.nativeTfidf": "Accessibility already normalized with native TF-IDF",
     "preparation.numberOfClusters": "number of clusters",
+    "preparation.numericField": "numerical field to summarize",
     "preparation.oneBasedClosed": "One-based, closed",
     "preparation.orientedGenomicWindows": "oriented genomic windows",
+    "preparation.otMaxIterations": "maximum iterations per exact optimal transport solve",
     "preparation.pairedInsertionCounts": "Paired-end insertion counts",
     "preparation.pairingDirections": "pairing directions",
     "preparation.partnerMatrix": "partner-species matrix",
     "preparation.partnerSpeciesGeneAnnotation": "partner species gene annotation",
     "preparation.peakCounts": "Counts per peak",
+    "preparation.perturbationField": "perturbation field",
     "preparation.poolSelectedPopulations": "Pool selected populations",
     "preparation.populationAnalysis": "population analysis",
     "preparation.populationCount": "{field} ({count} cells)",
     "preparation.populationQuestion": "How were the cell barcodes in this source selected?",
+    "preparation.predictionCellId": "cell ID field in the prediction table",
+    "preparation.predictionField": "prediction field",
     "preparation.predictionGenes": "Select one or more genes for independent predictions. Each label shows its training role.",
     "preparation.previousReferenceField": "{field} · Previously used as reference",
     "preparation.primaryPopulations": "primary populations",
@@ -4133,6 +4275,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "reference annotation field",
     "preparation.referenceAnnotations": "reference annotations",
+    "preparation.referenceCellId": "cell ID field in the reference table",
     "preparation.referenceGenome": "reference genome",
     "preparation.referenceGroups": "Select the reference cell groups to evaluate.",
     "preparation.referenceMatrix": "reference matrix",
@@ -4140,6 +4283,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "regulatory category",
     "preparation.regulatoryGroups": "regulatory groups",
     "preparation.representationMethod": "representation method",
+    "preparation.restingCategory": "category for the resting state",
     "preparation.resumeUnavailable": "This analysis has no preparation that can be resumed.",
     "preparation.retainedGroups": "Retained the selected grouping ({before} groups).",
     "preparation.retainedPairs": "Retained the selected grouping and published macro-cCRE pairs.",
@@ -4166,6 +4310,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "Choose the starting cell population for pseudotime analysis.",
     "preparation.startingPopulationLabel": "Starting population",
     "preparation.stateBMatrix": "State B matrix",
+    "preparation.stimulatedCategory": "category for the stimulated state",
+    "preparation.stimulationField": "stimulation condition field",
     "preparation.studyGeneIdentifierColumn": "study gene identifier column",
     "preparation.subset.exclude": "Select one or more values to exclude from {field}.",
     "preparation.subset.field": "Which observation field should be used for this filter?",
@@ -4173,6 +4319,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "Select one or more values to retain from {field}.",
     "preparation.subset.threshold": "Enter the numeric threshold for {field}.",
     "preparation.subset.unmatched": "The requested values were not observed: {values}.",
+    "preparation.summaryField": "field to summarize",
     "preparation.summedPeakSignal": "Accessibility signal summed across overlapping peaks",
     "preparation.tissueHelp": "A tissue scope narrows the search for candidate identities. If the tissue is unknown, you can use marker evidence from all tissues.",
     "preparation.tissueQuestion": "Choose the tissue scope for cell-type annotation.",
@@ -4181,6 +4328,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "trained sequence model",
     "preparation.trainingGenes": "Select the perturbations to train on. Counts show measured cells. Uncheck a gene to hold out all its perturbed cells.",
     "preparation.trainingGroups": "Select the groups that contribute to both the embeddings and peak accessibility.",
+    "preparation.trainingSteps": "number of training steps",
     "preparation.umapQuestion": "Generate UMAP? No compatible UMAP coordinates were found. Would you like to compute UMAP for visualization? This will run an additional scientific analysis.",
     "preparation.unavailableControl": "A supplied control has no usable sequences. Choose an available control population or explicitly choose native shuffled controls. To replace the control file, attach the replacement to a new request.",
     "preparation.uncalledSample": "One sample with no previous cell calling",
@@ -4193,11 +4341,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Add a reusable {format} reference for {species}.",
     "preparation.uploadIndexed": "Add an indexed reference for {species} ({assembly}).",
     "preparation.uploadRelationships": "Upload a versioned gene relationship TSV for {species} and {partner_species}.",
+    "preparation.validationCellTypeField": "validation cell type field",
     "preparation.validationMatrix": "validation matrix",
     "preparation.zeroBasedHalfOpen": "Zero-based, half-open",
     "progress.alsoRunning": "Also running: ",
     "progress.branch": "Branch: ",
     "progress.childSteps": "{completed_children} child steps completed",
+    "progress.completedEmbeddings": "Zero-shot embeddings complete",
+    "progress.completedMatching": "OT matching complete",
     "progress.elapsed": "{elapsed_seconds} s elapsed",
     "progress.embeddingInference": "Cell embedding extraction",
     "progress.evaluatingReference": "Evaluating reference",
@@ -4214,12 +4365,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "Native unit active",
     "progress.operationId": "Operation ID: ",
     "progress.optimizerUpdates": "{updates} optimizer updates",
+    "progress.otIncomplete": "Incomplete group {group} ({source} → {target})",
     "progress.pending": "Pending",
     "progress.pendingBranches": "Pending branches: {pending_branches}",
     "progress.preparingData": "Preparing data",
-    "progress.preparingOptimalTransport": "Preparing optimal transport",
+    "progress.preparingOptimalTransport": "Optimal transport groups completed",
     "progress.ready": "Ready",
     "progress.recordedOutcome": "Recorded outcome: ",
+    "progress.reusedEmbeddings": "Reused zero-shot embeddings",
+    "progress.reusedMatching": "Reused OT matches",
     "progress.running": "Running",
     "progress.runningOperation": "Running: ",
     "progress.savingCheckpoint": "Saving checkpoint",
@@ -4271,10 +4425,12 @@ const UI_CATALOG = {
     "results.fileData": "Scientific data and tables",
     "results.fileIntegrated": "Original measurements with analysis",
     "results.fileStatistics": "Statistical results",
+    "results.first": "First",
     "results.groupedObservationStatistics": "Grouped numerical statistics",
     "results.inspectField": "Select an accepted field to inspect its exact value and provenance.",
     "results.inventoryOnly": "Inventory only",
     "results.item": "Result",
+    "results.last": "Last",
     "results.levelsReached": "Levels reached",
     "results.loadingResults": "Loading results…",
     "results.markerActivityDotPlot": "Marker activity dot plot",
@@ -4314,6 +4470,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "Structured accepted records",
     "results.summary": "Summary",
     "results.summaryBounded": "This view omits the summary. The evidence report lists available accepted fields.",
+    "results.tableColumns": "Columns",
+    "results.tableRange": "Rows {rows} · Columns {columns}",
+    "results.tableRows": "Rows",
+    "results.tables": "Tables",
     "results.terminalPopulations": "Terminal populations",
     "results.theRegisteredInput": "the registered input",
     "results.title": "Results",
@@ -4985,6 +5145,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "La capacidad de descarga está ocupada. Espere a que finalice una descarga y vuelva a intentarlo.",
     "error.epizooResourceConsumptionMismatch": "El plan no utiliza el recurso EpiZoo seleccionado y sus declaraciones.",
     "error.epizooResourceRequired": "Seleccione el modelo de destino EpiZoo aceptado para la inferencia.",
+    "error.exactOtFailed": "El transporte óptimo exacto no produjo una solución óptima válida. Revise el diagnóstico por grupo y el límite de iteraciones.",
     "error.fastqCollectionIncomplete": "Faltan funciones de lectura obligatorias en la biblioteca FASTQ.",
     "error.fastqCollectionInvalid": "Las declaraciones de la biblioteca FASTQ son incompatibles entre sí o usan una disposición o función no admitida.",
     "error.fastqCollectionRequired": "Complete y seleccione la biblioteca FASTQ antes de solicitar una operación científica sobre sus archivos.",
@@ -5337,6 +5498,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} células",
     "preparation.cellGroupingField": "campo de agrupación celular",
     "preparation.cellSelectionHistory": "historial de selección celular",
+    "preparation.cellTypeField": "campo de tipo celular",
     "preparation.cellsAlreadySelectedByTheStudy": "Células ya seleccionadas por el estudio",
     "preparation.chooseOperand": "¿Qué opción de «{label}» debe usarse en este análisis?",
     "preparation.chooseOperandForTask": "¿Qué campo de tipo «{label}» se debe usar para «{purpose}»?",
@@ -5345,8 +5507,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "¿Qué recurso científico configurado debe usarse para esta fuente?",
     "preparation.confirmOperand": "Confirma {value} como valor de {label}.",
     "preparation.contextChanged": "El contexto científico registrado ya no está disponible o ha cambiado.",
+    "preparation.contextField": "campo de contexto experimental",
     "preparation.continueComposition": "Continuar con el agrupamiento y el análisis de composición",
     "preparation.continuePairs": "Continuar con el emparejamiento de cCRE",
+    "preparation.controlCategory": "categoría de control",
     "preparation.controlCoordinateConvention": "convención de coordenadas del control",
     "preparation.controlGroupingField": "campo de agrupación del control",
     "preparation.controlPopulations": "poblaciones de control",
@@ -5363,6 +5527,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "Generar UMAP",
     "preparation.genomeSizeQuestion": "¿Qué tamaño efectivo del genoma, en bases, debe usar MACS3 para este ensamblaje y ámbito de análisis?",
     "preparation.goOperands": "Seleccione una o más opciones de {label} para el enriquecimiento GO.",
+    "preparation.groupPrompt": "Confirma estos ajustes del análisis.",
     "preparation.groupingField": "campo de agrupación",
     "preparation.human": "Humano",
     "preparation.incompatibleRepresentation": "El modelo solicitado {method} es incompatible con la entrada seleccionada ({species}). ¿Usar {alternative} en su lugar?",
@@ -5379,17 +5544,22 @@ const UI_CATALOG = {
     "preparation.mouse": "Ratón",
     "preparation.nativeTfidf": "Accesibilidad ya normalizada con TF-IDF nativo",
     "preparation.numberOfClusters": "número de clústeres",
+    "preparation.numericField": "campo numérico que resumir",
     "preparation.oneBasedClosed": "Base uno, intervalo cerrado",
     "preparation.orientedGenomicWindows": "ventanas genómicas orientadas",
+    "preparation.otMaxIterations": "máximo de iteraciones por cálculo de transporte óptimo exacto",
     "preparation.pairedInsertionCounts": "Recuentos de inserciones de extremos pareados",
     "preparation.pairingDirections": "direcciones de emparejamiento",
     "preparation.partnerMatrix": "matriz de la especie asociada",
     "preparation.partnerSpeciesGeneAnnotation": "anotación génica de la especie asociada",
     "preparation.peakCounts": "Recuentos por pico",
+    "preparation.perturbationField": "campo de perturbación",
     "preparation.poolSelectedPopulations": "Combinar las poblaciones seleccionadas",
     "preparation.populationAnalysis": "análisis de poblaciones",
     "preparation.populationCount": "{field} ({count} células)",
     "preparation.populationQuestion": "¿Cómo se seleccionaron los códigos de barras celulares de esta fuente?",
+    "preparation.predictionCellId": "campo de ID celular de las predicciones",
+    "preparation.predictionField": "campo de predicciones",
     "preparation.predictionGenes": "Seleccione uno o más genes para predicciones independientes. Cada etiqueta indica su función en el entrenamiento.",
     "preparation.previousReferenceField": "{field} · Usado antes como referencia",
     "preparation.primaryPopulations": "poblaciones principales",
@@ -5400,6 +5570,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "campo de anotación de referencia",
     "preparation.referenceAnnotations": "anotaciones de referencia",
+    "preparation.referenceCellId": "campo de ID celular de la referencia",
     "preparation.referenceGenome": "genoma de referencia",
     "preparation.referenceGroups": "Seleccione los grupos celulares de referencia que desea evaluar.",
     "preparation.referenceMatrix": "matriz de referencia",
@@ -5407,6 +5578,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "categoría reguladora",
     "preparation.regulatoryGroups": "grupos reguladores",
     "preparation.representationMethod": "método de representación",
+    "preparation.restingCategory": "categoría del estado de reposo",
     "preparation.resumeUnavailable": "No hay ninguna preparación de este análisis que se pueda reanudar.",
     "preparation.retainedGroups": "Se conservó la agrupación seleccionada (número de grupos: {before}).",
     "preparation.retainedPairs": "Se conservó la agrupación seleccionada y se publicaron los pares de macro-cCRE.",
@@ -5433,6 +5605,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "Elige la población celular inicial para el análisis de pseudotiempo.",
     "preparation.startingPopulationLabel": "Población inicial",
     "preparation.stateBMatrix": "matriz del estado B",
+    "preparation.stimulatedCategory": "categoría del estado estimulado",
+    "preparation.stimulationField": "campo de condición de estimulación",
     "preparation.studyGeneIdentifierColumn": "columna de identificadores de genes del estudio",
     "preparation.subset.exclude": "Selecciona uno o más valores de {field} para excluir.",
     "preparation.subset.field": "¿Qué campo de observación se debe usar para filtrar?",
@@ -5440,6 +5614,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "Selecciona uno o más valores de {field} para conservar.",
     "preparation.subset.threshold": "Introduce el umbral numérico de {field}.",
     "preparation.subset.unmatched": "No se observaron los valores solicitados: {values}.",
+    "preparation.summaryField": "campo que resumir",
     "preparation.summedPeakSignal": "Suma de la señal de accesibilidad de picos solapados",
     "preparation.tissueHelp": "Especificar un tejido acota la búsqueda de identidades candidatas. Si no se conoce el tejido, puede usar evidencia de marcadores de todos los tejidos.",
     "preparation.tissueQuestion": "Elija el ámbito de tejidos para la anotación de tipos celulares.",
@@ -5448,6 +5623,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "modelo de secuencias entrenado",
     "preparation.trainingGenes": "Seleccione las perturbaciones para el entrenamiento. Los recuentos indican las células medidas. Desmarque un gen para excluir del entrenamiento todas sus células perturbadas.",
     "preparation.trainingGroups": "Seleccione los grupos que contribuyen tanto a las representaciones vectoriales como a la accesibilidad de los picos.",
+    "preparation.trainingSteps": "número de pasos de entrenamiento",
     "preparation.umapQuestion": "¿Generar UMAP? No se encontraron coordenadas UMAP compatibles. ¿Desea calcular UMAP para la visualización? Se ejecutará un análisis científico adicional.",
     "preparation.unavailableControl": "Un control proporcionado no contiene secuencias utilizables. Elija una población de control disponible o seleccione explícitamente controles nativos con reordenación aleatoria. Para sustituir el archivo de control, adjunte el nuevo archivo a una solicitud nueva.",
     "preparation.uncalledSample": "Una muestra sin identificación previa de células",
@@ -5460,11 +5636,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Añada una referencia {format} reutilizable para {species}.",
     "preparation.uploadIndexed": "Añada una referencia indexada para {species} ({assembly}).",
     "preparation.uploadRelationships": "Cargue un TSV con versión que relacione los genes de {species} y {partner_species}.",
+    "preparation.validationCellTypeField": "campo de tipo celular de validación",
     "preparation.validationMatrix": "matriz de validación",
     "preparation.zeroBasedHalfOpen": "Base cero, intervalo semiabierto",
     "progress.alsoRunning": "También en ejecución: ",
     "progress.branch": "Rama: ",
     "progress.childSteps": "Subpasos completados: {completed_children}",
+    "progress.completedEmbeddings": "Representaciones de cero ejemplos completadas",
+    "progress.completedMatching": "Emparejamiento OT completado",
     "progress.elapsed": "Tiempo transcurrido: {elapsed_seconds} s",
     "progress.embeddingInference": "Extracción de representaciones celulares",
     "progress.evaluatingReference": "Evaluando la referencia",
@@ -5481,12 +5660,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "Unidad nativa activa",
     "progress.operationId": "ID de operación: ",
     "progress.optimizerUpdates": "Actualizaciones del optimizador: {updates}",
+    "progress.otIncomplete": "Grupo incompleto {group} ({source} → {target})",
     "progress.pending": "Pendiente",
     "progress.pendingBranches": "Ramas pendientes: {pending_branches}",
     "progress.preparingData": "Preparando los datos",
-    "progress.preparingOptimalTransport": "Preparando el transporte óptimo",
+    "progress.preparingOptimalTransport": "Grupos de transporte óptimo completados",
     "progress.ready": "Listo",
     "progress.recordedOutcome": "Resultado registrado: ",
+    "progress.reusedEmbeddings": "Representaciones de cero ejemplos reutilizadas",
+    "progress.reusedMatching": "Emparejamientos OT reutilizados",
     "progress.running": "En ejecución",
     "progress.runningOperation": "En ejecución: ",
     "progress.savingCheckpoint": "Guardando el punto de control",
@@ -5538,10 +5720,12 @@ const UI_CATALOG = {
     "results.fileData": "Datos y tablas científicas",
     "results.fileIntegrated": "Mediciones originales con análisis",
     "results.fileStatistics": "Resultados estadísticos",
+    "results.first": "Inicio",
     "results.groupedObservationStatistics": "Estadísticas numéricas por grupo",
     "results.inspectField": "Seleccione un campo aceptado para examinar su valor exacto y su procedencia.",
     "results.inventoryOnly": "Solo inventario",
     "results.item": "Resultado",
+    "results.last": "Fin",
     "results.levelsReached": "Niveles alcanzados",
     "results.loadingResults": "Cargando resultados…",
     "results.markerActivityDotPlot": "Diagrama de puntos de la actividad de marcadores",
@@ -5581,6 +5765,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "Registros estructurados aceptados",
     "results.summary": "Resumen",
     "results.summaryBounded": "Esta vista omite el resumen. El informe de evidencia enumera los campos aceptados disponibles.",
+    "results.tableColumns": "Columnas",
+    "results.tableRange": "Filas {rows} · Columnas {columns}",
+    "results.tableRows": "Filas",
+    "results.tables": "Tablas",
     "results.terminalPopulations": "Poblaciones terminales",
     "results.theRegisteredInput": "la entrada registrada",
     "results.title": "Resultados",
@@ -6252,6 +6440,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "La capacité de téléchargement est atteinte. Attendez la fin d’un téléchargement, puis réessayez avec ce fichier.",
     "error.epizooResourceConsumptionMismatch": "Le plan n’utilise pas la ressource EpiZoo sélectionnée avec les déclarations indiquées.",
     "error.epizooResourceRequired": "Sélectionnez le modèle cible EpiZoo accepté pour l’inférence.",
+    "error.exactOtFailed": "Le transport optimal exact n’a pas donné de solution optimale valide. Vérifiez le diagnostic des groupes et la limite d’itérations.",
     "error.fastqCollectionIncomplete": "Des rôles de lecture requis manquent dans la bibliothèque FASTQ.",
     "error.fastqCollectionInvalid": "Les déclarations de la bibliothèque FASTQ sont contradictoires ou spécifient une structure ou un rôle non pris en charge.",
     "error.fastqCollectionRequired": "Finalisez et sélectionnez la bibliothèque FASTQ avant de demander une opération scientifique sur ses fichiers.",
@@ -6604,6 +6793,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} cellules",
     "preparation.cellGroupingField": "champ de regroupement des cellules",
     "preparation.cellSelectionHistory": "historique de sélection des cellules",
+    "preparation.cellTypeField": "champ de type cellulaire",
     "preparation.cellsAlreadySelectedByTheStudy": "Cellules déjà sélectionnées dans l’étude",
     "preparation.chooseOperand": "Quel choix utiliser pour « {label} » dans cette analyse ?",
     "preparation.chooseOperandForTask": "Quel champ (« {label} ») utiliser pour « {purpose} » ?",
@@ -6612,8 +6802,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "Quelle ressource scientifique configurée utiliser pour cette source ?",
     "preparation.confirmOperand": "Veuillez confirmer {value} pour {label}.",
     "preparation.contextChanged": "Le contexte scientifique enregistré est indisponible ou a changé.",
+    "preparation.contextField": "champ du contexte expérimental",
     "preparation.continueComposition": "Continuer le partitionnement et la composition",
     "preparation.continuePairs": "Continuer l’appariement des cCRE",
+    "preparation.controlCategory": "catégorie témoin",
     "preparation.controlCoordinateConvention": "convention des coordonnées des témoins",
     "preparation.controlGroupingField": "champ de regroupement des témoins",
     "preparation.controlPopulations": "populations témoins",
@@ -6630,6 +6822,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "Générer une projection UMAP",
     "preparation.genomeSizeQuestion": "Quelle taille effective du génome, en bases, MACS3 doit-il utiliser pour cet assemblage et ce périmètre d’analyse ?",
     "preparation.goOperands": "Faites votre sélection pour « {label} » en vue de l’enrichissement GO (un ou plusieurs choix).",
+    "preparation.groupPrompt": "Confirmez ces paramètres d’analyse.",
     "preparation.groupingField": "champ de regroupement",
     "preparation.human": "Humain",
     "preparation.incompatibleRepresentation": "Le modèle demandé {method} est incompatible avec l’entrée sélectionnée ({species}). Utiliser {alternative} à la place ?",
@@ -6646,17 +6839,22 @@ const UI_CATALOG = {
     "preparation.mouse": "Souris",
     "preparation.nativeTfidf": "Accessibilité déjà normalisée avec le TF-IDF natif",
     "preparation.numberOfClusters": "nombre de clusters",
+    "preparation.numericField": "champ numérique à résumer",
     "preparation.oneBasedClosed": "Indexation à partir de 1, intervalle fermé",
     "preparation.orientedGenomicWindows": "fenêtres génomiques orientées",
+    "preparation.otMaxIterations": "nombre maximal d’itérations par résolution du transport optimal exact",
     "preparation.pairedInsertionCounts": "Comptages d’insertions en lecture appariée",
     "preparation.pairingDirections": "directions d’appariement",
     "preparation.partnerMatrix": "matrice de l’espèce partenaire",
     "preparation.partnerSpeciesGeneAnnotation": "annotation des gènes de l’espèce partenaire",
     "preparation.peakCounts": "Comptages par pic",
+    "preparation.perturbationField": "champ de perturbation",
     "preparation.poolSelectedPopulations": "Regrouper les populations sélectionnées",
     "preparation.populationAnalysis": "analyse de populations",
     "preparation.populationCount": "{field} ({count} cellules)",
     "preparation.populationQuestion": "Comment les codes-barres cellulaires de cette source ont-ils été sélectionnés ?",
+    "preparation.predictionCellId": "champ ID cellulaire du tableau de prédictions",
+    "preparation.predictionField": "champ des prédictions",
     "preparation.predictionGenes": "Sélectionnez un ou plusieurs gènes pour des prédictions indépendantes. Chaque libellé indique le rôle du gène dans l’entraînement.",
     "preparation.previousReferenceField": "{field} · Déjà utilisé comme référence",
     "preparation.primaryPopulations": "populations principales",
@@ -6667,6 +6865,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
     "preparation.referenceAnnotationField": "champ d’annotation de référence",
     "preparation.referenceAnnotations": "annotations de référence",
+    "preparation.referenceCellId": "champ ID cellulaire du tableau de référence",
     "preparation.referenceGenome": "génome de référence",
     "preparation.referenceGroups": "Sélectionnez les groupes de cellules de référence à évaluer.",
     "preparation.referenceMatrix": "matrice de référence",
@@ -6674,6 +6873,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "catégorie régulatrice",
     "preparation.regulatoryGroups": "groupes régulateurs",
     "preparation.representationMethod": "méthode de représentation",
+    "preparation.restingCategory": "catégorie de l’état au repos",
     "preparation.resumeUnavailable": "Aucune préparation de cette analyse ne peut être reprise.",
     "preparation.retainedGroups": "Regroupement sélectionné conservé (nombre de groupes : {before}).",
     "preparation.retainedPairs": "Regroupement sélectionné conservé et paires de macro-cCRE publiées.",
@@ -6700,6 +6900,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "Choisissez la population cellulaire initiale pour l’analyse du pseudotemps.",
     "preparation.startingPopulationLabel": "Population initiale",
     "preparation.stateBMatrix": "matrice de l’état B",
+    "preparation.stimulatedCategory": "catégorie de l’état stimulé",
+    "preparation.stimulationField": "champ de condition de stimulation",
     "preparation.studyGeneIdentifierColumn": "colonne des identifiants de gènes de l’étude",
     "preparation.subset.exclude": "Sélectionnez une ou plusieurs valeurs à exclure de {field}.",
     "preparation.subset.field": "Quel champ d’observation utiliser pour ce filtre ?",
@@ -6707,6 +6909,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "Sélectionnez une ou plusieurs valeurs à conserver dans {field}.",
     "preparation.subset.threshold": "Saisissez le seuil numérique pour {field}.",
     "preparation.subset.unmatched": "Les valeurs demandées n’ont pas été observées : {values}.",
+    "preparation.summaryField": "champ à résumer",
     "preparation.summedPeakSignal": "Somme des signaux d’accessibilité des pics chevauchants",
     "preparation.tissueHelp": "Restreindre les tissus permet de cibler la recherche d’identités candidates. Si le tissu est inconnu, vous pouvez utiliser les données sur les marqueurs de tous les tissus.",
     "preparation.tissueQuestion": "Choisissez les tissus à prendre en compte pour l’annotation des types cellulaires.",
@@ -6715,6 +6918,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "modèle de séquence entraîné",
     "preparation.trainingGenes": "Sélectionnez les perturbations à utiliser pour l’entraînement. Les effectifs indiquent le nombre de cellules mesurées. Décochez un gène pour exclure de l’entraînement toutes les cellules où il est perturbé.",
     "preparation.trainingGroups": "Sélectionnez les groupes qui contribuent à la fois aux plongements et à l’accessibilité des pics.",
+    "preparation.trainingSteps": "nombre de pas d’entraînement",
     "preparation.umapQuestion": "Générer une projection UMAP ? Aucune coordonnée UMAP compatible n’a été trouvée. Souhaitez-vous calculer une projection UMAP pour la visualisation ? Cela lancera une analyse scientifique supplémentaire.",
     "preparation.unavailableControl": "Un témoin fourni ne contient aucune séquence utilisable. Choisissez une population témoin disponible ou sélectionnez explicitement les témoins mélangés par la méthode native. Pour remplacer le fichier témoin, joignez le nouveau fichier à une nouvelle demande.",
     "preparation.uncalledSample": "Un échantillon sans identification préalable des cellules",
@@ -6727,11 +6931,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "Ajoutez une référence réutilisable au format {format} pour {species}.",
     "preparation.uploadIndexed": "Ajoutez une référence indexée pour {species} ({assembly}).",
     "preparation.uploadRelationships": "Téléversez un fichier TSV versionné décrivant les relations entre gènes de {species} et {partner_species}.",
+    "preparation.validationCellTypeField": "champ du type cellulaire de validation",
     "preparation.validationMatrix": "matrice de validation",
     "preparation.zeroBasedHalfOpen": "Indexation à partir de 0, intervalle semi-ouvert",
     "progress.alsoRunning": "Également en cours : ",
     "progress.branch": "Branche : ",
     "progress.childSteps": "Sous-étapes terminées : {completed_children}",
+    "progress.completedEmbeddings": "Plongements zéro-shot terminés",
+    "progress.completedMatching": "Appariement OT terminé",
     "progress.elapsed": "Temps écoulé : {elapsed_seconds} s",
     "progress.embeddingInference": "Extraction des représentations cellulaires",
     "progress.evaluatingReference": "Évaluation de la référence",
@@ -6748,12 +6955,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "Unité native active",
     "progress.operationId": "ID de l’opération : ",
     "progress.optimizerUpdates": "Mises à jour de l’optimiseur : {updates}",
+    "progress.otIncomplete": "Groupe incomplet {group} ({source} → {target})",
     "progress.pending": "En attente",
     "progress.pendingBranches": "Branches en attente : {pending_branches}",
     "progress.preparingData": "Préparation des données",
-    "progress.preparingOptimalTransport": "Préparation du transport optimal",
+    "progress.preparingOptimalTransport": "Groupes de transport optimal terminés",
     "progress.ready": "Prêt",
     "progress.recordedOutcome": "Issue enregistrée : ",
+    "progress.reusedEmbeddings": "Plongements zéro-shot réutilisés",
+    "progress.reusedMatching": "Appariements OT réutilisés",
     "progress.running": "En cours",
     "progress.runningOperation": "En cours : ",
     "progress.savingCheckpoint": "Enregistrement du point de contrôle",
@@ -6805,10 +7015,12 @@ const UI_CATALOG = {
     "results.fileData": "Données et tableaux scientifiques",
     "results.fileIntegrated": "Mesures d’origine avec analyse",
     "results.fileStatistics": "Résultats statistiques",
+    "results.first": "Début",
     "results.groupedObservationStatistics": "Statistiques numériques par groupe",
     "results.inspectField": "Sélectionnez un champ accepté pour examiner sa valeur exacte et sa provenance.",
     "results.inventoryOnly": "Inventaire uniquement",
     "results.item": "Résultat",
+    "results.last": "Fin",
     "results.levelsReached": "Niveaux atteints",
     "results.loadingResults": "Chargement des résultats…",
     "results.markerActivityDotPlot": "Diagramme à points de l’activité des marqueurs",
@@ -6848,6 +7060,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "Enregistrements structurés acceptés",
     "results.summary": "Résumé",
     "results.summaryBounded": "Le résumé est omis dans cette vue. Le rapport de preuves liste les champs acceptés disponibles.",
+    "results.tableColumns": "Colonnes",
+    "results.tableRange": "Lignes {rows} · Colonnes {columns}",
+    "results.tableRows": "Lignes",
+    "results.tables": "Tableaux",
     "results.terminalPopulations": "Populations terminales",
     "results.theRegisteredInput": "l’entrée enregistrée",
     "results.title": "Résultats",
@@ -7519,6 +7735,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "ダウンロードの同時実行数が上限に達しています。進行中のダウンロードが終わってから、このファイルを再試行してください。",
     "error.epizooResourceConsumptionMismatch": "計画では、選択した EpiZoo リソースと宣言を使用しません。",
     "error.epizooResourceRequired": "推論に使用する受理済みの EpiZoo 対象モデルを選択してください。",
+    "error.exactOtFailed": "厳密最適輸送で有効な最適解が得られませんでした。グループ別の診断と反復上限を確認してください。",
     "error.fastqCollectionIncomplete": "FASTQ ライブラリに必要なリードの役割が不足しています。",
     "error.fastqCollectionInvalid": "FASTQ ライブラリの宣言が矛盾しているか、非対応のレイアウトまたは役割を使用しています。",
     "error.fastqCollectionRequired": "構成ファイルに対する解析操作を要求する前に、FASTQ ライブラリの構成を完了して選択してください。",
@@ -7871,6 +8088,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} 細胞",
     "preparation.cellGroupingField": "細胞グループのフィールド",
     "preparation.cellSelectionHistory": "細胞選択の履歴",
+    "preparation.cellTypeField": "細胞種のフィールド",
     "preparation.cellsAlreadySelectedByTheStudy": "研究で選択済みの細胞",
     "preparation.chooseOperand": "この解析ではどの {label} を使用しますか？",
     "preparation.chooseOperandForTask": "「{purpose}」にはどの{label}を使用しますか？",
@@ -7879,8 +8097,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "このソースに使用する設定済みの科学リソースを選択してください。",
     "preparation.confirmOperand": "{label}が{value}であることを確認してください。",
     "preparation.contextChanged": "記録された科学的な条件が変更されたか、利用できません。",
+    "preparation.contextField": "実験条件のフィールド",
     "preparation.continueComposition": "クラスタリングと構成解析を続行",
     "preparation.continuePairs": "cCRE のペアリングを続行",
+    "preparation.controlCategory": "対照群のカテゴリ",
     "preparation.controlCoordinateConvention": "対照の座標規約",
     "preparation.controlGroupingField": "対照のグループ化フィールド",
     "preparation.controlPopulations": "対照集団",
@@ -7897,6 +8117,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "UMAP を生成",
     "preparation.genomeSizeQuestion": "このアセンブリと解析範囲に対し、MACS3 に指定する有効ゲノムサイズは何塩基ですか？",
     "preparation.goOperands": "GO エンリッチメントに使用する {label} を1つ以上選択してください。",
+    "preparation.groupPrompt": "以下の解析設定を確認してください。",
     "preparation.groupingField": "グループ化フィールド",
     "preparation.human": "ヒト",
     "preparation.incompatibleRepresentation": "要求された {method} モデルは選択された入力（{species}）に対応していません。代わりに {alternative} を使用しますか？",
@@ -7913,17 +8134,22 @@ const UI_CATALOG = {
     "preparation.mouse": "マウス",
     "preparation.nativeTfidf": "ネイティブの TF-IDF で正規化済みのアクセシビリティ",
     "preparation.numberOfClusters": "クラスター数",
+    "preparation.numericField": "集計する数値フィールド",
     "preparation.oneBasedClosed": "1始まりの閉区間",
     "preparation.orientedGenomicWindows": "向きを考慮したゲノムウィンドウ",
+    "preparation.otMaxIterations": "厳密最適輸送の計算ごとの最大反復回数",
     "preparation.pairedInsertionCounts": "ペアエンド挿入のカウント",
     "preparation.pairingDirections": "ペアリングの方向",
     "preparation.partnerMatrix": "ペア種の行列",
     "preparation.partnerSpeciesGeneAnnotation": "相手種の遺伝子アノテーション",
     "preparation.peakCounts": "ピークごとのカウント",
+    "preparation.perturbationField": "摂動条件のフィールド",
     "preparation.poolSelectedPopulations": "選択した集団をまとめる",
     "preparation.populationAnalysis": "集団の解析",
     "preparation.populationCount": "{field}（{count} 細胞）",
     "preparation.populationQuestion": "このソースの細胞バーコードはどのように選択しましたか？",
+    "preparation.predictionCellId": "予測表の細胞 ID フィールド",
+    "preparation.predictionField": "予測ラベルのフィールド",
     "preparation.predictionGenes": "独立した予測に使用する遺伝子を1つ以上選択してください。各ラベルに学習での役割を示しています。",
     "preparation.previousReferenceField": "{field} · 以前に参照として使用",
     "preparation.primaryPopulations": "主解析集団",
@@ -7934,6 +8160,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参照アノテーションのフィールド",
     "preparation.referenceAnnotations": "参照アノテーション",
+    "preparation.referenceCellId": "参照表の細胞 ID フィールド",
     "preparation.referenceGenome": "参照ゲノム",
     "preparation.referenceGroups": "評価する参照細胞グループを選択してください。",
     "preparation.referenceMatrix": "参照行列",
@@ -7941,6 +8168,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "制御カテゴリー",
     "preparation.regulatoryGroups": "制御グループ",
     "preparation.representationMethod": "表現学習の手法",
+    "preparation.restingCategory": "静止状態のカテゴリ",
     "preparation.resumeUnavailable": "この解析には再開できる準備がありません。",
     "preparation.retainedGroups": "選択したグループ分けを保持しました（{before} グループ）。",
     "preparation.retainedPairs": "選択したグループ分けを保持し、macro-cCRE ペアを公開しました。",
@@ -7967,6 +8195,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "擬似時間解析の起点となる細胞集団を選んでください。",
     "preparation.startingPopulationLabel": "起点の細胞集団",
     "preparation.stateBMatrix": "状態 B の行列",
+    "preparation.stimulatedCategory": "刺激状態のカテゴリ",
+    "preparation.stimulationField": "刺激条件のフィールド",
     "preparation.studyGeneIdentifierColumn": "解析対象遺伝子の識別子列",
     "preparation.subset.exclude": "{field} から除外する値を一つ以上選んでください。",
     "preparation.subset.field": "このフィルターに使う観測フィールドを選んでください。",
@@ -7974,6 +8204,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "{field} から保持する値を一つ以上選んでください。",
     "preparation.subset.threshold": "{field} の数値しきい値を入力してください。",
     "preparation.subset.unmatched": "要求された値は観測されていません: {values}。",
+    "preparation.summaryField": "集計するフィールド",
     "preparation.summedPeakSignal": "重複ピークのアクセシビリティ信号の合計",
     "preparation.tissueHelp": "組織の範囲を指定すると、候補となる細胞型を絞り込めます。組織が不明な場合は、全組織のマーカー情報を使用できます。",
     "preparation.tissueQuestion": "細胞型アノテーションに使用する組織の範囲を選択してください。",
@@ -7982,6 +8213,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "学習済み配列モデル",
     "preparation.trainingGenes": "学習に使用する摂動を選択してください。件数は測定した細胞数です。遺伝子の選択を外すと、その遺伝子への摂動を受けた全細胞を学習から除外します。",
     "preparation.trainingGroups": "埋め込みとピークアクセシビリティの両方に寄与するグループを選択してください。",
+    "preparation.trainingSteps": "学習ステップ数",
     "preparation.umapQuestion": "UMAP を生成しますか？互換性のある UMAP 座標が見つかりませんでした。可視化用に UMAP を計算する場合は、追加の解析を実行します。",
     "preparation.unavailableControl": "指定された対照に使用可能な配列がありません。使用可能な対照集団を選ぶか、ネイティブのシャッフル対照を明示的に選んでください。対照ファイルを置き換えるには、新しい要求に代わりのファイルを添付してください。",
     "preparation.uncalledSample": "セルコーリングをまだ行っていない単一サンプル",
@@ -7994,11 +8226,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "{species} の再利用可能な {format} 参照データを追加してください。",
     "preparation.uploadIndexed": "{species}（{assembly}）のインデックス付き参照データを追加してください。",
     "preparation.uploadRelationships": "{species} と {partner_species} のバージョン付き遺伝子関係 TSV をアップロードしてください。",
+    "preparation.validationCellTypeField": "検証用の細胞型フィールド",
     "preparation.validationMatrix": "検証行列",
     "preparation.zeroBasedHalfOpen": "0始まりの半開区間",
     "progress.alsoRunning": "同時に実行中：",
     "progress.branch": "分岐：",
     "progress.childSteps": "完了したサブステップ: {completed_children}",
+    "progress.completedEmbeddings": "ゼロショット埋め込みが完了",
+    "progress.completedMatching": "OT マッチングが完了",
     "progress.elapsed": "経過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞埋め込みの抽出",
     "progress.evaluatingReference": "参照データを評価中",
@@ -8015,12 +8250,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "ネイティブ処理が実行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "オプティマイザーの更新：{updates} 回",
+    "progress.otIncomplete": "未完了グループ {group}（{source} → {target}）",
     "progress.pending": "待機中",
     "progress.pendingBranches": "処理待ちの分岐: {pending_branches}",
     "progress.preparingData": "データを準備中",
-    "progress.preparingOptimalTransport": "最適輸送を準備中",
+    "progress.preparingOptimalTransport": "最適輸送の完了グループ数",
     "progress.ready": "準備完了",
     "progress.recordedOutcome": "記録された結果：",
+    "progress.reusedEmbeddings": "ゼロショット埋め込みを再利用",
+    "progress.reusedMatching": "OT マッチングを再利用",
     "progress.running": "実行中",
     "progress.runningOperation": "実行中：",
     "progress.savingCheckpoint": "チェックポイントを保存中",
@@ -8072,10 +8310,12 @@ const UI_CATALOG = {
     "results.fileData": "科学データと表",
     "results.fileIntegrated": "解析結果付きの元の測定値",
     "results.fileStatistics": "統計結果",
+    "results.first": "最初",
     "results.groupedObservationStatistics": "グループ別の数値統計",
     "results.inspectField": "受理されたフィールドを選択し、その正確な値と来歴を確認してください。",
     "results.inventoryOnly": "一覧のみ",
     "results.item": "結果",
+    "results.last": "最後",
     "results.levelsReached": "到達した階層",
     "results.loadingResults": "結果を読み込んでいます…",
     "results.markerActivityDotPlot": "マーカー活性のドットプロット",
@@ -8115,6 +8355,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "構造化された受理済みレコード",
     "results.summary": "要約",
     "results.summaryBounded": "この表示では要約を省略しています。利用できる受理済みフィールドはエビデンスレポートで確認できます。",
+    "results.tableColumns": "列",
+    "results.tableRange": "行 {rows} · 列 {columns}",
+    "results.tableRows": "行",
+    "results.tables": "表",
     "results.terminalPopulations": "末端集団",
     "results.theRegisteredInput": "登録済みの入力",
     "results.title": "結果",
@@ -8786,6 +9030,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "다운로드 처리 용량이 가득 찼습니다. 진행 중인 다운로드가 끝나면 이 파일을 다시 시도하세요.",
     "error.epizooResourceConsumptionMismatch": "계획에서 선택한 EpiZoo 리소스와 선언을 사용하지 않습니다.",
     "error.epizooResourceRequired": "추론에 사용할 승인된 EpiZoo 대상 모델을 선택하세요.",
+    "error.exactOtFailed": "정확한 최적 수송에서 유효한 최적해를 얻지 못했습니다. 그룹별 진단과 반복 한도를 확인하세요.",
     "error.fastqCollectionIncomplete": "FASTQ 라이브러리에 필요한 리드 역할이 누락되었습니다.",
     "error.fastqCollectionInvalid": "FASTQ 라이브러리 선언이 서로 충돌하거나 지원하지 않는 레이아웃 또는 역할을 사용합니다.",
     "error.fastqCollectionRequired": "구성 파일에 대한 분석 작업을 요청하기 전에 FASTQ 라이브러리 구성을 완료하고 선택하세요.",
@@ -9138,6 +9383,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "세포 {count}개",
     "preparation.cellGroupingField": "세포 그룹 필드",
     "preparation.cellSelectionHistory": "세포 선택 이력",
+    "preparation.cellTypeField": "세포 유형 필드",
     "preparation.cellsAlreadySelectedByTheStudy": "연구에서 이미 선택한 세포",
     "preparation.chooseOperand": "이 분석에서 어떤 {label} 항목을 사용할까요?",
     "preparation.chooseOperandForTask": "「{purpose}」에 어떤 {label}을 사용할까요?",
@@ -9146,8 +9392,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "이 소스에 어떤 설정된 과학 리소스를 사용할까요?",
     "preparation.confirmOperand": "{label} 항목의 값이 {value}인지 확인해 주세요.",
     "preparation.contextChanged": "기록된 과학적 맥락이 변경되었거나 사용할 수 없습니다.",
+    "preparation.contextField": "실험 맥락 필드",
     "preparation.continueComposition": "군집화 및 구성 분석 계속",
     "preparation.continuePairs": "cCRE 짝짓기 계속",
+    "preparation.controlCategory": "대조군 범주",
     "preparation.controlCoordinateConvention": "대조군 좌표 규약",
     "preparation.controlGroupingField": "대조군 그룹화 필드",
     "preparation.controlPopulations": "대조 집단",
@@ -9164,6 +9412,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "UMAP 생성",
     "preparation.genomeSizeQuestion": "이 어셈블리와 분석 범위에서 MACS3에 사용할 유효 유전체 크기는 몇 염기인가요?",
     "preparation.goOperands": "GO 풍부도 분석에 사용할 {label} 항목을 하나 이상 선택하세요.",
+    "preparation.groupPrompt": "다음 분석 설정을 확인하세요.",
     "preparation.groupingField": "그룹화 필드",
     "preparation.human": "사람",
     "preparation.incompatibleRepresentation": "요청한 {method} 모델은 선택한 입력({species})과 호환되지 않습니다. 대신 {alternative}을 사용하시겠습니까?",
@@ -9180,17 +9429,22 @@ const UI_CATALOG = {
     "preparation.mouse": "생쥐",
     "preparation.nativeTfidf": "기본 TF-IDF로 이미 정규화된 접근성",
     "preparation.numberOfClusters": "클러스터 수",
+    "preparation.numericField": "요약할 수치 필드",
     "preparation.oneBasedClosed": "1부터 시작하는 닫힌 구간",
     "preparation.orientedGenomicWindows": "방향을 고려한 유전체 구간",
+    "preparation.otMaxIterations": "정확한 최적 수송 계산별 최대 반복 횟수",
     "preparation.pairedInsertionCounts": "쌍끝 삽입 카운트",
     "preparation.pairingDirections": "짝짓기 방향",
     "preparation.partnerMatrix": "짝을 이루는 종의 행렬",
     "preparation.partnerSpeciesGeneAnnotation": "상대 종의 유전자 주석",
     "preparation.peakCounts": "피크별 카운트",
+    "preparation.perturbationField": "섭동 조건 필드",
     "preparation.poolSelectedPopulations": "선택한 집단 합치기",
     "preparation.populationAnalysis": "집단 분석",
     "preparation.populationCount": "{field} (세포 {count}개)",
     "preparation.populationQuestion": "이 소스의 세포 바코드는 어떻게 선택했나요?",
+    "preparation.predictionCellId": "예측표의 세포 ID 필드",
+    "preparation.predictionField": "예측 레이블 필드",
     "preparation.predictionGenes": "독립적인 예측에 사용할 유전자를 하나 이상 선택하세요. 각 레이블에 학습 시 역할이 표시됩니다.",
     "preparation.previousReferenceField": "{field} · 이전에 참조로 사용",
     "preparation.primaryPopulations": "주 분석 집단",
@@ -9201,6 +9455,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
     "preparation.referenceAnnotationField": "참조 주석 필드",
     "preparation.referenceAnnotations": "참조 주석",
+    "preparation.referenceCellId": "참조표의 세포 ID 필드",
     "preparation.referenceGenome": "참조 유전체",
     "preparation.referenceGroups": "평가할 참조 세포 그룹을 선택하세요.",
     "preparation.referenceMatrix": "참조 행렬",
@@ -9208,6 +9463,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "조절 범주",
     "preparation.regulatoryGroups": "조절 그룹",
     "preparation.representationMethod": "표현 학습 방법",
+    "preparation.restingCategory": "휴지 상태 범주",
     "preparation.resumeUnavailable": "이 분석에는 재개할 수 있는 준비 작업이 없습니다.",
     "preparation.retainedGroups": "선택한 그룹 구성을 유지했습니다({before}개 그룹).",
     "preparation.retainedPairs": "선택한 그룹 구성을 유지하고 macro-cCRE 쌍을 게시했습니다.",
@@ -9234,6 +9490,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "의사시간 분석의 시작 세포 집단을 선택하세요.",
     "preparation.startingPopulationLabel": "시작 세포 집단",
     "preparation.stateBMatrix": "상태 B 행렬",
+    "preparation.stimulatedCategory": "자극 상태 범주",
+    "preparation.stimulationField": "자극 조건 필드",
     "preparation.studyGeneIdentifierColumn": "연구 대상 유전자 식별자 열",
     "preparation.subset.exclude": "{field}에서 제외할 값을 하나 이상 선택하세요.",
     "preparation.subset.field": "이 필터에 사용할 관측 필드를 선택하세요.",
@@ -9241,6 +9499,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "{field}에서 유지할 값을 하나 이상 선택하세요.",
     "preparation.subset.threshold": "{field}의 숫자 임계값을 입력하세요.",
     "preparation.subset.unmatched": "요청한 값이 관측되지 않았습니다: {values}.",
+    "preparation.summaryField": "요약할 필드",
     "preparation.summedPeakSignal": "겹치는 피크의 접근성 신호 합계",
     "preparation.tissueHelp": "조직 범위를 지정하면 후보 세포 정체성의 검색 범위를 좁힐 수 있습니다. 조직을 모르면 모든 조직의 마커 근거를 사용할 수 있습니다.",
     "preparation.tissueQuestion": "세포 유형 주석에 사용할 조직 범위를 선택하세요.",
@@ -9249,6 +9508,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "학습된 서열 모델",
     "preparation.trainingGenes": "학습할 교란을 선택하세요. 수치는 측정한 세포 수입니다. 유전자 선택을 해제하면 해당 유전자가 교란된 모든 세포를 학습에서 제외합니다.",
     "preparation.trainingGroups": "임베딩과 피크 접근성 모두에 기여하는 그룹을 선택하세요.",
+    "preparation.trainingSteps": "학습 단계 수",
     "preparation.umapQuestion": "UMAP을 생성할까요? 호환되는 UMAP 좌표를 찾을 수 없습니다. 시각화를 위해 UMAP을 계산하면 추가 분석이 실행됩니다.",
     "preparation.unavailableControl": "제공된 대조군에 사용할 수 있는 서열이 없습니다. 이용 가능한 대조 집단을 선택하거나 네이티브 셔플 대조군을 명시적으로 선택하세요. 대조 파일을 교체하려면 새 요청에 교체 파일을 첨부하세요.",
     "preparation.uncalledSample": "세포 판별을 아직 수행하지 않은 단일 시료",
@@ -9261,11 +9521,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "{species}에 대해 재사용 가능한 {format} 참조 데이터를 추가하세요.",
     "preparation.uploadIndexed": "{species}({assembly})의 인덱싱된 참조 데이터를 추가하세요.",
     "preparation.uploadRelationships": "{species} 및 {partner_species}의 버전이 명시된 유전자 관계 TSV를 업로드하세요.",
+    "preparation.validationCellTypeField": "검증 데이터의 세포 유형 필드",
     "preparation.validationMatrix": "검증 행렬",
     "preparation.zeroBasedHalfOpen": "0부터 시작하는 반열린 구간",
     "progress.alsoRunning": "함께 실행 중: ",
     "progress.branch": "분기: ",
     "progress.childSteps": "완료한 하위 단계: {completed_children}",
+    "progress.completedEmbeddings": "제로샷 임베딩 완료",
+    "progress.completedMatching": "OT 매칭 완료",
     "progress.elapsed": "경과 시간: {elapsed_seconds}초",
     "progress.embeddingInference": "세포 임베딩 추출",
     "progress.evaluatingReference": "참조 데이터 평가 중",
@@ -9282,12 +9545,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "네이티브 단위 작업 실행 중",
     "progress.operationId": "작업 ID: ",
     "progress.optimizerUpdates": "옵티마이저 업데이트 {updates}회",
+    "progress.otIncomplete": "미완료 그룹 {group} ({source} → {target})",
     "progress.pending": "대기 중",
     "progress.pendingBranches": "대기 중인 분기: {pending_branches}",
     "progress.preparingData": "데이터 준비 중",
-    "progress.preparingOptimalTransport": "최적 수송 준비 중",
+    "progress.preparingOptimalTransport": "최적 수송 완료 그룹 수",
     "progress.ready": "준비됨",
     "progress.recordedOutcome": "기록된 결과: ",
+    "progress.reusedEmbeddings": "제로샷 임베딩 재사용",
+    "progress.reusedMatching": "OT 매칭 재사용",
     "progress.running": "실행 중",
     "progress.runningOperation": "실행 중: ",
     "progress.savingCheckpoint": "체크포인트 저장 중",
@@ -9339,10 +9605,12 @@ const UI_CATALOG = {
     "results.fileData": "과학 데이터 및 표",
     "results.fileIntegrated": "분석 결과가 포함된 원본 측정값",
     "results.fileStatistics": "통계 결과",
+    "results.first": "처음",
     "results.groupedObservationStatistics": "그룹별 수치 통계",
     "results.inspectField": "승인된 필드를 선택해 정확한 값과 출처를 확인하세요.",
     "results.inventoryOnly": "목록만",
     "results.item": "결과",
+    "results.last": "마지막",
     "results.levelsReached": "도달한 수준",
     "results.loadingResults": "결과 불러오는 중…",
     "results.markerActivityDotPlot": "마커 활성 점도표",
@@ -9382,6 +9650,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "구조화된 승인 레코드",
     "results.summary": "요약",
     "results.summaryBounded": "이 보기에서는 요약이 생략됩니다. 사용 가능한 승인 필드는 근거 보고서에서 확인할 수 있습니다.",
+    "results.tableColumns": "열",
+    "results.tableRange": "행 {rows} · 열 {columns}",
+    "results.tableRows": "행",
+    "results.tables": "표",
     "results.terminalPopulations": "말단 집단",
     "results.theRegisteredInput": "등록된 입력",
     "results.title": "결과",
@@ -10053,6 +10325,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "下载容量已满。请等待当前下载完成，再重试此文件。",
     "error.epizooResourceConsumptionMismatch": "计划没有使用所选的 EpiZoo 资源及其声明。",
     "error.epizooResourceRequired": "请选择用于推断的已验收 EpiZoo 目标模型。",
+    "error.exactOtFailed": "精确最优传输未得到有效的最优解。请检查各组诊断和迭代上限。",
     "error.fastqCollectionIncomplete": "FASTQ 文库缺少必要的读段角色。",
     "error.fastqCollectionInvalid": "FASTQ 文库声明存在冲突，或使用了不支持的布局或角色。",
     "error.fastqCollectionRequired": "请先补全并选择 FASTQ 文库，再请求对其成员执行科学操作。",
@@ -10405,6 +10678,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} 个细胞",
     "preparation.cellGroupingField": "细胞分组字段",
     "preparation.cellSelectionHistory": "细胞筛选历史",
+    "preparation.cellTypeField": "细胞类型字段",
     "preparation.cellsAlreadySelectedByTheStudy": "细胞已由原研究选定",
     "preparation.chooseOperand": "本次分析应使用哪个{label}？",
     "preparation.chooseOperandForTask": "「{purpose}」应使用哪个{label}？",
@@ -10413,8 +10687,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "此输入应使用哪一个已配置的科学资源？",
     "preparation.confirmOperand": "请确认{label}为{value}。",
     "preparation.contextChanged": "先前记录的科学分析上下文已变更或不可用。",
+    "preparation.contextField": "实验背景字段",
     "preparation.continueComposition": "继续聚类和组成分析",
     "preparation.continuePairs": "继续进行 cCRE 配对",
+    "preparation.controlCategory": "对照组类别",
     "preparation.controlCoordinateConvention": "对照坐标约定",
     "preparation.controlGroupingField": "对照分组字段",
     "preparation.controlPopulations": "对照序列组",
@@ -10431,6 +10707,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "生成 UMAP",
     "preparation.genomeSizeQuestion": "在此组装和分析范围内，MACS3 应使用多少碱基作为有效基因组大小？",
     "preparation.goOperands": "请选择用于 GO 富集分析的一个或多个{label}。",
+    "preparation.groupPrompt": "请确认以下分析设置。",
     "preparation.groupingField": "分组字段",
     "preparation.human": "人类",
     "preparation.incompatibleRepresentation": "所请求的 {method} 模型与所选输入（{species}）不兼容。是否改用 {alternative}？",
@@ -10447,17 +10724,22 @@ const UI_CATALOG = {
     "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 归一化的可及性",
     "preparation.numberOfClusters": "聚类数",
+    "preparation.numericField": "待汇总的数值字段",
     "preparation.oneBasedClosed": "一基闭区间",
     "preparation.orientedGenomicWindows": "带方向的基因组窗口",
+    "preparation.otMaxIterations": "每次精确最优传输的迭代上限",
     "preparation.pairedInsertionCounts": "双端插入计数",
     "preparation.pairingDirections": "配对方向",
     "preparation.partnerMatrix": "配对物种的矩阵",
     "preparation.partnerSpeciesGeneAnnotation": "伙伴物种基因注释",
     "preparation.peakCounts": "各峰的计数",
+    "preparation.perturbationField": "扰动条件字段",
     "preparation.poolSelectedPopulations": "合并所选序列组",
     "preparation.populationAnalysis": "序列组的分析方式",
     "preparation.populationCount": "{field}（{count} 个细胞）",
     "preparation.populationQuestion": "这份数据中的细胞条形码是如何筛选的？",
+    "preparation.predictionCellId": "预测表中的细胞 ID 字段",
+    "preparation.predictionField": "预测标签字段",
     "preparation.predictionGenes": "请选择要独立预测的一个或多个基因。括号内为各基因的训练角色。",
     "preparation.previousReferenceField": "{field} · 此前用作参考",
     "preparation.primaryPopulations": "主要序列组",
@@ -10468,6 +10750,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "参考注释字段",
     "preparation.referenceAnnotations": "参考注释",
+    "preparation.referenceCellId": "参考表中的细胞 ID 字段",
     "preparation.referenceGenome": "参考基因组",
     "preparation.referenceGroups": "请选择要评估的参考细胞群体。",
     "preparation.referenceMatrix": "参考矩阵",
@@ -10475,6 +10758,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "调控元件类别",
     "preparation.regulatoryGroups": "调控元件分组",
     "preparation.representationMethod": "表征方法",
+    "preparation.restingCategory": "静息状态对应的类别",
     "preparation.resumeUnavailable": "此分析没有可继续的准备工作。",
     "preparation.retainedGroups": "已保留原分组（{before} 组）。",
     "preparation.retainedPairs": "已保留原分组并发布 macro-cCRE 配对。",
@@ -10501,6 +10785,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "请选择伪时间分析的起始细胞类型。",
     "preparation.startingPopulationLabel": "起始细胞类型",
     "preparation.stateBMatrix": "状态 B 矩阵",
+    "preparation.stimulatedCategory": "刺激状态对应的类别",
+    "preparation.stimulationField": "刺激条件字段",
     "preparation.studyGeneIdentifierColumn": "目标基因标识符列",
     "preparation.subset.exclude": "请选择要从 {field} 排除的值，可多选。",
     "preparation.subset.field": "请为这个筛选条件选择细胞元数据列。",
@@ -10508,6 +10794,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "请选择要从 {field} 保留的值，可多选。",
     "preparation.subset.threshold": "请输入 {field} 的数值阈值。",
     "preparation.subset.unmatched": "未在该列观察到这些值：{values}。",
+    "preparation.summaryField": "待汇总的字段",
     "preparation.summedPeakSignal": "重叠峰的可及性信号之和",
     "preparation.tissueHelp": "组织范围可以缩小 marker 候选身份的搜索范围。如果不知道组织，可以使用全部组织的 marker 证据。",
     "preparation.tissueQuestion": "请选择细胞类型注释的组织范围。",
@@ -10516,6 +10803,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "训练好的序列模型",
     "preparation.trainingGenes": "请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。",
     "preparation.trainingGroups": "请选择同时用于细胞嵌入和峰可及性的群体。",
+    "preparation.trainingSteps": "训练步数",
     "preparation.umapQuestion": "是否生成 UMAP？未找到兼容的 UMAP 坐标。是否计算 UMAP 以进行可视化？这会额外运行一次科学分析。",
     "preparation.unavailableControl": "供给的对照至少有一个没有可用序列。请选择可用的对照组或明确使用原生随机打乱对照。若要更换对照文件，请将替换文件附加到新请求中。",
     "preparation.uncalledSample": "单个样本，尚未筛选细胞条形码",
@@ -10528,11 +10816,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "请为 {species} 添加可重复使用的 {format} 参考文件。",
     "preparation.uploadIndexed": "请添加带索引的 {species}（{assembly}）参考序列。",
     "preparation.uploadRelationships": "请上传 {species} 和 {partner_species} 的带版本信息的基因关系 TSV。",
+    "preparation.validationCellTypeField": "验证集细胞类型字段",
     "preparation.validationMatrix": "验证矩阵",
     "preparation.zeroBasedHalfOpen": "零基半开区间",
     "progress.alsoRunning": "同时运行：",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成 {completed_children} 个子步骤",
+    "progress.completedEmbeddings": "已完成零样本嵌入",
+    "progress.completedMatching": "已完成 OT 匹配",
     "progress.elapsed": "已用 {elapsed_seconds} 秒",
     "progress.embeddingInference": "细胞嵌入提取",
     "progress.evaluatingReference": "评估参考数据",
@@ -10549,12 +10840,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "原生执行单元运行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "更新 {updates} 次",
+    "progress.otIncomplete": "未完成组 {group}（{source} → {target}）",
     "progress.pending": "待运行",
     "progress.pendingBranches": "待处理 {pending_branches} 个分支",
     "progress.preparingData": "准备数据",
-    "progress.preparingOptimalTransport": "准备最优传输",
+    "progress.preparingOptimalTransport": "最优传输已完成组数",
     "progress.ready": "就绪",
     "progress.recordedOutcome": "记录结果：",
+    "progress.reusedEmbeddings": "已复用零样本嵌入",
+    "progress.reusedMatching": "已复用 OT 匹配",
     "progress.running": "正在运行",
     "progress.runningOperation": "正在运行：",
     "progress.savingCheckpoint": "保存检查点",
@@ -10606,10 +10900,12 @@ const UI_CATALOG = {
     "results.fileData": "科学数据与表格",
     "results.fileIntegrated": "含分析结果的原始测量数据",
     "results.fileStatistics": "统计结果",
+    "results.first": "首页",
     "results.groupedObservationStatistics": "分组数值统计",
     "results.inspectField": "选择已验收的字段以查看确切值及其来源。",
     "results.inventoryOnly": "仅列于清单",
     "results.item": "结果",
+    "results.last": "末页",
     "results.levelsReached": "达到层级",
     "results.loadingResults": "正在加载结果…",
     "results.markerActivityDotPlot": "标志基因活性点图",
@@ -10649,6 +10945,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "已验收的结构化记录",
     "results.summary": "结果摘要",
     "results.summaryBounded": "此视图省略了摘要。证据报告列出了可用的已验收字段。",
+    "results.tableColumns": "列",
+    "results.tableRange": "行 {rows} · 列 {columns}",
+    "results.tableRows": "行",
+    "results.tables": "科学表格",
     "results.terminalPopulations": "终末群体数",
     "results.theRegisteredInput": "已登记的输入",
     "results.title": "结果",
@@ -11320,6 +11620,7 @@ const UI_CATALOG = {
     "error.downloadBusy": "下載作業已滿。請等待進行中的下載完成，再重試此檔案。",
     "error.epizooResourceConsumptionMismatch": "此計畫未使用所選 EpiZoo 資源與宣告。",
     "error.epizooResourceRequired": "請選取已接納的 EpiZoo 目標模型以執行推論。",
+    "error.exactOtFailed": "精確最佳傳輸未得到有效的最佳解。請檢查各組診斷和迭代上限。",
     "error.fastqCollectionIncomplete": "此 FASTQ 文庫缺少必要用途的讀序。",
     "error.fastqCollectionInvalid": "FASTQ 文庫宣告彼此衝突，或使用了不支援的配置或用途。",
     "error.fastqCollectionRequired": "如要對成員檔案執行科學操作，請先完成並選取 FASTQ 文庫。",
@@ -11672,6 +11973,7 @@ const UI_CATALOG = {
     "preparation.cellCount": "{count} 個細胞",
     "preparation.cellGroupingField": "細胞分組欄位",
     "preparation.cellSelectionHistory": "細胞篩選歷程",
+    "preparation.cellTypeField": "細胞類型欄位",
     "preparation.cellsAlreadySelectedByTheStudy": "研究中已選取的細胞",
     "preparation.chooseOperand": "此分析要使用哪個「{label}」選項？",
     "preparation.chooseOperandForTask": "「{purpose}」應使用哪個{label}？",
@@ -11680,8 +11982,10 @@ const UI_CATALOG = {
     "preparation.configuredResource": "此來源應使用哪個已設定的科學資源？",
     "preparation.confirmOperand": "請確認{label}為{value}。",
     "preparation.contextChanged": "先前記錄的科學分析脈絡已變更或無法使用。",
+    "preparation.contextField": "實驗背景欄位",
     "preparation.continueComposition": "繼續進行分群與組成分析",
     "preparation.continuePairs": "繼續進行 cCRE 配對",
+    "preparation.controlCategory": "對照組類別",
     "preparation.controlCoordinateConvention": "對照組座標慣例",
     "preparation.controlGroupingField": "對照組分組欄位",
     "preparation.controlPopulations": "對照族群",
@@ -11698,6 +12002,7 @@ const UI_CATALOG = {
     "preparation.generateUmap": "產生 UMAP",
     "preparation.genomeSizeQuestion": "針對此組裝版本和分析範圍，MACS3 應採用多少個鹼基作為有效基因組大小？",
     "preparation.goOperands": "請為 GO 富集分析選取一或多個「{label}」選項。",
+    "preparation.groupPrompt": "請確認以下分析設定。",
     "preparation.groupingField": "分組欄位",
     "preparation.human": "人類",
     "preparation.incompatibleRepresentation": "所要求的 {method} 模型與所選輸入（{species}）不相容。是否改用 {alternative}？",
@@ -11714,17 +12019,22 @@ const UI_CATALOG = {
     "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 正規化的可及性",
     "preparation.numberOfClusters": "群集數",
+    "preparation.numericField": "要彙整的數值欄位",
     "preparation.oneBasedClosed": "從 1 起算的閉區間",
     "preparation.orientedGenomicWindows": "具方向性的基因組視窗",
+    "preparation.otMaxIterations": "每次精確最佳傳輸的迭代上限",
     "preparation.pairedInsertionCounts": "雙端插入計數",
     "preparation.pairingDirections": "配對方向",
     "preparation.partnerMatrix": "配對物種的矩陣",
     "preparation.partnerSpeciesGeneAnnotation": "配對物種的基因註釋",
     "preparation.peakCounts": "各峰的計數",
+    "preparation.perturbationField": "擾動條件欄位",
     "preparation.poolSelectedPopulations": "合併所選族群",
     "preparation.populationAnalysis": "族群分析",
     "preparation.populationCount": "{field}（{count} 個細胞）",
     "preparation.populationQuestion": "此來源的細胞條碼是如何選取的？",
+    "preparation.predictionCellId": "預測表中的細胞 ID 欄位",
+    "preparation.predictionField": "預測標籤欄位",
     "preparation.predictionGenes": "請選取一或多個基因，分別進行預測。各標籤皆會標示該基因在訓練中的角色。",
     "preparation.previousReferenceField": "{field} · 此前用作參考",
     "preparation.primaryPopulations": "主要族群",
@@ -11735,6 +12045,7 @@ const UI_CATALOG = {
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
     "preparation.referenceAnnotationField": "參考註釋欄位",
     "preparation.referenceAnnotations": "參考註釋",
+    "preparation.referenceCellId": "參考表中的細胞 ID 欄位",
     "preparation.referenceGenome": "參考基因組",
     "preparation.referenceGroups": "請選取要評估的參考細胞分組。",
     "preparation.referenceMatrix": "參考矩陣",
@@ -11742,6 +12053,7 @@ const UI_CATALOG = {
     "preparation.regulatoryCategory": "調控類別",
     "preparation.regulatoryGroups": "調控分組",
     "preparation.representationMethod": "表徵方法",
+    "preparation.restingCategory": "靜息狀態對應的類別",
     "preparation.resumeUnavailable": "此分析沒有可繼續的準備工作。",
     "preparation.retainedGroups": "已保留所選分組（群組數：{before}）。",
     "preparation.retainedPairs": "已保留所選分組並發布 macro-cCRE 配對。",
@@ -11768,6 +12080,8 @@ const UI_CATALOG = {
     "preparation.startingPopulation": "請選擇偽時間分析的起始細胞類型。",
     "preparation.startingPopulationLabel": "起始細胞類型",
     "preparation.stateBMatrix": "狀態 B 矩陣",
+    "preparation.stimulatedCategory": "刺激狀態對應的類別",
+    "preparation.stimulationField": "刺激條件欄位",
     "preparation.studyGeneIdentifierColumn": "研究基因識別碼欄位",
     "preparation.subset.exclude": "請選擇要從 {field} 排除的值，可複選。",
     "preparation.subset.field": "請為這個篩選條件選擇細胞中繼資料欄。",
@@ -11775,6 +12089,7 @@ const UI_CATALOG = {
     "preparation.subset.include": "請選擇要從 {field} 保留的值，可複選。",
     "preparation.subset.threshold": "請輸入 {field} 的數值閾值。",
     "preparation.subset.unmatched": "未在該欄觀察到這些值：{values}。",
+    "preparation.summaryField": "要彙整的欄位",
     "preparation.summedPeakSignal": "重疊峰的可及性訊號總和",
     "preparation.tissueHelp": "限定組織範圍可縮小候選細胞身分的搜尋範圍。若組織未知，可使用所有組織的標記證據。",
     "preparation.tissueQuestion": "請選擇細胞類型註釋的組織範圍。",
@@ -11783,6 +12098,7 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "已訓練的序列模型",
     "preparation.trainingGenes": "請選取要用於訓練的擾動條件。數量代表實際量測的細胞數。取消勾選基因即可將該基因受擾動的所有細胞排除於訓練之外。",
     "preparation.trainingGroups": "請選取同時用於嵌入表示與峰區可及性分析的分組。",
+    "preparation.trainingSteps": "訓練步數",
     "preparation.umapQuestion": "要產生 UMAP 嗎？找不到相容的 UMAP 座標。是否計算 UMAP 供視覺化使用？這將額外執行一次科學分析。",
     "preparation.unavailableControl": "提供的對照組沒有可用的序列。請選擇可用的對照族群，或明確選擇原生隨機重排對照。如要更換對照檔，請在新要求中附上替代檔案。",
     "preparation.uncalledSample": "尚未進行細胞判定的單一樣本",
@@ -11795,11 +12111,14 @@ const UI_CATALOG = {
     "preparation.uploadGo": "請為 {species} 新增可重複使用的 {format} 參考資料。",
     "preparation.uploadIndexed": "請為 {species}（{assembly}）新增已建立索引的參考資料。",
     "preparation.uploadRelationships": "請上傳附版本的 TSV，記錄 {species} 與 {partner_species} 之間的基因關係。",
+    "preparation.validationCellTypeField": "驗證集細胞類型欄位",
     "preparation.validationMatrix": "驗證矩陣",
     "preparation.zeroBasedHalfOpen": "從 0 起算的半開區間",
     "progress.alsoRunning": "同時執行中：",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成 {completed_children} 個子步驟",
+    "progress.completedEmbeddings": "已完成零樣本嵌入",
+    "progress.completedMatching": "已完成 OT 配對",
     "progress.elapsed": "經過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞嵌入擷取",
     "progress.evaluatingReference": "正在評估參考資料",
@@ -11816,12 +12135,15 @@ const UI_CATALOG = {
     "progress.nativeUnitActive": "原生單元執行中",
     "progress.operationId": "操作 ID：",
     "progress.optimizerUpdates": "最佳化器更新次數：{updates}",
+    "progress.otIncomplete": "未完成群組 {group}（{source} → {target}）",
     "progress.pending": "待處理",
     "progress.pendingBranches": "待處理 {pending_branches} 個分支",
     "progress.preparingData": "正在準備資料",
-    "progress.preparingOptimalTransport": "正在準備最優傳輸",
+    "progress.preparingOptimalTransport": "最佳傳輸已完成組數",
     "progress.ready": "就緒",
     "progress.recordedOutcome": "已記錄的結果：",
+    "progress.reusedEmbeddings": "已重用零樣本嵌入",
+    "progress.reusedMatching": "已重用 OT 配對",
     "progress.running": "執行中",
     "progress.runningOperation": "執行中：",
     "progress.savingCheckpoint": "正在儲存檢查點",
@@ -11873,10 +12195,12 @@ const UI_CATALOG = {
     "results.fileData": "科學資料與表格",
     "results.fileIntegrated": "含分析結果的原始測量資料",
     "results.fileStatistics": "統計結果",
+    "results.first": "第一頁",
     "results.groupedObservationStatistics": "分組數值統計",
     "results.inspectField": "選取已接納的欄位，即可檢視確切值與來源。",
     "results.inventoryOnly": "僅列清單",
     "results.item": "結果",
+    "results.last": "最後一頁",
     "results.levelsReached": "已達層級",
     "results.loadingResults": "正在載入結果…",
     "results.markerActivityDotPlot": "標記活性點圖",
@@ -11916,6 +12240,10 @@ const UI_CATALOG = {
     "results.structuredAcceptedRecords": "已接納的結構化紀錄",
     "results.summary": "摘要",
     "results.summaryBounded": "此檢視省略了摘要。證據報告列出可用的已接納欄位。",
+    "results.tableColumns": "欄",
+    "results.tableRange": "列 {rows} · 欄 {columns}",
+    "results.tableRows": "列",
+    "results.tables": "科學表格",
     "results.terminalPopulations": "末端族群",
     "results.theRegisteredInput": "已登錄的輸入",
     "results.title": "結果",
@@ -12291,7 +12619,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -12743,12 +13071,14 @@ function renderHistory({presentationOnly = false} = {}) {
     let response = null;
     const referenceUpload = currentQuestion && question.reference_upload;
     let options = turn.clarification_choices || [];
-    if (question) options = currentQuestion ? options.filter((option) => option.requirement_id === question.requirement_id) : [];
+    if (question) options = currentQuestion ? options.filter((option) => question.items
+      ? question.items.some(item => item.requirement_id === option.requirement_id)
+      : option.requirement_id === question.requirement_id) : [];
     else if (options.length && ["input_role", "parameter"].includes(options[0].action)) options = options.slice(0, 1);
     const savedText = turn.response?.text?.trim() ? turn.response.text : "";
     const savedLanguage = turn.response?.language === "other" ? "" : turn.response?.language || "";
     const error = turn.error || turn.response?.error;
-    const archivedQuestion = Boolean(question && turn.response?.clarification?.choices?.length > 1);
+    const archivedQuestion = Boolean(question && !question.items && turn.response?.clarification?.choices?.length > 1);
     const completionFailure = turn.result_actions?.regenerate_explanation;
     const explanation = completionFailure ? wording(error?.code === "PROVIDER_CONNECTION_FAILED"
       ? "conversation.explanationConnectionFailed" : "conversation.explanationUnavailable")
@@ -12823,7 +13153,7 @@ function renderHistory({presentationOnly = false} = {}) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
           const oneClick = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
-          const list = oneClick && !confirming;
+          const list = oneClick && !confirming && !question?.items;
           choices.hidden = submittedClarification(turn.turn_id);
           if (list) choices.classList.add("clarification-list");
           const actions = confirming ? document.createElement("div") : choices;
@@ -12831,15 +13161,18 @@ function renderHistory({presentationOnly = false} = {}) {
             actions.className = "clarification-actions";
             choices.append(actions);
           }
-          if (question?.single_selection && options.length) {
+          if (question?.items) {
+            choices.append(groupedParameters(turn.turn_id, question.items, options, language));
+          } else if (question?.single_selection && options.length) {
             const select = document.createElement("select");
             select.setAttribute("aria-label", question.label);
-            selectOptions(select, [["", wording("conversation.chooseATissueScope")],
+            const prompt = question.category_selection ? "selection.chooseValue" : "conversation.chooseATissueScope";
+            selectOptions(select, [["", wording(prompt)],
               ...options.map((option) => [option.handle, option.display_label || option.label, option.display_label ? resolveLocale(language) : ""])]);
             const confirm = document.createElement("button");
             confirm.type = "button";
             confirm.dataset.requiresSelection = "true";
-            bindMessage(select.options[0], "conversation.chooseATissueScope", language);
+            bindMessage(select.options[0], prompt, language);
             bindMessage(confirm, "clarification.continue", language);
             confirm.disabled = true;
             select.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn));
@@ -12851,7 +13184,7 @@ function renderHistory({presentationOnly = false} = {}) {
             choices.classList.add("clarification-select");
             choices.append(select, confirm);
           }
-          for (const option of question?.single_selection ? [] : options) {
+          for (const option of question?.items || question?.single_selection ? [] : options) {
             if (option.action === "input_role") {
               const label = document.createElement("label"); label.textContent = (question?.label || option.port) + " ";
               const select = document.createElement("select");
@@ -12935,21 +13268,7 @@ function renderHistory({presentationOnly = false} = {}) {
             });
           }
           if (confirming && question.correction_handle) {
-            const correct = document.createElement("button");
-            correct.type = "button";
-            correct.className = "secondary clarification-confirm";
-            correct.dataset.actionKey = "correct-clarification";
-            correct.dataset.handle = question.correction_handle;
-            bindMessage(correct, "clarification.correct", language);
-            correct.addEventListener("click", () => {
-              const composer = element("utterance");
-              composer.correctionQuestion = {
-                sessionId: state.session.session_id,
-                question_turn_id: turn.turn_id, handle: question.correction_handle
-              };
-              composer.focus();
-            });
-            actions.append(correct);
+            actions.append(correctionButton(turn.turn_id, question.correction_handle, language));
           }
           if (referenceUpload) {
             const upload = document.createElement("button");
@@ -13390,7 +13709,7 @@ function scientificProgress(progress, language, operation, key) {
     ...inferencePhases
   };
   const inference = Object.hasOwn(inferencePhases, progress.phase);
-  const working = inference || progress.phase === "training"
+  const working = inference || progress.phase === "training" || progress.phase === "preparing_ot"
     || operation.tool_name === "predict_cell_types" && ["saving_result", "verifying_publication"].includes(progress.phase);
   const redundant = inference && ["extract_cell_embeddings", "predict_cell_types"].includes(operation.tool_name)
     || progress.phase === "training" && (
@@ -13428,6 +13747,21 @@ function annotationProgressText(progress, language) {
   return {phase, counts};
 }
 
+function transportDetails(summary, language) {
+  if (!summary) return "";
+  const labels = ["ot_max_iterations=" + summary.ot_max_iterations];
+  const group = summary.incomplete;
+  if (group) labels.push(uiMessage(language, "progress.otIncomplete", {
+    group: Array.isArray(group.group) ? group.group.join(" · ") : group.group,
+    source: group.source_cells, target: group.target_cells
+  }));
+  if (summary.preparation) labels.push(uiMessage(language, summary.preparation === "reused"
+    ? "progress.reusedEmbeddings" : "progress.completedEmbeddings"));
+  if (summary.matching) labels.push(uiMessage(language, summary.matching === "reused"
+    ? "progress.reusedMatching" : "progress.completedMatching"));
+  return labels.join(" · ");
+}
+
 function stepProgress(steps, status, expanded, language) {
   const section = document.createElement("div"); section.className = "execution-steps";
   const panel = executionProgressPanel();
@@ -13442,7 +13776,7 @@ function stepProgress(steps, status, expanded, language) {
 
   section.updateSteps = (steps, status, language) => {
     const wording = (id) => uiMessage(language, id);
-    const labels = steps.map(step => [stepLabel(step, language), stepImplementation(step)]);
+    const labels = steps.map(step => [stepLabel(step, language), stepImplementation(step), transportDetails(step.ot_summary, language)]);
     const operation = status === "running"
       ? steps.findLast(step => step.executing ?? step.status === "RUNNING") : null;
     const observation = operation?.inference_progress || operation?.training_progress;
@@ -13470,7 +13804,7 @@ function stepProgress(steps, status, expanded, language) {
     const namesKey = JSON.stringify(visibleLabels);
     if (namesKey !== displayedNames) {
       displayedNames = namesKey;
-      list.replaceChildren(...visibleLabels.map(([name, implementation]) => {
+      list.replaceChildren(...visibleLabels.map(([name, implementation, transport]) => {
         const item = document.createElement("li");
         const row = document.createElement("div"); row.className = "step-detail-row";
         const label = document.createElement("span"); label.textContent = name; row.append(label);
@@ -13479,6 +13813,12 @@ function stepProgress(steps, status, expanded, language) {
           identity.textContent = implementation; row.append(identity);
         }
         item.append(row);
+        if (transport) {
+          const note = document.createElement("p");
+          note.className = "step-progress-summary";
+          note.textContent = transport;
+          item.append(note);
+        }
         return item;
       }));
     }
@@ -15588,18 +15928,92 @@ function indexedSelection(form, spec, wording, submit, endpoint, language = docu
   load(true);
 }
 
-function requestedParameterControl(option, questionTurnId, caption, language, captionMessage) {
-  const wording = (id) => uiMessage(language, id);
+function correctionButton(turnId, handle, language) {
+  const correct = document.createElement("button");
+  correct.type = "button";
+  correct.className = "secondary clarification-confirm";
+  correct.dataset.actionKey = "correct-clarification";
+  correct.dataset.handle = handle;
+  bindMessage(correct, "clarification.correct", language);
+  correct.addEventListener("click", () => {
+    const composer = element("utterance");
+    composer.correctionQuestion = {sessionId: state.session.session_id, question_turn_id: turnId, handle};
+    composer.focus();
+  });
+  return correct;
+}
+
+function groupedParameters(turnId, items, options, language) {
   const form = document.createElement("form");
+  form.className = "clarification-group";
+  const sessionId = state.session.session_id, generation = state.session.generation;
+  const controls = items.map(item => {
+    const fields = document.createElement("fieldset");
+    form.append(fields);
+    const label = items.some(other => other !== item && other.label === item.label)
+      ? item.label + " · " + item.step_id : item.label;
+    const offered = options.filter(option => option.requirement_id === item.requirement_id);
+    const first = offered[0];
+    if (first.action === "parameter") {
+      const input = requestedParameterControl(first, turnId, label, language, null, true);
+      if (first.selection_mapping || first.multiple_selection) {
+        const legend = document.createElement("legend"); legend.textContent = label; fields.append(legend);
+      }
+      fields.append(input);
+      return () => {
+        const override = input.readOverride?.();
+        if (override) return {handle: first.handle, label, value: override.value, override};
+      };
+    }
+    const caption = document.createElement("label");
+    caption.textContent = label;
+    const select = document.createElement("select");
+    select.required = true;
+    selectOptions(select, [...(offered.length > 1 ? [["", uiMessage(language, "selection.chooseValue")]] : []),
+      ...offered.map(o => [o.handle, o.display_label ?? o.label])]);
+    caption.append(select); fields.append(caption);
+    if (item.correction_handle) fields.append(correctionButton(turnId, item.correction_handle, language));
+    return () => ({handle: select.value, label, value: select.selectedOptions[0].textContent});
+  });
+  const confirm = document.createElement("button");
+  confirm.type = "submit"; confirm.dataset.actionKey = "clarification-group";
+  bindMessage(confirm, "clarification.continue", language);
+  form.append(confirm);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (state.posting || element("submit-turn").disabled || state.session?.session_id !== sessionId ||
+        state.session.generation !== generation) return;
+    const answers = controls.map(read => read());
+    if (answers.some(row => !row)) return;
+    const settings = new Map();
+    for (const {override} of answers) {
+      if (!override) continue;
+      const key = JSON.stringify([override.step_id, override.tool, override.native_function, override.argument]);
+      if (settings.has(key)) Object.assign(settings.get(key).value, override.value);
+      else settings.set(key, override);
+    }
+    startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
+      ...selectedModelConfiguration(), parameter_overrides: [...settings.values()],
+      clarification_choice: {question_turn_id: turnId, handles: answers.map(row => row.handle)}},
+      clarificationAnswerText(answers, id => uiMessage(language, id)));
+  });
+  return form;
+}
+
+function requestedParameterControl(option, questionTurnId, caption, language, captionMessage, grouped = false) {
+  const wording = (id) => uiMessage(language, id);
+  const form = document.createElement(grouped ? "div" : "form");
   form.className = "requested-parameter";
   const sessionId = state.session.session_id, generation = state.session.generation;
   const question = {question_turn_id: questionTurnId, handle: option.handle};
   const name = caption || option.member || option.argument;
+  const overrideFor = value => ({tool: option.tool, step_id: option.step_id, argument: option.argument,
+    ...(option.native_function ? {native_function: option.native_function} : {}), value});
   const submit = value => {
     if (state.posting || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
     startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
       ...selectedModelConfiguration(), clarification_choice: question,
-      parameter_overrides: [{tool: option.tool, step_id: option.step_id, argument: option.argument, value}]});
+      parameter_overrides: [overrideFor(value)]});
   };
   if (option.selection_builder) {
     buildSelection(form, option.selection_builder, wording, submit, option.tool, language);
@@ -15624,12 +16038,14 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
       label.append(selectionCaption(row), input); form.append(label);
       return [row.key, input];
     });
+    const read = () => Object.fromEntries(inputs.map(([key, input]) => [key, input.value]));
+    if (grouped) { form.readOverride = () => overrideFor(read()); return form; }
     const apply = document.createElement("button");
     apply.type = "submit"; bindMessage(apply, "editor.applyAndContinue", language);
     form.append(apply);
     form.addEventListener("submit", event => {
       event.preventDefault();
-      submit(Object.fromEntries(inputs.map(([key, input]) => [key, input.value])));
+      submit(read());
     });
     return form;
   }
@@ -15661,11 +16077,21 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
       }
       apply.disabled = state.posting || checked === 0;
     };
-    form.addEventListener("change", update); form.append(apply); update();
+    const selectedValues = () => boxes.flatMap((box, i) => box.checked ? [option.multiple_selection[i].value] : []);
+    form.addEventListener("change", update); update();
+    if (grouped) {
+      form.readOverride = () => {
+        const value = selectedValues();
+        if (!value.length) { boxes[0].focus(); return; }
+        return overrideFor(option.member ? {[option.member]: value} : value);
+      };
+      return form;
+    }
+    form.append(apply);
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (apply.disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
-      const value = boxes.filter(box => box.checked).map(box => box.value);
+      const value = selectedValues();
       if (value.length) submit(option.member ? {[option.member]: value} : value);
     });
     return form;
@@ -15717,22 +16143,26 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
     error.hidden = true;
     const validation = describeParameterError(input, error);
     label.append(input);
+    const read = () => {
+      try {
+        const value = parameterValue({input, typeInput: {value: type}, spec}, language);
+        const override = overrideFor(spec.kwarg ? {[spec.argument]: value} : value);
+        if (step.port) { override.port = step.port; override.source = step.source; }
+        return override;
+      } catch (failure) {
+        validation.show(failure.message);
+      }
+    };
+    if (grouped) { form.append(label, error); form.readOverride = read; return; }
     form.append(label, apply, error);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (element("submit-turn").disabled || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
-      try {
-        const value = parameterValue({input, typeInput: {value: type}, spec}, language);
-        const override = {tool: step.tool, argument: option.argument, value: spec.kwarg ? {[spec.argument]: value} : value};
-        if (step.step_id) override.step_id = step.step_id;
-        if (step.native_function) override.native_function = step.native_function;
-        if (step.port) { override.port = step.port; override.source = step.source; }
-        startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
-          ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]},
-          clarificationAnswerText([{value}], wording));
-      } catch (failure) {
-        validation.show(failure.message);
-      }
+      const override = read();
+      if (!override) return;
+      startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
+        ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]},
+        clarificationAnswerText([{value: spec.kwarg ? override.value[spec.argument] : override.value}], wording));
     });
     updateControls();
   }).catch(() => {

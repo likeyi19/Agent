@@ -19,6 +19,20 @@ def checksum_field(port):
     return members[0] if len(members)==1 else None
 
 
+def category_choices(observed, axis, field, types):
+    """Read only the bound field, retaining observed JSON scalar types and order."""
+    import h5py
+    from agent.tools.analysis.categorical import selected_observations
+    from agent.tools.analysis.cell_subsetting import observed_values
+    from .dialogue_evidence import _unsafe_fact_value
+
+    with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
+        series = selected_observations(handle, (field,), axis=axis)[field]
+    checked_file(observed.path, observed.sha256)
+    return [value for value, _ in observed_values(series)
+            if type(value) in types and not _unsafe_fact_value(value)]
+
+
 def observed_category_counts(path, sha, fields):
     """Read bounded, pinned category counts for display, without exposing labels."""
     import h5py

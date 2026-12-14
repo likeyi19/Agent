@@ -107,6 +107,7 @@ PUBLIC_ERROR_IDS = {
     'NATIVE_EXECUTION_BUSY': ('error.nativeExecutionBusy',),
     'NATIVE_EXECUTION_FAILED': ('error.nativeExecutionFailed',),
     'NATIVE_EXECUTION_TIMEOUT': ('error.nativeExecutionTimeout',),
+    'EXACT_OT_FAILED': ('error.exactOtFailed',),
     'NATIVE_MEMORY_EXHAUSTED': ('error.nativeMemoryExhausted',),
     'PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE': ('error.planningInterrupted',),
     'REFERENCE_ARTIFACT_UNAVAILABLE': ('error.referenceQualification',),

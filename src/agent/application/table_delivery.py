@@ -1,5 +1,8 @@
-"""Original QC/selection table eligibility on an already verified snapshot."""
+"""Table browsing and QC/selection eligibility on verified private snapshots."""
 
+import csv
+import gzip
+import io
 import re
 import zlib
 
@@ -168,3 +171,35 @@ def validate_scientific_table(stream, contract, role, manifest=None):
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, zlib.error,
             OverflowError, AttributeError) as exc:
         raise TablePrivacyError() from exc
+
+
+def table_page(stream, encoding, page, column):
+    """Read one page of logical records. Keep strings, blanks and duplicate headers exact.
+
+    Page dimensions bound DOM work. Count records without retaining other pages.
+    """
+    from .matrix_delivery import MatrixDeliveryError
+    height, width = 128, 32
+    source = gzip.GzipFile(fileobj=stream, mode='rb') if encoding == 'tsv.gz' else stream
+    try:
+        with io.TextIOWrapper(source, encoding='utf-8-sig', newline='') as text:
+            reader = csv.reader(text, delimiter=',' if encoding == 'csv' else '\t', strict=True)
+            header = next(reader, [])
+            last_column = max(0, (len(header) - 1) // width)
+            if not 0 <= column <= last_column:
+                raise ValueError('Column outside table.')
+            start = column * width
+            rows, count = [], 0
+            for count, row in enumerate(reader, 1):
+                if len(row) != len(header):
+                    raise ValueError('Inconsistent table width.')
+                if (count - 1) // height == page:
+                    rows.append(row[start:start + width])
+            last_page = max(0, (count - 1) // height)
+            if not 0 <= page <= last_page:
+                raise ValueError('Page outside table.')
+            return dict(header=header[start:start + width], rows=rows, total_rows=count, total_columns=len(header),
+                        page=page, last_page=last_page, height=height,
+                        column=column, last_column=last_column, width=width)
+    except (OSError, ValueError, csv.Error, EOFError, zlib.error) as exc:
+        raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_UNAVAILABLE') from exc

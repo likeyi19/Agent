@@ -216,6 +216,8 @@ _BARCODE_MESSAGES = {
 
 
 def field_operand_message(requirement):
+    if purpose := requirement.get('applicability', {}).get('operand_message'):
+        return purpose
     field = requirement.get('applicability', {}).get('observation_field')
     if field is not None:
         if requirement['argument'] == 'groupby':
@@ -231,12 +233,12 @@ def field_question_presentation(requirement):
         return dict(question_message='clustering.referenceQuestion')
     if operand := field_operand_message(requirement):
         if (requirement['kind'] == 'resource' and question_mode(requirement) == 'select'
-                and requirement['applicability']['observation_field']['reference']
+                and requirement['applicability'].get('observation_field', {}).get('reference')
                 and (purpose := task_message_id(requirement['tool_name']))):
             return dict(operand_message=operand, question_message='preparation.chooseOperandForTask',
                         purpose_message=purpose)
         return dict(operand_message=operand, question_message='preparation.chooseOperand'
-                    if requirement['kind'] == 'resource' else 'preparation.scalarQuestion')
+                    if requirement['kind'] == 'resource' or requirement.get('choices') else 'preparation.scalarQuestion')
     return {}
 
 
@@ -248,8 +250,6 @@ def operand_label(requirement, language=None):
         return field
     if field := field_operand_message(requirement):
         return message(language, field)
-    if operand := requirement.get('applicability', {}).get('operand_message'):
-        return message(language, operand)
     if name in _MEASUREMENT_FIELDS:
         return message(language, _MEASUREMENT_FIELDS[name])
     if name == 'kwargs' and any(o['handle'] in _BARCODE_MESSAGES for o in requirement.get('offers', ())):
@@ -316,7 +316,7 @@ def capture_labels(interaction, requirement, locale):
             labels[option['handle']] = message(locale, identity)
         elif field := field_choice_presentation(requirement, option):
             labels[option['handle']] = field_choice_label(locale, **field)
-        elif field_operand_message(requirement) and option['action'] == 'parameter':
+        elif field_operand_message(requirement) and option.get('action') == 'parameter':
             labels[option['handle']] = operand_label(requirement, locale)
     mapped = {}
     if requirement['tool_name'] == 'analyze_motif_enrichment' and requirement['argument'] == 'control_bindings':
@@ -373,6 +373,47 @@ def current_requirement(result):
     return None
 
 
+def grouped_requirements(interaction):
+    """Group only candidate parameters with an independent, inline answer."""
+    result = observation(interaction)
+    first = current_requirement(result)
+    if not first or not interaction.preparation.get('candidate_id') or (interaction.prerequisite or {}).get('native_failure'):
+        return ()
+
+    def eligible(row):
+        details = row.get('applicability', {})
+        if any(details.get(k) for k in ('source_input_types', 'reference_upload', 'starting_population',
+                                         'indexed_selection', 'selection_builder', 'incompatible_method')):
+            return False
+        if row['kind'] == 'resource':
+            return bool(row.get('offers')) and all(
+                'source_field' in o or set(o.get('parameter_change', {})) == {row['argument']}
+                for o in row['offers'])
+        return row['kind'] == 'scalar' and (row.get('choices') or details.get('inline_parameter')
+            or details.get('multiple_selection') or details.get('selection_mapping'))
+    rows = tuple(row for row in result['requirements'] if eligible(row))
+    return rows if len(rows) > 1 and rows[0] == first else ()
+
+
+def selected_handles(previous, selection):
+    """Resolve the exact set once, independently of answer or option order."""
+    offered = {c['handle']: c for c in choices(previous)}
+    handles = selection.get('handles', (selection.get('handle'),))
+    selected = {}
+    for handle in handles:
+        choice = offered.get(handle)
+        if not choice or 'requirement_id' not in choice or choice['requirement_id'] in selected:
+            raise SessionConflictError('Preparation question version or choice changed.')
+        selected[choice['requirement_id']] = choice
+    if 'handles' in selection:
+        labels = (previous.presentation or {}).get('preparation_labels') or {}
+        group = labels.get('items') if labels else grouped_requirements(previous)
+        expected = {r['requirement_id'] for r in group or ()}
+        if not expected or set(selected) != expected or 'handle' in selection:
+            raise SessionConflictError('Answer does not match the offered group.')
+    return selected
+
+
 def question_mode(requirement):
     """Describe the existing question without changing answer authority."""
     applicability = requirement.get('applicability', {})
@@ -395,9 +436,11 @@ def correction_requirement(interaction, preceding):
         return None
     _, previous = intake_context(interaction, preceding)
     result = observation(previous)
-    requirement = current_requirement(result)
+    prefix = 'spp.' + result['question_version'] + '.'
+    requirement = (current_requirement(result) if selection['handle'] == prefix + 'correct' else
+                   next((r for r in grouped_requirements(previous)
+                         if selection['handle'] == prefix + r['requirement_id'] + '.correct'), None))
     if (not interaction.utterance.strip() or selection['question_turn_id'] != previous.turn_id
-            or selection['handle'] != 'spp.' + result['question_version'] + '.correct'
             or requirement is None or question_mode(requirement) != 'confirm'):
         raise SessionConflictError('Correction requires the current scientific confirmation.')
     return requirement
@@ -516,7 +559,8 @@ def question_text(requirement, language=None):
     if requirement['kind'] == 'scope':
         return message(language, 'preparation.chooseStep', label=label)
     if requirement['kind'] == 'scalar':
-        return message(language, 'preparation.scalarQuestion', label=label)
+        return message(language, field_question_presentation(requirement).get('question_message',
+                       'preparation.scalarQuestion'), label=label)
     if name == 'annotation' and requirement['kind'] == 'declaration':
         if any(o['handle'] == 'annotation-umap:generate' for o in requirement.get('offers', ())):
             return message(language, 'preparation.umapQuestion')
@@ -554,6 +598,8 @@ def displayed_answers(interaction, preceding, language=None):
         return ()
     by_id = {item.turn_id: item for item in preceding}
     rows = []
+    selection = (interaction.submission or {}).get('clarification_choice') or {}
+    batch = selected_handles(by_id[selection['question_turn_id']], selection) if 'handles' in selection else {}
     for answer in interaction.preparation['answers']:
         if answer['provenance'] != 'exact_submission':
             continue
@@ -561,13 +607,14 @@ def displayed_answers(interaction, preceding, language=None):
         asked = observation(origin)
         labels = (origin.presentation or {}).get('preparation_labels', {})
         requirement = next(r for r in asked['requirements'] if r['requirement_id'] == answer['requirement_id'])
-        if labels.get('requirement_id') != requirement['requirement_id']:
-            labels = {}
+        labels = next((item for item in labels.get('items', (labels,))
+                       if item.get('requirement_id') == requirement['requirement_id']), {})
         caption = labels.get('operand') or operand_label(requirement, language)
         value = answer['value']
         if isinstance(value, Mapping) and answer['kind'] != 'scalar':
             value = value.get('label')
-        selected_handle = ((interaction.submission or {}).get('clarification_choice') or {}).get('handle')
+        choice = batch.get(answer['requirement_id'])
+        selected_handle = (choice or selection).get('handle')
         if labels:
             if requirement.get('offers') or requirement.get('choices'):
                 value = labels['options'].get(selected_handle, value)
@@ -603,8 +650,9 @@ def displayed_answers(interaction, preceding, language=None):
             continue
         if (applicability.get('observation_field') or applicability.get('target_reference_counts')
                 or applicability.get('starting_population')):
-            selected = next((option for option in choices(origin) if option['handle'] == selected_handle), None)
-            if selected and (field := field_choice_presentation(requirement, selected)):
+            if choice is None:
+                choice = next((option for option in choices(origin) if option['handle'] == selected_handle), None)
+            if choice and (field := field_choice_presentation(requirement, choice)):
                 value = field['label']
         if value is not None and not _unsafe_fact_value(value):
             rows.append(dict(label=caption, value=_serialize(value)))
@@ -657,31 +705,35 @@ def answer_question(interactions, interaction, *, values, interpreted=False):
         raise SessionConflictError('Scientific preparation question is stale or consumed.')
     if not all(r['kind'] == 'input_resource' for r in result['requirements']):
         validate_exact_submission(interactions, interaction, previous)
-    offered = {row['handle']: row for row in choices(previous)}
     if interpreted:
         matches = [(r, option) for r in result['requirements'] if r['kind'] in ('input_resource', 'resource')
                    for option in r.get('offers', ()) if values == {r['requirement_id']: _serialize(option)}]
         if len(matches) != 1:
             raise SessionConflictError('Interpreted resource was not exactly offered.')
         req, option = matches[0]
-        selected = next(c for c in offered.values() if c['requirement_id'] == req['requirement_id']
+        selected = next(c for c in choices(previous) if c['requirement_id'] == req['requirement_id']
                         and c['choice_identity'] == option['handle'])
+        selections = {req['requirement_id']: selected}
     else:
-        selected = offered.get(selection['handle'])
-    if selected is None:
-        raise SessionConflictError('Preparation question version or choice changed.')
-    requirements = {r['requirement_id']: r for r in result['requirements']}
-    if set(values) != {selected['requirement_id']}:
+        selections = selected_handles(previous, selection)
+    if set(values) != set(selections):
         raise SessionConflictError('Answer does not address this preparation question.')
-    selected_requirement = requirements[selected['requirement_id']]
+    for req in result['requirements']:
+        if req['requirement_id'] in selections:
+            validate_choice(req, selections[req['requirement_id']], values[req['requirement_id']])
+    return record_answers(previous, interaction, values, provenance='interpreted_resource' if interpreted else 'exact_submission')
+
+
+def validate_choice(selected_requirement, selected, value):
     if selected_requirement['kind'] in ('resource','scope','input_role','input_resource','declaration') or selected_requirement.get('choices'):
         index = int(selected['handle'].rsplit('.', 1)[1])
         expected = (selected_requirement['choices'][index] if selected_requirement['kind'] in ('scope', 'scalar')
                     else selected_requirement['offers'][index])
-        if set(values) != {selected['requirement_id']} or _serialize(values[selected['requirement_id']]) != _serialize(expected):
+        if (_serialize(value) != _serialize(expected) or
+                type(expected) in (str, int, bool, float) and type(value) is not type(expected)):
             raise SessionConflictError('Answer changed the exact offered identity.')
     applicability = selected_requirement.get('applicability', {})
-    value = _serialize(values[selected['requirement_id']])
+    value = _serialize(value)
     if rows := applicability.get('multiple_selection'):
         if not isinstance(value, list) or not value or any(type(item) not in (str, int, float, bool) for item in value):
             raise SessionConflictError('Select exact, distinct offered options.')
@@ -702,7 +754,6 @@ def answer_question(interactions, interaction, *, values, interpreted=False):
         from agent.tools.analysis.gwas_catalog import selection_shape
         if not selection_shape(value):
             raise SessionConflictError('Select exact, distinct indexed identities and ontology scopes.')
-    return record_answers(previous, interaction, values, provenance='interpreted_resource' if interpreted else 'exact_submission')
 
 
 def record_answers(previous, interaction, values, *, provenance):
@@ -875,6 +926,12 @@ def validate_record(session_id, interaction, preceding):
         answer_ids = [a['requirement_id'] for a in record['answers']]
         if len(set(answer_ids)) != len(answer_ids):
             raise SessionError('Duplicate preparation answers.')
+        selection = (interaction.submission or {}).get('clarification_choice') or {}
+        exact = selected_handles(previous, selection) if any(
+            a['provenance'] == 'exact_submission' for a in record['answers']) else {}
+        if 'handles' in selection:
+            if not exact or set(answer_ids) != set(exact) or any(a['provenance'] != 'exact_submission' for a in record['answers']):
+                raise SessionError('Batch differs from submitted answers.')
         for answer in record['answers']:
             if answer['provenance'] not in (('exact_submission', 'interpreted_declaration', 'interpreted_role', 'interpreted_resource', 'interpreted_source', 'interpreted_parameter') if record['version'] >= 2 else ('exact_submission', 'interpreted_declaration')):
                 raise SessionError('Unknown preparation answer provenance.')
@@ -913,16 +970,10 @@ def validate_record(session_id, interaction, preceding):
                         or value['label'] != value['source'].get('label')):
                     raise SessionError('Interpreted role answer changed its exact consumer or source.')
             if answer['provenance'] == 'exact_submission':
-                selection = (interaction.submission or {}).get('clarification_choice') or {}
-                valid = [c for c in choices(previous) if c['handle'] == selection.get('handle')]
-                if selection.get('question_turn_id') != previous.turn_id or not valid:
+                selected = exact.get(answer['requirement_id'])
+                if selection.get('question_turn_id') != previous.turn_id or not selected:
                     raise SessionError('Answer has no exact submitted question token.')
-                if answer['kind'] in ('resource','scope','input_role','input_resource','declaration') or matches[0].get('choices'):
-                    index = int(selection['handle'].rsplit('.', 1)[1])
-                    expected = (matches[0]['choices'][index] if answer['kind'] in ('scope', 'scalar') else matches[0]['offers'][index])
-                    if (valid[0]['requirement_id'] != answer['requirement_id']
-                            or _serialize(expected) != _serialize(answer['value'])):
-                        raise SessionError('Answer changed the selected offered identity.')
+                validate_choice(matches[0], selected, answer['value'])
                 if answer['kind'] == 'scalar' and not matches[0].get('choices'):
                     settings = [r for r in (interaction.submission or {}).get('parameter_overrides', ())
                         if r.get('step_id') == answer['step_id'] and r.get('argument') == answer['argument']
@@ -1020,6 +1071,12 @@ def active_answers(interactions, record):
                     if not (any(d.endswith(':reference:fasta') for d in value[1].get('dependencies', ()))
                             and (answer['step_id'] in value[1].get('source_steps', ())
                                 if 'source_steps' in value[1] else not paths or paths & set(value[1].get('source_dependencies', ()))))}
+            # Rebinding a field or its dataset retires only its dependent choices.
+            for key, (_, prior) in tuple(active.items()):
+                source = prior.get('applicability', {}).get('category_source')
+                if source and key[0] == answer['step_id'] and (
+                        source['parent'] == answer['argument'] or source['port'] == requirement['port']):
+                    del active[key]
             active[(answer['step_id'], answer['argument'], answer.get('member'))] = (answer, requirement)
     return tuple(active.values())
 

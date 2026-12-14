@@ -234,6 +234,17 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
     return offers
 
 
+def _category_source(tool, parent, arguments, selected, registry, store):
+    plan = (tool.required_arguments.get(parent) or tool.optional_arguments[parent]).planning
+    port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
+    observed, overwritten = _field_object(tool, port, arguments, selected, registry, store, retained_obs=True)
+    field = arguments.get(parent)
+    if not observed or not isinstance(field, str) or field in overwritten:
+        return None, None, port.members[0].field_name
+    return observed, dict(parent=parent, port=port.name, axis=plan.observation_axis, field=field,
+                          identity=digest(observed.identity())), port.members[0].field_name
+
+
 def _field_presentation(tool, argument, offers, store, registry, *, owner_counts=None):
     from .source_observations import observed_category_counts
 
@@ -649,6 +660,14 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             raise ValueError('Selected source field no longer matches its exact consumer, axis or source.')
                         from agent.tools._file_identity import checked_file
                         checked_file(answer['component']['path'], answer['component']['sha256'])
+                    for answer, requirement in history:
+                        category = requirement.get('applicability', {}).get('category_source')
+                        if category and answer['step_id'] == step_id:
+                            _, actual, _ = _category_source(tool, category['parent'], arguments, selected,
+                                                         app.registry, app.run_store)
+                            if category != actual:
+                                raise ScientificDiagnostic('PREPARATION_CONTEXT_CHANGED',
+                                    'The source or field of a selected category changed.')
                     scoped['scientific_context'] = view
                     if tool.preparation_owner is not None:
                         from agent.orchestration.scientific_inputs import OperationPreparationContext
@@ -731,11 +750,54 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     or r['kind'] == 'scalar' and r['argument'] in ('method', 'species', 'assembly')]
         requirements = observed + requirements + [r for r in owner_requirements if r not in observed]
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
+        category_options, field_ids = {}, {}
+        pending = {(r['step_id'], r['argument']) for r in requirements}
         for index, req in enumerate(requirements):
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
             if operation is None:
                 continue
             tool = app.registry.get(operation.tool_name)
+            spec = tool.required_arguments.get(req['argument']) or tool.optional_arguments.get(req['argument'])
+            plan = spec and spec.planning
+            if req['kind'] == 'scalar' and spec and (req.get('member') or
+                    spec.accepted_types in ((str,), (bool,)) or set(spec.accepted_types) <= {int, float}):
+                req['applicability'] = dict(req.get('applicability', {}), inline_parameter=True)
+            if plan and plan.waiting_on:
+                req['waiting_on'] = (*req.get('waiting_on', ()), *((req['step_id'], k) for k in plan.waiting_on))
+            if plan and plan.operand_message:
+                req = requirements[index] = dict(req, applicability={
+                    'operand_message': plan.operand_message, **req.get('applicability', {})})
+            if plan and plan.category_field and req['kind'] == 'scalar':
+                parent = (req['step_id'], plan.category_field)
+                if parent not in pending and not operation.arguments.get(plan.category_field):
+                    # An explicitly requested optional label may be the only missing
+                    # operand so far. Resolve the declared field on this same step.
+                    port = next(p for p in tool.semantic_planning.consumer_ports
+                                if any(m.field_name == plan.category_field for m in p.members))
+                    requirements.append(ScientificRequirement(analysis.candidate_id, req['step_id'],
+                        tool.name, req['native_function'], port.name, plan.category_field, 'scalar',
+                        dependencies=('source:bytes',)).to_dict())
+                    pending.add(parent)
+                if parent in pending:
+                    req['waiting_on'] = (*req.get('waiting_on', ()), parent)
+                    continue
+                observed, source, operand = _category_source(
+                    tool, plan.category_field, operation.arguments, selected, app.registry, app.run_store)
+                if not source:
+                    req['waiting_on'] = (*req.get('waiting_on', ()), (req['step_id'], operand))
+                else:
+                    from .source_observations import category_choices
+                    key = (source['identity'], source['axis'], source['field'], spec.accepted_types)
+                    if key not in category_options:
+                        category_options[key] = category_choices(observed, source['axis'], source['field'],
+                                                                  spec.accepted_types)
+                    values = category_options[key]
+                    if req.get('choices'):
+                        allowed = {(type(v), v) for v in req['choices']}
+                        values = [v for v in values if (type(v), v) in allowed]
+                    req['choices'] = values
+                    req['applicability'] = dict(req.get('applicability', {}), category_source=source)
+                continue
             if req['argument'] == 'reference_path':
                 inputs = tool.selected_scientific_contract(operation.arguments).inputs
                 encoding = inputs.get(req['port'], {}).get('format')
@@ -779,12 +841,14 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 field_req = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                     req['native_function'], req['port'], req['argument'], 'resource',
                     member=req.get('member'), dependencies=tuple(req.get('dependencies', ())))
+                field_ids[req['requirement_id']] = field_req.requirement_id
                 requirements[index] = dict(req, **field_req.to_dict(), offers=offers)
         requirements = [dict(req,
             source_dependencies=records.operation_sources(req['step_id'], analysis.operations, app.registry),
             source_steps=records.operation_dependencies(req['step_id'], analysis.operations)) for req in requirements]
         scoped_requirements = {(req['step_id'], req['argument']): req['requirement_id'] for req in requirements}
-        blocked = dict(analysis.blocked_checks)
+        blocked = {check: tuple(field_ids.get(key, key) for key in keys)
+                   for check, keys in analysis.blocked_checks}
         visible_requirements = []
         for req in requirements:
             upstream = tuple(scoped_requirements[key] for key in req.pop('waiting_on', ())
@@ -843,7 +907,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
 def typed_answer(sessions, interaction):
     """Reduce every exact preparation answer once, before language dispatch."""
     selection = (interaction.submission or {}).get('clarification_choice') or {}
-    if not selection.get('handle', '').startswith('spp.') or selection['handle'].endswith('.correct'):
+    if 'handles' not in selection and (not selection.get('handle', '').startswith('spp.') or selection['handle'].endswith('.correct')):
         return None
     state = sessions.load(sessions._interaction_session_id)
     preceding = tuple(i for i in state.interactions if i.turn_id != interaction.turn_id)
@@ -851,15 +915,11 @@ def typed_answer(sessions, interaction):
     if previous is None:
         from .session_state import SessionConflictError
         raise SessionConflictError('Unknown preparation question.')
-    offered = next((c for c in records.choices(previous) if c['handle'] == selection['handle']), None)
-    if offered is None:
-        from .session_state import SessionConflictError
-        raise SessionConflictError('Preparation choice was not offered.')
-    if offered.get('action')=='upload_source':
-        from .session_state import SessionConflictError
-        raise SessionConflictError('Upload a file and explicitly recheck this task before choosing its exact source.')
-    if offered.get('action')=='execute_preparation':
-        from .session_state import SessionConflictError
+    from .session_state import SessionConflictError
+    handle = selection.get('handle')
+    if handle and handle.endswith('.execute'):
+        if handle not in {c['handle'] for c in records.choices(previous)}:
+            raise SessionConflictError('Preparation choice was not offered.')
         task_turns={i.turn_id for i in preceding if i.preparation is not None and i.preparation['task_id']==previous.preparation['task_id']}
         if (records.head(preceding,previous.preparation['task_id'])!=previous or previous.status!='answered'
                 or previous.base_generation!=interaction.base_generation or previous.base_revision_id!=interaction.base_revision_id
@@ -868,12 +928,51 @@ def typed_answer(sessions, interaction):
         record=records.record_answers(previous,interaction,{},provenance='exact_submission')
         record['authorization']=dict(question_turn_id=previous.turn_id,question_version=records.observation(previous)['question_version'])
         return records.continued_admission(preceding,record,'turn-'+digest(dict(session=state.session_id,turn=interaction.turn_id))),record,(),None
-    if offered.get('action') != 'parameter':
-        req = next(r for r in records.observation(previous)['requirements']
-                   if r['requirement_id'] == offered['requirement_id'])
-        index = int(selection['handle'].rsplit('.', 1)[1])
-        value = (req['choices'][index] if req['kind'] in ('scope', 'scalar') else _serialize(req['offers'][index]))
-        record = records.answer_question(preceding, interaction, values={req['requirement_id']: value})
+    selected = records.selected_handles(previous, selection)
+    settings = (interaction.submission or {}).get('parameter_overrides', ())
+    values, used = {}, set()
+    for req in records.observation(previous)['requirements']:
+        offered = selected.get(req['requirement_id'])
+        if not offered:
+            continue
+        if offered.get('action') == 'upload_source':
+            raise SessionConflictError('Upload a file and explicitly recheck this task before choosing its exact source.')
+        if offered.get('action') != 'parameter':
+            index = int(offered['handle'].rsplit('.', 1)[1])
+            value = (req['choices'][index] if req['kind'] in ('scope', 'scalar') else _serialize(req['offers'][index]))
+        else:
+            matching = [(i, row) for i, row in enumerate(settings)
+                        if req['tool_name'] == row['tool'] and req['argument'] == row['argument']
+                        and req['native_function'] == row.get('native_function')
+                        and req['step_id'] == row.get('step_id')]
+            if len(matching) != 1:
+                raise SessionConflictError('Parameter form changed its selected scientific operation.')
+            i, setting = matching[0]
+            used.add(i)
+            value = setting['value']
+            if req.get('member') is not None:
+                members = {r.get('member') for r in records.observation(previous)['requirements']
+                           if r['requirement_id'] in selected and r['step_id'] == req['step_id']
+                           and r['argument'] == req['argument']}
+                if not hasattr(value, 'keys') or set(value) != members:
+                    raise SessionConflictError('Parameter members differ from the selected requirements.')
+                value = value[req['member']]
+            else:
+                tool = sessions._application.registry.get(req['tool_name'])
+                spec = tool.required_arguments.get(req['argument'], tool.optional_arguments.get(req['argument']))
+                if spec.minimum is not None:
+                    from .turn_decisions import IntentError
+                    try:
+                        spec.validate(req['argument'], value)
+                    except ValueError as exc:
+                        raise IntentError('invalid_parameter_value', diagnostic_reason=str(exc),
+                                          operand=req['argument']) from exc
+        values[req['requirement_id']] = value
+    if len(used) != len(settings):
+        raise SessionConflictError('Unrequested parameter override.')
+    record = records.answer_question(preceding, interaction, values=values)
+    if len(selected) == 1:
+        req = next(r for r in records.observation(previous)['requirements'] if r['requirement_id'] in selected)
         if req['kind'] == 'declaration':
             from .raw_handoff import declaration
             from .turn_decisions import RoleAnswer
@@ -884,32 +983,6 @@ def typed_answer(sessions, interaction):
             return resource_answer_admission(sessions, interaction, record), record, (), None
         if req['kind'] == 'input_role':
             return role_answer_admission(sessions, interaction, record), record, (), None
-        return records.continued_admission(preceding, record,
-            'turn-' + digest(dict(session=sessions._interaction_session_id, turn=interaction.turn_id))), record, (), None
-    settings = (interaction.submission or {}).get('parameter_overrides', ())
-    values = {}
-    for setting in settings:
-        matching = [r for r in records.observation(previous)['requirements'] if r['kind'] == 'scalar'
-            and r['requirement_id'] == offered['requirement_id']
-            and r['tool_name'] == setting['tool'] and r['argument'] == setting['argument']
-            and r['native_function'] == setting.get('native_function')
-            and r['step_id'] == setting.get('step_id')]
-        if len(matching) != 1:
-            from .session_state import SessionConflictError
-            raise SessionConflictError('Parameter form changed its selected scientific operation.')
-        req = matching[0]
-        value = setting['value'] if req.get('member') is None else setting['value'][req['member']]
-        tool = sessions._application.registry.get(req['tool_name'])
-        spec = tool.required_arguments.get(req['argument'], tool.optional_arguments.get(req['argument']))
-        if req.get('member') is None and spec.minimum is not None:
-            from .turn_decisions import IntentError
-            try:
-                spec.validate(req['argument'], value)
-            except ValueError as exc:
-                raise IntentError('invalid_parameter_value', diagnostic_reason=str(exc),
-                                  operand=req['argument']) from exc
-        values[req['requirement_id']] = value
-    record = records.answer_question(preceding, interaction, values=values)
     if (previous.prerequisite or {}).get('native_failure'):
         from .turn_decisions import ParameterAnswer,ExplicitArgument
         from .dialogue_execution import admit_parameters

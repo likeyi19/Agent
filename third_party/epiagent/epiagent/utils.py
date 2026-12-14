@@ -1,3 +1,4 @@
+import time
 import numpy as np
 import pandas as pd
 import scanpy as sc
@@ -24,14 +25,46 @@ def perturbation_go_graph(term_sets, threshold=0.1, k=20):
     return [sources, targets], weights
 
 
-def match_control_cells(embeddings, resting, stimulated):
+class OptimalTransportError(ValueError):
+    """POT did not return an acceptable solution."""
+
+
+def _transport(solver, a, b, cost, budget, observe, group, total, *, transpose=False):
+    """Observe one POT call without retaining its plan or dual variables."""
+    if type(budget) is not int or budget < 1:
+        raise ValueError("ot_max_iterations must be a positive integer")
+    sizes = (len(b), len(a)) if transpose else (len(a), len(b))
+    row = dict(group=group, source_cells=sizes[0], target_cells=sizes[1],
+               numItermax=budget, success=False, status="running")
+    if observe:
+        observe(row, total)
+    start = time.monotonic()
+    try:
+        result, info = solver(a, b, cost, numItermax=budget, log=True)
+    except Exception as exc:
+        row.update(status="failed", warning=str(exc))
+        raise
+    else:
+        code = info.get("result_code")
+        row.update(status="warning" if info["warning"] else "completed",
+                   success=not info["warning"], warning=info["warning"],
+                   result_code=None if code is None else int(code))
+        return result, info
+    finally:
+        row.update(solver_seconds=time.monotonic() - start)
+        if observe:
+            observe(row, total)
+
+
+def match_control_cells(embeddings, resting, stimulated, ot_max_iterations=2_000_000,
+                        *, observe=None, group="global", total=1):
     """Exact uniform cosine transport; return the maximum-mass target for each control."""
     cost = ot.dist(embeddings[stimulated].astype(np.float64, copy=False),
                    embeddings[resting].astype(np.float64, copy=False), metric="cosine")
-    plan, info = ot.emd(ot.unif(len(stimulated)), ot.unif(len(resting)), cost,
-                        numItermax=2000000, log=True)
+    plan, info = _transport(ot.emd, ot.unif(len(stimulated)), ot.unif(len(resting)), cost,
+                            ot_max_iterations, observe, group, total, transpose=True)
     if info['warning']:
-        raise ValueError(f"Cosine optimal transport failed: {info['warning']}")
+        raise OptimalTransportError(f"Cosine optimal transport failed: {info['warning']}")
     idx = plan.argmax(axis=0)
     columns = np.arange(len(resting))
     return stimulated[idx], cost[idx, columns], plan[idx, columns]
@@ -42,7 +75,7 @@ def generate_adata_for_OSP(adata,
                            perturbation_label="condition",
                            pre_label="resting",
                            post_label="stimulated",
-                           cell_type_label="cell_type"):
+                           cell_type_label="cell_type", ot_max_iterations=2_000_000, *, _observe=None, _pairs=None):
     """Pair reference cells by exact uniform EMD and preserve input and target lineage."""
     obs = adata.obs
     if not adata.obs_names.is_unique or not adata.var_names.is_unique:
@@ -72,7 +105,13 @@ def generate_adata_for_OSP(adata,
     distances = np.zeros(len(obs))
     masses = np.zeros(len(obs))
     for resting, stimulated in groups:
-        targets[resting], distances[resting], masses[resting] = match_control_cells(embeddings, resting, stimulated)
+        group = "global" if cell_type_label is None else str(types.iloc[resting[0]])
+        if _pairs is None:
+            pairs = match_control_cells(embeddings, resting, stimulated, ot_max_iterations,
+                                        observe=_observe, group=group, total=len(groups))
+        else:
+            pairs = _pairs(resting, stimulated)
+        targets[resting], distances[resting], masses[resting] = pairs
 
     inputs = np.concatenate([post, pre, pre])
     outputs = np.concatenate([post, pre, targets[pre]])
@@ -104,7 +143,7 @@ def _rdi_batch_encoder(batches):
 
 def generate_adata_for_RDI(adata, 
                             cell_embedding_key="cell_embeddings_zero_shot",
-                            batch_label="dataset"):
+                            batch_label="dataset", ot_max_iterations=2_000_000, *, _observe=None):
     """
     Generates a new AnnData object tailored for the task of reference data integration (RDI). This function processes
     the input adata by performing Optimal Transport (OT) matching between cells from different batches and then constructs 
@@ -203,7 +242,9 @@ def generate_adata_for_RDI(adata,
                 
                 # Compute the optimal transport plan using Earth Mover's Distance (EMD)
                 M_tensor = torch.tensor(M, dtype=torch.float32)
-                G = ot.emd(weights_A, weights_B, M_tensor, numItermax=2000000)
+                n = len(unique_batches)
+                G, _ = _transport(ot.emd, weights_A, weights_B, M_tensor, ot_max_iterations,
+                                  _observe, [str(unique_batches[i]), str(unique_batches[j])], n*(n-1)//2)
                 
                 # Find the best matches (columns in G corresponding to embeddings_B)
                 match_idx = torch.max(G, dim=1)[1].numpy()
@@ -342,7 +383,7 @@ def label_transfer_for_QDM(integrated_adata,
 
 
 def osp_response_metrics(predicted_mean, resting_mean, stimulated_mean, predictions,
-                         stimulated, indices, scores):
+                         stimulated, indices, scores, ot_max_iterations=2_000_000, *, _observe=None):
     """Evaluate unpaired held-out stimulated cells using Figure 3's fitted mean R² and OT."""
     from sklearn.linear_model import LinearRegression
 
@@ -373,10 +414,10 @@ def osp_response_metrics(predicted_mean, resting_mean, stimulated_mean, predicti
         ordered = np.sort(top)
         cost = ot.dist(np.asarray(predictions[:, ordered], dtype=np.float64),
                        stimulated[:, ordered].toarray().astype(np.float64), metric='euclidean')
-        distance, info = ot.emd2(ot.unif(len(cost)), ot.unif(cost.shape[1]), cost,
-                                 numItermax=2000000, log=True)
+        distance, info = _transport(ot.emd2, ot.unif(len(cost)), ot.unif(cost.shape[1]), cost,
+                                    ot_max_iterations, _observe, "OSP top 1000", 1)
         if info['warning']:
-            raise ValueError(f"OSP Wasserstein calculation failed: {info['warning']}")
+            raise OptimalTransportError(f"OSP Wasserstein calculation failed: {info['warning']}")
         metrics['wasserstein_top1000'] = float(distance)
     else:
         metrics['top1000_unavailable'] = 'Fewer than 1000 ranked differential features'

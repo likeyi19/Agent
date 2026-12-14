@@ -1,4 +1,5 @@
 """Coordinate model-native cell representation learning and its scientific publication."""
+import inspect
 from dataclasses import asdict
 from functools import partial
 from itertools import product
@@ -30,6 +31,8 @@ OSP_TRAIN = 'train_osp_model'
 OSP_PREDICT = 'predict_osp_response'
 PT_TRAIN = 'train_pt_model'
 PT_PREDICT = 'predict_pt_response'
+OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, OSP_PREDICT, ko.REFERENCE, ko.EVALUATE)
+DEFAULT_OT_ITERATIONS = 2_000_000
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
 MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), TRAIN: TRAIN, PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
@@ -101,6 +104,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if prepared is not None:
             return prepared
     arguments = dict(arguments)
+    if tool in OT_TOOLS:
+        arguments.setdefault('ot_max_iterations', DEFAULT_OT_ITERATIONS)
     if tool == IMPUTE and arguments.get('feature_axis_path') is not None:
         arguments.setdefault('feature_mode', 'explicit')
         if arguments['feature_mode'] != 'explicit' or arguments.get('features') is not None:
@@ -747,12 +752,15 @@ def _owner(tool):
         verify_result=publication.verify_result, arguments=_serialize, execute=partial(execute,tool))
 
 
-def execute(tool, values, execution_identity=None):
+def execute(tool, values, execution_identity=None, *, prior=None):
     if tool == PREDICT and 'rare_threshold' in values:
         _validate_rare_threshold(values['rare_threshold'])
     args = _serialize(values)
-    return call('cell_representation', dict(tool=tool, values=args, execution_identity=execution_identity),
-                lambda: _execute(tool, args, execution_identity))
+    if prior is None and tool in (OSP_TRAIN, PT_TRAIN):
+        from agent.orchestration.prior_outputs import prior_stages
+        prior = list(prior_stages(tool))
+    return call('cell_representation', dict(tool=tool, values=args, execution_identity=execution_identity, prior=prior),
+                lambda: _execute(tool, args, execution_identity, prior=prior))
 
 
 def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, assembly=None, input_path=None,
@@ -835,7 +843,8 @@ def integrate_reference_data(input_path, output_dir, method, species, assembly, 
                              matrix_semantics=None, batch_size=5, inference_batch_size=8,
                              max_length=8192, device='cuda', seed=0, learning_rate=5e-4,
                              classifier_learning_rate=1e-5, weight_decay=0.01, warmup_steps=30000,
-                             log_steps=1000, save_steps=50000):
+                             log_steps=1000, save_steps=50000,
+                             ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(RDI, locals())
 
 
@@ -849,7 +858,8 @@ def map_query_data(input_path, output_dir, method, species, assembly, trained_mo
 def train_osp_model(input_path, output_dir, method, species, assembly, steps, condition_column,
                     resting_label, stimulated_label, cell_type_column=None, *, matching_mode='cell_type',
                     model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
-                    device='cuda', seed=0, learning_rate=4e-5, warmup_steps=30000, log_steps=500):
+                    device='cuda', seed=0, learning_rate=4e-5, warmup_steps=30000, log_steps=500,
+                    ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(OSP_TRAIN, locals())
 
 
@@ -857,7 +867,8 @@ def predict_osp_response(input_path, output_dir, method, species, assembly, trai
                          trained_model_sha256, *, cell_type_column=None, condition_column=None,
                          query_population=None, query_resting_label=None, query_stimulated_label=None,
                          model_resource_id=None, matrix_semantics=None, batch_size=None, max_length=None,
-                         seed=None, device=None):
+                         seed=None, device=None,
+                         ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(OSP_PREDICT, locals())
 
 
@@ -865,7 +876,8 @@ def train_pt_model(input_path, output_dir, method, species, assembly, steps, con
                    control_label, *, training_genes=None, context_column=None, modality=None,
                    feature_mode='top', top_n=50000, features=None, model_resource_id=None,
                    matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
-                   learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None):
+                   learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None,
+                   ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(PT_TRAIN, locals())
 
 
@@ -895,7 +907,8 @@ def simulate_ccre_knockout(output_dir, *, method='epiagent', species='human', as
 
 def build_cell_state_reference(input_path, output_dir, state_column=None, state_a=None, state_b=None,
         *, method='epiagent', species='human', assembly='hg38', reference_size=None, state_b_input_path=None, state_b_matrix_semantics=None, baseline_embedding_path=None, tfidf_mode=None, trained_model_path=None, trained_model_sha256=None,
-        model_resource_id=None, matrix_semantics=None, max_length=None, device=None, batch_size=None, seed=None):
+        model_resource_id=None, matrix_semantics=None, max_length=None, device=None, batch_size=None, seed=None,
+        ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(ko.REFERENCE, locals())
 
 
@@ -905,7 +918,8 @@ def analyze_knockout_state_shift(output_dir, reference_path, reference_sha256, k
 
 
 def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha256, observed_column, observed_populations,
-                           *, method='epiagent', species='human', assembly='hg38', matrix_semantics=None, context_column=None):
+                           *, method='epiagent', species='human', assembly='hg38', matrix_semantics=None, context_column=None,
+                           ot_max_iterations=DEFAULT_OT_ITERATIONS):
     return execute(ko.EVALUATE, locals())
 
 
@@ -916,8 +930,7 @@ def native_device(value):
     return value
 
 
-def _execute(tool, args, execution_identity):
-    import inspect
+def _execute(tool, args, execution_identity, *, prior=None):
     from . import ccre_evolution
     if tool == ccre_evolution.REVIEW:
         from .ccre_refinement import evidence
@@ -950,6 +963,10 @@ def _execute(tool, args, execution_identity):
     effective = inspect.signature(function).bind(**args)
     effective.apply_defaults()
     options = effective.arguments
+    if 'ot_max_iterations' in options:
+        budget = options['ot_max_iterations']
+        if type(budget) is not int or budget < 1:
+            raise ValueError('ot_max_iterations must be a positive integer')
     method, species = options['method'], options['species']
     if tool == EMBED:
         options['batch_size'] = embedding_batch_size(method, options['batch_size'])
@@ -1089,6 +1106,8 @@ def _execute(tool, args, execution_identity):
     before = snapshots(sources)
     source_pins = file_closure(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
+    if tool in (OSP_TRAIN, PT_TRAIN) and any(pins[r['path']] != r['sha256'] for r in bindings.values()):
+        raise ValueError('Pretrained model or preprocessing resources changed during preparation')
     if feature_axis is not None:
         if pins[str(feature_axis)] != feature_axis_sha:
             raise ValueError('Selected feature axis bytes changed')
@@ -1128,6 +1147,7 @@ def _execute(tool, args, execution_identity):
             assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
             in_memory_counts=tool in (*ko.TOOLS, QDM, OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT))
     if measured_source is not None and measured_source not in sources:
+        before.update(snapshots([measured_source]))
         extra = file_closure([measured_source])[0]
         if extra['sha256'] != measured_sha:
             raise ValueError('Accepted fragment source changed')
@@ -1160,6 +1180,8 @@ def _execute(tool, args, execution_identity):
     provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
                       checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
+    if 'ot_max_iterations' in options:
+        provenance['ot_max_iterations'] = options['ot_max_iterations']
     measurement = 'fragment_counts' if route == 'fragment_overlap_counts' else options['matrix_semantics']
     if measurement is not None:
         provenance['input_measurement'] = measurement
@@ -1228,14 +1250,14 @@ def _execute(tool, args, execution_identity):
     elif tool in (OSP_TRAIN, OSP_PREDICT):
         from agent.tools.models import epiagent_osp
         if tool == OSP_TRAIN:
-            record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, bindings)
+            record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, bindings, prior=prior, sources=before)
         else:
             n_cells = epiagent_osp.predict(data, checkpoint, frequency, root, options, provenance, bindings, saved)
     elif tool in (PT_TRAIN, PT_PREDICT):
         from agent.tools.models import epiagent_pt
         if tool == PT_TRAIN:
             provenance['annotation_resources'] = {role:pins[path] for role,path in pt_resources.items()}
-            record = epiagent_pt.train(data, checkpoint, frequency, root, options, provenance, bindings, pt_resources)
+            record = epiagent_pt.train(data, checkpoint, frequency, root, options, provenance, bindings, pt_resources, prior=prior, sources=before)
             n_cells = record['training_cells']
         else:
             provenance['hgnc_sha256'] = ref['sha256']

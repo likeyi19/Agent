@@ -179,6 +179,9 @@ class ArgumentPlanningSemantics:
     conversational_member_pattern: str | None = None
     observation_source: str | None = None
     observation_axis: str = 'obs'
+    operand_message: str | None = None
+    category_field: str | None = None
+    waiting_on: tuple[str, ...] = ()
     clarification_terms: tuple[str, ...] = ()
 
     @property
@@ -716,6 +719,7 @@ class ScientificDeliverySpec:
     complete_output: tuple[str, str] | None = None
     produced_file_definition: Callable | None = None
     dynamic_h5ad: bool = False
+    tables: tuple[tuple[str, str], ...] = ()
 
     def is_h5ad(self, role):
         return role in self.h5ad_roles or (self.dynamic_h5ad and isinstance(role, str)
@@ -746,6 +750,11 @@ class ScientificDeliverySpec:
         names = [name for name, _ in self.figures]
         if len(names) != len(set(names)) or any(self.files.get(name, (None, None))[1] != 'image/png' for name in names):
             raise ValueError('Scientific figures require distinct reviewed PNG members.')
+        if len(dict(self.tables)) != len(self.tables):
+            raise ValueError('Ambiguous scientific table role.')
+        for role, encoding in self.tables:
+            if role not in self.files or encoding not in ('tsv', 'csv', 'tsv.gz'):
+                raise ValueError('Scientific tables require a reviewed file role and format.')
         if set(self.h5ad_roles + self.projected_roles) - set(self.files):
             raise ValueError('Scientific delivery roles must name reviewed files.')
         object.__setattr__(self, 'files', MappingProxyType(dict(self.files)))
@@ -962,6 +971,10 @@ class ToolSpec:
         if self.semantic_planning is not None:
             _validate_semantic_tool_spec(self)
         for name, argument in (*required.items(), *optional.items()):
+            if argument.planning and argument.planning.category_field:
+                parent = required.get(argument.planning.category_field) or optional.get(argument.planning.category_field)
+                if not parent or not parent.planning or not parent.planning.observation_source:
+                    raise ValueError('Category choices require an observation field parameter.')
             source = None if argument.planning is None else argument.planning.observation_source
             if source is None:
                 continue
@@ -1337,7 +1350,7 @@ def _classify_tool_exception(exception: Exception) -> ErrorClassification:
                                        exception.public_diagnostic)
         return ErrorClassification(
             ErrorCategory.ENVIRONMENT_ERROR if exception.code == 'NATIVE_EXECUTION_UNAVAILABLE'
-            else ErrorCategory.TOOL_EXECUTION_ERROR if exception.code == 'NATIVE_EXECUTION_FAILED'
+            else ErrorCategory.TOOL_EXECUTION_ERROR if exception.code in ('NATIVE_EXECUTION_FAILED', 'EXACT_OT_FAILED')
             else ErrorCategory.RESOURCE_ERROR, exception.code)
     if isinstance(exception, FileNotFoundError):
         return ErrorClassification(ErrorCategory.RESOURCE_ERROR, "RESOURCE_NOT_FOUND")
@@ -1767,6 +1780,9 @@ def _planning_argument(
     conversational_member_pattern: str | None = None,
     observation_source: str | None = None,
     observation_axis: str = 'obs',
+    operand_message: str | None = None,
+    category_field: str | None = None,
+    waiting_on: tuple[str, ...] = (),
     provenance: PlanningProvenanceRole | None = None,
     conditional_note: str | None = None,
     minimum: int | float | None = None,
@@ -1791,6 +1807,7 @@ def _planning_argument(
             conversational_member_pattern=conversational_member_pattern,
             observation_source=observation_source,
             observation_axis=observation_axis,
+            operand_message=operand_message, category_field=category_field, waiting_on=waiting_on,
             provenance_role=provenance,
             conditional_note=conditional_note,
         ),

@@ -185,3 +185,19 @@ def test_workspace_split_preserves_the_visible_turn_when_earlier_messages_rewrap
       return positions;
     })()''')
     assert result == [668, 268, 668, 268, 668, 268, 668]
+
+
+def test_atx_levels_inline_format_literal_and_fenced_lines():
+    source = (STATIC / 'app.js').read_text()
+    functions = source[source.index('function assistantText'):source.index('function guidanceNode')]
+    text = '\n'.join('   ' + '#' * i + ' **标题** `x` ###' for i in range(1, 7))
+    text += '\n#literal\n####### extra\n    # indented\n\\# escaped\n```\n# fenced\n```\n# <img onerror=x>'
+    blocks = _javascript_value('(()=>{' + functions + '''
+      const document={createTextNode:text=>text,createElement:tag=>({tag,localName:tag,children:[],
+        append(...v){this.children.push(...v)},set textContent(v){this.children=[v]}})};
+      const flatten=n=>typeof n==="string"?n:n.children.map(flatten).join("");
+      return assistantText(TEXT,"zh-CN").children.map(n=>[n.tag,flatten(n),n.children.map(c=>c.tag)]);
+    })()'''.replace('TEXT', json.dumps(text)))
+    assert [n[0] for n in blocks] == ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'h1']
+    assert all(n[1] == '标题 x' and [t for t in n[2] if t] == ['strong', 'code'] for n in blocks[:6])
+    assert '# fenced' in blocks[-2][1] and blocks[-1][1] == '<img onerror=x>'

@@ -171,7 +171,10 @@ def _present(outcome, state=None, *, turn_id=None):
         item = next((i for i in state.interactions if i.turn_id == turn_id), None)
         current = preparation.current_requirement(preparation.observation(item)) if item else None
         if current is not None:
-            labels = preparation.capture_labels(item, current, conversation_language(state.interactions, through_turn=turn_id))
+            locale = conversation_language(state.interactions, through_turn=turn_id)
+            group = preparation.grouped_requirements(item)
+            labels = (dict(items=[preparation.capture_labels(item, row, locale) for row in group])
+                      if group else preparation.capture_labels(item, current, locale))
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
                              clarification=clarification, preparation_labels=labels, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
@@ -433,11 +436,11 @@ def _step_implementation(step, registry, run):
 
 def _step_views(store, registry, run, *, running=False, processing=None):
     from agent.orchestration.annotation_runs import progress_view
-    from agent.tools.training_progress import step_fields
+    from agent.tools.training_progress import ot_summary, step_fields
     executing = _executing_unit_steps(run) if running and processing is not False else {}
     now = datetime.now(timezone.utc)
     return tuple(StepView(s.step_id, s.tool_name, s.status.value, s.attempt_count,
-        error_message=public_error_message(s.error) if s.error else None,
+        error_message=public_error_message(s.error) if s.error else None, ot_summary=ot_summary(run, s),
         error_code=s.error.code if s.error else None,
         annotation_progress=progress_view(store, run, s.step_id) if s.tool_name == 'annotate_scATAC_cell_types' else None,
         executing=executing.get(s.step_id),
@@ -925,10 +928,18 @@ class InteractiveAgentApplication:
         inputs = _inputs(execution_inputs)
         submission = self._submission(profile, expected_generation, inputs, predecessor_turn_id, registered_input)
         if clarification_choice is not None:
-            if (not isinstance(clarification_choice, Mapping)
-                    or set(clarification_choice) != {'question_turn_id', 'handle'}):
+            if not isinstance(clarification_choice, Mapping):
                 raise _fail('INTERACTIVE_INPUT_INVALID')
-            for value in clarification_choice.values():
+            if set(clarification_choice) == {'question_turn_id', 'handles'}:
+                handles = clarification_choice['handles']
+                if not isinstance(handles, (tuple, list)) or len(handles) < 2 or utterance:
+                    raise _fail('INTERACTIVE_INPUT_INVALID')
+            elif set(clarification_choice) == {'question_turn_id', 'handle'}:
+                handles = (clarification_choice['handle'],)
+            else:
+                raise _fail('INTERACTIVE_INPUT_INVALID')
+            _identifier(clarification_choice['question_turn_id'])
+            for value in handles:
                 _identifier(value)
             submission['clarification_choice'] = dict(clarification_choice)
 
@@ -1120,7 +1131,7 @@ class InteractiveAgentApplication:
                     # interrupted scientific Run or authority to retry it.
                     sessions._store._update(session_id, lambda state: replace(state, interactions=tuple(
                         replace(i, status='failed') if i.turn_id == turn_id else i for i in state.interactions)))
-                    if code == 'INTERACTIVE_TURN_CONFLICT' and (resume_task_id or
+                    if code == 'INTERACTIVE_TURN_CONFLICT' and (resume_task_id or (clarification_choice or {}).get('handles') or
                             (clarification_choice or {}).get('handle', '').startswith('spp.')):
                         code = 'PREPARATION_QUESTION_STALE'
                     error = _fail(code).error
@@ -1340,7 +1351,23 @@ class InteractiveAgentApplication:
                 or (result or {}).get('status') in {'NEEDS_INPUT', 'READY'}
                 and status in {'answered', 'clarification'})
             current = preparation.current_requirement(result)
-            if current is not None and status == 'clarification':
+            if current is not None and status == 'clarification' and response and (response.preparation_labels or {}).get('items'):
+                items = {row['requirement_id']: row for row in response.preparation_labels['items']}
+                parts = []
+                for req in result['requirements']:
+                    key = req['requirement_id']
+                    if key not in items:
+                        continue
+                    part = dict(requirement_id=key, label=items[key]['operand'], kind=req['kind'],
+                                mode=preparation.question_mode(req), step_id=req['step_id'])
+                    if is_head and part['mode'] == 'confirm':
+                        part['correction_handle'] = 'spp.' + result['question_version'] + '.' + key + '.correct'
+                    parts.append(part)
+                question = dict(items=parts, text=response.text, mode='group', kind='parameters')
+                if is_head:
+                    choices = tuple(preparation.displayed_choice(c, items.get(c['requirement_id'], {}))
+                                    for c in preparation.choices(interaction))
+            elif current is not None and status == 'clarification':
                 # A saved single-question response owns its original wording.
                 # Older compound responses keep their separate scoped field prompt.
                 saved_question = (response.text if response and response.kind == 'clarify'
@@ -1361,6 +1388,8 @@ class InteractiveAgentApplication:
                     question['correction_handle'] = 'spp.' + result['question_version'] + '.correct'
                 if preparation.is_annotation_tissue(current):
                     question['single_selection'] = True
+                elif current.get('applicability', {}).get('category_source') and len(current['choices']) > 8:
+                    question.update(single_selection=True, category_selection=True)
                 if is_head:
                     choices = preparation.choices(interaction)
                     if labels:
@@ -1670,6 +1699,8 @@ class InteractiveAgentApplication:
                     definitions = {} if spec is None else spec.file_definitions(getattr(item, 'manifest', None))
                     if role in definitions:
                         content_type = definitions[role][1]
+                        if role in dict(spec.tables):
+                            metadata['table_format'] = dict(spec.tables)[role]
                         if role in dict(spec.figures):
                             metadata['figure_kind'] = dict(spec.figures)[role]
                         metadata.update(content_type=content_type, data_output=(spec.is_h5ad(role)
@@ -1812,6 +1843,14 @@ class InteractiveAgentApplication:
     def prepare_scientific_artifact(self, session_id, revision_id, handle):
         """Prepare the reviewed role's verified payload without provider or science."""
         return self._prepare_download(session_id, self._scientific_artifact(session_id, revision_id, handle))
+
+    def scientific_table(self, session_id, revision_id, handle, page, column):
+        artifact = self._scientific_artifact(session_id, revision_id, handle)
+        encoding = (artifact.reference.source_step or {}).get('table_format')
+        if not encoding:
+            raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
+        with self._prepare_download(session_id, artifact) as snapshot:
+            return snapshot.table_page(encoding, page, column)
 
     def _prepare_download(self, session_id, artifact):
         # Both callers have already authorized the exact artifact in this Session.

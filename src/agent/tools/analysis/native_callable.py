@@ -196,6 +196,9 @@ def _execute(values, execution_identity):
                 if (stage / 'unpublished.json').is_file():
                     shutil.copyfile(stage / 'unpublished.json', root / 'unpublished.json')
                     shutil.copytree(stage / 'objects', root / 'unpublished-objects')
+                if error.get('type') == 'OptimalTransportError':
+                    from agent.tools._native_process import NativeExecutionError
+                    raise NativeExecutionError('EXACT_OT_FAILED', error['message'])
                 raise ValueError(error['native_execution'] + ': ' + error['message'])
         receipt = read(stage / 'execution.json')
         native_implementation = receipt.get('implementation', [])
@@ -219,6 +222,8 @@ def _execute(values, execution_identity):
         contract_version=CONTRACT,
         function_name=args['package'] + '.' + args['function_name'], preview=read(root / 'preview.json'),
         parameters=args['parameters'], native_output_type=receipt['native_output_type'])
+    if 'ot_max_iterations' in receipt:
+        summary['parameters'] = dict(summary['parameters'], ot_max_iterations=receipt['ot_max_iterations'])
     output_files = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.is_file())
     manifest = dict(contract=CONTRACT, profile=PROFILE, arguments=args, execution_identity=execution_identity,
         native_completion='succeeded', sources=sorted(sources + implementation, key=lambda p: p['path']), output_files=output_files,

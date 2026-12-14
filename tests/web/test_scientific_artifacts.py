@@ -215,3 +215,27 @@ def test_download_locale_requires_authorized_turn_and_exact_description(tmp_path
         page = client.get('/fixture/standalone', headers=headers)
         assert '<html lang="en">' in page.text and message('en', 'error.downloadBusy') in page.text
     assert not fixture.models and not fixture.science_calls
+
+
+@pytest.mark.parametrize('encoding', ['csv', 'tsv', 'tsv.gz'])
+def test_verified_table_uses_logical_rows_and_preserves_cells(encoding):
+    import csv
+    import gzip
+    import io
+    from agent.application.table_delivery import table_page
+
+    source = io.StringIO(newline='')
+    writer = csv.writer(source, delimiter=',' if encoding == 'csv' else '\t')
+    writer.writerow(['duplicate'] * 32 + ['', 'literal', 'decimal', 'missing'])
+    for i in range(130):
+        writer.writerow(['α'] * 32 + [str(i), 'A,"B"\nC\t<D>', '1.200e-8', ''])
+    raw = source.getvalue().encode()
+    data = gzip.compress(raw) if encoding == 'tsv.gz' else raw
+    window = table_page(io.BytesIO(data), encoding, 1, 1)
+    assert window['total_rows'] == 130 and window['total_columns'] == 36
+    assert window['header'] == ['', 'literal', 'decimal', 'missing']
+    assert window['rows'] == [[str(i), 'A,"B"\nC\t<D>', '1.200e-8', ''] for i in (128, 129)]
+    with pytest.raises(MatrixDeliveryError):
+        table_page(io.BytesIO(data), encoding, 2, 0)
+    with pytest.raises(MatrixDeliveryError):
+        table_page(io.BytesIO(b'a\tb\n1\n'), 'tsv', 0, 0)

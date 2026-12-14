@@ -1473,7 +1473,7 @@ def capture_prerequisite(preceding, revision_id, generation, submission, predece
                 or prior.base_revision_id != revision_id or prior.base_generation != generation
                 or prior.status != 'clarification'):
             return None
-        if selection and selection['handle'] not in {c['handle'] for c in choices(prior)}:
+        if selection and selection.get('handle') not in {c['handle'] for c in choices(prior)}:
             return None
         # Capture only the immutable owner projection. Later exact reduction
         # and the scientific input owner validate submitted identities.
@@ -2263,7 +2263,11 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     reference_owner = getattr(sessions, '_reference_resources', None)
     from .annotation_preparation import preparer
     delivery = delivery_source(state, interaction)[1].admitted or {}
-    with scientific_resource_scope(None if reference_owner is None else reference_owner.library), execution_input_guard(guard), input_preparation(preparer(sessions, interaction, admitted)), planning_context(context) if context is not None else nullcontext():
+    from agent.orchestration.prior_outputs import session_runs
+    with (session_runs(t.run_id for t in state.turns if t.run_id),
+          scientific_resource_scope(None if reference_owner is None else reference_owner.library),
+          execution_input_guard(guard), input_preparation(preparer(sessions, interaction, admitted)),
+          planning_context(context) if context is not None else nullcontext()):
         execution_app = ResearchAgentApplication(app.workspace_root,
             planner=_AdmittedPlanner(delegate, accept), registry=app.registry, executor=app.runtime.executor,
             automatic_coordinates=automatic_coordinate_figures(delivery))

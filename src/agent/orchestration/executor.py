@@ -1150,7 +1150,10 @@ class PlanExecutor:
                         progress_attempt = None
                         if durable_run_id and training_progress.target(step.tool_name, attempt_arguments):
                             progress_attempt = training_progress.identity(durable_run_id,step.step_id,attempt,attempt_arguments['output_dir'])
-                        with training_progress.scope(progress_attempt), tool_scope(plan, step, attempt_arguments, durable_run_id, annotation_checkpoint,
+                        def scientific_evidence(details):
+                            trace.add(TraceEventType.STEP_EXECUTION, 'Native scientific stages.',
+                                      step_id=step.step_id, attempt=attempt, details=details)
+                        with training_progress.scope(progress_attempt, scientific_evidence), tool_scope(plan, step, attempt_arguments, durable_run_id, annotation_checkpoint,
                                         required=bool(spec.annotation_children)):
                             if durable_run_id is not None and spec.durable_hooks is not None:
                                 returned_result = spec.durable_hooks.execute(attempt_arguments,

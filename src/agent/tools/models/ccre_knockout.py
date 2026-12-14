@@ -232,7 +232,8 @@ def check_transport_memory(n, m, *, matching):
         )
 
 
-def match_states(embeddings, a, b):
+def match_states(embeddings, a, b, ot_max_iterations=2_000_000, group='states'):
+    from agent.tools.training_progress import observe_ot
     from epiagent.utils import match_control_cells
 
     if (
@@ -243,7 +244,7 @@ def match_states(embeddings, a, b):
     ):
         raise ValueError('Cosine transport requires nonempty states and finite nonzero embeddings')
     check_transport_memory(len(a), len(b), matching=True)
-    matched, cost, mass = match_control_cells(embeddings, b, a)
+    matched, cost, mass = match_control_cells(embeddings, b, a, ot_max_iterations, observe=observe_ot, group=group)
     return pd.DataFrame(dict(a_index=matched, b_index=b, cosine_cost=cost, transport_mass=mass))
 
 
@@ -320,14 +321,17 @@ def state_scores(reference, proportions, query, k):
     return {key: score(values) for key, values in query.items()}
 
 
-def wasserstein(query, observed):
+def wasserstein(query, observed, ot_max_iterations=2_000_000, group='observed'):
+    from agent.tools.training_progress import observe_ot
+    from epiagent.utils import _transport, OptimalTransportError
     import ot
 
     check_transport_memory(len(query), len(observed), matching=False)
     cost = ot.dist(
         np.asarray(query, dtype=np.float64), np.asarray(observed, dtype=np.float64), metric='euclidean'
     )
-    value, info = ot.emd2(ot.unif(len(query)), ot.unif(len(observed)), cost, numItermax=2000000, log=True)
+    value, info = _transport(ot.emd2, ot.unif(len(query)), ot.unif(len(observed)), cost,
+                             ot_max_iterations, observe_ot, group, None)
     if info['warning'] or not np.isfinite(value):
-        raise ValueError('Exact experimental transport failed: ' + str(info['warning']))
+        raise OptimalTransportError('Exact experimental transport failed: ' + str(info['warning']))
     return float(value)

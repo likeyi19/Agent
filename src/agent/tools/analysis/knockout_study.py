@@ -311,7 +311,8 @@ def _build_reference(population, weights, options, root, infer, baseline, prior)
     original = infer(baseline) if prior is None else prior
     population.obsm['X_original'] = original
     population.obsm['effective_sentence_sha256'] = _sentence_digests(baseline)
-    pairs = ko.match_states(original, np.flatnonzero(labels == a), np.flatnonzero(labels == b))
+    pairs = ko.match_states(original, np.flatnonzero(labels == a), np.flatnonzero(labels == b),
+                            options.get('ot_max_iterations', 2_000_000), [str(b), str(a)])
     pairs['source_a'] = population.obs_names[pairs.a_index]
     pairs['source_b'] = population.obs_names[pairs.b_index]
     _write_table(pairs, root, 'pairs.tsv.gz')
@@ -580,10 +581,12 @@ def _evaluate(query, labels, data, counts, weights, options, root, infer):
                     )
                 )
                 continue
+            budget = options.get('ot_max_iterations', 2_000_000)
             comparison = (observed, group)
+            identity = [str(observed), str(group)]
             original = query.obsm['X_original'][left]
             if comparison not in original_distances:
-                original_distances[comparison] = ko.wasserstein(original, values[right])
+                original_distances[comparison] = ko.wasserstein(original, values[right], budget, identity + ['original'])
             before = original_distances[comparison]
             for label in labels:
                 if label['scenario'] == scenario:
@@ -591,7 +594,8 @@ def _evaluate(query, labels, data, counts, weights, options, root, infer):
                     after = (
                         before
                         if np.array_equal(original, modified)
-                        else ko.wasserstein(modified, values[right])
+                        else ko.wasserstein(modified, values[right], budget,
+                                            identity + [str(scenario), str(label['random_repeat'])])
                     )
                     rows.append(
                         dict(

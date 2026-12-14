@@ -49,6 +49,7 @@ _ERROR_POLICY_CATALOG: dict[str, ErrorPolicyEntry] = {
     'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE': ErrorPolicyEntry('The isolated scientific runtime is unavailable or incompatible. Ask the operator to repair it before retrying.', _NO),
     'NATIVE_EXECUTION_BUSY': ErrorPolicyEntry('The configured native execution slot is occupied. No additional task was started; ask the operator to check execution availability.', _NO),
     'NATIVE_TEMPORARY_LIMIT': ErrorPolicyEntry('The native task exceeds the operator-configured temporary-storage budget. Its scientific inputs and parameters were not changed.', _NO),
+    'EXACT_OT_FAILED': ErrorPolicyEntry('Exact optimal transport did not yield a valid optimum. Check the group diagnostics and iteration limit.', _NO),
     'NATIVE_MEMORY_EXHAUSTED': ErrorPolicyEntry('The native task exhausted its configured memory resources. No scientific result was accepted and no automatic retry or data reduction was performed.', _NO),
     'NATIVE_EXECUTION_TIMEOUT': ErrorPolicyEntry('The native task exceeded the configured execution time. Its owned process subtree was stopped; no automatic retry was performed.', _NO),
     'NATIVE_EXECUTION_FAILED': ErrorPolicyEntry('The isolated native task failed. Operator diagnostics were retained; no scientific conclusion or automatic retry was produced.', _NO),

@@ -246,6 +246,36 @@ ordered reference IDs, optional labels, indices and scores in
 `uns['epiagent_qdm_neighbors']`. Set `cell_type_key` to explicit null for
 mapping only. The return value is the query AnnData.
 
+## Exact optimal transport in EpiAgent
+
+Set the optional positive integer `ot_max_iterations` to change POT's
+`numItermax` per solve. The default is 2,000,000. A request such as
+`steps=100, ot_max_iterations=10000000` sets two independent limits.
+Increasing the solver budget does not guarantee convergence.
+
+The parameter applies to OSP and PT training, RDI integration, cell-state
+reference construction and the Wasserstein evaluations in OSP prediction
+and experimental cCRE knockout evaluation. The native OSP and RDI AnnData
+functions expose the same option. PT prediction evaluation does not use OT.
+Step details show the effective budget and available stage status. Progress
+counts completed groups when a total is known. Run diagnostics retain the
+population sizes, solver times, status codes and warnings.
+
+Within one AI Research Session, a new OSP or PT training request can use
+verified work from an earlier attempt, including one that failed downstream.
+Preparation retains ordered unconditioned CLS vectors, ranked cell sentences
+and sparse TF-IDF. For supplied native TF-IDF the original matrix remains the
+source. Each request checks the input and model resources and prepares the
+measured feature axis again. Training and embedding extraction currently
+share `batch_size`, so changing it requires new extraction. A changed OT
+budget requires new matching. The matching table is reusable only after
+all groups succeed. Changes to training steps, learning rate or warmup can
+reuse both stages. Each new training starts from the original backbone.
+
+These stage files belong to their producing Run. They do not create a
+trained model or a selectable Revision. Keep that Run and its files
+available for reuse. Ordinary accepted result selection is unchanged.
+
 ## EpiAgent stimulation response
 
 Use `train_osp_model` with the installed original human hg38 EpiAgent backbone,

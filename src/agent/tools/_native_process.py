@@ -312,6 +312,8 @@ def _read_response(work, record):
         raise NativeExecutionError('NATIVE_MEMORY_EXHAUSTED', 'The native worker reported allocation failure.')
     if error['type'] == 'TimeoutError':
         raise NativeExecutionError('NATIVE_EXECUTION_TIMEOUT', 'The native subprocess exceeded its configured execution time.')
+    if error['type'] == 'OptimalTransportError':
+        raise NativeExecutionError('EXACT_OT_FAILED', error['message'])
     if error['type'] == 'NativeExecutionError':
         raise NativeExecutionError(error['code'], error['message'],
                                    public_diagnostic=error.get('public_diagnostic'))

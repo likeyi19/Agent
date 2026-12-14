@@ -1109,3 +1109,15 @@ def test_figure_inspection_preserves_its_source_on_failure_and_ignores_a_closed_
         'source': '/exact/scientific-artifacts/handle', 'action': 'Download original PNG',
         'staleImage': None, 'staleError': False,
     }
+
+
+def test_exact_transport_groups_and_reuse_in_step_details():
+    assert _execution_progress_javascript("""
+        const step = {tool_name:'train_osp_model', status:'RUNNING', attempts:1,
+          training_progress:{phase:'preparing_ot', completed:1, total:2, elapsed_seconds:8},
+          ot_summary:{ot_max_iterations:1, preparation:'reused',
+            incomplete:{group:'Beta',source_cells:7,target_cells:8}}};
+        const [progress, , details] = stepProgress([step], 'running', true, 'zh-CN').children;
+        return [progress.children[0].children[1].textContent,
+          details.children[1].children[0].children[1].textContent];
+    """) == ['1/2', 'ot_max_iterations=1 · 未完成组 Beta（7 → 8） · 已复用零样本嵌入']

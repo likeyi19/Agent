@@ -67,7 +67,8 @@ def _signals(data, frequency, options, provenance, bindings):
     return tfidf, sentences
 
 
-def train(data, checkpoint, frequency, root, options, provenance, bindings):
+def train(data, checkpoint, frequency, root, options, provenance, bindings, *, prior=None, sources=()):
+    from .epiagent_stages import TrainingInputs
     from epiagent.dataset import CellDatasetForOSP, collate_fn_for_OSP
     from epiagent.model import classifier
     from epiagent.train import fine_tune_epiagent_for_OSP
@@ -85,22 +86,38 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings):
         raise ValueError('Select cell_type or global matching')
     if mode == 'cell_type' and (not column or column not in data.obs):
         raise ValueError('Select the reference cell type column for stratified OT')
-    tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
     device = options['device']
-    model = load_model(checkpoint, ARCHITECTURE, device, from_backbone=True)
-    tfidf.obsm['cell_embeddings_zero_shot'] = epiagent.embed(model, sentences, device=device,
-        max_length=options['max_length'], batch_size=options['batch_size'], is_random=False)
-    from agent.tools.training_progress import phase, observe_trainer
+    stages = TrainingInputs(root, prior, provenance, sources)
+    model, tfidf, sentences, zero = stages.prepare(data, frequency, options, bindings, 'EpiAgent_OSP',
+        lambda _: load_model(checkpoint, ARCHITECTURE, device, from_backbone=True))
+    tfidf.obsm['cell_embeddings_zero_shot'] = zero
+    from agent.tools.training_progress import observe_trainer
     observe_trainer(model)
-    phase('preparing_ot')
+    budget = options.get('ot_max_iterations', 2_000_000)
+    grouping = column if mode == 'cell_type' else None
+    saved = stages.matching(budget, mode=mode, condition_column=condition,
+                            source=labels[0], target=labels[1], cell_type_column=grouping)
+    pairs = None
+    if saved is not None:
+        table = saved.set_index('original_cell_id', verify_integrity=True)
+
+        def pairs(resting, stimulated):
+            selected = table.loc[data.obs_names[resting]]
+            targets = data.obs_names.get_indexer(selected.matched_cell_id)
+            if not np.isin(targets, stimulated).all():
+                raise ValueError('Stored OSP targets differ from the selected group')
+            return targets, selected.matching_distance.to_numpy(float), selected.transport_mass.to_numpy(float)
+
     matched = generate_adata_for_OSP(tfidf, perturbation_label=condition, pre_label=labels[0],
-        post_label=labels[1], cell_type_label=column if mode == 'cell_type' else None)
+        post_label=labels[1], cell_type_label=grouping, ot_max_iterations=budget,
+        _observe=stages.observe, _pairs=pairs)
     rows = matched.obs
     fields = ['original_cell_id', 'matched_cell_id', 'original_condition',
               'target_condition', 'matching_distance', 'transport_mass']
     if column in data.obs and column not in fields:
         fields.append(column)
-    rows.loc[rows.per_enabled, fields].to_csv(root/'ot_matches.tsv.gz', sep='\t', index_label='training_row')
+    if saved is None:
+        stages.publish_matches(rows.loc[rows.per_enabled, fields], index_label='training_row')
     dataset = CellDatasetForOSP(matched, rows.cell_sentences, rows.predicted_cell_indices,
         rows[condition], rows.label_for_classification, labels, max_length=options['max_length'])
     loader = DataLoader(dataset, batch_size=options['batch_size'], collate_fn=collate_fn_for_OSP, shuffle=True)
@@ -115,7 +132,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings):
         resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()},
         reference_cell_types=types, reference_annotated_cells=annotated, cell_type_column=column, condition_column=condition,
         resting_label=labels[0], stimulated_label=labels[1], reference_cells=data.n_obs, training_rows=len(rows),
-        matching=dict(mode=mode, metric='cosine', marginals='uniform', solver='ot.emd', numItermax=2000000,
+        matching=dict(mode=mode, metric='cosine', marginals='uniform', solver='ot.emd', numItermax=budget,
                       selection='max_mass_per_resting_cell', matches=int(rows.per_enabled.sum())),
         training_config=config, deterministic_algorithms=torch.are_deterministic_algorithms_enabled(), classifier='epiagent.model.classifier', classification_loss='FocalLoss',
         classification_weight=0.01, reconstruction_loss='MSELoss', cca_alpha=1,
@@ -224,7 +241,8 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         states.extend(['Observed stimulated'] * truth.n_obs)
         cell_ids.extend(truth.obs_names)
         truth_mean = np.asarray(truth.X.mean(axis=0, dtype=np.float64)).ravel()
-        evaluation, features = evaluate(tfidf, truth, path, mean, root, rest_mean, truth_mean)
+        evaluation, features = evaluate(tfidf, truth, path, mean, root, rest_mean, truth_mean,
+                                        options.get('ot_max_iterations', 2_000_000))
         evaluation.update(evaluation_scope=provenance['evaluation_scope'], query_resting_label=labels[0],
                           query_stimulated_label=labels[1], trained_manifest_sha256=options['trained_model_sha256'],
                           measurement=MEASUREMENT)
@@ -248,13 +266,15 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     return query.n_obs
 
 
-def evaluate(rest, truth, path, predicted_mean, root, rest_mean, true_mean):
+def evaluate(rest, truth, path, predicted_mean, root, rest_mean, true_mean, ot_max_iterations=2_000_000):
+    from agent.tools.training_progress import observe_ot
     from agent.tools.analysis.response_evaluation import rank_measured_features
     from epiagent.utils import osp_response_metrics
     indices, scores = rank_measured_features(rest, truth)
     with h5py.File(path, 'r') as h:
         metrics, features = osp_response_metrics(predicted_mean, rest_mean, true_mean,
-            h['X'], truth.X, indices, scores)
+            h['X'], truth.X, indices, scores, ot_max_iterations, _observe=observe_ot)
+    metrics['ot_max_iterations'] = ot_max_iterations
     if len(features):
         features.insert(0, 'ccre', rest.var_names[features['feature_index']])
         features.to_csv(root/'da_ccres.tsv.gz', sep='\t', index=False)

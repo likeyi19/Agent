@@ -273,17 +273,21 @@ class PresentedResponse(_JsonModel):
                                freeze_json_mapping({'rows': rows}, 'coloring choices')['rows'])
         if self.preparation_labels is not None:
             labels = self.preparation_labels
-            _shape(labels, ('requirement_id', 'operand', 'options', 'mapped'), 'Preparation labels')
             if self.kind != 'clarify':
                 raise ValueError('Preparation labels require a clarification.')
-            _sha256(labels['requirement_id'], 'Preparation requirement')
-            _text(labels['operand'], 'operand label', 4096)
-            for group in ('options', 'mapped'):
-                if not isinstance(labels[group], Mapping):
-                    raise ValueError('Invalid Preparation choice labels.')
-                for handle, label in labels[group].items():
-                    _identifier(handle, 'choice')
-                    _text(label, 'choice label', 4096)
+            items = labels['items'] if set(labels) == {'items'} else (labels,)
+            if 'items' in labels and (len(items) < 2 or len({i['requirement_id'] for i in items}) != len(items)):
+                raise ValueError('Preparation groups require distinct questions.')
+            for item in items:
+                _shape(item, ('requirement_id', 'operand', 'options', 'mapped'), 'Preparation labels')
+                _sha256(item['requirement_id'], 'Preparation requirement')
+                _text(item['operand'], 'operand label', 4096)
+                for group in ('options', 'mapped'):
+                    if not isinstance(item[group], Mapping):
+                        raise ValueError('Invalid Preparation choice labels.')
+                    for handle, label in item[group].items():
+                        _identifier(handle, 'choice')
+                        _text(label, 'choice label', 4096)
             object.__setattr__(self, 'preparation_labels', freeze_json_mapping(labels, 'Preparation labels'))
         if self.version == 3:
             if (not isinstance(self.artifacts, (tuple, list))
@@ -363,6 +367,7 @@ class StepView(_JsonModel):
     error_message: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     annotation_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     executing: bool | None = dataclass_field(default=None, metadata={'omit_none': True})
+    ot_summary: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     training_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     inference_progress: Mapping | None = dataclass_field(default=None, metadata={'omit_none': True})
     elapsed_seconds: int | None = dataclass_field(default=None, metadata={'omit_none': True})

@@ -72,9 +72,9 @@ def tool_specs():
                                         source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,)),
                         output_dir=arg((str,Path),'Managed scientific output directory.'),
                         method=arg((str,),'Selected representation learning method.',choices=('epiagent',) if human_only else ('epiagent','epizoo'),**direct_choice),
-                        species=arg((str,), 'Species of the input cells. Use a species name or taxonomy identifier.',
+                        species=arg((str,), 'Species of the input cells. Use a species name or taxonomy identifier.', waiting_on=('method',),
                                     scientific_parameter=True, conversational_exact_string=True),
-                        assembly=arg((str,), 'Genomic assembly of the selected matrix.',
+                        assembly=arg((str,), 'Genomic assembly of the selected matrix.', waiting_on=('method', 'species'),
                                      scientific_parameter=True, conversational_exact_string=True))
         optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if human_only and name not in ko.TOOLS else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
@@ -197,7 +197,7 @@ def tool_specs():
             if name==ko.EVALUATE:
                 required['observed_column']=arg((str,),'Measured perturbation population column.',observation_source='dataset',**exact)
                 required['observed_populations']=arg((dict,),'JSON object mapping selected scenario names to experimental population values.',scientific_parameter=True,conversational_json_object=True)
-                optional['context_column']=arg((str,),'Optional shared context column for experimental comparison.',observation_source='dataset',**exact)
+                optional['context_column']=arg((str,),'Optional shared context column for experimental comparison.', operand_message='preparation.contextField',observation_source='dataset',**exact)
             for role in ko.PARENTS[name]:
                 dest = optional if name==ko.SIMULATE else required
                 for suffix in ('path','sha256'):
@@ -207,10 +207,10 @@ def tool_specs():
                     accepted_upstream_types=(owner.OWNERS[ko.PARENT_TOOL[role]].CONTRACT,)))
         if name in (owner.PT_TRAIN, owner.PT_PREDICT):
             fields = required if training else optional
-            fields['condition_column'] = arg((str,), 'Measured gene perturbation observation column.', scientific_parameter=True,
+            fields['condition_column'] = arg((str,), 'Measured gene perturbation observation column.', operand_message='preparation.perturbationField', scientific_parameter=True,
                 conversational_exact_string=True, observation_source='dataset')
-            fields['control_label'] = arg((str,), 'Exact unperturbed control label.', scientific_parameter=True, conversational_exact_string=True)
-            optional['context_column'] = arg((str,), 'Optional context column for within-context matching or Query control summaries. Omit to pool cells.',
+            fields['control_label'] = arg((str,), 'Exact unperturbed control label.', category_field='condition_column', operand_message='preparation.controlCategory', scientific_parameter=True, conversational_exact_string=True)
+            optional['context_column'] = arg((str,), 'Optional context column for within-context matching or Query control summaries. Omit to pool cells.', operand_message='preparation.contextField',
                 scientific_parameter=True, conversational_exact_string=True, observation_source='dataset')
             operand = 'training_genes' if training else 'target_genes'
             (optional if training else required)[operand] = arg((str,list,tuple),
@@ -225,20 +225,27 @@ def tool_specs():
             else:
                 optional['query_population'] = arg((str,), 'Identify unperturbed input cells.',choices=('control_only','by_condition'), **direct_choice)
         if name in (owner.OSP_TRAIN, owner.OSP_PREDICT):
-            (required if training else optional)['condition_column'] = arg((str,), 'Observation column identifying resting and stimulated cells.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
-            optional['cell_type_column'] = arg((str,), 'Reference stratification column, or optional descriptive cell types.', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
+            (required if training else optional)['condition_column'] = arg((str,), 'Observation column identifying resting and stimulated cells.',
+                operand_message='preparation.stimulationField', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
+            optional['cell_type_column'] = arg((str,), 'Reference stratification column, or optional descriptive cell types.',
+                operand_message='preparation.cellTypeField', observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
         if name == owner.OSP_PREDICT:
             optional['query_population'] = arg((str,), 'Select resting_only when the researcher identifies the entire dataset as resting. by_condition uses the specified or inherited column.', choices=('resting_only','by_condition'), **direct_choice)
             for field, role in [('query_resting_label','resting'), ('query_stimulated_label','stimulated')]:
-                optional[field] = arg((str,), f'Exact Query label explicitly identified as equivalent to the trained {role} condition.', scientific_parameter=True, conversational_exact_string=True)
+                optional[field] = arg((str,), f'Exact Query label explicitly identified as equivalent to the trained {role} condition.',
+                    operand_message='preparation.restingCategory' if role == 'resting' else 'preparation.stimulatedCategory',
+                    scientific_parameter=True, conversational_exact_string=True)
         if name == owner.OSP_TRAIN:
-            for field in ('resting_label', 'stimulated_label'):
+            for field, purpose in (('resting_label', 'preparation.restingCategory'),
+                                   ('stimulated_label', 'preparation.stimulatedCategory')):
                 required[field] = arg((str,), 'Exact ' + field.replace('_', ' ') + ' for one experimental contrast.',
+                                      category_field='condition_column', operand_message=purpose,
                                       scientific_parameter=True, conversational_exact_string=True)
             optional['matching_mode'] = arg((str,), 'Reference OT matching, cell_type by default or explicitly global.',
                                             choices=('cell_type', 'global'), **direct_choice)
         if training:
-            required['steps'] = arg((int,),'Requested training-loop iterations. AMP can skip an optimizer update.',minimum=1,scientific_parameter=True)
+            required['steps'] = arg((int,),'Requested training-loop iterations. AMP can skip an optimizer update.',
+                                    operand_message='preparation.trainingSteps', minimum=1, scientific_parameter=True)
             optional.update(strategy=arg((str,),'EpiZoo embedding / MoE transformer / signal decoder. Default FFT/LoRA/LoRA.',
                                          choices=owner.STRATEGIES,**direct_choice),
                             learning_rate=arg((float,int),'Native optimizer learning rate.',scientific_parameter=True),
@@ -293,12 +300,12 @@ def tool_specs():
                 optional['classifier_learning_rate'] = arg((float,int), 'Batch classifier AdamW learning rate.', scientific_parameter=True)
             if name == owner.CLASSIFIER:
                 del optional['strategy']
-                optional['label_column'] = arg((str,), 'Reference observation column containing cell type names.',
+                optional['label_column'] = arg((str,), 'Reference observation column containing cell type names.', operand_message='preparation.cellTypeField',
                     observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)
                 for key, description in (('table_label_column','Cell type column in the selected label table.'),
                         ('cell_id_column','Exact cell ID column in the selected label table.')):
                     optional[key] = arg((str,), description, scientific_parameter=True, conversational_exact_string=True)
-                optional['validation_label_column'] = arg((str,), 'Cell type column in the optional EpiZoo validation data.',
+                optional['validation_label_column'] = arg((str,), 'Cell type column in the optional EpiZoo validation data.', operand_message='preparation.validationCellTypeField',
                     observation_source='validation',scientific_parameter=True,conversational_exact_string=True)
                 optional['validation_matrix_semantics'] = arg((str,), 'Measurement of the validation matrix.', choices=owner.MEASUREMENTS, **direct_choice)
                 for port_name, field, description in (('labels','label_table_path','Reference cell IDs and their exact labels.'),
@@ -356,6 +363,10 @@ def tool_specs():
             producers += (Producer('dataset','native_matrix_h5ad.v1',
                 (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
             outputs += ('analysis_path', 'analysis_sha256')
+        if name in owner.OT_TOOLS:
+            optional['ot_max_iterations'] = arg((int,),
+                'Maximum iterations per exact POT solve (numItermax, default 2000000). Independent of training steps.',
+                minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
@@ -468,9 +479,11 @@ def evaluation_spec():
             upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)))
     required['input_path'] = inputs['input_path']
     optional = dict(reference_path=inputs['reference_path'],
-        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.', scientific_parameter=True, conversational_exact_string=True, observation_source='reference',
+        reference_label=arg((str,), 'Measured labels. For PT, select the column containing the control and single-gene perturbation labels.',
+                           operand_message='preparation.referenceAnnotationField', scientific_parameter=True, conversational_exact_string=True, observation_source='reference',
                            provenance=PlanningProvenanceRole.REFERENCE),
-        prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
+        prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).',
+                            operand_message='preparation.predictionField', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
         reference_model_resource_id=arg((str,), 'Optional exact declaration of measured preprocessing. Use the prediction’s preprocessing provenance by default.',
                                         scientific_parameter=True,conversational_exact_string=True))
     optional.update(reference_matrix_semantics=arg((str,), 'Measurement of X in the evaluation reference.',
@@ -478,8 +491,9 @@ def evaluation_spec():
         reference_assembly=arg((str,), 'Assembly of the measured reference.', choices=('hg38', 'mm10'),
         scientific_parameter=True, conversational_choice=True),
         control_label=arg((str,), 'Exact measured control label for PT evaluation.',
+        category_field='reference_label', operand_message='preparation.controlCategory',
         scientific_parameter=True, conversational_exact_string=True),
-        context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.',
+        context_column=arg((str,), 'Shared observation column identifying matched experimental contexts in both PT inputs.', operand_message='preparation.contextField',
         scientific_parameter=True, conversational_exact_string=True, observation_source='reference'))
     optional.update(classification_mode=arg((str,), 'Original label metrics by default. Standardized adds verified identities. Hierarchical also adds directional CL relationships.',
                         choices=MODES, scientific_parameter=True, conversational_choice=True, planner_choice=True),
@@ -501,7 +515,9 @@ def evaluation_spec():
         for field, description in (
                 ('cell_id_column', 'Exact cell identifier column in a selected external label table.'),
                 ('status_column', 'Explicit annotation status field when it records abstention.')):
-            optional[side + '_' + field] = arg((str,), description, scientific_parameter=True, conversational_exact_string=True)
+            purpose = {'prediction': 'preparation.predictionCellId', 'reference': 'preparation.referenceCellId'}
+            optional[side + '_' + field] = arg((str,), description, scientific_parameter=True,
+                operand_message=purpose[side] if field == 'cell_id_column' else None, conversational_exact_string=True)
         for field, description in (
                 ('abstentions', 'Explicit categorical labels declared as abstentions for this operand.'),
                 ('abstention_statuses', 'Exact values of the selected status field that indicate abstention.')):
@@ -524,7 +540,9 @@ def evaluation_spec():
                                            if args.get('evaluation') == 'imputation' else {})}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
         source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
-        scientific_delivery=delivery_spec(ev,'scientific_native_result',figures=ev.FIGURES),
+        scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES,
+            tables=tuple((prefix + role, 'tsv') for prefix in ('', 'standardized-')
+                         for role in ev.CLASSIFICATION_TABLES) + (('sankey.tsv', 'tsv'),)),
         result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,

@@ -141,6 +141,10 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
         current = current_requirement(observation(interaction))
         if current is not None:
             locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
+            from .preparation_state import grouped_requirements
+            if grouped_requirements(interaction):
+                from agent.locales import message
+                return replace(outcome, text=message(locale, 'preparation.groupPrompt'), language=locale)
             question = replace(outcome, text=question_text(current, locale), language=locale,
                                clarification=replace(outcome.clarification, choices=(current['argument'],)))
             applicability = current.get('applicability', {})

@@ -550,6 +550,12 @@ class VerifiedMatrixSnapshot:
         self.filename = filename
         self.content_type = content_type
 
+    def table_page(self, encoding, page, column):
+        """Window the same verified, privacy-projected bytes sent for download."""
+        from .table_delivery import table_page
+        return dict(table_page(self._stream, encoding, page, column),
+                    sha256=self.sha256, source_sha256=self.source_sha256)
+
     def iter_chunks(self):
         while True:
             chunk = self._stream.read(MATRIX_CHUNK_BYTES)

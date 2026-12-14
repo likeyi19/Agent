@@ -495,3 +495,23 @@ def test_canonical_answer_parameter_evidence_checks_exact_accepted_values(tmp_pa
         assert fact.value['parameters']=={'kwargs':'explicit_user_instruction'}
         assert fact.reason=='accepted_structured_session_declarations'
     assert len(model.calls)==calls and app._application.sessions.load('session')==state
+
+
+def test_both_members_one_answer(tmp_path):
+    app, executor, model, inputs = setup(tmp_path, missing=tuple(dict(tool='run_scanpy',
+        native_function='pp.scale', argument='kwargs', member=m) for m in ('zero_center','max_value')))
+    first = app.submit_turn('session','task','Scale these counts.',expected_generation=0,execution_inputs=inputs)
+    assert len(first.preparation_question['items']) == 2
+    app = reopen(app, executor, model)
+    final = app.submit_turn('session','group','',expected_generation=0,
+        clarification_choice=dict(question_turn_id='task',handles=[c['handle'] for c in first.clarification_choices]),
+        parameter_overrides=[dict(tool='run_scanpy',native_function='pp.scale',argument='kwargs',
+            step_id='scale',value={'zero_center': False, 'max_value': 4})])
+    assert final.error.code == 'TEST_SCIENCE_WITHHELD', final.to_dict()
+    assert len(executor.plans) == 1
+    assert dict(executor.plans[0].steps[0].arguments['kwargs']) == {'max_value':4,'zero_center':False}
+    state = app._application.sessions.load('session')
+    assert len(state.interactions[-1].preparation['answers']) == 2
+    assert sum('semantic_prompt_version' in c for c in model.calls) == 1
+    assert sum('turn_schema_version' in c for c in model.calls) == 1
+    assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == state

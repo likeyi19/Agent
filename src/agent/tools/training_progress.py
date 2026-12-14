@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import time
 
+_evidence = ContextVar('scientific_attempt_evidence', default=None)
 _scope = ContextVar('scientific_progress_attempt', default=None)
 TRAINING_FUNCTIONS = {
     'epiagent': {'train.fine_tune_epiagent_for_' + task for task in ('UFE', 'SCA', 'RDI', 'OSP')},
@@ -20,11 +21,17 @@ _EMBEDDING = 'extract_cell_embeddings'
 _INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))
 
 
+def native_ot(package, function):
+    return package == 'epiagent' and function in ('utils.generate_adata_for_OSP', 'utils.generate_adata_for_RDI')
+
+
 def target(tool, args):
     if tool == 'invoke_native_function':
-        return args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
+        return (args.get('function_name') in TRAINING_FUNCTIONS.get(args.get('package'), ())
+                or native_ot(args.get('package'), args.get('function_name')))
     return tool in _INFERENCE or tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
-                    'integrate_reference_data', 'train_osp_model', 'train_pt_model', 'train_regulatory_sequence_model')
+                    'integrate_reference_data', 'train_osp_model', 'predict_osp_response',
+                    'build_cell_state_reference', 'evaluate_ccre_knockout', 'train_pt_model', 'train_regulatory_sequence_model')
 
 
 def identity(run, step, attempt, root):
@@ -32,12 +39,42 @@ def identity(run, step, attempt, root):
 
 
 @contextmanager
-def scope(value):
+def scope(value, record=None):
     token = _scope.set(value)
+    evidence = _evidence.set({})
     try:
         yield
     finally:
         _scope.reset(token)
+        _evidence.reset(evidence)
+        if value and record:
+            try:
+                row = json.loads(_path(value).read_text())
+            except (OSError, ValueError):
+                row = {}
+            if row.get('identity') == value and row.get('evidence'):
+                record(row['evidence'])
+
+
+def stage_completed(stage, pin):
+    evidence = _evidence.get()
+    if evidence is not None:
+        evidence.setdefault('stages', {})[stage] = pin
+        phase('preparing_ot' if stage == 'preparation' else 'training')
+
+
+def observe_ot(row, total):
+    evidence = _evidence.get()
+    if evidence is None:
+        return
+    groups = evidence.setdefault('ot_groups', [])
+    if row['status'] == 'running':
+        groups.append(row.copy())
+    else:
+        groups[-1] = row.copy()
+    if current():
+        _write(current(), dict(phase='preparing_ot', completed=sum(g['success'] for g in groups),
+                               total=total))
 
 
 def current():
@@ -54,7 +91,7 @@ def _write(value, observation):
     path = _path(value)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, dict(identity=value, observation=observation))
+        write_json(path, dict(identity=value, observation=observation, evidence=_evidence.get()))
     except OSError:
         # An unavailable transient display must not interrupt scientific execution.
         pass
@@ -64,8 +101,15 @@ def _set_phase(value, name):
     if value is None:
         return
     try:
-        obs = json.loads(_path(value).read_text())['observation']
+        previous = json.loads(_path(value).read_text())
+        obs = previous['observation']
+        evidence = _evidence.get()
+        if evidence is not None and previous.get('identity') == value:
+            for key, item in (previous.get('evidence') or {}).items():
+                evidence.setdefault(key, item)
     except (OSError, ValueError, KeyError):
+        obs = {}
+    if name in ('preparing_ot', 'training'):
         obs = {}
     _write(value, dict(obs, phase=name))
 
@@ -183,6 +227,28 @@ def view(run, step):
         return result
     except (OSError, KeyError, TypeError, ValueError):
         return None
+
+
+def ot_summary(run, step):
+    """Bounded display of trusted attempt evidence, excluding paths and raw diagnostics."""
+    budget = (step.resolved_arguments or {}).get('ot_max_iterations')
+    if budget is None:
+        return None
+    summary = dict(ot_max_iterations=budget)
+    for event in reversed(run.trace):
+        if event.step_id != step.step_id or event.attempt != step.attempt_count:
+            continue
+        details = event.details
+        if 'ot_groups' not in details and 'stages' not in details:
+            continue
+        for name, pin in details.get('stages', {}).items():
+            summary[name] = 'reused' if pin['reused'] else 'completed'
+        for group in details.get('ot_groups', ()):
+            if not group['success']:
+                summary['incomplete'] = {k: group[k] for k in ('group', 'source_cells', 'target_cells')}
+                break
+        break
+    return summary
 
 
 def step_fields(run, step):

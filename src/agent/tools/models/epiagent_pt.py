@@ -77,7 +77,8 @@ def load_model(checkpoint, graph, width, device, *, from_backbone):
     return model.to(device)
 
 
-def train(data, checkpoint, frequency, root, options, provenance, bindings, resources):
+def train(data, checkpoint, frequency, root, options, provenance, bindings, resources, *, prior=None, sources=()):
+    from .epiagent_stages import TrainingInputs
     from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
     from epiagent.train import fine_tune_epiagent_for_UFE
     from epiagent.utils import match_control_cells
@@ -109,38 +110,53 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     else:
         eligible |= labels.eq(control)
     data = data[eligible].copy()
-    tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
-    axis = imputation_features(tfidf, options['feature_mode'], options['top_n'], options['features'])
-    pd.DataFrame(dict(canonical_index=axis, ccre=tfidf.var_names[axis])).to_csv(
-        root/'decoder.tsv.gz', sep='\t', index=False)
     device = options['device']
-    model = load_model(checkpoint, graph, len(axis), device, from_backbone=True)
-    zero = epiagent.embed(model, sentences, device=device, batch_size=options['batch_size'],
-                          max_length=options['max_length'], is_random=False)
-    if not np.isfinite(zero).all() or (np.linalg.norm(zero, axis=1) == 0).any():
-        raise ValueError('Per-gene cosine matching requires finite nonzero zero-shot embeddings')
+    stages = TrainingInputs(root, prior, provenance, sources)
+
+    axis = None
+
+    def build(tfidf):
+        nonlocal axis
+        axis = imputation_features(tfidf, options['feature_mode'], options['top_n'], options['features'])
+        pd.DataFrame(dict(canonical_index=axis, ccre=tfidf.var_names[axis])).to_csv(
+            root/'decoder.tsv.gz', sep='\t', index=False)
+        return load_model(checkpoint, graph, len(axis), device, from_backbone=True)
+
+    model, tfidf, sentences, zero = stages.prepare(data, frequency, options, bindings, 'EpiAgent_PT',
+        build, graph=graph)
     observe_trainer(model)
-    phase('preparing_ot')
     labels = data.obs[column]
     contexts = data.obs[context].to_numpy() if context else np.full(data.n_obs, 'all')
     cell_ids = data.obs_names.to_numpy()
     examples = [(i,i,-1) for i in range(data.n_obs)]
-    evidence = []
-    for group in pd.unique(contexts):
-        controls = np.flatnonzero((contexts == group) & labels.eq(control))
-        if not len(controls):
-            raise ValueError(f'No measured controls for matching context {group}')
-        for gene in supervised:
-            measured = np.flatnonzero((contexts == group) & labels.map(names).eq(gene))
-            if not len(measured):
-                continue
-            matched, distance, mass = match_control_cells(zero, controls, measured)
-            gene_id = graph['genes'].index(gene)
-            examples.extend((int(s),int(t),gene_id) for s,t in zip(controls,matched))
+    budget = options.get('ot_max_iterations', 2_000_000)
+    saved = stages.matching(budget, condition_column=column, source=control, targets=supervised,
+                            context_column=context, observed_labels=names)
+    if saved is None:
+        evidence = []
+        groups = []
+        for group in pd.unique(contexts):
+            controls = np.flatnonzero((contexts == group) & labels.eq(control))
+            if not len(controls):
+                raise ValueError(f'No measured controls for matching context {group}')
+            for gene in supervised:
+                measured = np.flatnonzero((contexts == group) & labels.map(names).eq(gene))
+                if len(measured):
+                    groups.append((group, gene, controls, measured))
+        for group, gene, controls, measured in groups:
+            matched, distance, mass = match_control_cells(zero, controls, measured, budget,
+                group=[str(group), gene], total=len(groups), observe=stages.observe)
             evidence.extend(zip(cell_ids[controls], cell_ids[matched], [gene]*len(matched),
                                 [group]*len(matched), distance, mass))
-    pd.DataFrame(evidence, columns=['source_cell','target_cell','target_gene','context','cosine_distance',
-        'transport_mass']).to_csv(root/'ot_matches.tsv.gz', sep='\t', index=False)
+        saved = pd.DataFrame(evidence, columns=['source_cell','target_cell','target_gene','context',
+                                               'cosine_distance','transport_mass'])
+        stages.publish_matches(saved, index=False)
+    left = data.obs_names.get_indexer(saved.source_cell)
+    right = data.obs_names.get_indexer(saved.target_cell)
+    if min(left.min(), right.min()) < 0:
+        raise ValueError('Stored PT pairs differ from the eligible population')
+    gene_ids = {gene: i for i, gene in enumerate(graph['genes'])}
+    examples.extend((int(s), int(t), gene_ids[gene]) for s,t,gene in zip(left, right, saved.target_gene))
     dataset = TrainCellDatasetForPT(tfidf.X, sentences, examples, axis, max_length=options['max_length'])
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_for_PT_train)
     native_options = dict(num_steps=options['steps'], learning_rate=options['learning_rate'],
@@ -163,7 +179,8 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         control_label=control, context_column=context,
         training_contexts=list(map(str,pd.unique(contexts))) if context else [], modality=modality,
         declared_modality=options['modality'], observed_modalities=observed_modalities,
-        training_cells=data.n_obs, training_rows=len(examples), conditioned_rows=len(evidence),
+        training_cells=data.n_obs, training_rows=len(examples), conditioned_rows=len(saved),
+        matching=stages.identity,
         resources={k:{'sha256':v['sha256']} for k,v in bindings.items()}, feature_mode=options['feature_mode'],
         decoder_features=len(axis), initialization='torch.nn.Linear.reset_parameters',
         training_config=dict(native_options, **model._agent_training_config),

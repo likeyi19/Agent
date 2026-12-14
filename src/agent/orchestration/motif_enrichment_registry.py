@@ -129,6 +129,7 @@ def tool_spec():
             producer_ports=(Producer('enrichment', owner.CONTRACT,
                 (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),)),
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=owner.FIGURES,
+            tables=(('motif-enrichment.tsv.gz', 'tsv.gz'),),
                                           complete_output=('manifest_path', name)),
         durable_hooks=DurableToolHooks(owner.execute, publication.recover), recovery_policy_version=owner.CONTRACT,
         exception_classifier=classify,

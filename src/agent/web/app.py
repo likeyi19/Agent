@@ -79,6 +79,11 @@ class ClarificationChoice(_Body):
     handle: StrictStr = Field(min_length=1, max_length=256)
 
 
+class ClarificationBatch(_Body):
+    question_turn_id: StrictStr = Field(min_length=1, max_length=256)
+    handles: list[StrictStr] = Field(min_length=2)
+
+
 class SubmitTurn(_Body):
     turn_id: StrictStr = Field(min_length=1, max_length=256, pattern=r'^[^/\\]+$')
     expected_generation: StrictInt = Field(ge=0)
@@ -90,7 +95,7 @@ class SubmitTurn(_Body):
     attachment_ids: list[StrictStr] = Field(default_factory=list, max_length=16)
     resource_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=8)
     predecessor_turn_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
-    clarification_choice: ClarificationChoice | None = None
+    clarification_choice: ClarificationChoice | ClarificationBatch | None = None
     rerun_revision_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     resume_task_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
     parameter_overrides: list[dict] = Field(default_factory=list, max_length=32)
@@ -799,6 +804,11 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     def scientific_artifacts(session_id: str, revision_id: str):
         return {'artifacts': [a.to_dict() for a in
                 application.scientific_artifact_handles(session_id, revision_id)]}
+
+    @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/scientific-artifacts/{handle}/table')
+    def scientific_table(session_id: str, revision_id: str, handle: str,
+                         page: int = Query(0, ge=0), column: int = Query(0, ge=0)):
+        return application.scientific_table(session_id, revision_id, handle, page, column)
 
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/scientific-artifacts/{handle}')
     def scientific_artifact(session_id: str, revision_id: str, handle: str):

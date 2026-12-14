@@ -25,13 +25,15 @@ def resolve_fields(values, context=None):
     reference = args.get('reference_path') or args['input_path']
     args['reference_path'] = reference
 
+    pending = []
+
     def question(argument, options, text, *, source=True):
         if context is None:
             raise ValueError(text + (' Available fields: ' + ', '.join(options) if options else ''))
-        raise ScientificInputRequired(ScientificInputRequirement(argument, argument, 'scalar',
+        pending.append(ScientificInputRequirement(argument, argument, 'scalar',
             choices=tuple(options), dependencies=('source:bytes',),
             applicability={} if source else dict(observed_selection=True),
-            messages=(text,)), bindings=args)
+            messages=(text,)))
 
     for side in SIDES:
         key = side + '_label'
@@ -52,6 +54,7 @@ def resolve_fields(values, context=None):
                     args[id_key] = args[other + '_cell_id_column']
             if args.get(id_key) not in names:
                 question(id_key, names, f'Select the cell identifier field in the {side} table.', source=False)
+                continue
             names.remove(args[id_key])
             roles = {}
         else:
@@ -78,6 +81,8 @@ def resolve_fields(values, context=None):
                                        f'The selected {side} source has no available label field.')
         else:
             raise ValueError(f'The selected {side} source has no available label field.')
+    if pending:
+        raise ScientificInputRequired(*pending, bindings=args)
     return args
 
 

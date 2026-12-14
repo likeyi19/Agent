@@ -108,6 +108,7 @@ def tool_spec():
                          observation_sha256_field='study_table_sha256'),
             )),
         scientific_delivery=delivery_spec(go, 'scientific_native_result', figures=go.FIGURES,
+            tables=(('go-enrichment.tsv.gz', 'tsv.gz'),),
                                           complete_output=('manifest_path', 'Gene Ontology enrichment')),
         durable_hooks=DurableToolHooks(go.execute, publication.recover),
         recovery_policy_version=publication.contract, exception_classifier=classify,

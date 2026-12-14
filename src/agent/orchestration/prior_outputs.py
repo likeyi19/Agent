@@ -9,6 +9,7 @@ from agent.schemas.prior_output import PriorOutputBinding, PriorOutputRef
 from agent.schemas.verification_authority import AuthorityError
 from agent.schemas.run_state import RunLifecycleStatus
 
+_SESSION_RUNS = ContextVar('session_run_ids', default=())
 _STORE = ContextVar('prior_output_store', default=None)
 _LOADING = ContextVar('prior_output_loading', default=())
 
@@ -27,6 +28,35 @@ def prior_output_store(store):
         yield
     finally:
         _STORE.reset(token)
+
+
+@contextmanager
+def session_runs(run_ids):
+    token = _SESSION_RUNS.set(tuple(run_ids))
+    try:
+        yield
+    finally:
+        _SESSION_RUNS.reset(token)
+
+
+def prior_stages(tool):
+    """Only stages pinned by producing attempts in this Session, newest first."""
+    from .run_store import RunNotFoundError
+    for run_id in reversed(_SESSION_RUNS.get()):
+        try:
+            run = required_store().load(run_id)
+        except RunNotFoundError:
+            continue
+        steps = {s.step_id: s for s in run.steps if s.tool_name == tool}
+        for event in reversed(run.trace):
+            step = steps.get(event.step_id)
+            if (not step or not step.resolved_arguments or step.attempt_count != event.attempt
+                    or 'output_dir' not in step.resolved_arguments):
+                continue
+            for stage, pin in event.details.get('stages', {}).items():
+                if pin.get('reused') is False:
+                    yield dict(stage=stage, run=run_id, step=step.step_id, attempt=event.attempt,
+                               root=step.resolved_arguments['output_dir'], sha256=pin['sha256'])
 
 
 def required_store():

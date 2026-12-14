@@ -296,7 +296,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 #evidence-download { margin-inline-start: auto; max-width: 100%; }
 #result-title { margin: 0 0 22px; font-size: clamp(20px, 1.6vw, 25px); font-weight: 625; line-height: 1.15; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .result-figures figure { margin: 0 0 26px; }
-.result-figures h3 { margin: 0 0 14px; font-size: 18px; font-weight: 610; }
+.result-figures h3, #result-tables h3 { margin: 0 0 14px; font-size: 18px; font-weight: 610; }
 .figure-tools { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
 .figure-tools :is(h3, h4) { margin: 0; overflow-wrap: anywhere; font-size: 17px; line-height: 1.32; font-weight: 625; }
 .figure-tools button { flex: none; min-height: 34px; padding: 5px 12px; font-size: 13px; }
@@ -380,6 +380,12 @@ summary::-webkit-details-marker { display: none; }
 .message-label svg, .composer-footer svg { flex: none; width: 20px; height: 20px; padding: 2px; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .assistant .message-label svg { background: var(--hover); color: var(--accent); border-radius: 5px; }
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 15px; line-height: 1.78; }
+.assistant .message-text > :is(h1, h2, h3, h4, h5, h6) {
+  margin: .9em 0 .3em; font-size: 1em; font-weight: 625; line-height: 1.45;
+}
+.assistant .message-text > :is(h1, h2) { font-size: 1.13em; }
+.assistant .message-text > h3 { font-size: 1.06em; }
+.assistant .message-text > :first-child { margin-top: 0; }
 .assistant .message-text > :is(p, ul, ol) { margin: 0 0 .5em; }
 .assistant .message-text :is(ol, ul) { padding-inline-start: 1.6em; }
 .message-text .scientific-table { white-space: normal; }
@@ -640,7 +646,14 @@ summary::-webkit-details-marker { display: none; }
 #revision-view > details { border-top: 1px solid var(--line); margin: 0; padding: 0; }
 #revision-view > details > summary { padding: 13px 4px; font-size: 15px; font-weight: 600; }
 #revision-view > details[open] { padding-bottom: 14px; }
-#result-figures { margin: 18px 0; }
+#result-figures, #result-tables:not(:empty) { margin: 18px 0; }
+#result-tables select { max-width: 100%; }
+#result-tables p { margin: 5px 0; }
+#result-tables .scientific-table { max-height: min(48vh, 32rem); overflow: auto; }
+#result-tables .scientific-table th { position: sticky; top: 0; }
+#result-tables .scientific-table :is(th, td) { white-space: pre; }
+.table-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
+.table-pages span { font-size: 13px; margin-inline-end: auto; }
 .scientific-result { margin: 16px 0; overflow-wrap: anywhere; }
 .scientific-result > summary { font-weight: 600; }
 .execution-progress { display: grid; gap: 5px; font-size: .85rem; margin: 0 0 .45rem; }
@@ -709,6 +722,10 @@ summary::-webkit-details-marker { display: none; }
 .clarification-list > button:active:enabled { background: var(--selected); }
 .clarification-list > button:focus-visible { outline-offset: -2px; }
 .clarification-value { display: grid; color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+.clarification-group { display: grid; gap: 12px; min-width: 0; }
+.clarification-group fieldset { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.clarification-group fieldset > :is(label, .requested-parameter) { min-width: 0; flex: 1 1 14rem; }
+.clarification-group label > select { display: block; width: 100%; margin-top: 4px; }
 .clarification-choices fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .clarification-choices button { justify-self: start; max-width: 100%; text-align: start; }
 .clarification-confirm:focus-visible { outline-offset: 1px; }

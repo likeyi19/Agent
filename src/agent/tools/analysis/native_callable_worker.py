@@ -104,6 +104,14 @@ def json_default(value):
         return False
 
 
+def public_signature(function):
+    signature = inspect.signature(function)
+    if getattr(function, '__module__', None) == 'epiagent.utils':
+        signature = signature.replace(parameters=[
+            p for p in signature.parameters.values() if p.name not in ('_pairs', '_observe')])
+    return signature
+
+
 def signature_metadata(fn):
     metadata = {}
     import typing
@@ -111,7 +119,7 @@ def signature_metadata(fn):
         annotations = typing.get_type_hints(fn)
     except (NameError, TypeError, AttributeError):
         annotations = {}
-    for key, parameter in inspect.signature(fn).parameters.items():
+    for key, parameter in public_signature(fn).parameters.items():
         item = dict(required=parameter.default is inspect.Parameter.empty and parameter.kind not in (parameter.VAR_POSITIONAL,parameter.VAR_KEYWORD))
         annotation = annotations.get(key, parameter.annotation)
         if isinstance(annotation, str):
@@ -164,7 +172,7 @@ def signature_metadata(fn):
 
 def metadata(name, function):
     try:
-        signature = inspect.signature(function)
+        signature = public_signature(function)
     except (TypeError, ValueError):
         return dict(name=name, signature=None, parameters=[], limitation='Installed callable has no inspectable signature.')
     parameters = []
@@ -840,7 +848,7 @@ def invoke(request):
             training_progress.phase('loading_model')
     inputs = {key: construct(binding, work) for key, binding in request['inputs'].items()}
     if parameters.keys() & inputs.keys(): raise ValueError('An argument cannot be both a parameter and an input')
-    signature = inspect.signature(function)
+    signature = public_signature(function)
     supplied = {**parameters, **inputs}
     # File outputs use explicit managed destinations, never arbitrary host paths.
     for key, relative in request.get('outputs', {}).items():
@@ -883,7 +891,8 @@ def invoke(request):
     before = {key: fingerprint(value, root, 'before-' + key) for key, value in inputs.items()}
     before_figures = set(open_figures())
     os.chdir(work)
-    if attempt is not None:
+    ot_call = attempt is not None and training_progress.native_ot(package, name)
+    if attempt is not None and not ot_call:
         with training_progress.scope(attempt):
             training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
     if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
@@ -894,9 +903,12 @@ def invoke(request):
 
         with matplotlib_fonts():
             result = function(*bound.args, **bound.kwargs)
+    elif ot_call:
+        with training_progress.scope(attempt):
+            result = function(*bound.args, **bound.kwargs, _observe=training_progress.observe_ot)
     else:
         result = function(*bound.args, **bound.kwargs)
-    if attempt is not None:
+    if attempt is not None and not ot_call:
         with training_progress.scope(attempt):
             training_progress.phase('saving_checkpoint')
     if package == 'epiagent' and name == 'model.EpiAgent_OSP':
@@ -912,6 +924,9 @@ def invoke(request):
         native_signature=str(signature), supplied_parameters=parameters,
         versions={package: importlib.metadata.version(DISTRIBUTIONS.get(package, package))}, implementation=implementation,
         native_output_type=type(result).__module__ + '.' + type(result).__qualname__)
+    if 'ot_max_iterations' in signature.parameters:
+        receipt['ot_max_iterations'] = bound.arguments.get('ot_max_iterations',
+            signature.parameters['ot_max_iterations'].default)
     (root / 'execution.json').write_text(json.dumps(receipt))
     # Successful execution remains recorded even when representation fails.
     representation_errors = []

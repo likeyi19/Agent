@@ -128,10 +128,11 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     if zero.shape != (data.n_obs, 512):
         raise ValueError('Unexpected zero-shot embedding dimensions')
     tfidf.obsm[keys[0]] = zero
-    from agent.tools.training_progress import phase, observe_trainer
+    from agent.tools.training_progress import phase, observe_trainer, observe_ot
     observe_trainer(model)
     phase('preparing_ot')
-    matched = generate_adata_for_RDI(tfidf, keys[0], batch)
+    budget = options.get('ot_max_iterations', 2_000_000)
+    matched = generate_adata_for_RDI(tfidf, keys[0], batch, budget, _observe=observe_ot)
     lineage = matched.obs[['source','original_cell_id','original_batch','matched_cell_id','batch_pair','matching_distance',batch]]
     lineage.to_csv(root/'matching.tsv', sep='\t', index_label='training_row')
     dataset = CellDatasetForRDI(matched, matched.obs['cell_sentences'], matched.obs['predicted_cell_sentences'],
@@ -166,7 +167,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         classifier_loss='FocalLoss', reconstruction_loss='BCEWithLogitsLoss',
         is_random=True, alpha_for_CCA=1, pos_weight_for_CCA=1, adversarial_coefficient=0.1,
         reconstruction_target='binary_accessibility', weight_decay=options['weight_decay'], requested_iterations=options['steps'],
-        matching=dict(cost='cosine', mass='uniform', method='ot.emd', numItermax=2000000, selection='row_argmax',
+        matching=dict(cost='cosine', mass='uniform', method='ot.emd', numItermax=budget, selection='row_argmax',
                       gmm_components=2, random_state=0, retained_component='smaller_mean'),
         resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()},
         files={Path(v['path']).name:v['sha256'] for v in file_closure([root/'model.pth',root/'classifier.pth',root/'matching.tsv'])},

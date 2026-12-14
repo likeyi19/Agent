@@ -142,10 +142,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "642ef2c5043f1dedc871a110a26175425caa2202cf71a86f891a56eb5a279f22",
-      "vendored_bytes": 46195,
+      "vendored_sha256": "4b3ff2753f2c0b6db0f3033ed600f8a045d4951ddba9e1f1ff9b80794cf08bf6",
+      "vendored_bytes": 48059,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW keeps optimizer state on the training device. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares fused AdamW support and records actual AMP update outcomes. RDI uses exact partial epochs, fused AdamW support, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW keeps optimizer state on the training device. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares fused AdamW support and records actual AMP update outcomes. RDI uses exact partial epochs, fused AdamW support, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches. DI-1 adds NoamLR for data imputation to the shared UFE trainer, retains LambdaLR as the native default and records initial, last-iteration and final optimizer learning rates. The managed imputation operation selects NoamLR by default."
     },
     {
       "path": "epiagent/utils.py",
@@ -154,10 +154,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "9c9129b5ab5571bdc0a05f934e093d2ffddf18e83d32af32415c33b9d0afe61a",
-      "vendored_bytes": 25796,
+      "vendored_sha256": "c1181493dd5f05b5e2a0d473945cdceb6d86db7f03201131b714cb2b74b82973",
+      "vendored_bytes": 27877,
       "byte_exact": false,
-      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT adds retrospective population-mean Pearson and directional evaluation on supplied measured DA ranks. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity."
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT adds retrospective population-mean Pearson and directional evaluation on supplied measured DA ranks. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity. Expose the exact POT iteration limit, solver observations and reconstruction of OSP rows from verified pairs."
     }
   ],
   "excluded_content": [

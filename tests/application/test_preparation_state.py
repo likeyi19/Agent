@@ -539,3 +539,89 @@ def test_reference_upload_uses_declared_values_and_legacy_instruction_stays_verb
     assert owner.question_text(req, 'en') == 'Upload a reusable liftOver chain from A to B for mapped transfer.'
     assert owner.question_text(req, 'zh-CN') == '请上传从 A 到 B 的可复用 liftOver chain 文件，以进行映射迁移。'
     assert owner.legacy_question_text(req, 'zh-CN') == req['messages'][0]
+
+
+def test_group_selection_is_atomic_typed_and_versioned(store):
+    origin, base = pending(store)
+    first, second = [replace(base, argument=k, port=k, choices=(1, 2)) for k in ('first', 'second')]
+    question = owner.question(origin.preparation, origin, (first, second))
+    origin = replace(origin, admitted=dict(preparation_result=question))
+    tokens = [option['handle'] for option in owner.choices(origin)]
+    values = {first.requirement_id: 1, second.requirement_id: 2}
+
+    def answer(handles, supplied=values):
+        submission = dict(clarification_choice=dict(question_turn_id=origin.turn_id, handles=handles))
+        item = Interaction('reply', '', None, 0, dict(relations={}, bases={}), submission=submission)
+        record = owner.answer_question((origin,), item, values=supplied)
+        return replace(item, preparation=record)
+
+    for invalid in ([tokens[0]], tokens[:2], [tokens[0], tokens[0]], [tokens[0], 'spp.stale']):
+        with pytest.raises(SessionConflictError):
+            answer(invalid)
+    with pytest.raises(SessionConflictError):
+        answer(tokens[::2], {first.requirement_id: True, second.requirement_id: 1})
+    valid = answer([tokens[3], tokens[0]])
+    owner.validate_record('session', valid, (origin,))
+    forged = replace(valid, submission=dict(clarification_choice=dict(
+        question_turn_id=origin.turn_id, handles=[tokens[0], tokens[2]])))
+    with pytest.raises(SessionError):
+        owner.validate_record('session', forged, (origin,))
+
+
+@pytest.mark.parametrize('port,argument', [('field', 'field'), ('dataset', 'input_path'), ('other', 'other')])
+def test_rebinding_parent_or_dataset_retires_dependent_categories(store, port, argument):
+    origin, base = pending(store)
+    category = dict(replace(base, argument='label').to_dict(), applicability=dict(
+        category_source=dict(parent='field', port='dataset', field='old', identity='a' * 64)))
+    origin = replace(origin, admitted=dict(preparation_result=owner.question(origin.preparation, origin, (category,))))
+    reply = Interaction('reply', 'X', None, 0, dict(relations={}, bases={}))
+    record = owner.record_answers(origin, reply, {category['requirement_id']: 'X'}, provenance='exact_submission')
+    updated = replace(base, port=port, argument=argument)
+    reply = replace(reply, preparation=record, admitted=dict(preparation_result=owner.question(record, reply, (updated,))))
+    correction = Interaction('change', 'new', None, 0, dict(relations={}, bases={}))
+    changed = owner.record_answers(reply, correction, {updated.requirement_id: 'new'}, provenance='exact_submission')
+    answers = owner.active_answers((origin, reply), changed)
+    assert ('label' in {a['argument'] for a, _ in answers}) == (argument == 'other')
+    assert record['answers'][0]['value'] == 'X'
+
+
+def test_category_choices_preserve_observed_types_and_all_levels(tmp_path):
+    import anndata
+    import numpy as np
+    import pandas as pd
+    from agent.application.source_observations import ExistingObject, category_choices, file_sha256
+
+    path = tmp_path / 'data.h5ad'
+    obs = pd.DataFrame(dict(code=pd.Categorical([str(i) for i in range(150)] + [None],
+                                                categories=[str(i) for i in range(151)]),
+                            number=np.arange(151), flag=np.arange(151) % 2 == 0),
+                       index=[str(i) for i in range(151)])
+    anndata.AnnData(obs=obs).write_h5ad(path)
+    source = ExistingObject(str(path), file_sha256(path))
+    assert category_choices(source, 'obs', 'code', (str,)) == [str(i) for i in range(150)]
+    assert category_choices(source, 'obs', 'number', (int,)) == list(range(151))
+    assert category_choices(source, 'obs', 'flag', (int,)) == []
+    assert {type(v) for v in category_choices(source, 'obs', 'flag', (bool,))} == {bool}
+
+
+def test_observation_statistic_collects_independent_dimensions_and_measure(tmp_path):
+    import anndata
+    import numpy as np
+    import pandas as pd
+    from types import SimpleNamespace
+    from agent.application.source_observations import ExistingObject, file_sha256
+    from agent.orchestration.observation_statistics_registry import prepare_operation, tool_spec
+    from agent.orchestration.scientific_inputs import ScientificInputRequired
+
+    path = tmp_path / 'numbers.h5ad'
+    frame = pd.DataFrame(dict(arm=['a', 'a', 'b'], site=['a', 'b', 'b'],
+                              x=np.arange(3), y=np.arange(3) * 2), index=['a', 'b', 'c'])
+    anndata.AnnData(obs=frame).write_h5ad(path)
+    obj = ExistingObject(str(path), file_sha256(path))
+    context = SimpleNamespace(existing=lambda _: obj, selected={}, registry=None, tool=tool_spec())
+    with pytest.raises(ScientificInputRequired) as question:
+        prepare_operation(dict(input_path=str(path), statistic='mean'), context)
+    assert {r.argument: r.choices for r in question.value.requirements} == {
+        'groupby': ('arm', 'site'), 'value_field': ('x', 'y')}
+    assert prepare_operation(dict(input_path=str(path), statistic='mean', groupby='site',
+                                  value_field='x'), context)['input_sha256'] == obj.sha256

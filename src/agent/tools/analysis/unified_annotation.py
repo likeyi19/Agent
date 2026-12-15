@@ -21,6 +21,7 @@ from agent.tools._file_identity import snapshots, unchanged
 from .identity_decision import Candidate, Mapping, Ontology, decide, relative_gap
 
 KIND = "unified_marker_reference"
+HGNC_KIND = "approved_hgnc"
 SCHEMA = 2
 ALL = "ALL"
 METHOD = "S0-M4 / D3 Top-5 5% / B-Q3-70"
@@ -41,33 +42,39 @@ HGNC_COLUMNS = {"hgnc_id", "symbol", "ensembl_gene_id", "entrez_id", "alias_symb
                 "prev_symbol", "status"}
 
 
-def resource_files(resource):
+def resource_files(resource, *, kind=KIND):
     from agent.tools.data.scatac_reference import _path_text, _sha
-    if (not isinstance(resource, dict) or set(resource) != {"database", "approved_hgnc", "schema_version"}
+    if kind == HGNC_KIND:
+        if not isinstance(resource, dict) or set(resource) != {"approved_hgnc"}:
+            raise ValueError("Expected one approved HGNC vocabulary")
+        roles = ("approved_hgnc",)
+    elif (kind != KIND or not isinstance(resource, dict) or set(resource) != {"database", "approved_hgnc", "schema_version"}
             or type(resource["schema_version"]) is not int or resource["schema_version"] != SCHEMA):
         raise ValueError("Expected unified marker database schema 2")
+    else:
+        roles = ("database", "approved_hgnc")
     pins = {}
-    for role in ("database", "approved_hgnc"):
+    for role in roles:
         pin = resource[role]
         if not isinstance(pin, dict) or set(pin) != {"path", "sha256"}:
             raise ValueError(f"Expected an exact file identity for {role}")
         _path_text(pin["path"])
         _sha(pin["sha256"])
         pins[pin["path"]] = pin["sha256"]
-    if len(pins) != 2:
+    if len(pins) != len(roles):
         raise ValueError("The marker database and approved HGNC vocabulary require distinct files")
     return pins
 
 
 def pinned_files(entry):
     """Match the resource roles to the library's immutable file closure."""
-    pins = resource_files(entry["resource"])
+    pins = resource_files(entry["resource"], kind=entry["kind"])
     files = entry["files"]
     if (len(files) != len(pins)
             or {row["path"]: row["sha256"] for row in files} != pins
             or any(set(row) != {"path", "sha256", "size_bytes"}
                    or type(row["size_bytes"]) is not int or row["size_bytes"] <= 0 for row in files)):
-        raise ValueError("Unified marker resource file pins differ from its descriptor")
+        raise ValueError("Annotation resource file pins differ from its descriptor")
     return files
 
 
@@ -82,14 +89,19 @@ def verify_schema(db):
             raise ValueError(f"Incompatible unified marker database table {table}")
 
 
-def qualify(resource):
-    resource_files(resource)
-    with read_only(resource["database"]["path"]) as db:
-        verify_schema(db)
+def qualify(resource, *, kind=KIND):
+    resource_files(resource, kind=kind)
+    if kind == KIND:
+        with read_only(resource["database"]["path"]) as db:
+            verify_schema(db)
     with Path(resource["approved_hgnc"]["path"]).open(newline="") as stream:
         header = csv.DictReader(stream, delimiter="\t").fieldnames or ()
         if len(set(header)) != len(header) or not HGNC_COLUMNS <= set(header):
             raise ValueError("Incompatible approved HGNC vocabulary columns")
+    if kind == HGNC_KIND:
+        genes = approved_genes(resource["approved_hgnc"]["path"])
+        if not genes or any(not gene.key or not gene.symbol for gene in genes):
+            raise ValueError("Expected approved HGNC identities and symbols")
 
 
 def installed(library, resource_id=None, *, use_default=True):

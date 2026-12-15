@@ -655,3 +655,46 @@ def test_invalid_projection_version_or_figure_set_fails_verification(tmp_path,fi
     path.write_bytes(visualization_module._canonical_json_bytes(manifest))
     checked=verify_analysis_visualizations(run,evidence,path,registry=_guarded_registry())
     assert not checked.passed and checked.error is not None
+
+
+def test_umap_size_uses_the_full_population_and_respects_explicit_areas():
+    from agent.report.annotation_visualization import label_umap
+    from agent.tools.models.scientific_figures import umap_point_size
+
+    assert umap_point_size(64) == 12
+    assert 0 < umap_point_size(50000) < umap_point_size(3000) < 12000 / 3000
+    xy = np.arange(6000).reshape(-1, 2)
+    labels = ['A'] * 2999 + ['B']
+    for supplied in (None, 0, 7.5, np.linspace(1, 3, len(xy))):
+        fig = Figure()
+        label_umap(fig, xy, labels, labels, 'Left', adjacent=(xy, 'Right'), point_size=supplied)
+        for ax in fig.axes:
+            points = ax.collections[0]
+            np.testing.assert_array_equal(points.get_offsets(), xy)
+            np.testing.assert_array_equal(points.get_sizes(), np.atleast_1d(
+                umap_point_size(len(xy)) if supplied is None else supplied))
+
+
+def test_previous_umap_sizes_still_verify(tmp_path, monkeypatch):
+    run, evidence, path, _ = _source(tmp_path)
+    _write_umap(path, labels=('A', 'B') * 1500)
+    derive = visualization_module._derive_figure_projections
+    with monkeypatch.context() as patch:
+        patch.setattr(visualization_module, '_derive_figure_projections',
+                      lambda *args, **kwargs: derive(*args, **kwargs, umap_version=3))
+        result = build_analysis_visualizations(run, evidence, tmp_path / 'old', registry=_guarded_registry())
+    manifest = json.loads(Path(result['manifest_path']).read_bytes())
+    assert manifest['figures'][0]['presentation']['point_size'] == 4
+    assert verify_analysis_visualizations(run, evidence, result, registry=_guarded_registry()).passed
+
+
+def test_categorical_overlay_projects_the_recorded_umap_version():
+    payload = _overlay_source()
+    payload['coordinates'] = np.tile(payload['coordinates'], (1000, 1))
+    payload['cell_ids'] = tuple(map(str, range(len(payload['coordinates']))))
+    payload['labels'] = pd.concat([payload['labels']] * 1000, ignore_index=True)
+    old, = visualization_module._cell_overlay_projection(lambda: payload, umap_version=3)
+    new, = visualization_module._cell_overlay_projection(lambda: payload)
+    assert old.plotting_data_sha256 == new.plotting_data_sha256
+    assert 'projection_version' not in old.presentation and new.presentation['projection_version'] == 4
+    assert new.presentation['point_size'] < old.presentation['point_size']

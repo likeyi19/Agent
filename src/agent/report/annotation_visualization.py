@@ -14,6 +14,7 @@ from matplotlib.lines import Line2D
 
 from agent.tools.analysis import hierarchical_annotation as annotation
 from agent.tools.analysis.hierarchical_annotation import presentation_data
+from agent.tools.models.scientific_figures import umap_point_size
 from . import visualization as v
 
 CAPTIONS = {
@@ -193,9 +194,9 @@ def _status_color(status):
             'insufficient_evidence':'#afb7be', 'unassigned':'#bdbdbd'}.get(status, '#4477aa')
 
 
-def _scatter(ax,xy,labels,palette,title,point_size=None):
+def _scatter(ax,xy,labels,palette,title,point_size):
     # Missing data are a structural category, never an invented biological label.
-    ax.scatter(xy[:,0],xy[:,1],c=[palette[x] for x in labels],s=point_size or max(.5,min(12,20000/len(xy))),alpha=.8,linewidths=0)
+    ax.scatter(xy[:,0],xy[:,1],c=[palette[x] for x in labels],s=point_size,alpha=.8,linewidths=0)
     ax.set_title(title);ax.set_xlabel('UMAP 1');ax.set_ylabel('UMAP 2');ax.set_xticks([]);ax.set_yticks([])
 
 
@@ -304,7 +305,7 @@ def render(figure,data):
         for j,ax in enumerate(axes.flat):
             if j>=len(value['genes']):ax.set_visible(False);continue
             dots=ax.scatter(xy[:,0],xy[:,1],c=activity[:,j],cmap='viridis',vmin=0,
-                s=max(.5,min(12,20000/len(xy))),alpha=.8,linewidths=0)
+                s=umap_point_size(len(xy)),alpha=.8,linewidths=0)
             ax.set(title=value['genes'][j],xlabel='UMAP 1',ylabel='UMAP 2',xticks=[],yticks=[])
             figure.colorbar(dots,ax=ax,label='log1p(Gene Activity)',fraction=.05,pad=.03)
     elif kind=='classification_umap':
@@ -317,6 +318,8 @@ def render(figure,data):
 
 def label_umap(figure,xy,labels,palette_labels,title, *, adjacent=None, adjacent_labels=None, palette=None, point_size=None):
     palette = _palette(palette_labels) if palette is None else palette
+    if point_size is None:
+        point_size = umap_point_size(len(xy))
     if adjacent is None:
         _scatter(figure.add_axes((.08,.12,.6,.78)),xy,labels,palette,title,point_size)
         legend_x = .7

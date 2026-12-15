@@ -213,7 +213,7 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: entries,
                                                                    check=lambda entry: entry['resource']))
     training = dict(model_resource='base', method='epiagent', species='human', resources=dict(checkpoint=checkpoint),
-                    supervised=['ATF1'], graph=dict(genes=['ATF1'], hgnc=dict(ATF1='HGNC:783')))
+                    annotation_resources=dict(hgnc='c'*64), supervised=['ATF1'], graph=dict(genes=['ATF1'], hgnc=dict(ATF1='HGNC:783')))
     monkeypatch.setitem(owner.OWNERS, owner.MODEL_SOURCE[consumer], SimpleNamespace(
         load=lambda path, pin: (dict(training=training, result=dict(n_cells=64)), pin)))
     context = SimpleNamespace(tool=SimpleNamespace(name=consumer), step_id='query',
@@ -226,7 +226,10 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
     args['target_genes'] = ['ATF1']
     from agent.tools.analysis import perturbation_panel as panel
     from agent.tools.analysis.unified_annotation import Gene, Vocabulary
-    monkeypatch.setattr(panel, 'vocabulary', lambda: Vocabulary([Gene('HGNC:783', 'ATF1')]))
+    def vocabulary(*, expected):
+        assert expected == training['annotation_resources']['hgnc']
+        return Vocabulary([Gene('HGNC:783', 'ATF1')])
+    monkeypatch.setattr(panel, 'vocabulary', vocabulary)
     explicit = dict(tool=consumer, argument='model_resource_id', value='alternative')
     args.pop('method')
     if consumer == owner.EMBED:

@@ -365,6 +365,22 @@ Training uses the managed original EpiAgent checkpoint and its canonical vocabul
 
 `predict_pt_response` restores that model for one or several panel genes. Declare `query_population=control_only` or identify the controls in a mixed Query with `by_condition`. The output has one row per selected gene and query cell, continuous decoder values, both cell embeddings and an ordered feature axis. The change table uses the measured Query controls as its baseline. Experiments from a previously unseen cell line can supply Query cells. Cross-context prediction accuracy requires independent measurements.
 
+PT, gene-based knockout and perturbation evaluation share the approved HGNC
+component. A managed unified marker reference already supplies it. A deployment
+without markers can register the approved HGNC complete-set TSV independently
+using the same operator library and verified release metadata.
+
+```python
+library.install("approved_hgnc", {"approved_hgnc": {"path": str(source), "sha256": verified_sha256}},
+                version=release, label=label, provenance=provenance, usage=usage, own_files=True)
+```
+
+The operator supplies a canonical absolute source path and a verified SHA-256.
+Registration validates the HGNC fields and approved records. Matching copies
+share a content identity. For new training, expose one distinct HGNC release
+in the deployment catalog. Prediction and evaluation use the recorded digest
+when present. The HGNC component alone cannot supply marker annotation.
+
 AI Research provides training, accepted model selection, prediction and independent evaluation through the Registry. Its gene checklists display approved symbols and HGNC IDs. Training counts pool original experimental labels that resolve to the same gene. Native Functions exposes installed package interfaces, including the EpiAgent metric function.
 
 A selected context column defines the populations for matching or summarization. Omitting it pools cells, including when a cell line column exists. Each predicted change subtracts the mean of the corresponding measured Query controls. Modality annotations describe the experimental panel. Mixed annotations do not produce separate modality-specific estimates.

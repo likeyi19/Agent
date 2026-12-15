@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 
 from agent.tools.analysis.figure_fonts import save_figure
+from agent.tools.models.scientific_figures import umap_point_size
 
 
 def _signed_colors(values):
@@ -146,7 +147,7 @@ def render(root, options):
         fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
         if 'X_umap' in data:
             coords = data['X_umap'][:]
-            im = ax.scatter(*coords.T, c=point, cmap='RdBu', norm=scale(point), s=14)
+            im = ax.scatter(*coords.T, c=point, cmap='RdBu', norm=scale(point), s=umap_point_size(len(coords)))
             ax.set(xlabel='Existing UMAP 1', ylabel='Existing UMAP 2')
             fig.colorbar(im, ax=ax, label='Cell-local log₂ fold change')
         else:

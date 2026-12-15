@@ -2582,6 +2582,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent konnte diese Anfrage nicht abschließen.",
     "error.h5adSourceMismatch": "Der Plan verwendet die ausgewählte registrierte H5AD-Datei nicht.",
     "error.h5adSpeciesRequired": "Deklarieren Sie für die Inferenz mit dem Zielmodell die Art des Datensatzes.",
+    "error.hgncAmbiguous": "Mehrere HGNC-Vokabulare passen. Bitten Sie die Administration, eine einzige genehmigte Version für diese Analyse einzurichten.",
+    "error.hgncInvalid": "Die Prüfung des HGNC-Vokabulars ist fehlgeschlagen. Lassen Sie die registrierte Datei und ihre Prüfsumme überprüfen.",
+    "error.hgncMissing": "Das benötigte genehmigte HGNC-Vokabular fehlt. Bitten Sie die Administration, die benötigte Version in der wissenschaftlichen Ressourcenbibliothek zu installieren.",
     "error.httpOperation": "Die angeforderte HTTP-Operation ist nicht verfügbar.",
     "error.incompleteIndex": "Die Übertragung des zugehörigen Index ist unvollständig.",
     "error.intentBinding": "Teile der interpretierten Anfrage konnten nicht validiert werden. Es wurde keine neue Analyse gestartet.",
@@ -3262,6 +3265,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Agent-Vorschlag wiederherstellen",
     "selection.search": "Suchen",
     "selection.searchTraits": "Merkmale suchen",
+    "selection.selectedCount": "{selected} von {total} ausgewählt",
     "selection.species": "Art",
     "selection.studies": "Studien",
     "selection.umapCentroidDistance": "Abstand der UMAP-Schwerpunkte",
@@ -3919,6 +3923,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent could not complete this request.",
     "error.h5adSourceMismatch": "The plan does not consume the selected registered H5AD.",
     "error.h5adSpeciesRequired": "Declare the dataset species for target-model inference.",
+    "error.hgncAmbiguous": "Several HGNC vocabularies match. Ask the operator to configure a single approved release for this analysis.",
+    "error.hgncInvalid": "The managed HGNC vocabulary failed verification. Ask the operator to check the registered file and checksum.",
+    "error.hgncMissing": "The required approved HGNC vocabulary is missing. Ask the operator to install the required release in the scientific resource library.",
     "error.httpOperation": "The requested HTTP operation is unavailable.",
     "error.incompleteIndex": "The paired index transfer is incomplete.",
     "error.intentBinding": "Some parts of the interpreted request could not be validated. No new analysis was started.",
@@ -4599,6 +4606,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Restore Agent proposal",
     "selection.search": "Search",
     "selection.searchTraits": "Search traits",
+    "selection.selectedCount": "{selected} of {total} selected",
     "selection.species": "Species",
     "selection.studies": "Studies",
     "selection.umapCentroidDistance": "UMAP centroid distance",
@@ -5256,6 +5264,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent no pudo completar esta solicitud.",
     "error.h5adSourceMismatch": "El plan no utiliza el H5AD registrado seleccionado.",
     "error.h5adSpeciesRequired": "Declare la especie del conjunto de datos para la inferencia con el modelo de destino.",
+    "error.hgncAmbiguous": "Coinciden varios vocabularios de HGNC. Solicite al administrador que configure una única versión aprobada para este análisis.",
+    "error.hgncInvalid": "No se pudo verificar el vocabulario de HGNC. Solicite al administrador que revise el archivo registrado y su suma de comprobación.",
+    "error.hgncMissing": "Falta el vocabulario aprobado de HGNC. Solicite al administrador que instale la versión necesaria en la biblioteca de recursos científicos.",
     "error.httpOperation": "La operación HTTP solicitada no está disponible.",
     "error.incompleteIndex": "La transferencia del índice asociado está incompleta.",
     "error.intentBinding": "No se pudieron validar algunos elementos de la solicitud interpretada. No se inició ningún análisis nuevo.",
@@ -5936,6 +5947,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Restaurar la propuesta de Agent",
     "selection.search": "Buscar",
     "selection.searchTraits": "Buscar rasgos",
+    "selection.selectedCount": "{selected} de {total} seleccionados",
     "selection.species": "Especie",
     "selection.studies": "Estudios",
     "selection.umapCentroidDistance": "Distancia entre centroides UMAP",
@@ -6593,6 +6605,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent n’a pas pu traiter cette demande.",
     "error.h5adSourceMismatch": "Le plan n’utilise pas le fichier H5AD enregistré sélectionné.",
     "error.h5adSpeciesRequired": "Déclarez l’espèce du jeu de données pour l’inférence avec le modèle cible.",
+    "error.hgncAmbiguous": "Plusieurs vocabulaires du HGNC correspondent. Demandez à l’administrateur de configurer une seule version approuvée pour cette analyse.",
+    "error.hgncInvalid": "La vérification du vocabulaire du HGNC a échoué. Demandez à l’administrateur de vérifier le fichier enregistré et sa somme de contrôle.",
+    "error.hgncMissing": "Le vocabulaire approuvé du HGNC est absent. Demandez à l’administrateur d’installer la version requise dans la bibliothèque de ressources scientifiques.",
     "error.httpOperation": "L’opération HTTP demandée est indisponible.",
     "error.incompleteIndex": "Le transfert de l’index associé est incomplet.",
     "error.intentBinding": "Certains éléments de la demande interprétée n’ont pas pu être validés. Aucune nouvelle analyse n’a été lancée.",
@@ -7273,6 +7288,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Rétablir la proposition d’Agent",
     "selection.search": "Rechercher",
     "selection.searchTraits": "Rechercher des caractères",
+    "selection.selectedCount": "{selected} sur {total} sélectionnés",
     "selection.species": "Espèce",
     "selection.studies": "Études",
     "selection.umapCentroidDistance": "Distance entre centroïdes UMAP",
@@ -7930,6 +7946,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent はこの要求を完了できませんでした。",
     "error.h5adSourceMismatch": "計画では、選択した登録済み H5AD を使用しません。",
     "error.h5adSpeciesRequired": "対象モデルで推論するため、データセットの生物種を宣言してください。",
+    "error.hgncAmbiguous": "該当する HGNC 語彙が複数あります。管理者にこの解析用の承認版を 1 つ設定するよう依頼してください。",
+    "error.hgncInvalid": "HGNC 語彙の検証に失敗しました。管理者に登録ファイルとチェックサムの確認を依頼してください。",
+    "error.hgncMissing": "必要な HGNC 承認遺伝子語彙がありません。管理者に必要な版を科学リソースライブラリにインストールするよう依頼してください。",
     "error.httpOperation": "要求された HTTP 操作は利用できません。",
     "error.incompleteIndex": "対応するインデックスの転送が完了していません。",
     "error.intentBinding": "解釈した要求の一部を検証できませんでした。新しい解析は開始されていません。",
@@ -8610,6 +8629,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Agent の提案に戻す",
     "selection.search": "検索",
     "selection.searchTraits": "形質を検索",
+    "selection.selectedCount": "{total} 件中 {selected} 件を選択",
     "selection.species": "生物種",
     "selection.studies": "研究",
     "selection.umapCentroidDistance": "UMAP 重心間距離",
@@ -9267,6 +9287,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent가 이 요청을 완료하지 못했습니다.",
     "error.h5adSourceMismatch": "계획에서 선택한 등록 H5AD를 사용하지 않습니다.",
     "error.h5adSpeciesRequired": "대상 모델 추론을 위해 데이터 세트의 종을 선언하세요.",
+    "error.hgncAmbiguous": "일치하는 HGNC 목록이 여러 개입니다. 관리자에게 분석에 사용할 승인 버전 하나를 설정하도록 요청하세요.",
+    "error.hgncInvalid": "HGNC 목록 검증에 실패했습니다. 관리자에게 등록된 파일과 체크섬 확인을 요청하세요.",
+    "error.hgncMissing": "필요한 HGNC 승인 유전자 목록이 없습니다. 관리자에게 과학 리소스 라이브러리에 해당 버전을 설치하도록 요청하세요.",
     "error.httpOperation": "요청한 HTTP 작업을 사용할 수 없습니다.",
     "error.incompleteIndex": "대응하는 인덱스의 전송이 완료되지 않았습니다.",
     "error.intentBinding": "해석한 요청의 일부를 검증하지 못했습니다. 새 분석은 시작되지 않았습니다.",
@@ -9947,6 +9970,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "Agent 제안 복원",
     "selection.search": "검색",
     "selection.searchTraits": "형질 검색",
+    "selection.selectedCount": "{total}개 중 {selected}개 선택",
     "selection.species": "종",
     "selection.studies": "연구",
     "selection.umapCentroidDistance": "UMAP 중심점 거리",
@@ -10604,6 +10628,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent 未能完成此请求。",
     "error.h5adSourceMismatch": "计划没有使用所选的已登记 H5AD。",
     "error.h5adSpeciesRequired": "请声明用于目标模型推断的数据集物种。",
+    "error.hgncAmbiguous": "有多个匹配的 HGNC 词表。请联系管理员为本次分析配置唯一的核准版本。",
+    "error.hgncInvalid": "HGNC 词表验证失败。请联系管理员检查已注册的文件及校验和。",
+    "error.hgncMissing": "缺少所需的 HGNC 核准基因词表。请联系管理员在科学资源库中安装所需版本。",
     "error.httpOperation": "请求的 HTTP 操作不可用。",
     "error.incompleteIndex": "配套索引传输不完整。",
     "error.intentBinding": "未能验证解读后的部分请求内容，分析尚未开始。",
@@ -11284,6 +11311,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "恢复Agent 建议",
     "selection.search": "搜索",
     "selection.searchTraits": "搜索性状",
+    "selection.selectedCount": "已选 {selected} / {total}",
     "selection.species": "物种",
     "selection.studies": "研究数",
     "selection.umapCentroidDistance": "UMAP 质心距离",
@@ -11941,6 +11969,9 @@ const UI_CATALOG = {
     "error.genericRequest": "Agent 無法完成此要求。",
     "error.h5adSourceMismatch": "此計畫未使用所選已登錄的 H5AD。",
     "error.h5adSpeciesRequired": "請宣告資料集的物種，供目標模型推論使用。",
+    "error.hgncAmbiguous": "有多個相符的 HGNC 詞表。請聯絡管理員為本次分析設定唯一的核准版本。",
+    "error.hgncInvalid": "HGNC 詞表驗證失敗。請聯絡管理員檢查已註冊的檔案及校驗和。",
+    "error.hgncMissing": "缺少所需的 HGNC 核准基因詞表。請聯絡管理員在科學資源庫中安裝所需版本。",
     "error.httpOperation": "要求的 HTTP 操作無法使用。",
     "error.incompleteIndex": "配對索引尚未傳輸完畢。",
     "error.intentBinding": "無法驗證解讀後的部分要求內容，分析尚未開始。",
@@ -12621,6 +12652,7 @@ const UI_CATALOG = {
     "selection.restoreAgentProposal": "還原 Agent 的提案",
     "selection.search": "搜尋",
     "selection.searchTraits": "搜尋性狀",
+    "selection.selectedCount": "已選 {selected} / {total}",
     "selection.species": "物種",
     "selection.studies": "研究",
     "selection.umapCentroidDistance": "UMAP 群中心距離",
@@ -12961,7 +12993,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -13330,11 +13362,15 @@ function submittedClarification(turnId) {
     && submission?.body.clarification_choice?.question_turn_id === turnId;
 }
 
-function clarificationAnswerText(answers, wording) {
-  return answers.map(({text, label, value}) => {
+function clarificationAnswerText(answers, language) {
+  return answers.map(({text, label, value, selected_labels}) => {
+    if (selected_labels) {
+      const values = new Intl.ListFormat(displayLocale(language)).format(selected_labels.map(String));
+      return uiMessage(language, "preparation.selectedValues", {title: `${label} (${selected_labels.length})`, values});
+    }
     if (text != null) return text;
     const scalar = ["string", "number", "boolean"].includes(typeof value);
-    const rendered = typeof value === "boolean" ? wording(value ? "conversation.yes" : "conversation.no")
+    const rendered = typeof value === "boolean" ? uiMessage(language, value ? "conversation.yes" : "conversation.no")
       : typeof value === "string" ? value : JSON.stringify(value);
     return answers.length === 1 && scalar ? rendered : `${label} · ${rendered}`;
   }).join("\n");
@@ -13401,7 +13437,7 @@ function renderHistory({presentationOnly = false} = {}) {
     article.dataset.controlLanguage = language || "";
     article.lang = displayLocale(language);
     let researcherText = turn.utterance;
-    if (!researcherText && turn.preparation_answers?.length) researcherText = clarificationAnswerText(turn.preparation_answers, wording);
+    if (!researcherText && turn.preparation_answers?.length) researcherText = clarificationAnswerText(turn.preparation_answers, language);
     if (!researcherText && turn.preparation_action) researcherText = wording(preparationActionMessage(turn.preparation_action));
     if (!researcherText && turn.rerun_revision_id) researcherText = wording("editor.run");
     if (!researcherText && liveHere && state.submission?.body.turn_id === turn.turn_id) researcherText = state.submission.answer;
@@ -13606,7 +13642,7 @@ function renderHistory({presentationOnly = false} = {}) {
               } else {
                 const value = option.field_presentation?.label ?? option.display_label ?? option.label;
                 const answer = option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis")
-                  : clarificationAnswerText([{value}], wording);
+                  : clarificationAnswerText([{value}], language);
                 submitRequest("", null, {question_turn_id: turn.turn_id, handle: option.handle}, null, answer);
               }
             });
@@ -15621,8 +15657,7 @@ function renderTurnRecords() {
     metadata.dataset.detailKey = "turn-details";
     const metadataLabel = document.createElement("summary");
     metadataLabel.dataset.actionKey = "turn-details";
-    const answers = turn.preparation_answers?.map(answer => answer.text || [answer.label,
-      typeof answer.value === "object" ? JSON.stringify(answer.value) : answer.value].join(" · ")).join(", ");
+    const answers = clarificationAnswerText(turn.preparation_answers || [], language);
     const instruction = turn.utterance || answers || (turn.preparation_action ? wording(preparationActionMessage(turn.preparation_action)) : "") || turn.response?.text || turn.turn_id;
     metadataLabel.textContent = instruction.slice(0, 160);
     metadata.append(metadataLabel);
@@ -16142,7 +16177,7 @@ function pendingSelection(form, language, submit) {
     form.readSelection = () => selected.size ? read() : undefined;
   }
   update();
-  return {list, finish,
+  return {list, finish, read,
     add(key, value, label) { selected.set(key, {value, label}); update(); },
     relabel(key, label) {
       if (selected.has(key)) { selected.get(key).label = label; update(); }
@@ -16151,6 +16186,8 @@ function pendingSelection(form, language, submit) {
 
 function buildSelection(form, spec, wording, submit, tool, language) {
   const pending = pendingSelection(form, language, submit);
+  const labels = new Map(spec.items.map(item => [item.value, item.confirmation_label ?? item.label]));
+  form.selectedLabels = () => pending.read().map(value => labels.get(value));
   const gwas = tool === "analyze_gwas_enrichment";
   const fields = {cluster: "editor.cluster", category: "selection.category", species: "selection.species"};
   const categories = {shared: "preparation.shared", species_specific: "preparation.speciesSpecific"};
@@ -16324,7 +16361,8 @@ function groupedParameters(turnId, items, options, language) {
       fields.append(input);
       return () => {
         const override = input.readOverride?.();
-        if (override) return {handle: first.handle, label, value: override.value, override};
+        if (override) return {handle: first.handle, label, value: override.value, override,
+          selected_labels: input.selectedLabels?.()};
       };
     }
     const caption = document.createElement("label");
@@ -16367,7 +16405,7 @@ function groupedParameters(turnId, items, options, language) {
     startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
       ...selectedModelConfiguration(), parameter_overrides: [...settings.values()],
       clarification_choice: {question_turn_id: turnId, handles: answers.map(row => row.handle)}},
-      clarificationAnswerText(answers, id => uiMessage(language, id)));
+      clarificationAnswerText(answers, language));
   });
   return form;
 }
@@ -16385,7 +16423,8 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
     if (state.posting || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
     startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
       ...selectedModelConfiguration(), clarification_choice: question,
-      parameter_overrides: [overrideFor(value)]});
+      parameter_overrides: [overrideFor(value)]}, form.selectedLabels
+        ? clarificationAnswerText([{label: name, selected_labels: form.selectedLabels()}], language) : "");
   };
   if (option.selection_builder || option.indexed_selection) {
     const wrap = value => option.member ? {[option.member]: value} : value;
@@ -16427,38 +16466,45 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
   }
   if (option.multiple_selection) {
     form.classList.add("selection-list");
-    const all = option.offer_select_all ? document.createElement("input") : null;
-    if (all) {
-      all.type = "checkbox";
-      const label = document.createElement("label");
-      label.className = "selection-row selection-all";
-      label.append(all, bindMessage(document.createElement("span"), "editor.selectAll", language)); form.append(label);
-    }
+    const all = document.createElement("input"), label = document.createElement("label");
+    const count = document.createElement("span"), list = document.createElement("div");
+    all.type = "checkbox";
+    label.className = "selection-row selection-all";
+    count.className = "muted small";
+    count.setAttribute("aria-live", "polite");
+    label.append(all, bindMessage(document.createElement("span"), "editor.selectAll", language), count);
+    list.className = "selection-options";
+    form.append(label, list);
     const boxes = option.multiple_selection.map(choice => {
       const box = document.createElement("input");
-      box.type = "checkbox"; box.value = choice.value; box.checked = option.select_all;
+      box.type = "checkbox"; box.value = choice.value;
+      box.disabled = Boolean(choice.disabled) || choice.available === false;
+      box.checked = !box.disabled && option.select_all;
       const item = document.createElement("label");
       item.className = "selection-row";
-      item.append(box, selectionCaption(choice)); form.append(item);
+      item.append(box, selectionCaption(choice)); list.append(item);
       return box;
     });
     const apply = document.createElement("button");
     apply.type = "submit"; bindMessage(apply, "editor.applyAndContinue", language);
-    const update = (event) => {
-      if (all && event?.target === all) boxes.forEach(box => { box.checked = all.checked; });
-      const checked = boxes.filter(box => box.checked).length;
-      if (all) {
-        all.checked = checked === boxes.length;
-        all.indeterminate = checked > 0 && checked < boxes.length;
-      }
+    const selected = () => option.multiple_selection.filter((_, i) => !boxes[i].disabled && boxes[i].checked);
+    const selectedValues = () => selected().map(choice => choice.value);
+    form.selectedLabels = () => selected().map(choice => choice.confirmation_label ?? choice.label);
+    const update = event => {
+      const enabled = boxes.filter(box => !box.disabled);
+      if (event?.target === all) enabled.forEach(box => { box.checked = all.checked; });
+      const checked = selected().length;
+      all.disabled = !enabled.length;
+      all.checked = checked > 0 && checked === enabled.length;
+      all.indeterminate = checked > 0 && checked < enabled.length;
+      bindMessage(count, "selection.selectedCount", language, {selected: checked, total: boxes.length});
       apply.disabled = state.posting || checked === 0;
     };
-    const selectedValues = () => boxes.flatMap((box, i) => box.checked ? [option.multiple_selection[i].value] : []);
     form.addEventListener("change", update); update();
     if (grouped) {
       form.readOverride = () => {
         const value = selectedValues();
-        if (!value.length) { boxes[0].focus(); return; }
+        if (!value.length) { all.focus(); return; }
         return overrideFor(option.member ? {[option.member]: value} : value);
       };
       return form;
@@ -16538,7 +16584,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
       if (!override) return;
       startSubmission({turn_id: newTurnId(), expected_generation: generation, utterance: "",
         ...selectedModelConfiguration(), clarification_choice: question, parameter_overrides: [override]},
-        clarificationAnswerText([{value: spec.kwarg ? override.value[spec.argument] : override.value}], wording));
+        clarificationAnswerText([{value: spec.kwarg ? override.value[spec.argument] : override.value}], language));
     });
     updateControls();
   }).catch(() => {

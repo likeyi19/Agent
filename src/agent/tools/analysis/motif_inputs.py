@@ -435,7 +435,7 @@ def populations(args, sources, entries, *, interactive=False, unavailable=()):
                     argument = role_argument(source, 'groups')
                     raise ScientificInputRequired(ScientificInputRequirement(argument, argument, 'scalar',
                         applicability={'multiple_selection': [group_offer(row) for row in available],
-                                       'select_all': False, 'offer_select_all': True}))
+                                       'select_all': False}))
                 if wanted is not None and (not chosen or not all(chosen)):
                     if source.role != 'control':
                         raise ValueError(f'Select exact, unambiguous {source.role} groups from the actual source.')

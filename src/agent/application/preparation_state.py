@@ -115,7 +115,7 @@ def choices(interaction):
             selection = req.get('applicability', {})
             if 'multiple_selection' in selection:
                 option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
-            for field in ('offer_select_all', 'selection_mapping', 'selection_builder', 'indexed_selection', 'value_types'):
+            for field in ('selection_mapping', 'selection_builder', 'indexed_selection', 'value_types'):
                 if field in selection:
                     option[field] = selection[field]
             options.append(option)
@@ -620,22 +620,14 @@ def displayed_answers(interaction, preceding, language=None):
         else:
             value = legacy_enum_label(requirement, value, language)
         applicability = requirement.get('applicability', {})
-        if applicability.get('offer_select_all') and isinstance(value, (tuple, list)):
-            labels = {row['value']: row.get('confirmation_label', row['label']) for row in applicability['multiple_selection']}
-            selected = [labels[item] for item in value]
-            title = message(language, 'preparation.selectedPopulations')
+        options = applicability.get('multiple_selection') or applicability.get('selection_builder', {}).get('items')
+        if options and isinstance(value, (tuple, list)):
+            captions = {(type(row['value']), row['value']): row.get('confirmation_label', row['label'])
+                        for row in options}
+            selected = [captions[type(item), item] for item in value]
             if not _unsafe_fact_value(selected):
-                rows.append(dict(text=message(language, 'preparation.selectedValues', title=title, values=', '.join(selected))))
+                rows.append(dict(label=caption, selected_labels=selected))
             continue
-        if isinstance(value, (tuple, list)) and requirement.get('tool_name') in (
-                'interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
-            options = applicability.get('multiple_selection') or applicability.get('selection_builder', {}).get('items')
-            if options:
-                labels = {row['value']: row['label'] for row in options}
-                selected = [labels[item] for item in value]
-                if not _unsafe_fact_value(selected):
-                    rows.append(dict(text=f"{caption} · {', '.join(selected)}"))
-                continue
         if isinstance(value, Mapping) and applicability.get('selection_mapping'):
             title = message(language, 'preparation.selectedControls')
             pairs = []
@@ -737,7 +729,8 @@ def validate_choice(selected_requirement, selected, value):
         if not isinstance(value, list) or not value or any(type(item) not in (str, int, float, bool) for item in value):
             raise SessionConflictError('Select exact, distinct offered options.')
         identities = {(type(item), item) for item in value}
-        allowed = {(type(row['value']), row['value']) for row in rows}
+        allowed = {(type(row['value']), row['value']) for row in rows
+                   if not row.get('disabled') and row.get('available', True)}
         if len(identities) != len(value) or not identities <= allowed:
             raise SessionConflictError('Select exact, distinct offered options.')
     if rows := applicability.get('selection_mapping'):

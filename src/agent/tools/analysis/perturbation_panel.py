@@ -1,21 +1,49 @@
 """Measured-panel gene identities from the managed human annotation resource."""
-from agent.tools._file_identity import checked_file
+from agent.locales import RESOURCE_ERROR_IDS, message
+from agent.orchestration.scientific_inputs import ScientificDiagnostic
+from agent.schemas.verification_authority import AuthorityError
+from agent.tools.data.authority_context import VerificationContext, current
+from . import unified_annotation
 from .sequence_prediction import library
-from .unified_annotation import Vocabulary, approved_genes
 
 
-def hgnc_resource(catalog=None):
-    refs = {entry['resource']['approved_hgnc']['sha256']: entry['resource']['approved_hgnc']
-            for entry in (catalog or library()).entries() if entry['kind'] == 'unified_marker_reference'}
-    if len(refs) != 1:
-        raise ValueError('A unique managed approved human gene vocabulary is required')
-    ref, = refs.values()
-    checked_file(ref['path'], ref['sha256'])
-    return ref
+def _resource_error(code):
+    return ScientificDiagnostic(code, message('en', RESOURCE_ERROR_IDS[code]))
 
 
-def vocabulary(path=None):
-    return Vocabulary(approved_genes(path or hgnc_resource()['path']))
+def hgnc_resource(catalog=None, *, expected=None):
+    """Resolve the approved component by content, without opening the marker database."""
+    refs = {}
+    for entry in (catalog or library()).entries():
+        if entry['kind'] not in (unified_annotation.HGNC_KIND, unified_annotation.KIND):
+            continue
+        try:
+            files = unified_annotation.pinned_files(entry)
+            ref = entry['resource']['approved_hgnc']
+            if expected is not None and ref['sha256'] != expected:
+                continue
+            pin = next(row for row in files if row['path'] == ref['path'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _resource_error('HGNC_RESOURCE_INVALID') from exc
+        if pin != refs.setdefault(pin['path'], pin):
+            raise _resource_error('HGNC_RESOURCE_INVALID')
+    if not refs:
+        raise _resource_error('HGNC_RESOURCE_MISSING')
+    if len({pin['sha256'] for pin in refs.values()}) != 1:
+        raise _resource_error('HGNC_RESOURCE_AMBIGUOUS')
+    try:
+        if (current() or VerificationContext()).files(refs) != [refs[path] for path in sorted(refs)]:
+            raise _resource_error('HGNC_RESOURCE_INVALID')
+    except (OSError, AuthorityError) as exc:
+        raise _resource_error('HGNC_RESOURCE_INVALID') from exc
+    # Identical managed copies have exactly the same vocabulary identity.
+    path = min(refs)
+    return dict(path=path, sha256=refs[path]['sha256'])
+
+
+def vocabulary(path=None, *, expected=None):
+    path = path or hgnc_resource(expected=expected)['path']
+    return unified_annotation.Vocabulary(unified_annotation.approved_genes(path))
 
 
 def identities(labels, vocab, *, allow_unmatched=False):

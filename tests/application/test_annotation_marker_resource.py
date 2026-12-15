@@ -162,3 +162,53 @@ def test_publication_pins_bound_release_after_default_switch(library, monkeypatc
     sources[0]['size_bytes'] += 1
     with pytest.raises(AuthorityError):
         publication.verify_marker_reference(dict(manifest, sources=sources), dict(facts, descriptor=first))
+
+
+def test_standalone_hgnc_identity_and_ambiguity(library, tmp_path):
+    from agent.locales import localized_public_error
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis.perturbation_panel import hgnc_resource, identities, vocabulary
+
+    def check_error(code):
+        with pytest.raises(ScientificDiagnostic) as failure:
+            hgnc_resource(library)
+        assert failure.value.code == code
+        assert 'HGNC' in localized_public_error('zh-CN', code, str(failure.value))
+
+    def register(name, contents):
+        path = tmp_path / name
+        path.write_text(contents)
+        return library.install('approved_hgnc', dict(approved_hgnc=dict(path=str(path), sha256=file_sha256(path))),
+                               own_files=True, label='Approved genes', provenance='Test fixture', usage='Test', version=name)
+
+    check_error('HGNC_RESOURCE_MISSING')
+    with pytest.raises(ValueError, match='columns'):
+        register('bad', 'symbol\nA\n')
+    first = ('hgnc_id\tsymbol\tensembl_gene_id\tentrez_id\talias_symbol\tprev_symbol\tstatus\n'
+             'HGNC:1\tA\tENSG1\t1\tshared\told-A\tApproved\n'
+             'HGNC:2\tB\tENSG2\t2\tshared\t\tApproved\n')
+    entry = register('first', first)
+    ref = hgnc_resource(library)
+    assert ref == library.check(entry)['approved_hgnc']
+    assert not library.choices()
+    assert Path(ref['path']).is_relative_to(tmp_path / 'references/gene-annotations/hgnc')
+    vocab = vocabulary(ref['path'])
+    resolved, unmatched = identities(['A', 'HGNC:1', 'ENSG1', 'old-A', 'shared', 'unknown'], vocab, allow_unmatched=True)
+    assert set(resolved.values()) == {'HGNC:1'}
+    assert unmatched['shared']['candidate_hgnc_ids'] == ['HGNC:1', 'HGNC:2']
+    assert unmatched['unknown']['status'] == 'unresolved'
+    register('same', first)
+    assert hgnc_resource(library)['sha256'] == ref['sha256']
+    Path(ref['path']).write_text('corrupt')
+    check_error('HGNC_RESOURCE_INVALID')
+    Path(ref['path']).write_text(first)
+    register('second', first.replace('old-A', 'former-A'))
+    check_error('HGNC_RESOURCE_AMBIGUOUS')
+    assert hgnc_resource(library, expected=ref['sha256'])['sha256'] == ref['sha256']
+
+
+def test_hgnc_component_does_not_open_marker_database(library):
+    from agent.tools.analysis.perturbation_panel import hgnc_resource
+    entry = install(library, 'fixture')
+    Path(entry['resource']['database']['path']).unlink()
+    assert hgnc_resource(library) == entry['resource']['approved_hgnc']

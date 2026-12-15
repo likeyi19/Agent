@@ -43,6 +43,15 @@ numerical distributions or a cross-tabulation heatmap. Request
 `figure=proportion` for category proportions with all observations within
 each selected group as the denominator.
 
+## Filter cells
+
+For `subset_cells`, `criteria={"field_1":"sample","notna_1":true}` retains
+cells with a non-missing sample. Use `isna_1` to retain missing observations.
+These predicates use pandas missingness on the stored column. Strings such
+as `NA`, `Unknown` and `control` remain ordinary labels. No category choice
+is needed. Add conditions such as `"field_2":"depth","ge_2":5` to intersect
+with a numeric range. Category exclusion alone still retains missing values.
+
 ## Partition cells
 
 `split_cells` partitions the complete dataset. Use `subset_cells` to filter

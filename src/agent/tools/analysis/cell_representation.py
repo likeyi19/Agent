@@ -398,7 +398,7 @@ def selected_genes(value):
     return list(value)
 
 
-def reference_gene_choices(path, sha256, column, control):
+def reference_gene_choices(path, sha256, column, control, *, vocab=None):
     from collections import Counter
     import h5py
     from anndata.io import read_elem
@@ -414,7 +414,7 @@ def reference_gene_choices(path, sha256, column, control):
     if control not in counts or any(not isinstance(v, str) or not v.strip() for v in counts):
         raise ValueError('Check the control identity and missing condition labels.')
     from .perturbation_panel import identities, vocabulary
-    vocab = vocabulary()
+    vocab = vocab or vocabulary()
     ids, _ = identities((name for name in counts if name != control), vocab)
     totals = Counter()
     for label, key in ids.items():
@@ -431,18 +431,21 @@ def model_gene_choices(training):
 
 def _prepare_pt_panel(tool, arguments, training, context):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
+    from .perturbation_panel import selected_symbols, vocabulary
     field = 'training_genes' if tool == PT_TRAIN else 'target_genes'
     if tool == PT_TRAIN:
         column, control = arguments.get('condition_column'), arguments.get('control_label')
         observed = context.existing(arguments['input_path'])
         if not observed or not column or not control:
             return
+        vocab = vocabulary()
         try:
-            rows = reference_gene_choices(observed.path, observed.sha256, column, control)
+            rows = reference_gene_choices(observed.path, observed.sha256, column, control, vocab=vocab)
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     elif training:
         rows = model_gene_choices(training)
+        vocab = vocabulary(expected=training['annotation_resources']['hgnc'])
     else:
         return
     if not rows:
@@ -453,8 +456,7 @@ def _prepare_pt_panel(tool, arguments, training, context):
             messages=(('Select supervised perturbations. Unchecked genes are held out.' if tool == PT_TRAIN else
                        'Select genes for independent single-gene predictions.'),)), bindings=arguments)
     try:
-        from .perturbation_panel import selected_symbols, vocabulary
-        genes = selected_symbols(selected_genes(arguments[field]), vocabulary())
+        genes = selected_symbols(selected_genes(arguments[field]), vocab)
     except ValueError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     if not set(genes).issubset(row['value'] for row in rows):
@@ -1083,9 +1085,7 @@ def _execute(tool, args, execution_identity, *, prior=None):
         sources.update(pt_resources.values())
     elif tool == PT_PREDICT:
         from .perturbation_panel import hgnc_resource
-        ref = hgnc_resource(catalog)
-        if saved['annotation_resources']['hgnc'] != ref['sha256']:
-            raise ValueError('Query requires the training HGNC vocabulary')
+        ref = hgnc_resource(catalog, expected=saved['annotation_resources']['hgnc'])
         sources.add(ref['path'])
     baseline_publication = None
     if tool in (ko.SIMULATE,ko.REFERENCE) and options.get('baseline_embedding_path'):

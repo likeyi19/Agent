@@ -238,7 +238,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     from epiagent.dataset import CellDataset, collate_fn
     from anndata.io import write_elem
     from .osp_figure import state_projection
-    from .scientific_figures import panels, save
+    from .scientific_figures import panels, save, umap_point_size
     original = selected_genes(options['target_genes'])
     resolved, _ = identities(original, vocabulary(hgnc_path))
     graph = saved['graph']
@@ -314,8 +314,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         write_elem(h['uns'],'pt_state_projection',projection)
         if 'coordinates' in projection:
             fig,(ax,) = panels()
+            size = umap_point_size(len(groups))
             for label in dict.fromkeys(groups):
-                ax.scatter(*projection['coordinates'][np.asarray(groups)==label].T,s=14,label=label)
+                ax.scatter(*projection['coordinates'][np.asarray(groups)==label].T,s=size,label=label)
             ax.set(xlabel='UMAP 1',ylabel='UMAP 2',title='Joint query cell states'); ax.legend()
             save(fig,root,'pt-states.png')
         query_contexts = sorted(set(map(str,data.obs[context].dropna()))) if context in data.obs else []

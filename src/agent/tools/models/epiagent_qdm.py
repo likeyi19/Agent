@@ -64,13 +64,14 @@ def _neighbors(path, query_ids, details):
 
 def _figure(joint, reference, query, columns, metrics, root, seed):
     import scanpy as sc
-    from .scientific_figures import composition, panels, save
+    from .scientific_figures import composition, panels, save, umap_point_size
     neighbors = min(15, joint.n_obs - 1)
     if neighbors >= 2:
         sc.pp.neighbors(joint, n_neighbors=neighbors, use_rep=QUERY_KEY, random_state=seed)
         sc.tl.umap(joint, random_state=seed, init_pos='random' if joint.n_obs <= 3 else 'spectral')
         fig,(ax,) = panels(width=6)
-        sc.pl.umap(joint,color='source',ax=ax,title='Joint reference and query UMAP',show=False)
+        size = umap_point_size(joint.n_obs)
+        sc.pl.umap(joint,color='source',size=size,ax=ax,title='Joint reference and query UMAP',show=False)
         save(fig, root, 'qdm-source.png')
     if columns:
         if neighbors >= 2:
@@ -80,7 +81,7 @@ def _figure(joint, reference, query, columns, metrics, root, seed):
             fig,axes=panels(len(columns),width=5)
             for i,(metric,column) in enumerate(columns.items()):
                 joint.obs[metric]=pd.Categorical([*reference,*query.obs[column]],categories=populations)
-                sc.pl.umap(joint,color=metric,palette=colors,ax=axes[i],title=metric+' label transfer',
+                sc.pl.umap(joint,color=metric,size=size,palette=colors,ax=axes[i],title=metric+' label transfer',
                            legend_loc='right margin' if i==len(columns)-1 else None,show=False)
             save(fig,root,'qdm-transfer.png')
         composition({metric:query.obs[col] for metric,col in columns.items()},root,

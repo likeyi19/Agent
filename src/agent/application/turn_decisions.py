@@ -1948,6 +1948,8 @@ def _intent_instructions():
         'Use distinct positive condition indexes and positive category indexes within each list. field_1 quotes an explicitly named obs column; omit it for a field described only by meaning so Preparation can match actual values. '
         'in_1_1, in_1_2 each quote a single value to retain from field 1 (union); out_1_1 quotes a value to exclude. Use a new field index for other fields (intersection). '
         'gt_1, ge_1, lt_1, le_1, eq_1 and ne_1 quote the numeric threshold with kind=number, or quote comparison wording with kind=string if the threshold is missing. '
+        'For missing observations use isna_1 to retain missing values or notna_1 to retain present values (including when dropping missing values). '
+        'Quote the directive as kind=string. These unary tests need no category operands. Literal category labels remain ordinary in/out values. '
         'For unspecified exclusion categories quote the exclusion wording as out_1. For choosing categories from an explicitly named field, supply only field_1. '
         'Preparation handles these missing operands. Example: “筛选出这个数据集中 D17 供体的细胞” has one member in_1_1 (string D17). '
         'Use exact typed metadata labels and retain the whole filtering and downstream objective.',

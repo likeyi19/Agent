@@ -66,6 +66,10 @@ def assert_equal(actual, expected):
 
 
 @pytest.mark.parametrize(('criteria', 'indices'), [
+    ({'field_1': 'sample', 'isna_1': True}, [3]),
+    ({'field_1': 'depth', 'notna_1': True}, [0, 1, 2, 3, 5]),
+    ({'field_1': 'flag', 'isna_1': True}, [2]),
+    ({'field_1': 'sample', 'notna_1': True, 'out_1_1': 'C', 'field_2': 'depth', 'gt_2': 4}, [2, 5]),
     ({'field_1': 'sample', 'in_1_1': 'A'}, [0, 2]),
     ({'field_1': 'sample', 'in_1_1': 'B', 'in_1_2': 'A'}, [0, 1, 2, 5]),
     ({'field_1': 'sample', 'out_1_1': 'B'}, [0, 2, 3, 4]),
@@ -119,8 +123,8 @@ def test_actual_field_choices_category_choices_and_numeric_threshold(source, reg
     req, = unmatched.value.requirements
     assert req.applicability['subset_missing'] == 'unused'
     assert req.applicability['multiple_selection'] == (
-        {'value': '"A"', 'label': 'A (2)'}, {'value': '"B"', 'label': 'B (2)'},
-        {'value': '"C"', 'label': 'C (1)'})
+        {'value': '"A"', 'label': 'A (2)', 'confirmation_label': 'A'}, {'value': '"B"', 'label': 'B (2)', 'confirmation_label': 'B'},
+        {'value': '"C"', 'label': 'C (1)', 'confirmation_label': 'C'})
     assert prepared(registry, source, {'field_1': 'sample'}, {'in_1': ['"A"', '"C"']})['filters'] == [
         {'field': 'sample', 'mode': 'in', 'values': ['A', 'C']}]
     with pytest.raises(ScientificInputRequired) as threshold:
@@ -212,6 +216,7 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
         parameter_overrides=[dict(tool=model.target, step_id=choice['step_id'], argument='selections',
                                   value={'in_1': ['"B"']})])
     second, second_step = accepted(continuation)
+    assert continuation.to_dict()['preparation_answers'] == [dict(label='sample', selected_labels=['B'])]
     assert second_step.result['n_original_cells'] == 4
     assert second_step.result['n_cells'] == 2
     assert second_step.result['source_identity']['sha256'] == first_step.result['matrix_sha256']
@@ -329,3 +334,52 @@ def test_live_interpreter_schema_offers_numbered_subset_members(registry):
     assert accepts(schema, response)
     members[1]['name'] = 'in_1_0'
     assert not accepts(schema, response)
+
+
+@pytest.mark.parametrize('utterance, directive, field, mode, rows', [
+    ('去除基因扰动标签缺失的细胞，只保留有基因扰动标签的细胞。', '只保留有基因扰动标签的细胞', None, 'notna', [0, 1, 2, 4, 5]),
+    ('Retain cells missing sample.', 'missing', 'sample', 'isna', [3]),
+    ('Keep nonmissing depth.', 'nonmissing', 'depth', 'notna', [0, 1, 2, 3, 5]),
+])
+def test_missingness_interpreter_contract(registry, source, utterance, directive, field, mode, rows):
+    from agent.application.dialogue_execution import _bind_arguments
+    from agent.application.turn_decisions import decision_schema
+    from test_interpretation_protocol import accepts, context, execute, interpret_value
+
+    members = [dict(name=mode + '_1', kind='string', literal=directive, evidence=utterance)]
+    if field:
+        members.append(dict(name='field_1', kind='string', literal=field, evidence=utterance))
+    proposal = execute([dict(tool='subset_cells', argument='criteria', native_function=None, members=members)],
+                       target='subset_cells')
+    proposal['roles'] = [dict(tool='subset_cells', port='dataset', source='source.0')]
+    public = context(registry)
+    assert accepts(decision_schema(public, utterance=utterance), dict(turn_schema_version=1, decision=proposal))
+    decision = interpret_value(proposal, utterance, public)
+    criteria, = _bind_arguments(registry, utterance, {}, decision.arguments).values()
+    if not field:
+        with pytest.raises(ScientificInputRequired) as missing:
+            prepared(registry, source, criteria)
+        question, = missing.value.requirements
+        assert question.member == 'field_1' and 'sample' in question.choices
+    args = prepared(registry, source, criteria, {} if field else {'field_1': 'sample'})
+    assert args['filters'] == [dict(field=field or 'sample', mode=mode)]
+    assert cell_subsetting.positions(ad.read_h5ad(source).obs, args['filters']) == rows
+
+
+def test_missingness_is_independent_of_category_spelling(tmp_path, registry):
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+
+    obs = pd.DataFrame({'x': pd.Categorical(['NA', None, 'Unknown', 'control', '', 'NaN'])},
+                       index=list('zaybxc'))
+    path = tmp_path / 'labels.h5ad'
+    ad.AnnData(obs=obs).write_h5ad(path)
+    args = prepared(registry, path, {'field_1': 'x', 'notna_1': True})
+    result = cell_subsetting._execute(dict(args, output_dir=str(tmp_path / 'output')), 'labels')
+    assert result['parameters']['filters'] == [dict(field='x', mode='notna')]
+    assert result['source_identity']['sha256'] == args['input_sha256']
+    assert ad.read_h5ad(result['matrix_path']).obs.x.tolist() == ['NA', 'Unknown', 'control', '', 'NaN']
+    for invalid in (False, '', 1):
+        with pytest.raises(ScientificDiagnostic):
+            prepared(registry, path, {'field_1': 'x', 'notna_1': invalid})
+    with pytest.raises(ValueError, match='no category'):
+        cell_subsetting.positions(obs, [dict(field='x', mode='isna', values=['NA'])])

@@ -364,7 +364,7 @@ def _prepare_population(args, context, source):
             raise ScientificInputRequired(replace(requirement,
                 applicability={**requirement.applicability,
                     'multiple_selection': tuple(dict(value=value, label=value) for value in choices),
-                    'select_all': False, 'offer_select_all': True},
+                    'select_all': False},
                 messages=('Select the observed reference groups to evaluate.',)), bindings=args)
         _group_selection(args.get('groups'), choices)
     return args

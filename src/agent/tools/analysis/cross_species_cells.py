@@ -112,16 +112,15 @@ def compare(data, root, options, colors):
                 color_map = dict(zip(categories, colormaps['tab10'].colors))
                 color_map[None] = '#aaa'
             by = 'species' if key == 'species' else 'annotation'
-            options_plot = dict(palette=color_map, point_size=min(48, max(1, 20000/data.n_obs)))
             for rep in reps:
                 fig = Figure(figsize=(7,5))
-                label_umap(fig,data.obsm['X_umap_'+rep],labels,labels,rep.title()+' UMAP by '+by,**options_plot)
+                label_umap(fig,data.obsm['X_umap_'+rep],labels,labels,rep.title()+' UMAP by '+by,palette=color_map)
                 save(fig,root,rep+'-'+key+'.png')
             if paired:
                 fig = Figure(figsize=(10,4.3))
                 fig.suptitle(f'Cross-species embeddings by {by}  ·  {data.n_obs:,} cells')
                 label_umap(fig,data.obsm['X_umap_raw'],labels,labels,'Raw EpiZoo',
-                           adjacent=(data.obsm['X_umap_harmony'],'Species-adjusted Harmony'),**options_plot)
+                           adjacent=(data.obsm['X_umap_harmony'],'Species-adjusted Harmony'),palette=color_map)
                 save(fig,root,'raw-harmony-'+key+'.png')
     return dict(representations=list(reps),paired_umap=paired,colorings=list(colors),batch_covariate='epizoo_species', umap=data.n_obs>=3, seed=options['seed'])
 

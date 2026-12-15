@@ -6,11 +6,12 @@ from itertools import groupby
 
 from agent.orchestration.scientific_inputs import (ScientificDiagnostic, ScientificInputRequired,
                                                    ScientificInputRequirement)
-from agent.tools.analysis.cell_subsetting import COMPARISONS, finite_number, numeric, observed_values, typed
+from agent.tools.analysis.cell_subsetting import (COMPARISONS, MISSINGNESS, finite_number, numeric,
+                                                 observed_values, typed)
 
 _INDEX = r'[1-9][0-9]*'
 CRITERION_MEMBER_PATTERN = (
-    rf'(?:(?:field|out|{"|".join(COMPARISONS)})_{_INDEX}|(?:in|out)_{_INDEX}_{_INDEX})'
+    rf'(?:(?:field|out|{"|".join((*COMPARISONS, *MISSINGNESS))})_{_INDEX}|(?:in|out)_{_INDEX}_{_INDEX})'
 )
 
 
@@ -35,8 +36,13 @@ def conditions(criteria):
             raise ScientificDiagnostic('CELL_SUBSET_INVALID_FILTER', 'An observation field must be its exact column name.')
         modes = dict.fromkeys(kind for _, kind, _, _ in rows if kind != 'field')
         for mode in modes or ('in',):
-            values = [value for _, kind, key, value in rows if kind == mode and key and key.count('_') == 2]
-            if mode in ('in', 'out'):
+            if mode in MISSINGNESS:
+                directive = next(value for _, kind, _, value in rows if kind == mode)
+                if directive is not True and not (isinstance(directive, str) and directive.strip()):
+                    raise ScientificDiagnostic('CELL_SUBSET_INVALID_FILTER', 'Supply a missingness directive or true.')
+                yield index, field, mode, None
+            elif mode in ('in', 'out'):
+                values = [value for _, kind, key, value in rows if kind == mode and key and key.count('_') == 2]
                 if any(not _category_value(value) for value in values):
                     raise ScientificDiagnostic('CELL_SUBSET_INVALID_FILTER', 'Category values must be exact scalar labels.')
                 yield index, field, mode, values
@@ -66,7 +72,7 @@ def prepare_operation(arguments, context):
     if existing is None:
         # Exact declarations can be checked once a same-plan producer publishes.
         if isinstance(source, StepOutputRef) and all(field and (
-                finite_number(value) if mode in COMPARISONS else value)
+                finite_number(value) if mode in COMPARISONS else mode in MISSINGNESS or value)
                 for _, field, mode, value in criteria):
             return dict(arguments, filters=[_filter(field, mode, value) for _, field, mode, value in criteria])
         raise ScientificDiagnostic('CELL_SUBSET_OBSERVATIONS_REQUIRED',
@@ -114,21 +120,20 @@ def prepare_operation(arguments, context):
                     field = first
                 else:
                     _ask(key, 'field_missing' if missing else 'field', missing=missing, choices=offers)
-            series = read(field)
             if comparison:
                 value = answers.get(f'{mode}_{index}', value)
                 if not finite_number(value):
                     symbol = {'gt': '>', 'ge': '≥', 'lt': '<', 'le': '≤', 'eq': '=', 'ne': '≠'}[mode]
                     _ask(f'{mode}_{index}', 'threshold', field=f'{field} {symbol}', value_types=('int', 'float'))
-            else:
-                counts = observed_values(series)
+            elif mode in ('in', 'out'):
+                counts = observed_values(read(field))
                 by_token = {_token(label): label for label, _ in counts}
                 chosen = answers.get(f'{mode}_{index}')
                 if chosen is not None:
                     value = [by_token[token] for token in chosen if token in by_token]
                 unmatched = [label for label in value if _token(label) not in by_token]
                 if unmatched or not value:
-                    options = tuple(dict(value=_token(label), label=f'{label} ({count:,})')
+                    options = tuple(dict(value=_token(label), label=f'{label} ({count:,})', confirmation_label=str(label))
                                     for label, count in counts if not _unsafe_fact_value(label))
                     if not options:
                         raise ScientificDiagnostic('CELL_SUBSET_VALUES_REQUIRED',
@@ -141,6 +146,8 @@ def prepare_operation(arguments, context):
 
 
 def _filter(field, mode, value):
+    if mode in MISSINGNESS:
+        return dict(field=field, mode=mode)
     return dict(field=field, mode=mode, **({'threshold': value} if mode in COMPARISONS else {'values': value}))
 
 

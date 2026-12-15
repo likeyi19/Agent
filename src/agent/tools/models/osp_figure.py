@@ -1,6 +1,6 @@
 """Scientific figures from OSP decoder signals and the same encoder's CLS states."""
 import numpy as np
-from .scientific_figures import panels, save
+from .scientific_figures import panels, save, umap_point_size
 
 
 def state_projection(vectors, states, cell_ids, seed):
@@ -39,9 +39,10 @@ def draw_states(root, projection):
     if 'coordinates' in projection:
         fig,(ax,)=panels()
         states=np.asarray(projection['states'])
+        size = umap_point_size(len(states))
         for group,color in zip(dict.fromkeys(states),['#54749c','#cb7138','#398069']):
             points=projection['coordinates'][states==group]
-            ax.scatter(*points.T,label=group,color=color,s=22,alpha=.85)
+            ax.scatter(*points.T,label=group,color=color,s=size,alpha=.85)
         ax.set(title=projection.get('title', 'Joint cell-state UMAP'),xlabel='UMAP 1',ylabel='UMAP 2')
         ax.legend(fontsize=9)
         save(fig,root,'osp-states.png')

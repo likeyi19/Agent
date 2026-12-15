@@ -25,6 +25,7 @@ RESULT_FIELDS = dict(status=(str,), contract_version=(str,), manifest_path=(str,
         source_identity=(dict,), software_versions=(dict,), result_slots=(list,), limitations=(str,))
 FACT_FIELDS = ('function_name', 'n_original_cells', 'n_cells', 'retained_proportion',
                'n_features', 'parameters', 'source_identity', 'software_versions', 'limitations')
+MISSINGNESS = ('isna', 'notna')
 COMPARISONS = dict(gt=operator.gt, ge=operator.ge, lt=operator.lt, le=operator.le,
                    eq=operator.eq, ne=operator.ne)
 
@@ -57,7 +58,7 @@ def combine_filters(filters):
     combined, categories = [], {}
     for condition in filters:
         key = condition['field'], condition['mode']
-        if condition['mode'] in COMPARISONS:
+        if condition['mode'] not in ('in', 'out'):
             combined.append(condition)
             continue
         if key not in categories:
@@ -78,7 +79,12 @@ def positions(obs, filters):
     for condition in filters:
         field, mode = condition['field'], condition['mode']
         series = obs[field]
-        if mode in COMPARISONS:
+        if mode in MISSINGNESS:
+            if set(condition) != {'field', 'mode'}:
+                raise ValueError('Missingness predicates take no category or threshold.')
+            selected = series.isna() if mode == 'isna' else series.notna()
+            mask &= selected.to_numpy(dtype=bool)
+        elif mode in COMPARISONS:
             value = condition['threshold']
             if not numeric(series) or not finite_number(value):
                 raise ValueError('A numeric comparison requires a real observation column and a finite threshold.')
@@ -150,9 +156,9 @@ def _execute(values, execution_identity):
         retained_proportion=selected.n_obs / original if original else 0.0,
         parameters=dict(filters=filters, inherited_graphs=list(selected.obsp),
                         inherited_representations=list(selected.obsm),
-                        missing_values='Excluded from positive matches and numeric comparisons; retained by explicit category exclusion.'),
+                        missing_values='Pandas isna/notna test missingness. Category inclusion and numeric comparisons exclude missing values. Category exclusion retains them.'),
         source_identity=dict(sha256=source['sha256'], size_bytes=source['size_bytes']),
-        software_versions=dict(anndata=version('anndata')), result_slots=[],
+        software_versions=dict(anndata=version('anndata'), pandas=version('pandas')), result_slots=[],
         limitations='AnnData sliced inherited coordinates and pairwise graphs. No local graph or embedding was computed.')
     with anndata.settings.override(allow_write_nullable_strings=True):
         selected.write_h5ad(root / 'subset.h5ad', convert_strings_to_categoricals=False)

@@ -32,6 +32,7 @@ from agent.schemas import (
     VerificationResult,
 )
 from agent.tools.analysis.figure_fonts import PRIMARY_MATPLOTLIB_FONT, matplotlib_fallback, matplotlib_fonts
+from agent.tools.models.scientific_figures import umap_point_size
 
 from .evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE,
@@ -483,10 +484,9 @@ def _categorical_palette(count: int) -> tuple[str, ...]:
     return tuple(colors)
 
 
-def _umap_point_size(n_cells: int) -> float:
-    if isinstance(n_cells, bool) or not isinstance(n_cells, int) or n_cells <= 0:
-        raise ValueError("UMAP point sizing requires a positive cell count.")
-    return float(max(1.0, min(12.0, 12000.0 / n_cells)))
+def _original_point_size(n_cells: int) -> float:
+    """Retained for t-SNE and verification of existing version 3 UMAPs."""
+    return max(1.0, min(12.0, 12000.0 / n_cells))
 
 
 def _source_artifact(
@@ -625,7 +625,10 @@ def _supported_figure_sources(
     return tuple(supported)
 
 
-def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figures=True, qc_figures=True, marker_activity_figures=True, automatic_coordinates=True) -> tuple[_FigureProjection, ...]:
+def _derive_figure_projections(
+    snapshot: _EvidenceSnapshot, *, annotation_figures=True, qc_figures=True,
+    marker_activity_figures=True, automatic_coordinates=True, umap_version=4,
+) -> tuple[_FigureProjection, ...]:
     artifacts = snapshot.payload.get("artifacts")
     if not isinstance(artifacts, list):
         raise AnalysisVisualizationError(
@@ -669,8 +672,9 @@ def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figure
                 raise AnalysisVisualizationError('VISUALIZATION_SOURCE_INVALID',
                     'Pinned native coordinates or categories are unavailable or invalid.') from exc
             categories = _first_occurrence(labels)
+            size = _original_point_size if umap_version == 3 else umap_point_size
             data = _UmapData(ids, xy, labels, categories, _categorical_palette(len(categories)) if categories else (),
-                             _umap_point_size(len(ids)), label_title=grouping['field'] if grouping else None)
+                             size(len(ids)), label_title=grouping['field'] if grouping else None)
             digest = _umap_plot_digest(data.cell_ids, data.coordinates, data.labels)
             legend_columns = max(1, math.ceil(len(data.categories) / 20))
             width_px = int((8.0 + 1.5 * (legend_columns - 1)) * _DPI)
@@ -707,7 +711,7 @@ def _derive_figure_projections(snapshot: _EvidenceSnapshot, *, annotation_figure
                 presentation.update(clustering_present=False, point_color="#4477AA")
             presentation = dict(presentation, coordinate_slot=capability['coordinates'],
                 grouping_slot=None if grouping is None else grouping['field'],
-                source_sha256=capability['source_sha256'], projection_version=3)
+                source_sha256=capability['source_sha256'], projection_version=umap_version)
         elif tool_name == "evaluate_cell_clustering":
             source = _source_artifact(
                 artifacts,
@@ -903,20 +907,22 @@ def _render_qc(figure, value):
     axes[1,2].text(0,.95, f"Measurement barcodes: {value['n_cells']:,}\nSelected filter output: {value['selected_cells'] if value['selected_cells'] is not None else 'not selected'}\n\nProfiles retain producer populations.\nNo QC recomputation, refiltering or\nscientific rerun.\n\nThresholds:\n"+'\n'.join(f'{k}: {v}' for k,v in value['thresholds'].items() if k in ('min_counts','max_counts','min_tsse','max_tsse')),va='top',fontsize=8)
 
 
-def _cell_overlay_projection(read_sources) -> tuple[_FigureProjection, ...]:
+def _cell_overlay_projection(read_sources, *, umap_version=4) -> tuple[_FigureProjection, ...]:
     """Categorical presentation of explicitly qualified, unchanged coordinates.
 
     The application reader binds accepted sources; the existing categorical
     owner supplies typed labels. This composer performs no scientific join.
     """
-    return (_cell_plot(read_sources()),)
+    return (_cell_plot(read_sources(), umap_version=umap_version),)
 
 
-def _cell_plot(value):
+def _cell_plot(value, *, umap_version=4):
     from agent.tools.analysis.categorical import _labels, is_continuous
     xy, ids = value['coordinates'], value['cell_ids']
     method = value['sources'][0].get('coordinate_method', 'UMAP')
     kind = 'tsne' if method == 't-SNE' else 'umap'
+    size = _original_point_size if kind == 'tsne' or umap_version == 3 else umap_point_size
+    point_size = size(len(ids))
     request_index = value.get('request_index')
     requested = {} if request_index is None else dict(requested_plot_indices=[request_index])
     if value['labels'] is None:
@@ -926,7 +932,7 @@ def _cell_plot(value):
             (value['sources'][0]['producing_step_id'],), tuple(value['sources']), digest, 8*_DPI, 6*_DPI, _DPI,
             dict(n_cells=len(ids), coordinate_shape=tuple(xy.shape), coordinate_dtype=str(xy.dtype),
                  legend_columns=1, correspondence=value['correspondence'], delivery='accepted_cell_overlay', **requested),
-            _UmapData(ids, xy, (), (), (), _umap_point_size(len(ids)), coordinate_method=method))
+            _UmapData(ids, xy, (), (), (), point_size, coordinate_method=method))
     if is_continuous(value['labels']):
         values = value['labels'].to_numpy(dtype=float, na_value=np.nan)
         finite = np.isfinite(values)
@@ -935,7 +941,7 @@ def _cell_plot(value):
         digest = _umap_plot_digest(ids, xy, tuple(json.dumps(item) for item in encoded))
         identity = _sha256_bytes(_canonical_json_bytes([digest, value['sources'], request_index]))
         figure_id = kind + '-continuous-' + identity[:16]
-        data = _UmapData(ids, xy, (), (), (), _umap_point_size(len(ids)),
+        data = _UmapData(ids, xy, (), (), (), point_size,
                          value['field'].split(':', 1)[-1], coordinate_method=method, continuous_values=values)
         return _FigureProjection(figure_id, kind + '_continuous', figure_id + '.png',
             tuple(s['producing_step_id'] for s in value['sources'] if 'producing_step_id' in s),
@@ -955,7 +961,7 @@ def _cell_plot(value):
         categories += (missing,)
         display.append('Missing label (not an assigned category)')
     palette = _categorical_palette(len(categories))
-    data = _UmapData(ids, xy, values, categories, palette, _umap_point_size(len(ids)),
+    data = _UmapData(ids, xy, values, categories, palette, point_size,
                      (value['field'] if request_index is None else value['field'].split(':', 1)[-1]),
                      tuple(display), method)
     columns = max(1, math.ceil(len(categories) / 20))
@@ -968,6 +974,8 @@ def _cell_plot(value):
             for t,c in zip(categories,palette)], point_size=data.point_size,
         alpha=_UMAP_ALPHA, legend_columns=columns,
         delivery='accepted_cell_overlay', **requested)
+    if kind == 'umap' and umap_version == 4:
+        presentation['projection_version'] = umap_version
     digest = _umap_plot_digest(ids, xy, values)
     # Single-overlay publications predate the indexed request identity.
     identity = digest if request_index is None else _sha256_bytes(
@@ -1749,10 +1757,21 @@ def verify_analysis_visualizations(
         automatic_coordinates = figure_set.get('automatic_coordinates', True)
         if type(automatic_coordinates) is not bool:
             raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid figure selection.")
-        projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
-            automatic_coordinates=automatic_coordinates,
-            qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
-            marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1) if cell_overlay is None else _cell_overlay_projection(cell_overlay)
+        # Reconstruct historical sizes from cell counts, never from the stored marker area.
+        versions = {record['presentation'].get('projection_version', 3)
+                    for record in source_manifest.get('figures', ())
+                    if isinstance(record, Mapping) and isinstance(record.get('presentation'), Mapping)
+                    and record.get('figure_kind') in ('umap_coordinates', 'umap_leiden', 'umap_categorical')}
+        if versions not in (set(), {3}, {4}):
+            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid UMAP projection version.")
+        umap_version = 3 if 3 in versions else 4
+        if cell_overlay is None:
+            projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
+                automatic_coordinates=automatic_coordinates, umap_version=umap_version,
+                qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
+                marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1)
+        else:
+            projections = _cell_overlay_projection(cell_overlay, umap_version=umap_version)
         plotting = source_manifest.get('plotting')
         recorded_renderer = plotting.get('renderer') if isinstance(plotting, Mapping) else None
         renderer = _renderer_contract(include_fallback=(

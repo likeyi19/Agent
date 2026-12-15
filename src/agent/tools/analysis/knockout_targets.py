@@ -253,7 +253,7 @@ def prepare(arguments, context, resource_id, reference=None):
             )
             for target, records in offered.items()
         ]
-    except ScientificInputRequired:
+    except (ScientificInputRequired, ScientificDiagnostic):
         raise
     except ValueError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc

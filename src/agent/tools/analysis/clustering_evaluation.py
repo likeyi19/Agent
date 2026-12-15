@@ -722,7 +722,8 @@ def reference_integration_evaluation(reference, tfidf, keys, batch, label, root,
     sc.pp.pca(baseline, n_comps=dimensions, random_state=seed)
     reference.obsm[keys[2]] = baseline.obsm['X_pca']
     colors = [batch] if label is None else list(dict.fromkeys([batch, label]))
-    from agent.tools.models.scientific_figures import panels, save
+    from agent.tools.models.scientific_figures import panels, save, umap_point_size
+    size = umap_point_size(reference.n_obs)
     comparison = [(batch,'rdi-batch.png')]
     if label and reference.obs[label].notna().any():
         comparison.append((label,'rdi-cell-types.png'))
@@ -740,7 +741,7 @@ def reference_integration_evaluation(reference, tfidf, keys, batch, label, root,
         sc.tl.umap(view, random_state=seed)
         reference.obsm[key + '_umap'] = view.obsm['X_umap']
         for (color,_),(fig,axes) in zip(comparison,figures):
-            sc.pl.umap(view, color=color, title=title, ax=axes[i],
+            sc.pl.umap(view, size=size, color=color, title=title, ax=axes[i],
                        legend_loc='right margin' if i==2 else None, show=False)
         usable_label = label if label and view.obs[label].notna().all() else None
         result = summary['representations'][key] = dict(neighbors=neighbors)

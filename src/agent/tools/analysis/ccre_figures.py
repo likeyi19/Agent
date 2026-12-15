@@ -4,7 +4,7 @@ from matplotlib import colormaps
 from matplotlib.colors import to_rgb
 from matplotlib.ticker import MaxNLocator, PercentFormatter, StrMethodFormatter
 
-from agent.tools.models.scientific_figures import panels, save
+from agent.tools.models.scientific_figures import panels, save, umap_point_size
 
 CATEGORY_COLORS = {'anchor_specific': '#4169a2', 'partner_specific': '#bd6637', 'shared': '#258476'}
 METHOD_COLORS = {'embedding': '#425e96', 'random': '#9a7050'}
@@ -64,6 +64,7 @@ def landscape(root, data, lineage, composition, *, grouping='louvain'):
     cluster_colors = (_cluster_palette(clusters) if grouping == 'louvain'
                       else grouping_colors(data.obs, grouping)[1])
     xy = np.asarray(data.obsm['X_umap'])
+    size = umap_point_size(len(xy))
     y = xy[:, 1] if xy.shape[1] > 1 else np.zeros(len(xy))
     fig, axes = panels(2, width=5.7, height=5.4)
     for ax, (field, colors, title) in zip(axes, (
@@ -80,8 +81,7 @@ def landscape(root, data, lineage, composition, *, grouping='louvain'):
             if idx is None:
                 continue
             rare_category = field == 'category' and len(idx) < .01 * len(xy)
-            size = max(1, min(16, 28000 / len(xy)))
-            ax.scatter(xy[idx, 0], y[idx], s=max(9, size) if rare_category else size, color=colors[key],
+            ax.scatter(xy[idx, 0], y[idx], s=size, color=colors[key],
                        linewidths=.28 if rare_category else 0, edgecolors='white', alpha=.94 if rare_category else .72,
                        rasterized=True)
         if field == grouping:
@@ -156,6 +156,7 @@ def landscape(root, data, lineage, composition, *, grouping='louvain'):
 
 def compare_groupings(root, data, field):
     xy = np.asarray(data.obsm['X_umap'])
+    size = umap_point_size(len(xy))
     y = xy[:, 1] if xy.shape[1] > 1 else np.zeros(len(xy))
     fig, axes = panels(2, width=5.8, height=5.25)
     original, refined = grouping_colors(data.obs, field)
@@ -164,7 +165,7 @@ def compare_groupings(root, data, field):
         groups = data.obs.groupby(grouping, observed=True).indices
         for index, (name, rows) in enumerate(groups.items()):
             color = colors[name]
-            ax.scatter(xy[rows, 0], y[rows], s=max(1, min(16, 28000 / len(xy))),
+            ax.scatter(xy[rows, 0], y[rows], s=size,
                        color=color, linewidths=0, alpha=.72, rasterized=True)
             if index < 30:
                 ax.text(np.median(xy[rows, 0]), np.median(y[rows]), name, ha='center', va='center',

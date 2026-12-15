@@ -6,6 +6,17 @@ from matplotlib.figure import Figure
 from agent.tools.analysis.figure_fonts import save_figure
 
 
+def umap_point_size(n_points: int) -> float:
+    """Marker area in pt² for the whole projection, before splitting by color.
+
+    Follow Scanpy's inverse-count scaling with a smaller area budget and
+    bounds to keep sparse and dense plots legible.
+    """
+    if isinstance(n_points, bool) or not isinstance(n_points, int) or n_points <= 0:
+        raise ValueError("UMAP point sizing requires a positive point count.")
+    return max(0.4, min(12.0, 9000.0 / n_points))
+
+
 def panels(n=1, *, height=4.1, width=5):
     fig = Figure(figsize=(width*n, height), layout='constrained')
     return fig, fig.subplots(1, n, squeeze=False)[0]

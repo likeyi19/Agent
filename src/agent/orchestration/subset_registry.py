@@ -21,7 +21,7 @@ def tool_spec():
                            artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
             output_dir=arg((str, Path), 'Managed scientific publication destination.')),
         optional_arguments=dict(
-            criteria=arg((dict,), 'Grounded categorical or numerical observation filters.',
+            criteria=arg((dict,), 'Grounded categorical, numeric or missingness filters on observations.',
                          scientific_parameter=True, conversational_json_object=True,
                          conversational_member_pattern=CRITERION_MEMBER_PATTERN),
             selections=arg((dict,), 'Exact answers to observed filter questions.',
@@ -45,7 +45,7 @@ def tool_spec():
             'n_cells': _planning_result('Cells retained by the applied observation predicates.', bindable=False),
             'retained_proportion': _planning_result('Retained cells divided by immediate input cells (zero for an empty input).', bindable=False)}),
         planning=_tool_planning(PlanningToolRole.OPERATION,
-            'Select or exclude cells by observed H5AD metadata, including categorical groups and numerical thresholds.',
+            'Select or exclude cells by observed H5AD metadata, including missing or present values, categorical groups and numerical thresholds.',
             'Use the exact selected dataset and grounded criteria; Preparation can inspect observation fields and values.',
             'Output preserves inherited embeddings. Recompute neighbors on the subset for a new UMAP.',
             'No species, assembly, count matrix, train step or embedding extraction is required.'),

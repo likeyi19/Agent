@@ -631,10 +631,8 @@ def _evaluate_matrices(args, root, sources, paths, backed):
         elif backed:
             from .perturbation_panel import hgnc_resource, vocabulary
             from .response_evaluation import evaluate_populations
-            hgnc = hgnc_resource(catalog)
             expected = predicted.uns.get('pt_prediction', {}).get('hgnc_sha256')
-            if expected and expected != hgnc['sha256']:
-                raise ValueError('Prediction and measured gene vocabularies differ')
+            hgnc = hgnc_resource(catalog, expected=expected)
             reference, preparation, pins = prepare_pt_reference(predicted, reference, args, checksum, catalog)
             pins[hgnc['path']] = hgnc['sha256']
             scores = evaluate_populations(predicted, reference, args, root, vocab=vocabulary(hgnc['path']))

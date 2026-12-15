@@ -274,7 +274,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS)
+                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', 'approved_hgnc', *go_resources.KINDS)
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -309,7 +309,7 @@ class ScientificResourceLibrary:
     def check(self, entry):
         from agent.tools.data.authority_context import VerificationContext, current
         if self.get(entry['id']) != entry: _fail('Scientific resource index changed.')
-        if entry['kind'] == 'unified_marker_reference':
+        if entry['kind'] in ('unified_marker_reference', 'approved_hgnc'):
             from agent.tools.analysis.unified_annotation import pinned_files
             pinned_files(entry)
         if (current() or VerificationContext()).files(r['path'] for r in entry['files']) != entry['files']:
@@ -330,10 +330,10 @@ class ScientificResourceLibrary:
         if own_files:
             resource = self._own_files(kind, resource, version)
         qualifier = None
-        if kind == 'unified_marker_reference':
+        if kind in ('unified_marker_reference', 'approved_hgnc'):
             from agent.tools.analysis import unified_annotation as owner
-            pins = owner.resource_files(resource)
-            qualifier = lambda: owner.qualify(resource)
+            pins = owner.resource_files(resource, kind=kind)
+            qualifier = lambda: owner.qualify(resource, kind=kind)
         elif kind == 'motif_collection':
             from agent.tools.analysis import chromvar
             pins = {resource[k]['path']:resource[k]['sha256'] for k in ('pfm','metadata')}
@@ -580,10 +580,12 @@ class ScientificResourceLibrary:
                       **dict.fromkeys(go_resources.KINDS, 'references/ontologies/go')}
         if kind in categories:
             return dict(resource, file=copy(resource['file'], categories[kind]))
-        if kind == 'unified_marker_reference':
+        if kind in ('unified_marker_reference', 'approved_hgnc'):
+            resource = dict(resource, approved_hgnc=copy(resource['approved_hgnc'], 'references/gene-annotations/hgnc'))
+            if kind == 'approved_hgnc':
+                return resource
             release = version if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}', version) else digest(version)
-            return dict(resource, database=copy(resource['database'], 'databases/marker-reference', release),
-                        approved_hgnc=copy(resource['approved_hgnc'], 'references/gene-annotations/hgnc'))
+            return dict(resource, database=copy(resource['database'], 'databases/marker-reference', release))
         if kind == 'genome':
             genome = dict(resource['genome'])
             return dict(resource, genome=dict(genome, fasta=copy(genome['fasta'], 'references/genomes'),
@@ -666,7 +668,7 @@ class ScientificResourceLibrary:
     def choices(self):
         result = []
         for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', *go_resources.KINDS): continue
+            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', 'approved_hgnc', *go_resources.KINDS): continue
             result.append(self.input_set(row))
         return tuple(result)
 

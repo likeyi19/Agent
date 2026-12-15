@@ -659,3 +659,23 @@ def test_large_structured_group_is_independent_of_interpreter_proposal_budget():
     assert len(values) == len(rows)
     with pytest.raises(ValueError, match='Duplicate'):
         _validate_arguments(values + values[:1])
+
+
+def test_multi_select_preserves_offered_types_order_and_saved_labels(store):
+    origin, req = pending(store)
+    options = [dict(value=1, label='Number'), dict(value=True, label='Boolean'),
+               dict(value='"x"', label='A, "quoted" (1)', confirmation_label='A, "quoted"'),
+               dict(value='off', label='Unavailable', disabled=True),
+               dict(value='other', label='Absent', available=False)]
+    question = dict(req.to_dict(), applicability=dict(multiple_selection=options, select_all=False))
+    origin = replace(origin, admitted=dict(preparation_result=owner.question(origin.preparation, origin, [question])))
+    values = ['"x"', True, 1]
+    answer, submitted = reply(origin, req, value=values)
+    record = owner.answer_question([origin], answer, values=submitted)
+    saved = replace(answer, preparation=record)
+    shown, = owner.displayed_answers(saved, [origin], 'en')
+    assert shown['selected_labels'] == ['A, "quoted"', 'Boolean', 'Number']
+    assert list(record['answers'][0]['value']) == values
+    for rejected in (['off'], ['other'], [True, True], []):
+        with pytest.raises(SessionConflictError):
+            owner.validate_choice(question, {}, rejected)

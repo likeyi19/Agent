@@ -74,7 +74,7 @@ def prepare_training(args, context, parent):
         if selected is None and len(choices) > 1:
             _ask(args, 'cancer_labels', (), 'Select one or more observed cancer labels for training.',
                  multiple_selection=tuple(dict(value=value, label=value) for value in choices),
-                 select_all=False, offer_select_all=True)
+                 select_all=False)
         _selection(selected if selected is not None else choices, choices)
     except (OSError, ValueError, KeyError) as exc:
         _diagnose(exc)

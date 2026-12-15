@@ -7,6 +7,9 @@ import re
 
 
 RESOURCE_ERROR_IDS = {
+    'HGNC_RESOURCE_MISSING': 'error.hgncMissing',
+    'HGNC_RESOURCE_AMBIGUOUS': 'error.hgncAmbiguous',
+    'HGNC_RESOURCE_INVALID': 'error.hgncInvalid',
     'MULTI_INPUT_ROLE_INVALID': 'error.multiInputRoleInvalid',
     'MULTI_INPUT_SOURCE_MISMATCH': 'error.multiInputSourceMismatch',
     'LOCAL_RESOURCE_UNAVAILABLE': 'error.localResourceUnavailable',

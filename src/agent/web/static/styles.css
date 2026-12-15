@@ -726,7 +726,8 @@ summary::-webkit-details-marker { display: none; }
 .clarification-value { display: grid; color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .clarification-group { display: grid; gap: 12px; min-width: 0; }
 .clarification-group fieldset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.clarification-group fieldset > :is(label, .requested-parameter) { min-width: 0; flex: 1 1 14rem; }
+.clarification-group fieldset > :is(label, .requested-parameter, .message-text) { min-width: 0; flex: 1 1 14rem; }
+.clarification-group fieldset > .message-text > :last-child { margin-bottom: 0; }
 .clarification-group fieldset > .selection-row { margin: 0; overflow-wrap: anywhere; }
 .clarification-group label > select { display: block; width: 100%; margin-top: 4px; }
 .clarification-choices fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }

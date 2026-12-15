@@ -13449,6 +13449,8 @@ function renderHistory({presentationOnly = false} = {}) {
     if (text || options.length || referenceUpload || turn.response?.guidance || turn.response?.artifacts?.length) {
       if (reusePrompt) {
         response = previousResponse;
+        const prompt = response.querySelector(".clarification-group > fieldset > .message-text");
+        if (prompt) response.append(prompt);
         for (const child of Array.from(response.children)) {
           if (!child.matches(".message-label, .message-text")) child.remove();
         }
@@ -13501,7 +13503,7 @@ function renderHistory({presentationOnly = false} = {}) {
           const actions = confirming ? document.createElement("div") : choices;
           if (confirming) {
             actions.className = "clarification-actions";
-            choices.append(actions);
+            choices.classList.add("clarification-group");
           }
           if (question?.items) {
             choices.append(groupedParameters(turn.turn_id, question.items, options, language));
@@ -13610,7 +13612,9 @@ function renderHistory({presentationOnly = false} = {}) {
             });
           }
           if (confirming && question.correction_handle) {
-            actions.append(correctionButton(turn.turn_id, question.correction_handle, language));
+            const fields = document.createElement("fieldset");
+            fields.append(...choices.children, correctionButton(turn.turn_id, question.correction_handle, language));
+            choices.append(fields);
           }
           if (referenceUpload) {
             const upload = document.createElement("button");
@@ -13628,9 +13632,13 @@ function renderHistory({presentationOnly = false} = {}) {
             upload.addEventListener("click", () => openAttachments(null, upload, turn));
             choices.append(upload);
           }
+          if (confirming) choices.append(actions);
           choices.bindingKey = key;
           response.append(choices);
         }
+      }
+      if (confirming && question.correction_handle && text) {
+        response.querySelector(".clarification-group > fieldset")?.prepend(response.querySelector(".message-text"));
       }
       if (stagedSource) response.append(preparationButton(turn, "conversation.useUploadedFiles"));
       if (turn.response && !presentationOnly) loadRequestedArtifacts(turn);

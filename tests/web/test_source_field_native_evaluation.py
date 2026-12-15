@@ -202,12 +202,13 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             assert browser_text(button + ' > span:first-child') == '确认并继续'
             assert field in browser_text(prompt_text)
             assert script("""const actions = document.querySelector('.clarification-actions');
-              const [confirm, correct] = actions.children;
-              const a = confirm.getBoundingClientRect(), b = correct.getBoundingClientRect();
-              actions.style.width = Math.ceil(Math.max(a.width, b.width)) + 'px';
-              const wrapped = correct.getBoundingClientRect().top >= confirm.getBoundingClientRect().bottom;
-              actions.style.removeProperty('width');
-              return a.top === b.top && a.height === b.height && a.right < b.left && wrapped;""")
+              const group = actions.parentElement;
+              const prompt = group.querySelector('.message-text').getBoundingClientRect();
+              const correct = group.querySelector('fieldset > .secondary').getBoundingClientRect();
+              return actions.childElementCount === 1 && actions.firstElementChild.matches('.clarification-confirm')
+                && !group.querySelector('input[type=checkbox]') && prompt.right < correct.left
+                && Math.abs(prompt.top + prompt.height / 2 - correct.top - correct.height / 2) < 1
+                && actions.getBoundingClientRect().top > Math.max(prompt.bottom, correct.bottom);""")
         else:
             assert browser_text(button + ' > span:first-child') == field
             assert browser_text(button + ' .clarification-value') == '3 个类别'

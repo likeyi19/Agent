@@ -127,6 +127,9 @@ def choices(interaction):
                 captions = _checkpoint_labels(req, 'en')
                 for option in offers:
                     option['label'] = captions[option['value']]
+                    saved = req['applicability']['checkpoint_choices'][option['value']].get('saved_at')
+                    if saved:
+                        option['checkpoint_time'] = saved
             if req['argument'] == 'target_reference_field':
                 counts = req['applicability'].get('target_reference_counts', {})
                 for option in offers:
@@ -694,7 +697,12 @@ def displayed_answers(interaction, preceding, language=None):
             if choice and (field := field_choice_presentation(requirement, choice)):
                 value = field['label']
         if value is not None and not _unsafe_fact_value(value):
-            rows.append(dict(label=caption, value=_serialize(value)))
+            row = dict(label=caption, value=_serialize(value))
+            if applicability.get('checkpoint_choices'):
+                saved = applicability['checkpoint_choices'][answer['value']].get('saved_at')
+                if saved:
+                    row['checkpoint_time'] = saved
+            rows.append(row)
     return tuple(rows)
 
 

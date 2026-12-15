@@ -78,6 +78,7 @@ INTERACTIVE_ERROR_IDS = {
     'INTERACTIVE_ARTIFACT_UNAVAILABLE': 'error.missingArtifact',
     'INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE': 'error.missingScientificFile',
     'PREPARATION_QUESTION_STALE': 'preparation.questionStale',
+    'PREPARATION_CONTEXT_CHANGED': 'preparation.contextChanged',
 }
 
 PUBLIC_ERROR_IDS = {
@@ -96,7 +97,6 @@ PUBLIC_ERROR_IDS = {
     'INTERACTIVE_APPLICATION_FAILED': (INTERACTIVE_ERROR_IDS['INTERACTIVE_APPLICATION_FAILED'], 'error.requestFailed'),
     'PREPARATION_INTERRUPTED': ('preparation.interrupted',),
     'PREPARATION_RESUME_UNAVAILABLE': ('preparation.resumeUnavailable',),
-    'PREPARATION_CONTEXT_CHANGED': ('preparation.contextChanged',),
     'RESPONSE_UNAVAILABLE': ('error.unreadable',),
     'CONNECTION_UNAVAILABLE': ('error.unreachable',),
     'WEB_WORKERS_BUSY': ('error.workersBusy',),

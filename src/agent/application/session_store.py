@@ -14,6 +14,29 @@ from .session_state import AnalysisSession, SessionError, SessionConflictError, 
 MAX_SESSION_BYTES = 16 * 1024 * 1024
 
 
+TRANSIENT_PROVIDER_ERRORS = frozenset({
+    'PROVIDER_CONNECTION_FAILED', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'PROVIDER_RATE_LIMITED',
+})
+FINALIZATION_ERRORS = frozenset({'APP_REPORT_FAILED', 'APP_EVIDENCE_FAILED', 'APP_VISUALIZATION_FAILED'})
+
+
+def finalization_failed(presentation):
+    return bool(presentation and presentation.get('kind') == 'execute'
+        and presentation.get('status') == 'run_succeeded'
+        and (presentation.get('error') or {}).get('code') in FINALIZATION_ERRORS
+        and not presentation.get('scientific') and not presentation.get('artifacts'))
+
+
+def provider_retryable(state, item):
+    return bool(item and item.status == 'failed' and item.presentation
+        and (item.presentation.get('error') or {}).get('code') in TRANSIENT_PROVIDER_ERRORS
+        and not item.presentation.get('scientific') and not item.presentation.get('artifacts')
+        and not item.cluster_review and (item.submission or {}).get('profile_id')
+        and item == state.interactions[-1] and item.base_generation == state.generation
+        and item.base_revision_id == state.active_revision_id
+        and not any(turn.turn_id == item.turn_id for turn in state.turns))
+
+
 def completion_explanation_failed(turn, presentation):
     return bool(turn is not None and turn.revision_id and turn.request_id
         and turn.status in {'activated', 'stale'} and presentation
@@ -143,7 +166,7 @@ class FileSessionStore:
         except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
             raise SessionError('Session unavailable or corrupt.') from exc
 
-    def _update(self, session_id, change, *, explanation_turn_id=None):
+    def _update(self, session_id, change, *, explanation_turn_id=None, retry_turn_id=None, recovery_turn_id=None):
         """Serialize metadata changes; caller performs generation CAS inside change."""
         with self._lock(session_id):
             before = self._load(session_id)
@@ -160,6 +183,26 @@ class FileSessionStore:
                 if (old.turn_id, old.utterance, old.base_revision_id, old.base_generation, old.snapshot, old.submission) != (
                     new.turn_id, new.utterance, new.base_revision_id, new.base_generation, new.snapshot, new.submission):
                     raise SessionConflictError('Captured interaction cannot change.')
+                if old.turn_id == retry_turn_id:
+                    if (not provider_retryable(before, old)
+                            or new != old.restart_provider_attempt()
+                            or after != replace(before, interactions=(*before.interactions[:-1], new))):
+                        raise SessionConflictError('Invalid provider retry.')
+                    continue
+                if old.turn_id == recovery_turn_id:
+                    turn = before.turn(old.turn_id)
+                    if (not finalization_failed(old.presentation) or not turn.request_id
+                            or turn.status not in {'run_succeeded', 'activated', 'stale'}
+                            or new != old.archive_failure(presentation=new.presentation)
+                            or not new.presentation or new.presentation['kind'] != 'execute'
+                            or new.presentation['status'] != turn.status
+                            or (turn.status == 'run_succeeded' and not finalization_failed(new.presentation))
+                            or after != replace(before, interactions=tuple(
+                                new if i.turn_id == old.turn_id else i for i in before.interactions))):
+                        raise SessionConflictError('Invalid finalization response.')
+                    continue
+                if old.failed_attempts != new.failed_attempts:
+                    raise SessionConflictError('Previous attempts cannot change.')
                 if old.admitted is not None and old.admitted != new.admitted:
                     raise SessionConflictError('Admitted intent cannot change.')
                 resolving = (old.status == 'interpreting' and old.language_source == 'inherited'

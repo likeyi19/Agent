@@ -125,6 +125,10 @@ class SubmitTurn(_Body):
         return self
 
 
+class RetryTurn(_Body):
+    attempt: StrictInt = Field(ge=0)
+
+
 class ActivateRevision(_Body):
     turn_id: StrictStr = Field(min_length=1, max_length=256, pattern=r'^[^/\\]+$')
     revision_id: StrictStr = Field(min_length=1, max_length=256)
@@ -301,6 +305,20 @@ class _LocalWorkers:
             except Exception:
                 del self.receipts[key]
                 raise
+
+    def retry(self, session_id, turn_id, attempt):
+        # A retry can proceed into native work. Use the same bounded pool
+        # without replacing the original submission receipt.
+        key = ('retry:' + session_id, turn_id)
+        with self.lock:
+            previous = self.receipts.get(key)
+            if previous is not None and not previous.future.done():
+                return self.application.status(session_id, turn_id)
+            self._reserve_capacity()
+            future = self.pool.submit(self.application.retry_turn, session_id, turn_id,
+                                      attempt=attempt, input_sets=self.input_sets)
+            self.receipts[key] = _Receipt(str(attempt), None, future)
+        return future.result()
 
     def status(self, session_id, turn_id):
         with self.lock:
@@ -904,6 +922,10 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.get('/api/v1/sessions/{session_id}/turns/{turn_id}/status')
     def turn(session_id: str, turn_id: str):
         return workers.status(session_id, turn_id).to_dict()
+
+    @app.post('/api/v1/sessions/{session_id}/turns/{turn_id}/retry')
+    def retry(session_id: str, turn_id: str, body: RetryTurn):
+        return workers.retry(session_id, turn_id, body.attempt).to_dict()
 
     @app.post('/api/v1/sessions/{session_id}/turns/{turn_id}/recover')
     def recover(session_id: str, turn_id: str):

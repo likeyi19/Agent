@@ -568,7 +568,11 @@ def interaction_options(sessions, state):
     captured = snapshot(sessions, state)
     captured['dialogue'] = capture(sessions, state, captured, None)
     results = []
+    produced = {(r.revision_id, o.name) for r in state.revisions for o in r.outputs if o.run_id == r.run_id}
     for group in result_groups(captured, state):
+        item = group['canonical']
+        if (item['revision_id'], item['output_name']) not in produced:
+            continue
         identity = {k: group['canonical'][k] for k in ('revision_id', 'output_name', 'accepted_step_sha256')}
         results.append(dict(identity=identity, reference=result_reference(sessions, state, identity),
             tool=group['canonical']['tool'], current=identity['revision_id'] == state.active_revision_id))

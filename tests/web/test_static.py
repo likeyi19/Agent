@@ -1158,3 +1158,17 @@ def test_step_parameter_projection_requires_exact_consumer_and_preserves_default
     run.steps[0].result = dict(parameters=dict(parameter_selection=dict(
         parameter='resolution', origin='automatic', status='selected', selected_value=0.7)))
     assert _step_parameters(run, registry, None, ()) == {'left': {'clustering.selectedResolution': 0.7}}
+
+
+def test_download_roles_keep_requested_and_combined_upstream_files():
+    code = (STATIC / 'app.js').read_text()
+    supported = code[code.index('function supportedScientificFile'):code.index('function guardDownload')]
+    primary = code[code.index('function primaryScientificFiles'):code.index('function requestedArtifactKey')]
+    rows = [
+        dict(handle=handle, artifact_type=kind, filename='model.pth', source_step=dict(run_id=run_id),
+             requested=handle == 'requested')
+        for handle, run_id, kind in [('parent', 'a', 'scientific_model'), ('child', 'b', 'scientific_model'),
+                                     ('requested', 'a', 'scientific_model'), ('combined', 'a', 'scientific_composition')]
+    ]
+    assert _javascript_value('(() => {' + supported + primary + 'const rows=' + json.dumps(rows)
+        + ';return [...primaryScientificFiles(rows, [], "b")];})()') == ['child', 'requested', 'combined']

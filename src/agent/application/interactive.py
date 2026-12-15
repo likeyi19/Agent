@@ -30,7 +30,7 @@ from .interactive_schemas import (
 )
 from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
 from .session_state import SessionConflictError, SessionError, canonical, digest, submission_payload_size
-from .session_store import completion_explanation_failed
+from .session_store import completion_explanation_failed, finalization_failed, provider_retryable
 from .matrix_delivery import MatrixDeliveryError, MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
 from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
@@ -389,7 +389,7 @@ def _result_actions(sessions, state, contributors, response):
             try:
                 if any(optional_binding_for_locator(o, app.run_store, app.registry)
                        or qualified_dependencies_for_locator(o, app.run_store, app.registry)
-                       for o in candidate.outputs):
+                       for o in candidate.outputs if o.run_id == candidate.run_id):
                     actions['continue'] = candidate.revision_id
             except (ValueError, RuntimeError, OSError):
                 pass
@@ -1130,11 +1130,79 @@ class InteractiveAgentApplication:
             profile_id=profile_id, registered_input=registered_input, attachment_ids=attachment_ids, clarification_choice=clarification_choice, parameter_overrides=parameter_overrides, candidate_selection=candidate_selection, selected_results=selected_results, rerun_revision_id=rerun_revision_id, resume_task_id=resume_task_id)
         if duplicate:
             return self.turn(session_id, turn_id)
+        return self._process_submission(session_id, turn_id, utterance, profile, inputs, submission,
+                                        input_sets, registered_input=registered_input)
+
+    def _saved_profile(self, submission):
+        profile = self._profile(submission.get('profile_id'))
+        if submission.get('reasoning_effort') is not None:
+            profile = replace(profile, reasoning_effort=submission['reasoning_effort'])
+        if self._submission(profile, 0, {}, None)['configuration_sha256'] != submission['configuration_sha256']:
+            raise _fail('INTERACTIVE_MODEL_UNAVAILABLE')
+        return profile
+
+    def _retry_attempt(self, state, item, run):
+        if not provider_retryable(state, item) or 'retry_context_sha256' not in item.snapshot:
+            return None
+        admitted = item.admitted or {}
+        if admitted and admitted.get('operation') != 'plan' and admitted.get('intent') not in {'scientific', 'guidance'}:
+            return None
+        if run is None and not admitted:
+            request_id = 'turn-' + digest(dict(session=state.session_id, turn=item.turn_id))
+            try:
+                self._application.run_store.load(request_id + ':run')
+            except RunNotFoundError:
+                pass
+            except (ValueError, RuntimeError, OSError):
+                return None
+            else:
+                return None  # Unreconciled execution has no retry authority.
+        if run is not None:
+            if (run.lifecycle_status.value != 'FAILED' or run.steps or run.plan is not None
+                    or run.request.request_id != admitted.get('request_id')
+                    or not run.errors or run.errors[0].code != item.presentation['error']['code']
+                    or not item.preparation or admitted.get('preparation_result', {}).get('status') != 'READY'):
+                return None
+        elif admitted.get('preparation_result', {}).get('status') == 'READY':
+            return None  # A missing planning Run does not prove execution never began.
+        return len(item.failed_attempts)
+
+    def retry_turn(self, session_id, turn_id, *, attempt, input_sets=()):
+        """Retry only the displayed pre-execution provider failure, once per attempt."""
+        _identifier(turn_id)
+        if type(attempt) is not int or attempt < 0:
+            raise _fail('INTERACTIVE_INPUT_INVALID')
+        state = self._load(session_id)
+        view = self._view(state, turn_id)
+        item = next((i for i in state.interactions if i.turn_id == turn_id), None)
+        if item and attempt < len(item.failed_attempts):
+            return view
+        if view.retry_attempt != attempt:
+            raise _fail('INTERACTIVE_TURN_CONFLICT')
+        submission = _serialize(item.submission)
+        return self._process_submission(session_id, turn_id, item.utterance, self._saved_profile(submission),
+            submission['execution_inputs'], submission, input_sets, retry=item)
+
+    def _process_submission(self, session_id, turn_id, utterance, profile, inputs, submission,
+                            input_sets, *, registered_input=None, retry=None):
+        expected_generation = submission['expected_generation']
+        predecessor_turn_id = submission.get('predecessor_turn_id')
+        resume_task_id = submission.get('resume_task_id')
+        clarification_choice = submission.get('clarification_choice')
         sessions = self._application.sessions
         try:
             with sessions.processing_lease(session_id, turn_id):
                 state = self._load(session_id)
-                if self._duplicate(state, turn_id, utterance, submission):
+                if retry is not None:
+                    current = self._view(state, turn_id)
+                    if current.retry_attempt != len(retry.failed_attempts) or state.interactions[-1] != retry:
+                        return current
+                    if 'registered_input' in submission:
+                        self.resources.validate_submission(submission)
+                    for selection in submission.get('selected_results', ()):
+                        revision = next(r for r in state.revisions if r.revision_id == selection['revision_id'])
+                        sessions._validate_revision(revision)
+                elif self._duplicate(state, turn_id, utterance, submission):
                     return self.turn(session_id, turn_id)
                 if state.generation != expected_generation:
                     raise _fail('INTERACTIVE_GENERATION_CONFLICT')
@@ -1160,7 +1228,7 @@ class InteractiveAgentApplication:
                         interpreter=model, answerer=model, expected_generation=expected_generation,
                         execution_inputs=inputs, predecessor_turn_id=predecessor_turn_id,
                         submission=submission, input_sets=input_sets,
-                        reference_resources=self.resources)
+                        reference_resources=self.resources, retry=retry)
                     presentation = _present(outcome, self._load(session_id), turn_id=turn_id)
                 except SessionConflictError as exc:
                     latest = self._load(session_id)
@@ -1168,6 +1236,8 @@ class InteractiveAgentApplication:
                     code = ('INTERACTIVE_GENERATION_CONFLICT'
                         if latest.generation != expected_generation
                         else 'INTERACTIVE_TURN_CONFLICT')
+                    if retry is not None and captured == retry:
+                        raise _fail('PREPARATION_CONTEXT_CHANGED') from exc
                     if (captured is None or any(t.turn_id == turn_id for t in latest.turns)
                             or captured.utterance != utterance or _serialize(captured.submission) != submission):
                         raise _fail(code) from exc
@@ -1205,7 +1275,7 @@ class InteractiveAgentApplication:
                     sessions.store_presentation(session_id, turn_id, presentation.to_dict())
                 except (SessionError, ValueError, RuntimeError, OSError) as exc:
                     raise _fail('INTERACTIVE_APPLICATION_FAILED') from exc
-                return self.turn(session_id, turn_id)
+            return self.turn(session_id, turn_id)
         except SessionConflictError as exc:
             state = self._load(session_id)
             if self._duplicate(state, turn_id, utterance, submission):
@@ -1254,7 +1324,10 @@ class InteractiveAgentApplication:
         if interaction is None and turn is None:
             raise _fail('INTERACTIVE_REFERENCE_INVALID')
         processing = None
-        if (interaction is not None and interaction.presentation is None
+        unfinished = (interaction is not None and turn is not None
+                      and turn.status in {'run_succeeded', 'ready', 'activated', 'stale'}
+                      and finalization_failed(interaction.presentation))
+        if (interaction is not None and (interaction.presentation is None or unfinished)
                 and interaction.submission is not None
                 and interaction.submission.get('profile_id') is not None):
             processing = self._application.sessions._store.is_processing(state.session_id, turn_id)
@@ -1266,7 +1339,7 @@ class InteractiveAgentApplication:
             current_turn = next((t for t in latest.turns if t.turn_id == turn_id), None)
             if (current_interaction, current_turn) != (interaction, turn):
                 return self._view(latest, turn_id)
-        response = (None if interaction is None or interaction.presentation is None
+        response = (None if interaction is None or interaction.presentation is None or unfinished and processing
                     else PresentedResponse.from_dict(_serialize(interaction.presentation)))
         admitted = {} if interaction is None or interaction.admitted is None else interaction.admitted
         from . import preparation_state as preparation
@@ -1293,7 +1366,7 @@ class InteractiveAgentApplication:
                 status, state_revision = run.lifecycle_status.value.lower(), run.revision
                 steps = _step_views(self._application.run_store, self._application.registry, run, running=status == 'running',
                                     processing=processing, interaction=interaction, interactions=state.interactions)
-                if status == 'succeeded' and (turn is None or turn.status in {'linked','run_succeeded','ready'}):
+                if status == 'succeeded' and (unfinished or turn is None or turn.status in {'linked','run_succeeded','ready'}):
                     status = 'finalizing'
                 elif status == 'succeeded' and turn.status == 'failed':
                     status = 'failed'
@@ -1306,7 +1379,7 @@ class InteractiveAgentApplication:
                 and turn.status == 'activated' and turn.revision_id is not None):
             # Metadata-only navigation has no assistant wording to regenerate.
             status, error = 'navigated', None
-        if response is not None and response.error is not None:
+        if response is not None and response.error is not None and status != 'unavailable':
             error = response.error
         if response is not None and response.kind == 'clarify':
             status = 'clarification'
@@ -1489,7 +1562,7 @@ class InteractiveAgentApplication:
             preparation_question=question, preparation_answers=answer_display, preparation_action=action,
             clarification_choices=choices or None, language=language,
             language_source=interaction.language_source if interaction is not None else None,
-            result_actions=actions,
+            result_actions=actions, retry_attempt=self._retry_attempt(state, interaction, run),
             request_steps=_request_steps(self._application.run_store, self._application.registry, state, contributors, interaction,
                 response, run_id, steps) if completed_request else None,
             execution_errors=tuple(e for e in execution_errors if e != error) or None)
@@ -1545,7 +1618,23 @@ class InteractiveAgentApplication:
                                 raise  # Preserve a different immutable historical display.
                             return self.turn(session_id, turn_id)
                     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
-                    if (interaction is not None and interaction.submission is not None
+                    if (interaction is not None and finalization_failed(interaction.presentation)
+                            and state.turn(turn_id).status in {'activated', 'stale'}):
+                        # Publication can precede response storage (including in a
+                        # previous process). Never regenerate an accepted answer.
+                        from .scientific_dialogue import completion, status_outcome
+                        from .turns import TurnOutcome
+                        turn = state.turn(turn_id)
+                        sessions._validate_revision(next(r for r in state.revisions if r.revision_id == turn.revision_id))
+                        outcome = TurnOutcome('execute', turn.status)
+                        try:
+                            model = self._factory.create(self._saved_profile(interaction.submission))
+                            outcome = completion(sessions, session_id, turn_id, outcome, model=model, recovering=True)
+                        except (ValueError, RuntimeError, OSError, KeyError):
+                            outcome = status_outcome(outcome, 'INTERACTIVE_MODEL_UNAVAILABLE')
+                        sessions.store_presentation(session_id, turn_id,
+                            _present(outcome, state, turn_id=turn_id).to_dict(), recovery=True)
+                    elif (interaction is not None and interaction.submission is not None
                             and interaction.presentation is None and state.turn(turn_id).request_id is not None
                             and state.turn(turn_id).status in {'activated','stale','failed','cancelled','planned'}):
                         from .responses import summarize
@@ -1553,7 +1642,7 @@ class InteractiveAgentApplication:
                         outcome = summarize(sessions, session_id, turn_id,
                             TurnOutcome('execute', state.turn(turn_id).status))
                         sessions.store_presentation(session_id, turn_id, _present(outcome, state, turn_id=turn_id).to_dict())
-                return self.turn(session_id, turn_id)
+            return self.turn(session_id, turn_id)
         except SessionConflictError as exc:
             raise _fail('INTERACTIVE_OPERATION_ACTIVE') from exc
         except ResourceAdmissionError:

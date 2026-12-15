@@ -434,6 +434,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             try:
                 acquired = planner.acquire_candidate(prepared, app.registry)
             except PlannerError as exc:
+                from .session_store import TRANSIENT_PROVIDER_ERRORS
+                if record is not None and exc.code in TRANSIENT_PROVIDER_ERRORS:
+                    _update(sessions, interaction.turn_id, preparation=record)
                 return admitted, None, ClientError(exc.code, str(exc)), None
             candidate = acquired.attempt.analysis.candidate
             analysis = analyze_candidate(prepared, candidate, app.registry, resolve_ports=resolve_ports)

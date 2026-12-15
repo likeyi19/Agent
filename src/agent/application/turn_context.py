@@ -63,6 +63,9 @@ def result_reference(sessions, state, identity):
                     and o.accepted_step_sha256 == identity['accepted_step_sha256']), None)
     if locator is None:
         return None
+    # Retention copies the exact locator, including its producing Run and step.
+    # Keep the submitted identity intact but attribute the caption to its producer.
+    number, revision = next((n, r) for n, r in enumerate(state.revisions, 1) if locator in r.outputs)
     from .responses import conversation_language
     label = locator.name
     try:
@@ -87,6 +90,12 @@ def result_reference(sessions, state, identity):
         filename = Path(value).name if isinstance(value, str) else ''
         if 0 < len(filename) <= 255 and filename.isprintable() and '\\' not in filename:
             label = filename
+            if any(other.run_id == locator.run_id and other.step_id != locator.step_id
+                   and other.output_key == locator.output_key for other in revision.outputs):
+                run = sessions._application.run_store.load(locator.run_id)
+                if any(s.step_id != locator.step_id and isinstance((s.result or {}).get(field), str)
+                       and Path(s.result[field]).name == filename for s in run.steps):
+                    label = f'{locator.name} · {filename}'[:256]
     except (RuntimeError, ValueError, LookupError, OSError):
         pass
     return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,

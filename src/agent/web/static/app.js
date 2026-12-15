@@ -1411,7 +1411,8 @@ function renderResultArtifacts(language, refresh = false) {
   }
 
   renderArtifacts({...state.revision, artifacts,
-    scientific_artifacts: [...presentation.artifacts, ...(state.revision.scientific_artifacts || [])]
+    scientific_artifacts: [...(state.revision.scientific_artifacts || []),
+      ...presentation.artifacts.map(file => ({...file, requested: true}))]
       .filter(file => !file.source_step?.figure_kind || !presentedFiles.has(fileKey(file)))},
     element("artifact-inventory"), figureName);
   return gallery?.previews;
@@ -1494,33 +1495,44 @@ function resultFileNode(artifact, purpose, language, url = null, filename = () =
   return row;
 }
 
-function scientificFileGroups(sessionId, files, selectedOutputs, language, fileLabels) {
-  const primaryFiles = primaryScientificFiles(files, selectedOutputs);
+function scientificFileGroups(sessionId, files, selectedOutputs, language, fileLabels, runId) {
+  const primaryFiles = primaryScientificFiles(files, selectedOutputs, runId);
   const primary = document.createElement("li"); primary.className = "download-group primary-downloads";
-  const additional = document.createElement("details"); additional.className = "additional-downloads";
-  const title = document.createElement("summary");
-  bindMessage(title, "results.additionalFiles", language);
-  additional.append(title);
+  const disclosure = label => {
+    const details = document.createElement("details"); details.className = "additional-downloads";
+    bindMessage(details.appendChild(document.createElement("summary")), label, language);
+    return details;
+  };
+  const additional = disclosure("results.additionalFiles");
+  const earlier = disclosure("results.earlierResult");
   const purposes = {"Compact analysis-result H5AD": "results.fileAnalysis", "Integrated annotated H5AD": "results.fileAnnotated",
     "Original measurements with selected analysis": "results.fileIntegrated", "Statistical results": "results.fileStatistics"};
   for (const file of files) {
     const purpose = purposes[file.purpose] || "results.fileData";
     const url = `/api/v1${scientificArtifactPath(sessionId, file.revision_id, file.handle, file.turn_id)}`;
-    (primaryFiles.has(file.handle) ? primary : additional).append(
+    const group = primaryFiles.has(file.handle) ? primary : historicalFile(file, runId) ? earlier : additional;
+    group.append(
       resultFileNode(file, locale => uiMessage(locale, purpose), language, url, locale => fileLabels(file, locale)));
   }
   const nodes = [primary];
-  if (additional.childElementCount > 1) { const item = document.createElement("li"); item.append(additional); nodes.push(item); }
+  for (const details of [additional, earlier]) {
+    if (details.childElementCount > 1) {
+      const item = document.createElement("li"); item.append(details); nodes.push(item);
+    }
+  }
   return nodes;
 }
 
-function primaryScientificFiles(artifacts, selectedOutputs = []) {
+function primaryScientificFiles(artifacts, selectedOutputs = [], runId = null) {
   // Presentation ranking only. Every exact handle stays in the advanced list.
   const files = artifacts.filter(supportedScientificFile);
   return new Set(files.filter((a) => {
     if (a.artifact_type === "scientific_annotation_evidence") return false;
     if (a.source_step?.data_output === false) return false;
     if (selectedOutputs.length && a.source_step) return a.source_step.output_names?.some((name) => selectedOutputs.includes(name));
+    // The Revision also carries input lineage. Keep these files in the
+    // disclosure, unless requested directly or delivered as a combined result.
+    if (historicalFile(a, runId)) return false;
     if (a.artifact_type === "scientific_integrated") return !files.some((other) =>
       other.artifact_type === "scientific_integrated" && a.source_step?.original_sha256
       && other.source_step?.original_sha256 === a.source_step.original_sha256
@@ -1530,6 +1542,11 @@ function primaryScientificFiles(artifacts, selectedOutputs = []) {
     if (a.source_step) return a.source_step.terminal;
     return a.artifact_type !== "scientific_analysis";
   }).map((a) => a.handle));
+}
+
+function historicalFile(file, runId) {
+  return runId && file.source_step?.run_id && file.source_step.run_id !== runId && !file.requested
+    && !["scientific_composition", "scientific_integrated"].includes(file.artifact_type);
 }
 
 function requestedArtifactKey(sessionId, turn) {
@@ -1592,7 +1609,7 @@ function renderArtifacts(revision, target, figureName) {
   const revisionNumbers = new Map(state.session.revisions.map(row => [row.revision_id, row.number]));
   const fileLabel = (artifact, locale) => {
     const peers = downloadNames.get(artifact.filename);
-    if (peers.length === 1) return artifact.filename;
+    if (peers.length === 1 && !historicalFile(artifact, revision.run_id)) return artifact.filename;
     const number = file => file.source_step?.revision_number ?? revisionNumbers.get(file.revision_id);
     const result = file => referenceLabel({label: file.filename, revision_id: file.revision_id,
       revision_number: number(file), language: locale});
@@ -1608,7 +1625,7 @@ function renderArtifacts(revision, target, figureName) {
       || sameOperation.some(file => file !== artifact && file.label === label));
     return [title, detail, label, repeated ? shortIdentity(artifact.handle) : null].filter(Boolean).join(" · ");
   };
-  const nodes = scientificFileGroups(sessionId, files, [], language, fileLabel);
+  const nodes = scientificFileGroups(sessionId, files, [], language, fileLabel, revision.run_id);
   const primary = nodes[0];
   for (const artifact of artifacts) {
     const purpose = locale => artifact.artifact_type === "analysis_report" ? uiMessage(locale, "figure.technicalReport")
@@ -2519,6 +2536,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "Tabelle in der Antwort",
     "conversation.resultReference": "Ergebnisverweis",
     "conversation.resumeAnalysis": "Analyse fortsetzen",
+    "conversation.retryProvider": "Erneut versuchen",
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Vorbereitete Analyse starten",
     "conversation.savedResponse": "Gespeicherte Antwort",
@@ -2690,6 +2708,9 @@ const UI_CATALOG = {
     "error.runCancelled": "Der Lauf wurde an einem Prüfpunkt abgebrochen.",
     "error.sameOrigin": "Verwenden Sie die Agent-Anwendung desselben Ursprungs.",
     "error.savedEvidence": "Die für diese Antwort gespeicherten Belege sind nicht verfügbar oder ungültig.",
+    "error.savedEvidenceIncomplete": "Die Analyse ist abgeschlossen und die Ergebnisse sind gespeichert. Die Prüfung der Nachweise ist unvollständig. Versuchen Sie, den gespeicherten Stand ohne Neuberechnung wiederherzustellen.",
+    "error.savedFigures": "Die Analyse ist abgeschlossen und die Ergebnisse sind gespeichert. Die Abbildungen konnten nicht bereitgestellt werden. Versuchen Sie, den gespeicherten Stand ohne Neuberechnung wiederherzustellen.",
+    "error.savedReport": "Die Analyse ist abgeschlossen und die Ergebnisse sind gespeichert. Der Bericht konnte nicht erstellt werden. Versuchen Sie, den gespeicherten Stand ohne Neuberechnung wiederherzustellen.",
     "error.scientificArgumentsInvalid": "Die Argumente des wissenschaftlichen Werkzeugs sind ungültig.",
     "error.sendJson": "Senden Sie eine gültige JSON-Anfrage.",
     "error.stepCancelled": "Der Lauf wurde abgebrochen, bevor dieser Schritt begonnen hat.",
@@ -3912,6 +3933,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "Table in response",
     "conversation.resultReference": "Result reference",
     "conversation.resumeAnalysis": "Resume analysis",
+    "conversation.retryProvider": "Try again",
     "conversation.revision": "Revision",
     "conversation.runPreparedAnalysis": "Run prepared analysis",
     "conversation.savedResponse": "Saved response",
@@ -4083,6 +4105,9 @@ const UI_CATALOG = {
     "error.runCancelled": "Run cancellation was observed at a cooperative checkpoint.",
     "error.sameOrigin": "Use the same-origin Agent application.",
     "error.savedEvidence": "The saved evidence required for this answer is unavailable or invalid.",
+    "error.savedEvidenceIncomplete": "Analysis finished and the results were saved, but evidence verification is incomplete. Try recovering the saved results without rerunning the analysis.",
+    "error.savedFigures": "Analysis finished and the results were saved, but the figures could not be delivered. Try recovering the saved results without rerunning the analysis.",
+    "error.savedReport": "Analysis finished and the results were saved, but the report could not be generated. Try recovering the saved results without rerunning the analysis.",
     "error.scientificArgumentsInvalid": "Scientific tool arguments are invalid.",
     "error.sendJson": "Send a valid JSON request.",
     "error.stepCancelled": "The step was not started because run cancellation took effect.",
@@ -5305,6 +5330,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "Tabla de la respuesta",
     "conversation.resultReference": "Referencia al resultado",
     "conversation.resumeAnalysis": "Reanudar el análisis",
+    "conversation.retryProvider": "Volver a intentar",
     "conversation.revision": "Revisión",
     "conversation.runPreparedAnalysis": "Ejecutar el análisis preparado",
     "conversation.savedResponse": "Respuesta guardada",
@@ -5476,6 +5502,9 @@ const UI_CATALOG = {
     "error.runCancelled": "La ejecución se canceló en un punto de control.",
     "error.sameOrigin": "Use la aplicación Agent del mismo origen.",
     "error.savedEvidence": "La evidencia guardada que requiere esta respuesta no está disponible o no es válida.",
+    "error.savedEvidenceIncomplete": "El análisis terminó y los resultados se guardaron, pero la verificación de las evidencias está incompleta. Intenta recuperar el progreso guardado sin repetir los cálculos.",
+    "error.savedFigures": "El análisis terminó y los resultados se guardaron, pero las figuras no están disponibles. Intenta recuperar el progreso guardado sin repetir los cálculos.",
+    "error.savedReport": "El análisis terminó y los resultados se guardaron, pero no se pudo generar el informe. Intenta recuperar el progreso guardado sin repetir los cálculos.",
     "error.scientificArgumentsInvalid": "Los argumentos de la herramienta científica no son válidos.",
     "error.sendJson": "Envíe una solicitud JSON válida.",
     "error.stepCancelled": "La ejecución se canceló antes de que comenzara este paso.",
@@ -6698,6 +6727,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "Tableau dans la réponse",
     "conversation.resultReference": "Référence au résultat",
     "conversation.resumeAnalysis": "Reprendre l’analyse",
+    "conversation.retryProvider": "Réessayer",
     "conversation.revision": "Révision",
     "conversation.runPreparedAnalysis": "Lancer l’analyse préparée",
     "conversation.savedResponse": "Réponse enregistrée",
@@ -6869,6 +6899,9 @@ const UI_CATALOG = {
     "error.runCancelled": "L’exécution a été annulée à un point de contrôle.",
     "error.sameOrigin": "Utilisez l’application Agent de la même origine.",
     "error.savedEvidence": "Les éléments probants enregistrés nécessaires à cette réponse sont indisponibles ou invalides.",
+    "error.savedEvidenceIncomplete": "L’analyse est terminée et les résultats sont enregistrés, mais la vérification des preuves est incomplète. Essayez de restaurer les résultats sans relancer les calculs.",
+    "error.savedFigures": "L’analyse est terminée et les résultats sont enregistrés, mais les figures ne sont pas disponibles. Essayez de restaurer les résultats sans relancer les calculs.",
+    "error.savedReport": "L’analyse est terminée et les résultats sont enregistrés, mais la génération du rapport a échoué. Essayez de restaurer les résultats sans relancer les calculs.",
     "error.scientificArgumentsInvalid": "Les arguments de l’outil scientifique sont invalides.",
     "error.sendJson": "Envoyez une requête JSON valide.",
     "error.stepCancelled": "L’exécution a été annulée avant le début de cette étape.",
@@ -8091,6 +8124,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "回答内の表",
     "conversation.resultReference": "参照した結果",
     "conversation.resumeAnalysis": "解析を再開",
+    "conversation.retryProvider": "再試行",
     "conversation.revision": "リビジョン",
     "conversation.runPreparedAnalysis": "準備済みの解析を実行",
     "conversation.savedResponse": "保存された応答",
@@ -8262,6 +8296,9 @@ const UI_CATALOG = {
     "error.runCancelled": "実行はチェックポイントでキャンセルされました。",
     "error.sameOrigin": "同一オリジンの Agent アプリケーションを使用してください。",
     "error.savedEvidence": "この回答に必要な保存済みの根拠を利用できないか、根拠が無効です。",
+    "error.savedEvidenceIncomplete": "解析が完了し、結果は保存されましたが、エビデンスの検証が完了していません。再計算せずに保存済みの進捗の復元を試せます。",
+    "error.savedFigures": "解析が完了し、結果は保存されましたが、図を表示できませんでした。再計算せずに保存済みの進捗の復元を試せます。",
+    "error.savedReport": "解析が完了し、結果は保存されましたが、レポートを作成できませんでした。再計算せずに保存済みの進捗の復元を試せます。",
     "error.scientificArgumentsInvalid": "科学ツールの引数が無効です。",
     "error.sendJson": "有効な JSON 要求を送信してください。",
     "error.stepCancelled": "実行がキャンセルされたため、このステップは開始されませんでした。",
@@ -9484,6 +9521,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "응답의 표",
     "conversation.resultReference": "참조한 결과",
     "conversation.resumeAnalysis": "분석 재개",
+    "conversation.retryProvider": "다시 시도",
     "conversation.revision": "리비전",
     "conversation.runPreparedAnalysis": "준비된 분석 실행",
     "conversation.savedResponse": "저장된 응답",
@@ -9655,6 +9693,9 @@ const UI_CATALOG = {
     "error.runCancelled": "체크포인트에서 실행이 취소되었습니다.",
     "error.sameOrigin": "동일 출처의 Agent 애플리케이션을 사용하세요.",
     "error.savedEvidence": "이 답변에 필요한 저장된 근거를 사용할 수 없거나 근거가 유효하지 않습니다.",
+    "error.savedEvidenceIncomplete": "분석이 완료되고 결과가 저장되었지만 근거 검증이 끝나지 않았습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
+    "error.savedFigures": "분석이 완료되고 결과가 저장되었지만 그림을 표시하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
+    "error.savedReport": "분석이 완료되고 결과가 저장되었지만 보고서를 생성하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
     "error.scientificArgumentsInvalid": "과학 도구의 인수가 유효하지 않습니다.",
     "error.sendJson": "유효한 JSON 요청을 보내세요.",
     "error.stepCancelled": "실행이 취소되어 이 단계가 시작되지 않았습니다.",
@@ -10877,6 +10918,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "回复中的表格",
     "conversation.resultReference": "结果引用",
     "conversation.resumeAnalysis": "继续分析",
+    "conversation.retryProvider": "重新尝试",
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "运行已准备的分析",
     "conversation.savedResponse": "已保存的回复",
@@ -11048,6 +11090,9 @@ const UI_CATALOG = {
     "error.runCancelled": "运行已在检查点取消。",
     "error.sameOrigin": "请使用同源的 Agent 应用。",
     "error.savedEvidence": "回复所需的已保存证据不可用或无效。",
+    "error.savedEvidenceIncomplete": "分析计算已完成，结果已保存，但证据验证尚未完成。可尝试恢复已保存的进度，无需重新计算。",
+    "error.savedFigures": "分析计算已完成，结果已保存，但图表未能交付。可尝试恢复已保存的进度，无需重新计算。",
+    "error.savedReport": "分析计算已完成，结果已保存，但报告生成失败。可尝试恢复已保存的进度，无需重新计算。",
     "error.scientificArgumentsInvalid": "科研工具的参数无效。",
     "error.sendJson": "请发送有效的 JSON 请求。",
     "error.stepCancelled": "运行已取消，此步骤未启动。",
@@ -12270,6 +12315,7 @@ const UI_CATALOG = {
     "conversation.responseTable": "回覆中的表格",
     "conversation.resultReference": "結果參照",
     "conversation.resumeAnalysis": "繼續分析",
+    "conversation.retryProvider": "再試一次",
     "conversation.revision": "版本",
     "conversation.runPreparedAnalysis": "執行已備妥的分析",
     "conversation.savedResponse": "已儲存的回應",
@@ -12441,6 +12487,9 @@ const UI_CATALOG = {
     "error.runCancelled": "執行已在檢查點取消。",
     "error.sameOrigin": "請使用同源的 Agent 應用程式。",
     "error.savedEvidence": "此回答所需的已儲存證據無法使用或無效。",
+    "error.savedEvidenceIncomplete": "分析已完成，結果已儲存，但證據驗證尚未完成。可嘗試還原已儲存的進度，無需重新計算。",
+    "error.savedFigures": "分析已完成，結果已儲存，但無法提供圖表。可嘗試還原已儲存的進度，無需重新計算。",
+    "error.savedReport": "分析已完成，結果已儲存，但無法產生報告。可嘗試還原已儲存的進度，無需重新計算。",
     "error.scientificArgumentsInvalid": "科研工具的參數無效。",
     "error.sendJson": "請送出有效的 JSON 要求。",
     "error.stepCancelled": "執行已取消，此步驟未啟動。",
@@ -13452,7 +13501,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"PT_GO_MISSING": ["error.ptGoMissing"], "PT_GO_INVALID": ["error.ptGoInvalid"], "PT_MODEL_INVALID": ["error.ptModelInvalid"], "HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_PROVIDER_ERROR": ["error.providerFailure"], "PROVIDER_AUTHENTICATION_FAILED": ["error.providerAccess"], "PROVIDER_REQUEST_TOO_LARGE": ["error.providerSize"], "PROVIDER_RATE_LIMITED": ["error.providerRate"], "PROVIDER_TIMEOUT": ["error.providerTimeout"], "PROVIDER_CONNECTION_FAILED": ["error.providerConnection"], "PROVIDER_UNAVAILABLE": ["error.providerUnavailable"], "PROVIDER_QUOTA_EXCEEDED": ["error.providerQuota"], "PROVIDER_INVALID_REQUEST": ["error.providerRequest"], "PROVIDER_SCHEMA_INVALID": ["error.providerSchema"], "PROVIDER_COMPLETION_INCOMPLETE": ["error.providerIncomplete"], "PROVIDER_OUTPUT_MISSING": ["error.providerMissing"], "PROVIDER_REFUSED": ["error.providerRefused"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"PT_GO_MISSING": ["error.ptGoMissing"], "PT_GO_INVALID": ["error.ptGoInvalid"], "PT_MODEL_INVALID": ["error.ptModelInvalid"], "HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_PROVIDER_ERROR": ["error.providerFailure"], "PROVIDER_AUTHENTICATION_FAILED": ["error.providerAccess"], "PROVIDER_REQUEST_TOO_LARGE": ["error.providerSize"], "PROVIDER_RATE_LIMITED": ["error.providerRate"], "PROVIDER_TIMEOUT": ["error.providerTimeout"], "PROVIDER_CONNECTION_FAILED": ["error.providerConnection"], "PROVIDER_UNAVAILABLE": ["error.providerUnavailable"], "PROVIDER_QUOTA_EXCEEDED": ["error.providerQuota"], "PROVIDER_INVALID_REQUEST": ["error.providerRequest"], "PROVIDER_SCHEMA_INVALID": ["error.providerSchema"], "PROVIDER_COMPLETION_INCOMPLETE": ["error.providerIncomplete"], "PROVIDER_OUTPUT_MISSING": ["error.providerMissing"], "PROVIDER_REFUSED": ["error.providerRefused"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -13821,8 +13870,19 @@ function submittedClarification(turnId) {
     && submission?.body.clarification_choice?.question_turn_id === turnId;
 }
 
+function checkpointLabel(label, timestamp, language) {
+  if (!timestamp || typeof label !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(timestamp)) return label;
+  const instant = new Date(timestamp.replace(" ", "T"));
+  if (!Number.isFinite(instant.getTime())) return label;
+  const formatted = new Intl.DateTimeFormat(displayLocale(language), {
+    dateStyle: "medium", timeStyle: "short",
+  }).format(instant);
+  return label.replace(timestamp, formatted);
+}
+
 function clarificationAnswerText(answers, language) {
-  return answers.map(({text, label, value, selected_labels}) => {
+  return answers.map(({text, label, value, selected_labels, checkpoint_time}) => {
+    value = checkpointLabel(value, checkpoint_time, language);
     if (selected_labels) {
       const values = new Intl.ListFormat(displayLocale(language)).format(selected_labels.map(String));
       return uiMessage(language, "preparation.selectedValues", {title: `${label} (${selected_labels.length})`, values});
@@ -13907,7 +13967,9 @@ function renderHistory({presentationOnly = false} = {}) {
     renderResearcher(article, researcherText, language, turn.language_source === "authored" ? turn.language : "", files);
     let response = null;
     const referenceUpload = currentQuestion && question.reference_upload;
-    let options = turn.clarification_choices || [];
+    let options = (turn.clarification_choices || []).map(option => option.checkpoint_time
+      ? {...option, display_label: checkpointLabel(option.display_label || option.label, option.checkpoint_time, language)}
+      : option);
     if (question) options = currentQuestion ? options.filter((option) => question.items
       ? question.items.some(item => item.requirement_id === option.requirement_id)
       : option.requirement_id === question.requirement_id) : [];
@@ -13917,11 +13979,15 @@ function renderHistory({presentationOnly = false} = {}) {
     const error = turn.error || turn.response?.error;
     const archivedQuestion = Boolean(question && !question.items && turn.response?.clarification?.choices?.length > 1);
     const completionFailure = turn.result_actions?.regenerate_explanation;
+    const stage = ({APP_REPORT_FAILED: "error.savedReport", APP_EVIDENCE_FAILED: "error.savedEvidenceIncomplete",
+      APP_VISUALIZATION_FAILED: "error.savedFigures"})[turn.response?.error?.code];
+    const finalization = stage && (turn.status === "finalizing" && turn.run_id && turn.response?.status === "run_succeeded"
+      ? stage : "status.resultUnavailable");
     const explanation = completionFailure ? wording(error?.code === "PROVIDER_CONNECTION_FAILED"
       ? "conversation.explanationConnectionFailed" : "conversation.explanationUnavailable")
-      : archivedQuestion || recordedErrorText(savedText, savedLanguage, error) ? "" : savedText;
+      : finalization || archivedQuestion || recordedErrorText(savedText, savedLanguage, error) ? "" : savedText;
     const errorFallback = error && !explanation && !question?.text;
-    const failureText = locale => !error.message || diagnosticCodeText(error.message, error.code)
+    const failureText = locale => finalization ? uiMessage(locale, finalization) : !error.message || diagnosticCodeText(error.message, error.code)
       ? uiMessage(locale, "status.resultUnavailable") : publicErrorMessage(error, locale);
     const text = explanation || question?.text || (errorFallback ? failureText(language)
       : options.some((o) => o.action === "execute_preparation") ? wording("conversation.readyToRun") : "");
@@ -14156,7 +14222,7 @@ function renderHistory({presentationOnly = false} = {}) {
     const delivered = ["activated", "succeeded"].includes(turn.status) && turn.revision_id
       && turn.response && !turn.error && !turn.response.error;
     const notes = [];
-    if (!liveHere && !delivered && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale", "finalizing"].includes(turn.status))) {
+    if (!liveHere && !finalization && !delivered && (!response || ["failed", "cancelled", "interrupted", "unavailable", "stale", "finalizing"].includes(turn.status))) {
       const label = statusLabel(wording, turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps);
       if (label.replace(/[.。]$/, "") !== text.trim().replace(/[.。]$/, "")) notes.push(label);
     }
@@ -14168,7 +14234,7 @@ function renderHistory({presentationOnly = false} = {}) {
     const retry = turn.preparation_recheck && ["failed", "interrupted"].includes(turn.status);
     const refresh = turn.preparation_recheck && !options.length && !referenceUpload && !needsSourceUpload
       && (!currentQuestion || ["resource", "input_resource"].includes(question.kind));
-    if (retry || refresh) {
+    if ((retry || refresh) && turn.retry_attempt == null) {
       (response || article).append(preparationButton(turn, retry ? "conversation.resumeAnalysis" : "conversation.refreshAnalysisInputs"));
     }
     const targets = turn.result_actions;
@@ -14285,24 +14351,17 @@ function renderHistory({presentationOnly = false} = {}) {
       }
     }
     if (error) {
+      const action = (operation, label) => {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "secondary";
+        button.dataset.actionKey = operation;
+        button.textContent = wording(label);
+        button.addEventListener("click", () => resumeTurn(turn, operation));
+        article.append(button);
+      };
+      if (turn.retry_attempt != null) action("retry", "conversation.retryProvider");
       if (!retry && ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response))) {
-        const recover = document.createElement("button");
-        recover.type = "button"; recover.className = "secondary";
-        recover.textContent = wording("conversation.recoverSavedProgress");
-        recover.addEventListener("click", async () => {
-          recover.disabled = true;
-          recover.textContent = wording("conversation.recoveringSavedProgress");
-          const sessionId = state.session.session_id, epoch = state.epoch;
-          try {
-            await api(`${turnPath(sessionId, turn.turn_id)}/recover`, "POST");
-            await refreshCurrentSession(sessionId, epoch);
-          } catch (failure) { showError(failure); }
-          finally {
-            recover.disabled = false;
-            recover.textContent = wording("conversation.recoverSavedProgress");
-          }
-        });
-        article.append(recover);
+        action("recover", "conversation.recoverSavedProgress");
       }
     }
     return article;
@@ -14894,6 +14953,51 @@ function rejectSubmission() {
     state.submission = null;
   }
   renderHistory();
+}
+
+async function resumeTurn(turn, operation) {
+  if (state.posting || state.activeTurn && !terminal(state.activeTurn)) return;
+  const sessionId = state.session.session_id, epoch = state.epoch;
+  const retry = operation === "retry";
+  const active = {...turn, status: retry ? "submitted" : "finalizing", response: null,
+    error: null, retry_attempt: null, preparation_recheck: false, result_actions: null,
+    ...(retry ? {steps: [], run_id: null, execution_errors: null} : {})};
+  state.activeTurn = active;
+  mergeTurn(active);
+  renderExecution();
+  showError(null);
+  const path = turnPath(sessionId, turn.turn_id);
+  // Once the retry has been captured, show ordinary execution progress
+  // even if the POST is still waiting on a long scientific operation.
+  const progress = setTimeout(async () => {
+    if (epoch !== state.epoch || state.activeTurn !== active) return;
+    try {
+      const current = await api(path + "/status");
+      if (epoch === state.epoch && state.activeTurn === active && !terminal(current)) watchTurn(sessionId, turn.turn_id);
+    } catch { /* The POST still owns reconciliation. */ }
+  }, 750);
+  try {
+    const updated = await api(path + "/" + operation, "POST", retry ? {attempt: turn.retry_attempt} : undefined);
+    if (epoch !== state.epoch || state.activeTurn?.turn_id !== turn.turn_id) return;
+    stopPolling();
+    if (!terminal(updated)) {
+      state.activeTurn = updated;
+      mergeTurn(updated);
+      watchTurn(sessionId, turn.turn_id);
+    } else {
+      await refreshCurrentSession(sessionId, epoch, false, null, updated);
+    }
+  } catch (failure) {
+    if (epoch !== state.epoch) return;
+    // A dropped response conveys no authority to dispatch another attempt.
+    if (failure.status && failure.status < 500) {
+      await refreshCurrentSession(sessionId, epoch);
+      if (epoch === state.epoch) showError(failure);
+    } else watchTurn(sessionId, turn.turn_id);
+  } finally {
+    clearTimeout(progress);
+    if (epoch === state.epoch) renderExecution();
+  }
 }
 
 function watchTurn(sessionId, turnId) {

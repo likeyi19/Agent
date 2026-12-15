@@ -53,13 +53,14 @@ def overview(root, axis, rows, series, summaries, *, title):
                'ccre','predicted_mean','measured_baseline_mean','predicted_change']
     pd.DataFrame(rows, columns=columns).to_csv(root/'largest-changes.tsv', sep='\t', index=False)
     indices = list(dict.fromkeys(row['feature_index'] for row in rows if row['rank'] <= 2))
+    candidates = len(indices)
     if not indices:
         indices = list(range(min(2, len(axis))))
         title += ' · no nonzero changes'
     # Keep a compact preview. The exported tables retain every condition.
     indices = indices[:24]
     if len(summaries)>24:
-        title += ' · first 24 groups'
+        title += f' · first 24 of {len(summaries)} groups'
     series = series[:24]
     values = np.stack([np.asarray(vector)[indices] for _, vector in series])
     limit = abs(values).max() or 1.
@@ -67,6 +68,13 @@ def overview(root, axis, rows, series, summaries, *, title):
     image = ax.imshow(values.T, aspect='auto', cmap='RdBu_r', vmin=-limit, vmax=limit)
     ax.set_xticks(range(len(series)), [label for label, _ in series], rotation=45, ha='right')
     ax.set_yticks(range(len(indices)), [axis[i] for i in indices], fontsize=8)
-    ax.set_title(title + '\nFirst 24 distinct cCREs from top two per sign in condition order')
+    count = len(indices)
+    features = 'cCRE' if count == 1 else 'cCREs'
+    if candidates:
+        shown = f'First {count} of {candidates}' if count < candidates else str(count)
+        subtitle = f'{shown} distinct {features} · top two per sign in condition order'
+    else:
+        subtitle = f'First {count} {features} in decoder order'
+    ax.set_title(title + '\n' + subtitle)
     fig.colorbar(image, ax=ax, label='Predicted − measured baseline mean TF-IDF')
     save(fig, root, 'response-overview.png')

@@ -515,3 +515,29 @@ def test_both_members_one_answer(tmp_path):
     assert sum('semantic_prompt_version' in c for c in model.calls) == 1
     assert sum('turn_schema_version' in c for c in model.calls) == 1
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == state
+
+
+def test_provider_retry_preserves_confirmed_answer_and_reuses_candidate(tmp_path):
+    from agent.orchestration import PlanningModelError
+    app, executor, model, inputs = setup(tmp_path, missing=(
+        dict(tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
+    question = app.submit_turn('session', 'task', 'Scale these counts.', expected_generation=0, execution_inputs=inputs)
+    original = model.complete
+
+    def unavailable(**kwargs):
+        if 'output_selection_schema_version' in json.loads(kwargs['prompt']):
+            raise PlanningModelError(code='PROVIDER_CONNECTION_FAILED')
+        return original(**kwargs)
+
+    model.complete = unavailable
+    failed = submit_member(app, question, 'answer', 'max_value', 4)
+    assert failed.retry_attempt == 0 and not executor.plans, failed
+    saved = app._load('session').interactions[-1]
+    model.complete = original
+    app = reopen(app, executor, model)
+    final = app.retry_turn('session', 'answer', attempt=0)
+    assert final.error.code == 'TEST_SCIENCE_WITHHELD', final
+    assert len(executor.plans) == 1 and executor.plans[0].steps[0].arguments['kwargs']['max_value'] == 4
+    assert app._load('session').interactions[-1].preparation == saved.preparation
+    assert sum('semantic_prompt_version' in c for c in model.calls) == 1
+    assert sum('turn_schema_version' in c for c in model.calls) == 1

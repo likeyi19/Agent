@@ -252,9 +252,23 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
         text='Scientific preparation failed; execution has not started.' if error is None else error.message)
 
 
+def retry_context(submission, input_sets):
+    """Pin direct file inputs before interpretation. Registrations already pin bytes."""
+    from .scientific_preparation import _direct_source_capture
+    paths = []
+    if submission and not submission.get('registered_input'):
+        for key, value in submission.get('execution_inputs', {}).items():
+            if key.endswith('_path') and isinstance(value, str):
+                paths.append(value)
+            elif key.endswith('_paths') and isinstance(value, (list, tuple)):
+                paths.extend(item for item in value if isinstance(item, str))
+    return digest(dict(inputs=[item.definition() for item in input_sets],
+                       files=[_direct_source_capture(p) for p in sorted(set(paths))]))
+
+
 def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_generation=None,
             answerer=None, predecessor_turn_id=None, execution_inputs=None, submission=None,
-            input_sets=(), reference_resources=None):
+            input_sets=(), reference_resources=None, retry=None):
     # AnalysisSessions.respond supplies a per-call facade over the shared store.
     sessions._interaction_session_id = session_id
     answerer = interpreter if answerer is None else answerer
@@ -265,6 +279,31 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     except (ValueError, RuntimeError, OSError):
         return TurnOutcome('answer', 'unavailable', text='Response unavailable: EVIDENCE_UNAVAILABLE')
     existing = next((i for i in state.interactions if i.turn_id == turn_id), None)
+    if retry is not None:
+        # Only the leased client can open a new attempt. Reuse the original
+        # capture and the preceding conversation, including the question head.
+        if existing != retry or existing is not state.interactions[-1]:
+            raise SessionConflictError('Retry target changed.')
+        if reference_resources is not None:
+            from .shared_resources import discover
+            input_sets = tuple(input_sets) + discover(reference_resources, session_id)
+        if retry_context(submission, input_sets) != existing.snapshot.get('retry_context_sha256'):
+            raise SessionConflictError('Captured retry inputs changed.')
+        sessions._input_sets = input_sets
+        interaction = existing.restart_provider_attempt()
+
+        def restart(current):
+            if current != state:
+                raise SessionConflictError('Retry context changed.')
+            return replace(current, interactions=(*current.interactions[:-1], interaction))
+        sessions._store._update(session_id, restart, retry_turn_id=turn_id)
+        state = replace(state, interactions=state.interactions[:-1])
+        if existing.admitted:
+            return _retry_admitted(sessions, interaction, existing, answerer)
+        from .responses import conversation_language
+        return _respond_captured(sessions, state, interaction, _serialize(existing.snapshot),
+            submission, execution_inputs, input_sets, reference_resources, interpreter, answerer,
+            conversation_language(state.interactions))
     if existing is not None:
         if existing.utterance != utterance: raise SessionConflictError('Interaction identity changed.')
         if _serialize(existing.submission) != _serialize(submission):
@@ -297,6 +336,8 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         tool_names = {}
         captured = snapshot(sessions, state, tool_names=tool_names)
         captured['scientific_focus'] = _serialize(state.scientific_focus)
+        if (submission or {}).get('profile_id'):
+            captured['retry_context_sha256'] = retry_context(submission, input_sets)
         from .scientific_dialogue import capture as dialogue_capture
         captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id, tool_names=tool_names,
             selected_results=(submission or {}).get('selected_results', ()))
@@ -352,6 +393,49 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             raise SessionConflictError('Interaction capture raced with another turn.')
         return replace(current, interactions=current.interactions+(interaction,))
     sessions._store._update(session_id, capture)
+    return _respond_captured(sessions, state, interaction, captured, submission, execution_inputs,
+        input_sets, reference_resources, interpreter, answerer, inherited_language)
+
+
+def _retry_admitted(sessions, interaction, previous, model):
+    """Reuse the exact admitted task and, when present, its candidate and answers."""
+    admitted = _serialize(previous.admitted)
+    sid = sessions_id(sessions)
+    if admitted.get('operation') == 'plan':
+        from .dialogue_execution import execute
+        if interaction.preparation and admitted.get('preparation_result', {}).get('status') == 'READY':
+            # Output selection can fail in durable planning before reservation.
+            # Keep that failed Run intact and recompile the same candidate.
+            admitted['request_id'] = 'turn-' + digest(dict(session=sid, turn=interaction.turn_id,
+                                                        attempt=len(interaction.failed_attempts)))
+            admitted.pop('preparation_result')
+        admitted, plan, outcome = _prepare_research(sessions, interaction, admitted,
+                                                   record=previous.preparation)
+        if outcome is not None:
+            return outcome
+        _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
+        return execute(sessions, interaction, admitted, model, prepared_plan=plan)
+    _update(sessions, interaction.turn_id, admitted=admitted, status='admitted',
+            prerequisite=previous.prerequisite)
+    return _answer_admitted(sessions, interaction, admitted, model)
+
+
+def _answer_admitted(sessions, interaction, admitted, model):
+    current = replace(interaction, admitted=admitted)
+    if admitted.get('intent') == 'guidance':
+        from .scientific_guidance import answer
+        return answer(sessions, sessions_id(sessions), current, model)
+    from .scientific_dialogue import answer
+    result = answer(sessions, sessions_id(sessions), current, model)
+    _update(sessions, interaction.turn_id, status=('clarification' if result.visualization_options else
+            'answered' if result.status in {'answered', 'unsupported'} else 'failed'))
+    return result
+
+
+def _respond_captured(sessions, state, interaction, captured, submission, execution_inputs,
+                      input_sets, reference_resources, interpreter, answerer, inherited_language):
+    session_id, generation = state.session_id, state.generation
+    turn_id, utterance = interaction.turn_id, interaction.utterance
     from . import cluster_refinement
     if cluster_refinement.is_confirmation(submission):
         return cluster_refinement.confirm(sessions, interaction, state)
@@ -729,16 +813,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     _update(sessions, turn_id, **changes)
     try:
         if isinstance(decision, Answer):
-            if decision.intent == 'guidance':
-                from .scientific_guidance import answer
-                result = answer(sessions, session_id, replace(interaction, admitted=admitted), answerer)
-                return result
-            elif decision.intent == 'scientific':
-                from .scientific_dialogue import answer
-                result = answer(sessions, session_id, replace(interaction, admitted=admitted), answerer)
-            _update(sessions, turn_id, status=('clarification' if result.visualization_options else
-                     'answered' if result.status in {'answered','unsupported'} else 'failed'))
-            return result
+            return _answer_admitted(sessions, interaction, admitted, answerer)
         if isinstance(decision, Navigate):
             sessions.switch(session_id, turn_id, admitted['revision_id'], expected_generation=generation)
             _update(sessions, turn_id, status='navigated')

@@ -97,6 +97,8 @@ def model_choices(sessions, state):
     choices = {}
     for revision in reversed(state.revisions):
         for locator in sorted(revision.outputs, key=lambda o: (o.name, o.output_key)):
+            if locator.run_id != revision.run_id:
+                continue
             binding, _ = publications[locator]
             if binding is None or role_for(binding, app.registry) != 'model':
                 continue

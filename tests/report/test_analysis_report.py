@@ -732,3 +732,34 @@ def test_posttrained_checkpoint_report_has_parent_and_training_methods(tmp_path)
     assert "2"*64 in text and "1000" in text
     assert "post-training completed" in text
     assert verify_analysis_report(run, evidence, result, registry=_guarded_registry()).passed
+
+
+def test_report_registration_covers_every_section_and_evidence_projection():
+    from types import SimpleNamespace
+    from agent.report.evidence import _TOOL_PROJECTIONS
+    names = set(report_module._REPORT_FIELDS)
+    assert names == set(report_module._TOOL_TITLES) == set(report_module._METHOD_FIELDS)
+    assert names == set().union(*(section[2] for section in report_module._SECTION_SPECS))
+    # Chromap has a native evidence projection but no report section.
+    assert names == set(_TOOL_PROJECTIONS) - {'run_chromap'}
+    for name in names:
+        assert report_module._TOOL_TITLES[name].strip()
+        assert report_module.report_fact_fields(name, {})
+        projection = _TOOL_PROJECTIONS[name]
+        for artifact in projection.artifacts:
+            assert artifact.result_field in projection.contract_fields
+            assert artifact.digest_field is None or artifact.digest_field in projection.contract_fields
+        step = dict(step_id='test', tool_name=name)
+        facts = dict.fromkeys(report_module.report_fact_fields(name, {}), '')
+        snapshot = SimpleNamespace(payload=dict(workflow=dict(ordered_steps=[step]),
+            steps=[dict(step, facts=facts)], artifacts=[]))
+        projected = report_module._project_report(snapshot, None)
+        assert [fact.field for fact in projected.facts] == list(facts)
+        summary = report_module._render_summary(projected, None)
+        assert summary[2].startswith('- ') and summary[2][2:-1].strip()
+        assert report_module._render_methods(projected)
+        for section in projected.sections[1:-2]:
+            assert report_module._render_main_section(projected, section)
+        facts.popitem()
+        with pytest.raises(AnalysisReportError, match='required report fact'):
+            report_module._project_report(snapshot, None)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 from agent.schemas.orchestration import freeze_json_mapping, _serialize
@@ -225,6 +225,23 @@ class Interaction:
     language: str | None = None
     cluster_review: object = None
     language_source: str | None = None
+    failed_attempts: tuple = ()
+
+    def restart_provider_attempt(self):
+        # Acquisition may have failed before a first candidate was bound.
+        # Archive that partial answer ledger and use it to complete acquisition.
+        changes = dict(status='interpreting', admitted=None, prerequisite=None, presentation=None)
+        if self.preparation and self.preparation['candidate_id'] is None:
+            changes['preparation'] = None
+        return self.archive_failure(**changes)
+
+    def archive_failure(self, **changes):
+        # The capture and submission are shared by every attempt. Keep all
+        # superseded fields, including any partial admission, in this record.
+        if not self.presentation or not self.presentation.get('error'):
+            raise SessionConflictError('Only a displayed failure can be archived.')
+        prior = {key: getattr(self, key) for key in changes}
+        return replace(self, failed_attempts=(*self.failed_attempts, prior), **changes)
 
     def __post_init__(self):
         from .responses import LEGACY_LANGUAGES, language_tag
@@ -309,6 +326,19 @@ class Interaction:
             if self.status != 'clarification' and not carrier:
                 raise SessionError('Pending declaration requires a clarification.')
             object.__setattr__(self, 'prerequisite', frozen)
+        if type(self.failed_attempts) is not tuple:
+            raise SessionError('Invalid failure history.')
+        if self.failed_attempts:
+            from .interactive_schemas import PresentedResponse
+            attempts = freeze_json_mapping({'items': self.failed_attempts}, 'failed attempts')['items']
+            for prior in attempts:
+                retry_fields = {'status', 'admitted', 'prerequisite', 'presentation'}
+                if (not isinstance(prior, Mapping)
+                        or set(prior) not in ({'presentation'}, retry_fields, retry_fields | {'preparation'})
+                        or prior.get('status', 'failed') != 'failed'
+                        or not PresentedResponse.from_dict(_serialize(prior['presentation'])).error):
+                    raise SessionError('Invalid archived failure.')
+            object.__setattr__(self, 'failed_attempts', attempts)
         if self.presentation is not None:
             frozen = freeze_json_mapping(self.presentation, 'interaction.presentation')
             from .interactive_schemas import PresentedResponse
@@ -412,6 +442,8 @@ class AnalysisSession:
                 raise SessionError('Invalid captured interaction base.')
             captured = _serialize(interaction.snapshot)
             captured.pop('scientific_focus', None)
+            if 'retry_context_sha256' in captured:
+                sha(captured.pop('retry_context_sha256'))
             if 'preparation_resources' in captured:
                 resources = captured.pop('preparation_resources')
                 if (not (interaction.submission or {}).get('resume_task_id')
@@ -470,8 +502,9 @@ class AnalysisSession:
             value['scientific_focus'] = _serialize(self.scientific_focus)
         if self.interactions:
             value['interactions'] = tuple({f.name: _serialize(getattr(i, f.name)) for f in fields(i)
-                if f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
-                or getattr(i, f.name) is not None} for i in self.interactions)
+                if (f.name != 'failed_attempts' or i.failed_attempts)
+                and (f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
+                     or getattr(i, f.name) is not None)} for i in self.interactions)
         for turn in value['turns']:
             for selection in (*turn['selections'], *turn['published_selections']):
                 if selection['use'] is None:
@@ -504,6 +537,10 @@ class AnalysisSession:
                 data.setdefault('published_selections', [])
             if model is Interaction and type(data) is dict:
                 data = dict(data)
+                data.setdefault('failed_attempts', [])
+                if type(data['failed_attempts']) is not list:
+                    raise SessionError('Invalid failure history.')
+                data['failed_attempts'] = tuple(data['failed_attempts'])
                 for key in ('guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'):
                     data.setdefault(key, None)
             if type(data) is not dict or set(data) != set(model.__dataclass_fields__):

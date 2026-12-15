@@ -45,7 +45,7 @@ class AnalysisSessions:
 
     def respond(self, session_id, turn_id, utterance, *, interpreter, expected_generation=None,
                 answerer=None, predecessor_turn_id=None, execution_inputs=None, submission=None,
-                input_sets=(), reference_resources=None):
+                input_sets=(), reference_resources=None, retry=None):
         """Interpret one bounded follow-up; existing one-shot/session APIs are unchanged."""
         from .turns import respond
         scoped = AnalysisSessions(self._application, self._store.root)
@@ -54,11 +54,11 @@ class AnalysisSessions:
         outcome = respond(scoped, session_id, turn_id, utterance, interpreter=interpreter,
                        expected_generation=expected_generation, answerer=answerer,
                        predecessor_turn_id=predecessor_turn_id, execution_inputs=execution_inputs,
-                       submission=submission, input_sets=input_sets, reference_resources=reference_resources)
+                       submission=submission, input_sets=input_sets, reference_resources=reference_resources, retry=retry)
         from .responses import summarize
         return summarize(scoped, session_id, turn_id, outcome, model=interpreter if answerer is None else answerer)
 
-    def store_presentation(self, session_id, turn_id, presentation):
+    def store_presentation(self, session_id, turn_id, presentation, *, recovery=False):
         """Store one displayed response exactly; prose grants no scientific authority."""
         text(turn_id)
         if presentation is None:
@@ -72,13 +72,15 @@ class AnalysisSessions:
             if interaction is None:
                 raise SessionError('Unknown interaction.')
             updated = replace(interaction, presentation=presentation)
-            if interaction.presentation is not None:
+            if recovery:
+                updated = interaction.archive_failure(presentation=presentation)
+            elif interaction.presentation is not None:
                 if interaction.presentation != updated.presentation:
                     raise SessionConflictError('Displayed presentation already exists.')
                 return state
             return replace(state, interactions=tuple(updated if i.turn_id == turn_id else i
                                                      for i in state.interactions))
-        return self._store._update(session_id, change)
+        return self._store._update(session_id, change, recovery_turn_id=turn_id if recovery else None)
 
     @staticmethod
     def _presentation_artifact_id(session_id, turn_id, pin):
@@ -480,13 +482,25 @@ class AnalysisSessions:
         if turn.status != 'run_succeeded':
             return state
         run = self._run(turn)
-        from .dialogue_execution import automatic_coordinate_figures, delivery_source
+        from .dialogue_execution import automatic_coordinate_figures, delivery_source, execution_submission
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
+        if (interaction is not None and interaction.preparation
+                and not (execution_submission(interaction) or {}).get('registered_input')):
+            from .scientific_preparation import validate_direct_source
+            validate_direct_source(state.interactions, interaction.preparation)
         automatic = (None if interaction is None else
                      automatic_coordinate_figures(delivery_source(state, interaction)[1].admitted or {}))
         result = self._application._complete(run.to_run_result(),
             self._application._workspace.run_paths(turn.run_id), automatic_coordinates=automatic)
         self._record_result(session_id, turn_id, result)
+        from .session_store import FINALIZATION_ERRORS, finalization_failed
+        if (result.error and result.error.code in FINALIZATION_ERRORS and interaction
+                and finalization_failed(interaction.presentation)):
+            from .interactive_schemas import ClientError, PresentedResponse
+            from agent.schemas.orchestration import _serialize
+            previous = PresentedResponse.from_dict(_serialize(interaction.presentation))
+            latest = replace(previous, text='', error=ClientError(result.error.code, result.error.message))
+            self.store_presentation(session_id, turn_id, latest.to_dict(), recovery=True)
         return self.recover(session_id, turn_id)
 
     def _locators(self, turn, run):

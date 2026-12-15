@@ -24,6 +24,9 @@ class Conversation(Replay):
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
+        if value.get('retained_outputs') and getattr(self, 'retain_parent', False):
+            return json.dumps(dict(outputs=[dict(name='continued', step_id='model_step', output_key='model_path')],
+                                   retain=[value['retained_outputs'][0]['handle']]))
         if self.continuation and 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, language='zh',
                 decision=execute(self.continuation, target=TRAIN, roles=[], context='current')))
@@ -121,6 +124,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         print("selection",question.to_dict(), flush=True)
         assert question.status=='clarification'
         label=question.clarification_choices[0]['display_label']
+        assert question.clarification_choices[0]['checkpoint_time'] == record['saved_at']
         assert 'session.h5ad' in label and '3 / 8' in label and record['saved_at'] in label
         assert '结果' not in label and 'model_step' not in label and 'turn-' not in label
         assert pointer['checkpoint'] not in question.clarification_choices[0]['display_label']
@@ -155,8 +159,25 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         assert len(labels)==2 and any('结果 1' in label and '8 / 8' in label for label in labels)
         assert any('session.h5ad' in label and '3 / 8' in label for label in labels)
         print('Extend candidates',labels)
+        provider.retain_parent = True
         result=choose(app,question,'extension','resume_checkpoint',parent['checkpoint'])
         assert result.status=='succeeded',result.to_dict()
+        provider.retain_parent = False
+        from agent.application.structured_parameters import interaction_options
+        from agent.application.scientific_context import model_choices
+        from agent.application.turn_context import result_reference
+        state = restart()._load('session')
+        sessions = app._application.sessions
+        choices = interaction_options(sessions, state)['results']
+        assert [(c['reference']['label'], c['reference']['revision_number']) for c in choices] == [
+            ('model.pth', 2), ('model.pth', 1)]
+        assert len(model_choices(sessions, state)) == 2
+        original, child = state.revisions
+        retained, = [o for o in child.outputs if o.run_id == original.run_id]
+        historical = dict(revision_id=child.revision_id, output_name=retained.name,
+                          accepted_step_sha256=retained.accepted_step_sha256)
+        ref = result_reference(sessions, state, historical)
+        assert ref['revision_number'] == 1 and ref['revision_id'] == child.revision_id
         assert saved('session')[0][1]['step']==10
         assert saved('session')[0][1]['counters']['optimizer_updates']==10
         print('Restored 3 to 8, exact next batch, learning rates, model, optimizer and RNG. Extended to 10.')

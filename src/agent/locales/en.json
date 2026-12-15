@@ -1389,5 +1389,9 @@
   "results.ptPartial": "Partial",
   "results.ptUnavailable": "Unavailable",
   "results.ptScope": "Averages include all roles with defined values, including partial direction counts. Boxplots require both directions to reach N.",
-  "results.ptNoBaseline": "Predicted signal only. The external TF-IDF frequency identity could not be verified for subtraction."
+  "results.ptNoBaseline": "Predicted signal only. The external TF-IDF frequency identity could not be verified for subtraction.",
+  "conversation.retryProvider": "Try again",
+  "error.savedReport": "Analysis finished and the results were saved, but the report could not be generated. Try recovering the saved results without rerunning the analysis.",
+  "error.savedEvidenceIncomplete": "Analysis finished and the results were saved, but evidence verification is incomplete. Try recovering the saved results without rerunning the analysis.",
+  "error.savedFigures": "Analysis finished and the results were saved, but the figures could not be delivered. Try recovering the saved results without rerunning the analysis."
 }

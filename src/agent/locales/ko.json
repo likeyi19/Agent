@@ -1392,7 +1392,11 @@
     "results.ptPartial": "부분",
     "results.ptUnavailable": "사용 불가",
     "results.ptScope": "평균은 모든 역할과 부분 그룹의 유효한 값을 포함합니다. 상자 그림은 양방향 모두 N에 도달해야 합니다.",
-    "results.ptNoBaseline": "예측값만 표시합니다. 차이 계산에 필요한 외부 TF-IDF 빈도를 확인할 수 없습니다."
+    "results.ptNoBaseline": "예측값만 표시합니다. 차이 계산에 필요한 외부 TF-IDF 빈도를 확인할 수 없습니다.",
+    "conversation.retryProvider": "다시 시도",
+    "error.savedReport": "분석이 완료되고 결과가 저장되었지만 보고서를 생성하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
+    "error.savedEvidenceIncomplete": "분석이 완료되고 결과가 저장되었지만 근거 검증이 끝나지 않았습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
+    "error.savedFigures": "분석이 완료되고 결과가 저장되었지만 그림을 표시하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요."
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2785,6 +2789,10 @@
     "results.ptPartial": "a4d50fb85403654840e078e3ffe72dffe37df3ae280c6d98f39a41d346c88a14",
     "results.ptUnavailable": "ca184496974204a0bd3fd4925e0540bc4b0df6fcc232994d29754272b7183812",
     "results.ptScope": "f76a6385fc4e1fb07dd199c75a806d9f7bfc7e1dafca9806f55ac5463537a8ae",
-    "results.ptNoBaseline": "acc31971a8975468c03c7417842d219c38aecf73a0108890b6d259e7a5fc5763"
+    "results.ptNoBaseline": "acc31971a8975468c03c7417842d219c38aecf73a0108890b6d259e7a5fc5763",
+    "conversation.retryProvider": "d8b8392e2c542950ca64867168e4ef87d4ad606882d5898f826b51c6d553988f",
+    "error.savedReport": "c4155eb0d02d16708e56c827d09c315e12d44adb879d862d247f44caa0c56950",
+    "error.savedEvidenceIncomplete": "a90a67794cc8719bf3a73832aada5b44541e55e355adc7c225f7e8e21bd3343b",
+    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a"
   }
 }

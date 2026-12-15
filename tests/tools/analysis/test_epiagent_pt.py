@@ -154,3 +154,32 @@ def test_pt_feature_modes_preserve_axis_and_defaults():
     for mode,k,features in [('top',5,None),('explicit',0,['a','a']),('explicit',0,['unknown'])]:
         with pytest.raises(ValueError):
             imputation_features(data,mode,k,features)
+
+
+@pytest.mark.parametrize('distinct,groups', [(0, 1), (1, 1), (5, 10), (24, 6), (28, 30)])
+def test_shared_response_preview_labels_actual_features(tmp_path, monkeypatch, distinct, groups):
+    from agent.tools.models import scientific_figures, response_summary
+    axis = [f'feature-{i}' for i in range(32)]
+    rows, summaries, series = [], [], []
+    for index in range(groups):
+        label = f'group-{index}'
+        delta = np.zeros(len(axis))
+        for k in range(min(distinct, 4)):
+            delta[(4 * index + k) % distinct] = (2, 1, -1, -2)[k]
+        series.append((label, delta))
+        rows.extend(response_summary.extremes(axis, delta, np.zeros_like(delta), label, 'test', 3))
+        summaries.append(response_summary.describe_change(label, 'test', 3, delta))
+    figures = []
+    monkeypatch.setattr(scientific_figures, 'save', lambda fig, *_: figures.append(fig))
+    response_summary.overview(tmp_path, axis, rows, series, summaries, title='Changes')
+    heatmap = figures[0].axes[0]
+    title = heatmap.get_title()
+    assert len(heatmap.get_yticklabels()) == (min(24, distinct) or 2)
+    assert len(heatmap.get_xticklabels()) == min(24, groups)
+    if distinct:
+        assert f'{min(24, distinct)}' in title and 'top two per sign' in title
+        assert ('First 24 of 28' in title) == (distinct > 24)
+    else:
+        assert 'no nonzero changes' in title and 'decoder order' in title and 'top two' not in title
+    assert ('first 24 of 30 groups' in title) == (groups > 24)
+    assert len((tmp_path / 'change-summary.tsv').read_text().splitlines()) == groups + 1

@@ -1392,7 +1392,11 @@
     "results.ptPartial": "一部",
     "results.ptUnavailable": "利用不可",
     "results.ptScope": "平均には全区分の有効値と不足群が含まれます。箱ひげ図は両方向が N に達した比較のみです。",
-    "results.ptNoBaseline": "予測値のみ。差の計算に必要な外部 TF-IDF 頻度を確認できません。"
+    "results.ptNoBaseline": "予測値のみ。差の計算に必要な外部 TF-IDF 頻度を確認できません。",
+    "conversation.retryProvider": "再試行",
+    "error.savedReport": "解析が完了し、結果は保存されましたが、レポートを作成できませんでした。再計算せずに保存済みの進捗の復元を試せます。",
+    "error.savedEvidenceIncomplete": "解析が完了し、結果は保存されましたが、エビデンスの検証が完了していません。再計算せずに保存済みの進捗の復元を試せます。",
+    "error.savedFigures": "解析が完了し、結果は保存されましたが、図を表示できませんでした。再計算せずに保存済みの進捗の復元を試せます。"
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2785,6 +2789,10 @@
     "results.ptPartial": "a4d50fb85403654840e078e3ffe72dffe37df3ae280c6d98f39a41d346c88a14",
     "results.ptUnavailable": "ca184496974204a0bd3fd4925e0540bc4b0df6fcc232994d29754272b7183812",
     "results.ptScope": "f76a6385fc4e1fb07dd199c75a806d9f7bfc7e1dafca9806f55ac5463537a8ae",
-    "results.ptNoBaseline": "acc31971a8975468c03c7417842d219c38aecf73a0108890b6d259e7a5fc5763"
+    "results.ptNoBaseline": "acc31971a8975468c03c7417842d219c38aecf73a0108890b6d259e7a5fc5763",
+    "conversation.retryProvider": "d8b8392e2c542950ca64867168e4ef87d4ad606882d5898f826b51c6d553988f",
+    "error.savedReport": "c4155eb0d02d16708e56c827d09c315e12d44adb879d862d247f44caa0c56950",
+    "error.savedEvidenceIncomplete": "a90a67794cc8719bf3a73832aada5b44541e55e355adc7c225f7e8e21bd3343b",
+    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a"
   }
 }

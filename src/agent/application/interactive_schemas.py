@@ -428,9 +428,12 @@ class TurnView(_JsonModel):
     reasoning_effort: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     result_actions: object = dataclass_field(default=None, metadata={'omit_none': True})
     request_steps: tuple[StepView, ...] | None = dataclass_field(default=None, metadata={'omit_none': True})
+    retry_attempt: int | None = dataclass_field(default=None, metadata={'omit_none': True})
     submitted_references: tuple | None = dataclass_field(default=None, metadata={'omit_none': True})
 
     def __post_init__(self):
+        if self.retry_attempt is not None:
+            _natural(self.retry_attempt, 'retry attempt')
         if self.submitted_references is not None:
             if type(self.submitted_references) is not tuple:
                 raise ValueError('Invalid submitted references.')

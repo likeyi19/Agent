@@ -1985,6 +1985,7 @@ def automatic_coordinate_figures(admitted):
 def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     from agent.orchestration.planner import PlannerError
     from agent.orchestration.planning_diagnostics import PlanningDiagnosticStage
+    from agent.orchestration.error_policy import safe_message_for
     from agent.orchestration.planning_model import PlanningModelError
     from agent.schemas import ErrorCategory
     from .turns import _AdmittedPlanner, _update, TurnOutcome
@@ -2130,7 +2131,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         except PlanningModelError as exc:
             retry_hint = ({} if exc.retry_after_seconds is None
                           else {'retry_after_seconds': exc.retry_after_seconds})
-            raise PlannerError(exc.classified_code, 'Planning provider request failed.',
+            raise PlannerError(exc.classified_code, safe_message_for(exc.classified_code),
                 category=ErrorCategory.ENVIRONMENT_ERROR,
                 diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
                 diagnostic_reason_code='provider_call_failed', diagnostic_fields=retry_hint) from exc

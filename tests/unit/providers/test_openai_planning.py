@@ -484,8 +484,74 @@ def test_official_sdk_schema_http_error_is_separate_from_incomplete(caplog):
         with pytest.raises(OpenAIPlanningError) as caught:
             adapter.complete(prompt='private', response_schema={})
     assert len(calls) == 1
-    assert caught.value.code != 'PROVIDER_COMPLETION_INCOMPLETE'
+    assert caught.value.code == 'PROVIDER_SCHEMA_INVALID'
+    assert caught.value.__suppress_context__
     row = json.loads(caplog.records[-1].message.split('Agent operation diagnostic ')[1])
     assert row['http_status'] == 400 and row['provider_request_id'] == 'req_schema'
     assert row['event'] == 'openai.request_failed'
+    assert row['provider_summary'] == str(caught.value)
+    assert row['provider_error_code'] == 'invalid_json_schema'
+    assert row['provider_error_type'] == 'invalid_request_error'
+    assert row['provider_error_param'] == 'text.format.schema'
     assert 'completion_status' not in row and 'PRIVATE SCHEMA ECHO' not in caplog.text
+
+
+@pytest.mark.parametrize('status, details, expected', [
+    (400, {}, 'PLANNING_PROVIDER_ERROR'),
+    (400, {'type': 'invalid_request_error', 'param': 'temperature'}, 'PROVIDER_INVALID_REQUEST'),
+    (400, {'type': 'invalid_request_error', 'param': 'text.format.schema'}, 'PROVIDER_SCHEMA_INVALID'),
+    (401, {}, 'PROVIDER_AUTHENTICATION_FAILED'),
+    (429, {'code': 'insufficient_quota'}, 'PROVIDER_QUOTA_EXCEEDED'),
+    (429, {'type': 'billing_hard_limit_reached'}, 'PROVIDER_QUOTA_EXCEEDED'),
+    (429, {'code': 'rate_limit_exceeded'}, 'PROVIDER_RATE_LIMITED'),
+    (400, {'code': 'context_length_exceeded'}, 'PROVIDER_REQUEST_TOO_LARGE'),
+    (503, {}, 'PROVIDER_UNAVAILABLE'),
+])
+def test_operator_diagnostics_only_emit_recognized_fields(caplog, status, details, expected):
+    secret = 'sk-private'
+    failure = RuntimeError(secret)
+    failure.status_code = status
+    failure.request_id = secret
+    failure.body = {'error': {'message': secret, 'type': secret, 'code': secret, 'param': secret, **details}}
+    adapter, _ = _adapter(error=failure)
+    with pytest.raises(OpenAIPlanningError) as caught:
+        adapter.complete(prompt=secret, response_schema=_schema())
+    assert caught.value.classified_code == expected
+    row = json.loads(caplog.records[-1].message.split('Agent operation diagnostic ')[1])
+    assert row['http_status'] == status and row['code'] == expected
+    assert {k.removeprefix('provider_error_'): v for k,v in row.items()
+            if k.startswith('provider_error_')} == details
+    assert secret not in caplog.text + str(caught.value)
+
+
+def test_schema_rejection_reaches_candidate_boundary_without_retry_or_untrusted_text():
+    from agent.orchestration import PlannerError
+    from agent.orchestration.error_policy import safe_message_for
+
+    failure = RuntimeError('private')
+    failure.status_code = 400
+    failure.body = dict(code='invalid_json_schema', message='private')
+    adapter, client = _adapter(error=failure)
+    with pytest.raises(PlannerError) as caught:
+        LLMPlanner(adapter).acquire_candidate(AgentRequest('check', 'Inspect.', {}), build_default_tool_registry())
+    assert len(client.responses.calls) == 1
+    assert caught.value.code == 'PROVIDER_SCHEMA_INVALID'
+    assert str(caught.value) == safe_message_for(caught.value.code)
+    assert 'private' not in str(caught.value)
+
+
+def test_provider_errors_resolve_in_every_interface_language():
+    from agent.locales import catalog_names, localized_public_error
+    from agent.orchestration.error_policy import safe_message_for
+
+    assert len(catalog_names()) == 8
+    for code in ('PLANNING_PROVIDER_ERROR', 'PROVIDER_CONNECTION_FAILED', 'PROVIDER_TIMEOUT',
+                 'PROVIDER_AUTHENTICATION_FAILED', 'PROVIDER_RATE_LIMITED', 'PROVIDER_QUOTA_EXCEEDED',
+                 'PROVIDER_INVALID_REQUEST', 'PROVIDER_SCHEMA_INVALID', 'PROVIDER_UNAVAILABLE',
+                 'PROVIDER_REQUEST_TOO_LARGE', 'PROVIDER_COMPLETION_INCOMPLETE',
+                 'PROVIDER_OUTPUT_MISSING', 'PROVIDER_REFUSED'):
+        for locale in catalog_names():
+            original = safe_message_for(code)
+            text = localized_public_error(locale, code, original)
+            assert text and (locale == 'en' or text != original)
+            assert localized_public_error(locale, code, 'private') is None

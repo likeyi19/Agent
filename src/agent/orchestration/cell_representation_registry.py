@@ -457,8 +457,8 @@ def projection_spec(operation):
     evaluation = evaluation_spec()
     optional = {key:evaluation.optional_arguments[key] for key in
                 ('reference_path','reference_label','stimulated_label','reference_assembly','reference_matrix_semantics')}
-    optional['include_measured'] = arg((bool,), 'Select true only for an additional measured outcome population.',
-        scientific_parameter=True, planner_choice=True)
+    optional['include_measured'] = arg((bool,), 'Include an additional measured outcome population.',
+        scientific_parameter=True)
     optional['seed'] = arg((int,), 'Joint UMAP seed. Inherits the prediction seed.', minimum=0, scientific_parameter=True)
     ports = [Consumer('predictions',(member('dataset','input_path'),),True,accepted_upstream_types=('native_matrix_h5ad.v1',)),
              next(p for p in evaluation.semantic_planning.consumer_ports if p.name == 'reference')]
@@ -483,7 +483,7 @@ def projection_spec(operation):
             reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Joint UMAP for accepted or newly predicted PT or OSP responses and their measured inputs. '
-            'For measured outcomes set include_measured=true. Select the linked measured input or an explicit reference. No performance evaluation. '
+            'For measured outcomes use the supplied include_measured setting or an explicit reference. Only include a reference for measured outcomes. No performance evaluation. '
             'Recolor saved coordinates by state or condition without a new fit.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 

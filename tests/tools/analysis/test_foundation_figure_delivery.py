@@ -101,7 +101,9 @@ def test_osp_truth_controls_independent_figures(monkeypatch,tmp_path):
     monkeypatch.setattr(osp_figure,'save',lambda fig,root,name: figures.update({name:fig}))
     predicted, resting = np.array([-.5,.1]), np.array([.2,.1])
     projection = dict(coordinates=np.array([[0.,1.],[1.,0.]]),states=['Resting','Predicted'])
-    osp_figure.draw(tmp_path,projection,predicted,resting,None,None,None)
+    osp_figure.draw_prediction(tmp_path, predicted, resting)
+    assert set(figures) == {'osp-change.png', 'osp-signal.png'}
+    osp_figure.draw_states(tmp_path, projection)
     assert set(figures)=={'osp-states.png','osp-change.png','osp-signal.png'}
     change = figures['osp-change.png'].axes[0]
     zero, = change.lines
@@ -110,8 +112,11 @@ def test_osp_truth_controls_independent_figures(monkeypatch,tmp_path):
                                   np.histogram(predicted - resting, bins=80)[0])
     assert not figures['osp-signal.png'].axes[0].lines
     features = pd.DataFrame(dict(feature_index=[1],top1000=[True],observed_change=[.4],predicted_change=[0.]))
-    scores = dict(r2_all=None,r2_top1000=.1,direction_accuracy={'1':{'up':0.}})
-    osp_figure.draw(tmp_path,projection,predicted,resting,np.array([.7,.5]),features,scores)
+    scores = dict(r2_all=None, r2_top1000=.1, change_r2_all=.2, change_r2_top1000=None,
+                  direction_accuracy={'1': dict(up=0., down=None, combined=0.)})
+    osp_figure.draw_evaluation(tmp_path, predicted, resting, np.array([.7, .5]), features, scores)
+    assert len(figures['osp-change-fitting.png'].axes) == 2
+    assert len(figures['osp-direction.png'].axes[0].lines) == 2
     assert len(figures)==6 and len(figures['osp-fitting.png'].axes)==2
 
 

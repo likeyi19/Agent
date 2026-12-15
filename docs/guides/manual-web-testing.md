@@ -60,6 +60,17 @@ an old acceptance entry can remain in that list after its workspace is retired. 
 sample data. The `/api/v1/models` and `/api/v1/health` endpoints can confirm the
 configured model and instance availability without a model call; the operator file controls the offered profiles and the workspace.
 
+## Investigate a model service failure
+
+Match the failed turn to the adapter event in the operator log. For OpenAI,
+look for `openai.request_failed` in the Agent operation diagnostics. Check
+`http_status`, `provider_request_id`, `provider_error_type`,
+`provider_error_code` and `provider_error_param` when present. The log
+retains only recognized values. An HTTP 400 alone cannot identify a schema
+problem. `PROVIDER_SCHEMA_INVALID` indicates a rejection of the structured
+response format. Check the full registered catalog and the model's format
+support before retrying. Avoid logging request payloads or response bodies.
+
 ## Stop on the host
 
 Finish or cancel active work in the UI, then stop the service.

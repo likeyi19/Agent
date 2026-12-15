@@ -28,6 +28,8 @@ def test_state_axis_and_color_identity(monkeypatch, tmp_path):
     assert len(plots)==2
     for ax in plots.values():
         layer, = ax.collections
+        assert layer.get_alpha() == .8
+        assert layer.get_sizes().tolist() == [scientific_figures.umap_point_size(len(frame))]
         np.testing.assert_array_equal(layer.get_offsets(), coords[np.random.default_rng(0).permutation(7)])
         assert len(np.unique(layer.get_facecolors(), axis=0))==len(ax.legend_.texts)==3
     with pytest.raises(ValueError):
@@ -67,6 +69,11 @@ def test_real_joint_fit_and_publication(tmp_path,monkeypatch):
     record.update(files=file_closure(folder.iterdir()), sources=[])
     write(folder/'manifest.json',record)
     args=dict(input_path=str(path),output_dir=str(tmp_path/'layout'))
+    with pytest.raises(ValueError, match='must agree'):
+        projection.execute(dict(args, include_measured=True, output_dir=str(tmp_path/'missing')), 'test')
+    with pytest.raises(ValueError, match='must agree'):
+        projection.execute(dict(args, include_measured=False, reference_path=str(path),
+                                output_dir=str(tmp_path/'conflict')), 'test')
     result=projection.execute(args,'test')
     assert describe(owner.PROJECT,result)['coordinates']=='X_umap'
     data=ad.read_h5ad(result['analysis_path'])
@@ -178,12 +185,13 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     fits=[]
     original_fit=umap.UMAP.fit_transform
     def fit(model, x, *a, **kw):
+        assert (model.n_neighbors, model.init, model.random_state, model.n_jobs) == (len(x)-1, 'random', 4, 1)
         fits.append(x.copy())
         return original_fit(model,x,*a,**kw)
     monkeypatch.setattr(umap.UMAP,'fit_transform',fit)
-    projection.execute(dict(input_path=str(root/'predicted.h5ad'),output_dir=str(tmp_path/'two')), 'test')
+    projection.execute(dict(input_path=str(root/'predicted.h5ad'),include_measured=False, output_dir=str(tmp_path/'two')), 'test')
     result=projection.execute(dict(input_path=str(root/'predicted.h5ad'),reference_path=str(ref),
-                              output_dir=str(tmp_path/'joint')), 'test')
+                              include_measured=True, output_dir=str(tmp_path/'joint')), 'test')
     assert [len(x) for x in fits]==[9,11]
     np.testing.assert_array_equal(fits[0],fits[1][:9])
     layout=ad.read_h5ad(result['analysis_path'])

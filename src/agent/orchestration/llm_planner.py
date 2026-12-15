@@ -21,6 +21,7 @@ from agent.schemas import (
     StepOutputRef,
 )
 
+from .error_policy import safe_message_for
 from .planner import PlannerError
 from .planning_diagnostics import (
     DiagnosedPlanningAttempt,
@@ -41,7 +42,7 @@ from .planning_recovery import (
     PlanningSleeper,
     RecoveredPlanningAttempt,
 )
-from .registry import ArgumentSpec, ResultFieldPlanningSemantics, ToolRegistry
+from .registry import MAX_PLANNING_IDENTIFIER_LENGTH, ArgumentSpec, ResultFieldPlanningSemantics, ToolRegistry
 from .planning_scope import PlanningScope, fingerprint
 
 
@@ -50,7 +51,6 @@ _MAX_RESPONSE_BYTES = 64 * 1024
 _MAX_RESPONSE_DEPTH = 10
 _MAX_RESPONSE_NODES = 4096
 _MAX_STEPS = 16
-_MAX_IDENTIFIER_LENGTH = 128
 _MAX_DESCRIPTION_LENGTH = 2048
 _MAX_REASON_LENGTH = 2048
 _MAX_MODEL_ID_LENGTH = 256
@@ -838,7 +838,7 @@ def _bounded_string(
     value: object,
     *,
     field_name: str,
-    maximum: int = _MAX_IDENTIFIER_LENGTH,
+    maximum: int = MAX_PLANNING_IDENTIFIER_LENGTH,
     code: str = "PLANNER_OUTPUT_INVALID",
 ) -> str:
     if not isinstance(value, str) or not value.strip():
@@ -1531,7 +1531,7 @@ class LLMPlanner:
             )
             raise PlannerError(
                 provider_code,
-                "Planning provider request failed.",
+                safe_message_for(provider_code),
                 category=ErrorCategory.ENVIRONMENT_ERROR,
                 diagnostics=tuple(diagnostics),
             ) from exc
@@ -1546,7 +1546,7 @@ class LLMPlanner:
             )
             raise PlannerError(
                 "PLANNING_PROVIDER_ERROR",
-                "Planning model failed to produce a response.",
+                safe_message_for("PLANNING_PROVIDER_ERROR"),
                 category=ErrorCategory.ENVIRONMENT_ERROR,
                 diagnostics=tuple(diagnostics),
             ) from exc

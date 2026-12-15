@@ -37,6 +37,7 @@ from agent.tools.analysis.differential_accessibility_backend import (
 from .error_policy import classified_agent_error
 
 
+MAX_PLANNING_IDENTIFIER_LENGTH = 128
 ToolCallable = Callable[..., object]
 ResultValidator = Callable[[Mapping[str, object]], None]
 
@@ -881,6 +882,24 @@ class ToolSpec:
         optional = dict(self.optional_arguments)
         if not isinstance(self.application_inputs, frozenset) or not self.application_inputs <= required.keys() | optional.keys():
             raise ValueError('Application inputs must be registered execution arguments.')
+        overlap = set(required).intersection(optional)
+        if overlap:
+            raise ValueError(f"Tool arguments cannot be both required and optional: {overlap}.")
+        for argument_name, argument_spec in (*required.items(), *optional.items()):
+            if not isinstance(argument_name, str) or not argument_name:
+                raise TypeError("Tool argument names must be non-empty strings.")
+            if not isinstance(argument_spec, ArgumentSpec):
+                raise TypeError("Tool argument contracts must be ArgumentSpec values.")
+            if argument_spec.planning and argument_spec.planning.planner_choice:
+                # registered_choice is a bounded string on both the wire and the compiler.
+                choices = argument_spec.choices
+                if (not choices or str not in argument_spec.accepted_types
+                        or any(type(item) is not str or not item.strip()
+                               or len(item) > MAX_PLANNING_IDENTIFIER_LENGTH for item in choices)
+                        or len(set(choices)) != len(choices)):
+                    raise ValueError(
+                        f'{self.name}.{argument_name}: planner_choice requires a string argument and a nonempty '
+                        f'domain of unique, nonblank strings up to {MAX_PLANNING_IDENTIFIER_LENGTH} characters.')
         if self.native_functions is not None:
             catalog = self.native_functions
             function = required.get('function_name')
@@ -891,14 +910,6 @@ class ToolSpec:
                     or set(n for _, names in catalog.functions for n in names)
                        - set(dict(kwargs.planning.conversational_members))):
                 raise ValueError('Native catalog must agree with registered function and kwarg declarations.')
-        overlap = set(required).intersection(optional)
-        if overlap:
-            raise ValueError(f"Tool arguments cannot be both required and optional: {overlap}.")
-        for argument_name, argument_spec in (*required.items(), *optional.items()):
-            if not isinstance(argument_name, str) or not argument_name:
-                raise TypeError("Tool argument names must be non-empty strings.")
-            if not isinstance(argument_spec, ArgumentSpec):
-                raise TypeError("Tool argument contracts must be ArgumentSpec values.")
         if not isinstance(self.result_contract, ResultContract):
             raise TypeError("`result_contract` must be a ResultContract.")
         if not callable(self.exception_classifier):

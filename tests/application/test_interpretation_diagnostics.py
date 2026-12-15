@@ -85,7 +85,9 @@ def test_provider_failure_is_failed_interaction_with_safe_typed_error(tmp_path, 
     expected = code if code != SECRET else 'PLANNING_PROVIDER_ERROR'
     assert result.kind == 'execute' and result.status == 'failed'
     assert result.clarification is None
-    assert result.error.code == expected and result.text == 'Response unavailable: ' + expected
+    from agent.orchestration.error_policy import safe_message_for
+    assert result.error.code == expected
+    assert result.text == result.error.message == safe_message_for(expected)
     interaction = state.interactions[0]
     assert interaction.status == 'failed' and interaction.admitted is None and interaction.prerequisite is None
     assert len(model.calls) == 1
@@ -268,3 +270,34 @@ def test_proposal_diagnostics_do_not_echo_unknown_identifiers_or_member_values(c
     assert row['target']==dict(unknown_sha256=hashlib.sha256(SECRET.encode()).hexdigest())
     assert row['arguments'][0]['members'][0]==dict(catalog_name='n_comps')
     assert SECRET not in caplog.text and 'Bearer' not in caplog.text
+
+
+def test_planning_schema_rejection_is_localized_without_scientific_reservation(tmp_path):
+    from agent.locales import message
+    from test_interpretation_protocol import execute
+
+    class RejectedPlan(Model):
+        def complete(self, *, prompt, response_schema):
+            self.calls.append(json.loads(prompt))
+            if 'turn_schema_version' in self.calls[-1]:
+                decision = execute([], target='train_pt_model', roles=[])
+                return json.dumps(dict(turn_schema_version=1, language='zh-CN', decision=decision))
+            assert 'semantic_prompt_version' in self.calls[-1]
+            raise PlanningModelError(SECRET, code='PROVIDER_SCHEMA_INVALID')
+
+        def close(self):
+            pass
+
+    model = RejectedPlan()
+    profile = PlanningModelProfile('offline', 'scripted', model.model_id)
+    app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(profile,),
+        default_profile_id='offline', planning_model_factory_registry=PlanningModelFactoryRegistry(
+            {'scripted': lambda _: model}))
+    app.create_session(SID)
+    result = app.submit_turn(SID, TID, '请微调 PT 模型。', expected_generation=0)
+    assert len(model.calls) == 2
+    assert result.status == 'failed' and result.error.code == 'PROVIDER_SCHEMA_INVALID'
+    assert result.response.text == message('zh-CN', 'error.providerSchema')
+    state = app._application.sessions.load(SID)
+    assert not state.turns and not state.revisions and state.generation == 0
+    assert SECRET not in json.dumps(state.to_dict())

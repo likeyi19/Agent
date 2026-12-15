@@ -653,7 +653,7 @@ def test_semantic_prompt_and_schema_retain_combined_size_headroom(
 
 
 def test_registered_choice_index_reuses_exact_catalog_domains(registry):
-    from tests.unit.orchestration.catalog_expansion import expand_catalog
+    from catalog_expansion import expand_catalog
     prompt=json.loads(build_semantic_planning_prompt(_request('inspect_canonical'),registry))
     tools=expand_catalog(prompt['catalog'])
     offered=prompt['registered_choices']

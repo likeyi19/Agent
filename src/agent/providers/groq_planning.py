@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from pathlib import Path
 from typing import Mapping
 
 from agent.schemas import JsonValue
+from agent.orchestration.planning_diagnostics import log_operation_event
 from agent.orchestration.planning_model import (
     PlanningModelError,
     classify_provider_exception,
@@ -15,6 +17,7 @@ from agent.orchestration.planning_model import (
 )
 
 
+logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 60.0
 _GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 _RESPONSE_FORMAT_NAME = "agent_plan"
@@ -217,13 +220,15 @@ class GroqPlanningModel:
             )
         except Exception as exc:
             code, message = classify_provider_exception(exc)
+            log_operation_event(logger, "groq.sdk_failed", error=exc, code=code,
+                                transport=exc, requested_model=self._model)
             if code == "PLANNING_PROVIDER_ERROR":
                 message = "Groq planning request failed."
             raise GroqPlanningError(
                 message,
                 code=code,
                 retry_after_seconds=normalized_retry_after_seconds(exc),
-            ) from exc
+            ) from None
         return _completed_output_text(response)
 
 

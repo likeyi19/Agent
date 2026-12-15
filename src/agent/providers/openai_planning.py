@@ -225,7 +225,7 @@ class OpenAIPlanningModel:
             )
             log_operation_event(logger, "openai.request_failed", error=exc,
                 code=code, transport=exc, requested_model=self._model)
-            raise failure from exc
+            raise failure from None
         try:
             text = _completed_output_text(response)
         except OpenAIPlanningError as exc:

@@ -245,12 +245,47 @@ def test_schema_is_deterministic_for_equivalent_registry_and_input_names(
     assert first == build_semantic_wire_v4_schema(reordered, first_request)
 
 
-def test_schema_uses_only_provider_compatible_closed_constructs(
-    registry: ToolRegistry,
-) -> None:
-    schema = build_semantic_wire_v4_schema(
-        registry, AgentRequest("schema", "Plan.", {"input_path": "secret"})
-    )
+@pytest.mark.parametrize("prompt, inputs, history", [
+    ("Start a new analysis.", {}, ()),
+    ("Compute a UMAP.", {"input_path": "private.h5ad"}, ("run_scanpy",)),
+    ("Continue PT training.", {"checkpoint_selection": "choose", "checkpoint_step": 10},
+     ("run_scanpy", "train_pt_model")),
+    ("Predict the held-out training collection.", {"target_genes": ["private"]}, ("train_pt_model",)),
+    ("Evaluate predictions.", {}, ("predict_pt_response", "run_scanpy")),
+    ("Project inputs and predictions.", {"include_measured": False}, ("predict_osp_response",)),
+    ("Add measured outcomes.", {"include_measured": True, "reference_path": "private.h5ad"},
+     ("train_pt_model", "predict_pt_response", "run_scanpy")),
+])
+def test_schema_uses_only_provider_compatible_closed_constructs(registry, prompt, inputs, history):
+    from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
+    from agent.schemas.prior_output import PriorOutputBinding
+
+    items = []
+    for index, tool in enumerate(history):
+        port = next(port for port in registry.get(tool).semantic_planning.producer_ports
+                    if port.name in ("dataset", "model"))
+        binding = PriorOutputBinding("private-run", f"step{index}", tool, port.name, port.semantic_type,
+                                     "1"*64, "2"*64, "3"*64)
+        items.append(ActiveContextItem(f"ctx.{index}", binding))
+    context = ActivePlanningContext("session", "rev" if items else None, len(items), tuple(items),
+                                    parameter_utterance=prompt)
+    with planning_context(context):
+        schema = build_semantic_wire_v4_schema(registry, AgentRequest("schema", prompt, inputs))
+    steps = expand_schema(schema, schema["$defs"]["step"])["anyOf"]
+    catalog = {step["properties"]["tool"]["enum"][0]: step["properties"] for step in steps}
+    assert set(catalog) == {name for name in registry.names() if registry.get(name).planning is not None}
+    sources = catalog["project_response_umap"]["sources"]["items"]["anyOf"]
+    measured = [entry["properties"]["source"]["anyOf"] for entry in sources
+                if entry["properties"]["target"]["enum"] == ("include_measured",)]
+    if "include_measured" in inputs:
+        (source,), = measured
+        assert source["properties"]["kind"]["enum"] == ("input",)
+    else:
+        assert not measured
+    serialized = json.dumps(schema, allow_nan=False)
+    assert "private" not in serialized
+    for item in items:
+        assert item.handle in serialized
     banned_keywords = {
         "allOf",
         "else",
@@ -264,11 +299,18 @@ def test_schema_uses_only_provider_compatible_closed_constructs(
     def visit(node: object) -> None:
         if isinstance(node, dict):
             assert banned_keywords.isdisjoint(node)
+            if "enum" in node:
+                values = node["enum"]
+                assert values and len(values) == len(set(values))
+                assert all(type(value) is type(values[0]) for value in values)
+            if "anyOf" in node:
+                assert node["anyOf"]
             if node.get("type") == "object":
                 assert node["additionalProperties"] is False
                 assert set(node["required"]) == set(node["properties"])
             if set(node) == {"$ref"}:
                 assert node["$ref"].startswith("#/$defs/")
+                assert node["$ref"].split("/")[-1] in schema["$defs"]
             for key, value in node.items():
                 if key in {"$defs", "properties"}:
                     for child in value.values():
@@ -280,7 +322,7 @@ def test_schema_uses_only_provider_compatible_closed_constructs(
                 visit(value)
 
     visit(schema)
-    json.loads(json.dumps(schema, allow_nan=False))
+    json.loads(serialized)
 
 
 def test_schema_without_request_inputs_omits_input_source_variant(
@@ -1058,3 +1100,31 @@ def test_nested_source_rejects_unknown_target_early(registry, kind):
             _request("inspect_canonical"), registry,
         )
     assert caught.value.code == "UNKNOWN_TARGET_PORT"
+
+
+@pytest.mark.parametrize("types, choices", [
+    ((bool,), ()), ((str,), ()), ((bool,), ("true", "false")), ((str,), (True, False)),
+    ((str,), ("duplicate", "duplicate")), ((str,), (" ",)), ((str,), ("x"*129,)),
+])
+def test_planner_choice_registration_reports_the_tool_and_argument(registry, types, choices):
+    tool = registry.get("evaluate_cell_predictions")
+    argument = replace(tool.required_arguments["evaluation"], accepted_types=types, choices=choices)
+    with pytest.raises(ValueError, match=r"evaluate_cell_predictions[.]evaluation.*planner_choice"):
+        replace(tool, required_arguments={**tool.required_arguments, "evaluation": argument})
+
+
+@pytest.mark.parametrize("value", [None, False, True])
+def test_projection_parameter_binding_preserves_omission_and_false(registry, value):
+    from agent.orchestration.native_parameters import bind_structured_parameters
+
+    tool = registry.get("project_response_umap")
+    spec = tool.optional_arguments["include_measured"]
+    assert spec.accepted_types == (bool,) and spec.planning.default_when_omitted is None
+    assert not spec.planning.planner_choice and not spec.choices
+    settings = [] if value is None else [dict(tool=tool.name, argument="include_measured", value=value)]
+    selected, _, ambiguous = bind_structured_parameters({"plot": (tool.name, {})}, settings, registry, {})
+    args = selected["plot"][1]
+    assert not ambiguous and ("include_measured" in args) == (value is not None)
+    assert args.get("include_measured") is value
+    contract = tool.selected_scientific_contract(args)
+    assert ("reference" in contract.parameters.get("required_ports", ())) == (value is True)

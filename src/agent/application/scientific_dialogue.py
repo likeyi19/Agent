@@ -1662,6 +1662,10 @@ def language_failure(code):
 def status_outcome(outcome, code):
     """Minimal application status, never a second prose engine or model retry."""
     from .interactive_schemas import ClientError
+    if code.startswith(('PROVIDER_', 'PLANNING_PROVIDER_')) and (not outcome.error or outcome.error.code == code):
+        from agent.orchestration.error_policy import safe_message_for
+        text = safe_message_for(code)
+        return replace(outcome, text=text, error=outcome.error or ClientError(code, text))
     error = outcome.error or ClientError(code, 'Response unavailable: ' + code)
     codes = error.code if error.code == code else error.code + '; ' + code
     return replace(outcome, text=codes, error=error)

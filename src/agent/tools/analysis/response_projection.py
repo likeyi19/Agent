@@ -11,6 +11,26 @@ from agent.tools.data.authority_context import current
 from .sequence_prediction import library, write
 
 
+def state_projection(vectors, states, cell_ids, seed):
+    import umap
+    x = np.vstack(vectors)
+    result = dict(states=states, cell_ids=cell_ids, random_state=seed, method='Joint UMAP')
+    if len(x) < 3 or len(np.unique(x, axis=0)) < 2:
+        result.update(method='Unavailable', reason='Joint UMAP needs at least three rows and two distinct embeddings')
+        return result
+    neighbors = min(15, len(x) - 1)
+    projection = umap.UMAP(n_neighbors=neighbors, init='random', random_state=seed, n_jobs=1)
+    try:
+        coords = projection.fit_transform(x)
+        if not np.isfinite(coords).all():
+            raise ValueError('Nonfinite UMAP coordinates')
+    except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+        result.update(method='Unavailable', reason=str(exc))
+    else:
+        result.update(coordinates=coords, n_neighbors=neighbors)
+    return result
+
+
 def populations(prediction, observed=None):
     pt = prediction.uns.get('matrix_semantics') == 'pt_predicted_tfidf'
     if not pt and prediction.uns.get('matrix_semantics') != 'osp_predicted_tfidf':
@@ -131,7 +151,6 @@ def draw(frame, xy, root, seed):
 
 def execute(args, identity):
     from . import cell_representation as rep
-    from agent.tools.models.osp_figure import state_projection
     from importlib.metadata import version
     start = time.monotonic()
     root = Path(args['output_dir'])

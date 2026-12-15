@@ -298,7 +298,8 @@ def _observed_embeddings(predicted, truth, args, original, pins):
 
 
 def evaluate_osp(predicted, reference, args, root, preparation, pins):
-    from agent.tools.models.osp_figure import draw_evaluation, draw_states, state_projection
+    from agent.tools.models.osp_figure import draw_evaluation, draw_states
+    from .response_projection import state_projection
     from agent.tools.training_progress import phase
     from .cell_representation import DEFAULT_OT_ITERATIONS
 

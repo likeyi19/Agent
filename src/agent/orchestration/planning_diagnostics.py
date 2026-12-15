@@ -94,6 +94,14 @@ def log_operation_event(logger, event, *, context=None, error=None, code=None,
                 row[key + '_sha256'] = None
                 identity(key, value)
         if transport is not None:
+            if isinstance(transport, Exception):
+                from .planning_model import provider_error_fields
+                from .error_policy import safe_message_for
+                details = provider_error_fields(transport)
+                row.update(details)
+                if details and row.get('code', '').startswith('PROVIDER_'):
+                    # Generate a fixed summary. Provider messages can echo arbitrary inputs.
+                    row['provider_summary'] = safe_message_for(row['code'])
             def field(name):
                 try:
                     return transport.get(name) if isinstance(transport, Mapping) else getattr(transport, name, None)

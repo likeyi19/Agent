@@ -165,6 +165,8 @@ def test_categorical_parameter_correction_uses_same_exact_evidence_boundary():
 
 
 @pytest.mark.parametrize('tool,name,text,subject,value', [
+    ('project_response_umap', 'include_measured', '加入实测结果', '实测结果', True),
+    ('project_response_umap', 'include_measured', '不要加入实测结果', '实测结果', False),
     ('evaluate_cell_predictions', 'visualize_states', '使用 UMAP 展示三组细胞', 'UMAP', True),
     ('posttrain_epizoo_model', 'recompute_df', '重新计算文档频率', '文档频率', True),
     ('predict_regulatory_sequences', 'use_amp', '不要使用自动混合精度', '自动混合精度', False),

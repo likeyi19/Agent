@@ -217,28 +217,37 @@ _ERROR_POLICY_CATALOG: dict[str, ErrorPolicyEntry] = {
         "The registered scientific tool failed during execution.", _NO
     ),
     "PLANNING_PROVIDER_ERROR": ErrorPolicyEntry(
-        "The planning provider failed to produce a response.", _USER
+        "The model service could not complete the request. The cause is unknown.", _USER
     ),
     "PROVIDER_AUTHENTICATION_FAILED": ErrorPolicyEntry(
-        "Planning-provider authentication failed.", _USER
+        "The model service denied access. Ask the operator to check credentials and permissions.", _USER
     ),
     "PROVIDER_REQUEST_TOO_LARGE": ErrorPolicyEntry(
         "The planning request exceeds the provider's accepted size.", _USER
     ),
     "PROVIDER_RATE_LIMITED": ErrorPolicyEntry(
-        "The planning provider rejected the request due to a rate limit.", _USER
+        "The model service is limiting requests. Try again later.", _USER
     ),
     "PROVIDER_TIMEOUT": ErrorPolicyEntry(
-        "The planning provider request timed out.", _USER
+        "The model service did not respond in time. Try again later.", _USER
     ),
     "PROVIDER_CONNECTION_FAILED": ErrorPolicyEntry(
-        "The planning provider could not be reached.", _USER
+        "Could not reach the model service. Check the network connection and try again.", _USER
     ),
     "PROVIDER_UNAVAILABLE": ErrorPolicyEntry(
-        "The planning provider is unavailable.", _USER
+        "The model service is unavailable. Try again later.", _USER
+    ),
+    "PROVIDER_QUOTA_EXCEEDED": ErrorPolicyEntry(
+        "The model service reported a quota or billing restriction. Ask the operator to check the account.", _USER
+    ),
+    "PROVIDER_INVALID_REQUEST": ErrorPolicyEntry(
+        "The model service rejected the request. Ask the operator to check the request parameters.", _USER
+    ),
+    "PROVIDER_SCHEMA_INVALID": ErrorPolicyEntry(
+        "The model service rejected the structured response format. Ask the operator to check compatibility.", _USER
     ),
     "PROVIDER_COMPLETION_INCOMPLETE": ErrorPolicyEntry(
-        "The planning provider returned an incomplete completion.", _USER
+        "The model service returned an incomplete response.", _USER
     ),
     "PROVIDER_OUTPUT_MISSING": ErrorPolicyEntry(
         "The provider reported completion but returned no usable response text. Existing accepted results remain available.", _USER

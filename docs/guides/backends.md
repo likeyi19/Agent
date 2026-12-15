@@ -298,8 +298,9 @@ defaults to the training value and can be changed within the rank capacity
 The primary H5AD stores continuous decoder outputs in X, including negative
 values, and trained-encoder CLS representations in `obsm/X_epiagent_osp`
 (with PER) and `obsm/X_epiagent_resting` (without PER). Prediction uses only resting
-cells. It publishes signal and change distributions and, when available, a
-joint projection of resting and predicted states in `uns/osp_state_projection`.
+cells. It publishes a signal distribution and, when the resting measurements
+are comparable, a change distribution. Historical predictions can also contain
+coordinates in `uns/osp_state_projection`.
 `uns/osp_prediction` identifies the model, source, measured input, feature
 resources and contrast. An entirely resting Query is sufficient.
 
@@ -353,9 +354,32 @@ uses the existing representation visualization workflow.
 
 RDI shows the three representation-specific UMAPs by batch and, with suitable
 annotations, by cell type. Integration metrics remain in the structured results.
-OSP prediction publishes separate signal, change and available joint state plots.
+OSP prediction retains its descriptive signal and available change plots.
 Independent evaluation publishes signal and change fits, available direction
 accuracy, a measured DA table and an optional three-state plot. Each published PNG has its own preview and download in the result gallery.
+
+### Choosing and reusing UMAP coordinates
+
+For one dataset, select a compatible representation and native `tl.umap`.
+Scanpy and epiScanpy use their respective neighborhood graphs. SnapATAC2
+uses the selected representation directly. The same choices apply to
+compatible zero-shot and fine-tuned cell embeddings. To change colors on
+an existing projection, select the saved coordinates and the desired fields.
+
+Use `project_response_umap` for a joint view of an OSP or PT prediction
+and its input cells. The projection uses the paired encoder representations
+saved with the prediction. A PT control appears once even when several
+targets were predicted for it. Each cell and target pair retains its own
+prediction. No performance evaluation is required.
+
+Set `include_measured=true` to request measured outcomes from the linked
+source or select a compatible measured reference. The additional cells
+must use the prediction's trained encoder and compatible preprocessing.
+Explicit `false` excludes measured outcomes. When the setting is omitted,
+a supplied reference includes them. A conflicting setting and reference
+are rejected. Adding a population requires a new joint fit. Both state
+and condition plots use the same `obsm/X_umap` in `states.h5ad`. Recolor
+that result to keep the coordinates fixed.
 
 ### Train and reuse a human PT model
 

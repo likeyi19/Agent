@@ -20,6 +20,7 @@ _MAX_REQUEST_TIMEOUT_SECONDS = 3600.0
 _PROVIDER_ERROR_CODES = frozenset({
     'PLANNING_PROVIDER_ERROR', 'PROVIDER_AUTHENTICATION_FAILED', 'PROVIDER_REQUEST_TOO_LARGE',
     'PROVIDER_RATE_LIMITED', 'PROVIDER_TIMEOUT', 'PROVIDER_CONNECTION_FAILED', 'PROVIDER_UNAVAILABLE',
+    'PROVIDER_QUOTA_EXCEEDED', 'PROVIDER_INVALID_REQUEST', 'PROVIDER_SCHEMA_INVALID',
     'PROVIDER_COMPLETION_INCOMPLETE', 'PROVIDER_OUTPUT_MISSING', 'PROVIDER_REFUSED',
     'PLANNING_PROVIDER_DEPENDENCY_MISSING', 'PLANNING_PROVIDER_CONFIGURATION_FAILED',
 })
@@ -160,16 +161,60 @@ class PlanningModelError(RuntimeError):
         return self.code if self.code in _PROVIDER_ERROR_CODES else 'PLANNING_PROVIDER_ERROR'
 
 
+_QUOTA_ERRORS = {'insufficient_quota', 'quota_exceeded', 'billing_hard_limit_reached',
+                 'billing_not_active', 'insufficient_credits'}
+_SCHEMA_ERRORS = {'invalid_json_schema', 'invalid_schema', 'invalid_response_format_schema'}
+_REQUEST_ERRORS = {'invalid_request_error', 'invalid_parameter', 'unsupported_parameter',
+                   'unsupported_value', 'invalid_value', 'missing_required_parameter', 'invalid_type'}
+_PROVIDER_TAGS = _QUOTA_ERRORS | _SCHEMA_ERRORS | _REQUEST_ERRORS | {
+    'rate_limit_error', 'rate_limit_exceeded', 'authentication_error', 'invalid_api_key',
+    'server_error', 'service_unavailable', 'context_length_exceeded', 'permission_error',
+    'requests', 'tokens',
+}
+_SCHEMA_PARAMS = {'text.format.schema', 'response_format.json_schema.schema',
+                  'response_format.json_schema', 'response_schema'}
+_PROVIDER_PARAMS = _SCHEMA_PARAMS | {
+    'text.format', 'response_format', 'model', 'reasoning.effort', 'reasoning_effort',
+    'temperature', 'max_tokens', 'max_output_tokens', 'max_completion_tokens',
+    'top_p', 'input', 'messages', 'tools', 'stream',
+}
+
+
+def provider_error_fields(exception: Exception) -> dict[str, str]:
+    """Read only known SDK fields. Never fetch a body or copy arbitrary strings."""
+    fields = vars(exception)
+    body = fields.get('body')
+    if type(body) is not dict:
+        body = {}
+    if type(body.get('error')) is dict:
+        body = body['error']
+    result = {}
+    for key, allowed in (('type', _PROVIDER_TAGS), ('code', _PROVIDER_TAGS), ('param', _PROVIDER_PARAMS)):
+        value = fields.get(key)
+        if value is None:
+            value = body.get(key)
+        if type(value) is str and len(value) <= 64 and value in allowed:
+            result['provider_error_' + key] = value
+    return result
+
+
 def classify_provider_exception(exception: Exception) -> tuple[str, str]:
     """Classify only reliable structured provider exception information."""
 
     status_code = getattr(exception, "status_code", None)
     names = {base.__name__ for base in type(exception).__mro__}
-    if status_code in {401, 403} or "AuthenticationError" in names:
+    fields = provider_error_fields(exception)
+    tags = {fields.get('provider_error_type'), fields.get('provider_error_code')}
+    if tags & _QUOTA_ERRORS:
+        code = "PROVIDER_QUOTA_EXCEEDED"
+    elif tags & _SCHEMA_ERRORS or (fields.get('provider_error_param') in _SCHEMA_PARAMS
+                                   and (tags & _REQUEST_ERRORS or status_code in (400, 422))):
+        code = "PROVIDER_SCHEMA_INVALID"
+    elif status_code in (401, 403) or "AuthenticationError" in names or tags & {'authentication_error', 'invalid_api_key'}:
         code = "PROVIDER_AUTHENTICATION_FAILED"
-    elif status_code == 413:
+    elif status_code == 413 or 'context_length_exceeded' in tags:
         code = "PROVIDER_REQUEST_TOO_LARGE"
-    elif status_code == 429 or "RateLimitError" in names:
+    elif status_code == 429 or "RateLimitError" in names or tags & {'rate_limit_error', 'rate_limit_exceeded'}:
         code = "PROVIDER_RATE_LIMITED"
     elif (
         status_code == 408
@@ -181,8 +226,11 @@ def classify_provider_exception(exception: Exception) -> tuple[str, str]:
         {"APIConnectionError", "ConnectError", "ConnectionError"}
     ):
         code = "PROVIDER_CONNECTION_FAILED"
-    elif isinstance(status_code, int) and status_code >= 500:
+    elif (type(status_code) is int and 500 <= status_code <= 599
+          or tags & {'server_error', 'service_unavailable'}):
         code = "PROVIDER_UNAVAILABLE"
+    elif tags & _REQUEST_ERRORS or (status_code in (400, 422) and 'provider_error_param' in fields):
+        code = "PROVIDER_INVALID_REQUEST"
     else:
         code = "PLANNING_PROVIDER_ERROR"
     return code, safe_message_for(code)

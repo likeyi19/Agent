@@ -173,3 +173,104 @@ def test_evaluation_keeps_only_requested_reference_resource(tmp_path):
         assert prepared['reference_model_resource_id'] == 'other'
         with pytest.raises(ValueError, match='differs from prediction'):
             owner.prepare_pt_reference(prediction, ref, prepared, source.sha256, None)
+
+
+def test_asymmetric_top_and_export_audit(tmp_path, monkeypatch):
+    from agent.tools.analysis import response_evaluation as response
+    from agent.tools.analysis.pt_comparisons import audit
+    from agent.tools.analysis.unified_annotation import Gene, Vocabulary
+    from agent.tools.analysis.sequence_prediction import write
+    vocab = Vocabulary([Gene(f'HGNC:{i}',g) for i,g in enumerate(('A','B','C'),1)])
+    n = 2400
+    keys = dict(assembly='hg38', frequency_sha256='a'*64, vocabulary_sha256='b'*64)
+    means = np.r_[np.zeros(900),np.full(40,.5),np.full(1460,2.)]
+    control = np.ones(n)
+    truth = ad.AnnData(sparse.csr_matrix([control,control,means,means,means,means]),
+        obs=pd.DataFrame(dict(condition=['R','R','A','A','B','B']),index=list('abcdef')),
+        uns=dict(keys,matrix_semantics='native_tfidf'))
+    pred = ad.AnnData(np.stack([means, control, control]),
+        obs=pd.DataFrame(dict(target_gene=['A','B','C']),index=list('xyz')),
+        uns=dict(keys,matrix_semantics='pt_predicted_tfidf'))
+    # Ties spanning the cutoff, plus invalid scores and a wrong sign.
+    scores = np.sign(means-control)
+    scores[-3:] = [np.nan,0,-1]
+    monkeypatch.setattr(response,'rank_measured_features',lambda *_:(np.arange(n)[::-1],scores[::-1]))
+    report = response.evaluate_populations(pred,truth,dict(reference_label='condition',control_label='R'),tmp_path,vocab=vocab)
+    write(tmp_path/'metrics.json',report)
+    frame = audit(tmp_path)
+    row = frame[(frame.target_gene=='A') & (frame.requested_per_direction=='1000')].iloc[0]
+    assert (row.overall,row.positive,row.negative,row.zero_measured_mean)==(1000,60,940,900)
+    assert (row.up_count,row.down_count,row.combined_count,row.combined_correct)==(1000,940,1940,1940)
+    assert report['defined_top1000_comparisons']==1
+    assert report['macro_pearson_top1000']==pytest.approx(1)
+    assert report['macro_direction_accuracy']['1000']['combined']==dict(defined=2,mean=.5)
+    assert report['comparisons'][2]['status']=='unavailable'
+    assert (tmp_path/'pt-comparisons.tsv').is_file()
+    report['comparisons'][0]['direction_accuracy']['1000']['complete']=True
+    (tmp_path/'metrics.json').unlink()
+    write(tmp_path/'metrics.json',report)
+    with pytest.raises(ValueError,match='completeness'):
+        audit(tmp_path)
+    report['comparisons'][0]['direction_accuracy']['1000']['complete']=False
+    (tmp_path/'metrics.json').unlink()
+    write(tmp_path/'metrics.json',report)
+    raw = pd.read_csv(tmp_path/'pt-da.tsv.gz',sep='\t')
+    raw.loc[0,'measured_change'] *= -1
+    raw.to_csv(tmp_path/'pt-da.tsv.gz',sep='\t',index=False)
+    with pytest.raises(AssertionError):
+        audit(tmp_path)
+
+
+def test_comparison_figures_reuse_scores_and_keep_contexts_separate(tmp_path,monkeypatch):
+    from epiagent.utils import TOP_COUNTS
+    from agent.tools.models import scientific_figures
+    from agent.tools.analysis.response_evaluation import _comparison_figures
+    figures={}
+    monkeypatch.setattr(scientific_figures,'save',lambda fig,root,name:figures.update({name:fig}))
+    def result(label,context,score,offset):
+        return dict(target_gene=label,context=context,pearson_top1000=score,
+                    direction_accuracy={str(n):dict(up=dict(count=n,accuracy=i/10+offset),
+                        down=dict(count=n,accuracy=1-i/10-offset)) for i,n in enumerate(TOP_COUNTS)})
+    _comparison_figures([result('A','x',-.05,0),result('B','x',.25,.1),result('A','y',None,.3),
+                         dict(context='y',target_gene='Z',status='unavailable')],tmp_path,'line')
+    dots, = figures['pt-pcc.png'].axes[0].collections
+    np.testing.assert_allclose(dots.get_offsets(), [[-.05,0],[.25,1]])
+    axes=figures['pt-direction-boxplots.png'].axes
+    assert len(axes)==4
+    for j,ax in enumerate(axes):
+        assert len(ax.patches)==len(ax.collections)==5
+        for i,layer in enumerate(ax.collections):
+            y=i/10+np.array([0,.1] if j<2 else [.3])
+            np.testing.assert_allclose(layer.get_offsets()[:,1], y if j%2==0 else 1-y)
+    manifest=dict(result=dict(evaluation='perturbation_response'),has_measured_da=True)
+    assert set(owner.evaluation_files(manifest))=={'metrics.json','pt-da.tsv.gz',*owner.PT_ORIGINAL_FIGURES}
+    assert set(owner.evaluation_files(dict(manifest,has_comparisons=True)))=={
+        'metrics.json','pt-da.tsv.gz','pt-comparisons.tsv',*owner.PT_FIGURES}
+    assert len(owner.PT_FIGURES)==5 and set(owner.PT_FIGURES).issubset(dict(owner.FIGURES))
+
+
+def test_publication_boxes_require_both_sides_and_expose_roles(tmp_path,monkeypatch):
+    from agent.tools.analysis import response_evaluation as ev
+    from agent.tools.models import scientific_figures
+    from agent.tools.analysis.pt_comparisons import comparison_table
+    figures={}
+    monkeypatch.setattr(scientific_figures,'save',lambda fig,root,name:figures.update({name:fig}))
+    def row(gene, role, up, down):
+        def side(count):
+            return dict(count=count,correct=count//2,accuracy=.5 if count else None)
+        return dict(context=None,target_gene=gene,training_role=role,pearson_top1000=None,
+                    direction_accuracy={'1000':dict(up=side(up),down=side(down),combined=.5,
+                                                     complete=up==down==1000)})
+    rows=[row('A','held_out',1000,1000),row('B','held_out',1000,2),
+          row('C','supervised',500,1000),dict(context=None,target_gene='D',status='unavailable')]
+    ev._comparison_figures(rows,tmp_path,None)
+    axes=figures['pt-direction-boxplots.png'].axes
+    assert len(axes)==6
+    for ax in axes[:2]:
+        assert len(ax.collections)==1 and len(ax.collections[0].get_offsets())==1
+        assert ax.get_xticklabels()[3].get_text().endswith('1/2')
+    for ax in axes[2:]:
+        assert not ax.collections and 'No eligible' in ax.texts[0].get_text()
+    table=comparison_table(dict(comparisons=rows),pd.DataFrame())
+    assert table.training_role.tolist()==['held_out','held_out','supervised','unknown']
+    assert table.down_count.iloc[1]==2 and not table.complete.iloc[1]

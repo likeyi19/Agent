@@ -4,10 +4,11 @@ This module owns identities and answer reduction, not scientific qualification.
 Reopening history validates recorded shapes/digests without consulting providers,
 files, today's Registry or native science. Live reanalysis owns those checks.
 """
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
 
-from agent.locales import message, task_message_id
+from agent.locales import message, resolve_locale, task_message, task_message_id
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.semantic_compiler import candidate_record, candidate_from_record, candidate_identity
 from .session_state import SessionError, SessionConflictError, digest
@@ -122,6 +123,10 @@ def choices(interaction):
         offers = req.get('offers', ())
         if req['kind'] in ('scope', 'scalar') and req.get('choices'):
             offers = [dict(handle=str(value), label=str(value), value=value) for value in req['choices']]
+            if req.get('applicability', {}).get('checkpoint_choices'):
+                captions = _checkpoint_labels(req, 'en')
+                for option in offers:
+                    option['label'] = captions[option['value']]
             if req['argument'] == 'target_reference_field':
                 counts = req['applicability'].get('target_reference_counts', {})
                 for option in offers:
@@ -165,6 +170,8 @@ _OPERAND_LABELS = {
     'trained_model_path': 'native.model',
     'species': 'preparation.inputOrganism',
     'assembly': 'preparation.inputAssembly',
+    'reference_assembly': 'preparation.inputAssembly',
+    'resume_checkpoint': 'preparation.checkpoint',
     'method': 'preparation.representationMethod',
     'sequence_model_resource': 'preparation.trainedSequenceModel',
     'sequence_ids': 'preparation.dnaRecords',
@@ -308,13 +315,48 @@ def choice_message_id(requirement, option):
     return None
 
 
-def capture_labels(interaction, requirement, locale):
+def _checkpoint_labels(requirement, locale, revisions=()):
+    """Use accepted Session numbering and only disambiguate identical captions."""
+    from .workspace import ManagedWorkspace
+    details = requirement.get('applicability', {}).get('checkpoint_choices', {})
+    if not details:
+        return {}
+    numbers = {rev.run_id: i for i, rev in enumerate(revisions, 1)}
+    task = 'EpiAgent ' + task_message(locale, requirement['tool_name'])
+    separator = {'fr': '\u202f', 'de': '.', 'es': '.'}.get(resolve_locale(locale), ',')
+
+    def number(value):
+        return f'{value:,}'.replace(',', separator)
+
+    captions = {}
+    for key, item in details.items():
+        index = numbers.get(item['run'])
+        source = f"{message(locale, 'results.item')} {index}" if index else item.get('filename')
+        title = ' · '.join(filter(None, (task, source)))
+        progress = message(locale, 'preparation.checkpointOption',
+                           saved=number(item['saved']), target=number(item['target']))
+        captions[key] = title + '\n' + ' · '.join(filter(None, (progress, item.get('saved_at'))))
+    counts = Counter(captions.values())
+    short = {key: ManagedWorkspace.run_digest(details[key]['run'])[:8]
+             for key, caption in captions.items() if counts[caption] > 1}
+    collisions = Counter((captions[key], token) for key, token in short.items())
+    for key, token in short.items():
+        if collisions[captions[key], token] > 1:
+            token += '-' + digest(details[key])[:6]
+        captions[key] += ' · #' + token
+    return captions
+
+
+def capture_labels(interaction, requirement, locale, revisions=()):
     """Freeze sparse fixed captions alongside the saved response, outside scientific identities."""
     labels = {}
+    checkpoints = _checkpoint_labels(requirement, locale, revisions)
     for option in choices(interaction):
         if option.get('requirement_id') != requirement['requirement_id']:
             continue
-        if identity := choice_message_id(requirement, option):
+        if checkpoints:
+            labels[option['handle']] = checkpoints[option['value']]
+        elif identity := choice_message_id(requirement, option):
             labels[option['handle']] = message(locale, identity)
         elif field := field_choice_presentation(requirement, option):
             labels[option['handle']] = field_choice_label(locale, **field)
@@ -450,6 +492,12 @@ def question_text(requirement, language=None):
     name = requirement['argument']
     label = operand_label(requirement, language)
     applicability = requirement.get('applicability', {})
+    if applicability.get('checkpoint_choices'):
+        return message(language, 'preparation.restartWeights' if applicability.get('warm_start') else
+                       'preparation.restoreLatest' if applicability.get('latest') else 'preparation.restoreTraining')
+    if 'saved_step' in applicability:
+        return message(language, 'preparation.restartTarget' if applicability['warm_start'] else
+                       'preparation.extendTarget', saved=applicability['saved_step'])
     if purpose := applicability.get('subset_question'):
         field = applicability.get('subset_field') or ''
         missing = applicability.get('subset_missing') or ''

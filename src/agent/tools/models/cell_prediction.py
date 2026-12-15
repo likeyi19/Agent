@@ -76,7 +76,8 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
     model._agent_training_config = training_config
     from agent.tools.training_progress import phase
     phase('saving_checkpoint')
-    torch.save(model.state_dict(), root/'model.pth')
+    if not hasattr(model, '_agent_resume'):
+        torch.save(model.state_dict(), root/'model.pth')
     return model
 
 

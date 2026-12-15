@@ -370,3 +370,57 @@ def test_structured_partition_registers_independent_reusable_outputs(app):
     assert followup['status'] == 'succeeded'
     assert followup['preview']['return_value']['value']['n_cells'] == 3
     assert app._application.sessions.load('native').scientific_focus == state.scientific_focus
+
+
+def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch):
+    """Native binding, worker and publication. Substitute only tiny object construction and process isolation."""
+    from epiagent.model import EpiAgent
+    from epiagent.dataset import CellDatasetForUFE, collate_fn_for_UFE
+    from agent.tools.models.training_checkpoint import session_checkpoints
+    from agent.application.shared_resources import ScientificResourceLibrary
+    from agent.tools._file_identity import file_closure
+    from scipy import sparse
+    import torch
+
+    catalog = ScientificResourceLibrary(tmp_path/'library')
+    monkeypatch.setattr(app.resources,'library',catalog)
+    name='train.fine_tune_epiagent_for_UFE'
+    fn=worker.functions('epiagent')[name]
+    monkeypatch.setattr(owner,'discover',lambda *a:dict(functions=[worker.metadata(name,fn)]))
+    paths={k:tmp_path/k for k in ('vocabulary','frequency','checkpoint')}
+    for path in paths.values():
+        path.write_bytes(b'tiny fixture')
+    model=catalog.install('representation_model',dict(method='epiagent',species='human',assembly='hg38',
+        files={k:file_closure([v])[0] for k,v in paths.items()}),
+        label='tiny UFE',version='1',provenance='synthetic',usage='native smoke')
+    matrix=ad.AnnData(sparse.eye(6,format='csr',dtype='f4'))
+    matrix.obs['cell_sentences']=[str([i+4]) for i in range(6)]
+    source=tmp_path/'uploads'/'data.h5ad'
+    source.parent.mkdir(exist_ok=True)
+    matrix.write_h5ad(source)
+    data=app.resources.register('native-cells',source,input_type='h5ad',label='test',
+        attribution='local',session_id='native')
+    def construct(binding,work):
+        if binding['adapter']=='model':
+            return EpiAgent(vocab_size=10,num_layers=1,embedding_dim=16,num_attention_heads=2,
+                            max_rank_embeddings=12,use_flash_attn=False,decoder_features=6)
+        cells=ad.read_h5ad(binding['path'])
+        dataset=CellDatasetForUFE(cells,cells.obs.cell_sentences.tolist(),num_cCRE=6)
+        return torch.utils.data.DataLoader(dataset,batch_size=2,shuffle=True,collate_fn=collate_fn_for_UFE)
+    monkeypatch.setattr(worker,'construct',construct)
+    inputs=dict(model=dict(adapter='model',model_resource_id=model['id']),
+                train_dataloader=dict(adapter='cell_loader',resource_id=data.resource_id,options={}))
+    for generation in (0,1):
+        payload=dict(call_id='native-'+str(generation),expected_generation=generation,
+            package='epiagent',function=name,inputs=inputs,outputs={},
+            parameters=dict(num_steps=2+generation,save_steps=1,is_logging=False,optimizer_fused=False,
+                device='cpu',warmup_steps=1,**(dict(resume_checkpoint=parent,extra_steps=1) if generation else {})))
+        execute(app,'native',payload,bind(app,'native',payload))
+        state=app._application.sessions.load('native')
+        run=app._application.run_store.load(state.turns[-1].run_id)
+        assert state.generation==generation+1,run.to_dict()
+        pointer,record=next(session_checkpoints(app._application,'native'))
+        assert record['step']==2+generation and not record['split']
+        if generation:
+            assert record['parent']['checkpoint']==parent
+        parent=pointer['checkpoint']

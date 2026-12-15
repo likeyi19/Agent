@@ -344,11 +344,18 @@ class RetainedParameter:
     argument: str
     consumer_tool: str | None = None
     consumer_argument: str | None = None
+    collection: bool = False
+    requested_count: int | None = None
 
     def __post_init__(self):
+        if (type(self.collection) is not bool or self.collection and self.consumer_tool is None
+                or self.requested_count is not None and (not self.collection
+                    or type(self.requested_count) is not int or self.requested_count < 1)):
+            raise ValueError('Invalid collection selection.')
         observation = (self.consumer_tool is not None and type(self.argument) is str
                        and self.argument.startswith('obs.') and bool(self.argument[4:].strip()))
-        if (type(self.result) is not str or re.fullmatch(r'g[0-9]+', self.result) is None
+        if (type(self.result) is not str
+                or not (self.collection and self.result == '@model') and re.fullmatch(r'g[0-9]+', self.result) is None
                 or type(self.argument) is not str or not (observation or self.argument.isidentifier())
                 or len(self.argument) > 128):
             raise ValueError('Invalid accepted parameter reference.')
@@ -1776,6 +1783,12 @@ def _offered_schema(schema, public, *, utterance=None):
         observation['properties']['result'] = exact('observed_result', observed)
     else:
         defs['retained'] = retention
+    collections = [g['handle'] for g in d.get('result_groups', ()) if g.get('collections')]
+    if collections:
+        selection = _object(dict(result=exact('collection_result', collections + (['@model'] if len(collections) > 1 else [])), argument={'type':'string'},
+            consumer_tool={'type':'string'}, consumer_argument={'type':'string'}, collection={'type':'boolean','enum':[True]},
+            requested_count={'anyOf':[{'type':'integer','minimum':1},{'type':'null'}]}))
+        defs['retained'] = {'anyOf': [retention, *([observation] if observed else []), selection]}
     for form in defs['export']['anyOf']:
         form['properties']['measurement'] = measurement
     defs['export_field']['properties']['output'] = result
@@ -2015,6 +2028,7 @@ def _intent_instructions():
         'Accepted outputs/groups and result_referents have distinct exact identities. Select a referent only when unique. @focus and @previous require the scientific predecessor, never ordinary clarification. subject=null asserts no new subject and preserves an existing resolved subject; @other requires unambiguous offered context. Categorical labels are detail fields, not annotation subjects. No recency/order/filename guessing.',
         'context=current for continuing the working scientific objects. Use context=new for a requested replacement or new source; do not substitute an earlier source. Use context=none for an independent task. input_results selects offered accepted groups, never source.N. references select exact accepted results. retain_parameters selects requested exact result/argument settings of the same tool/input; never turn old defaults or generated prose into current explicit declarations. Current explicit changes override their own fields only.',
         'An analysis requested for the current cell population must use that population. An earlier analysis of a different population or values sliced from that analysis can supply requested historical evidence, but do not satisfy a request to compute the analysis for the current cells.',
+        'Use result_groups.collections for an ordered selection defined by a prior result. In retain_parameters copy its result handle, argument, consumer_tool and consumer_argument, set collection=true, requested_count to the requested cardinality or null. Select the matching model and its linked input in input_results. Never generate collection members or use an observation field for a collection. Explicitly enumerated names are current literal arguments. When multiple models are plausible use result=@model for the collection and leave the model port and input_results open for a scoped selection.',
         'result_groups.observation_choices lists fields used on the verified cell lineage. If the request clearly continues that analysis with an established field, retain_parameters can use its result and argument with consumer_tool and consumer_argument to reuse it for that observation operand. This includes references made by meaning when the same intended field is clear. Select only a compatible field. Preparation already reads the exact fields and attributes bound to applicable working objects. Leave an unresolved operand to Preparation; named current fields always take precedence.',
         'For a field on an accepted dataset offered in cell_capabilities.obs_fields, use the same retain_parameters form with argument="obs.<exact field>", the result handle for the dataset to be consumed, and the registered consuming field argument. Match the meaning of the request to the offered field. Leave genuinely ambiguous choices to Preparation.',
         'For DNA motif discovery or enrichment, use supplied FASTA or genomic intervals as primary, an explicitly separate population as second, and supplied background as control. For a requested motif analysis of a selected accepted landscape, return Execute with that exact offered result. Leave unresolved group, species and category choices to Canonical Preparation instead of returning an unscoped Clarify. Capture those choices only when stated. An independent FASTA can use an explicitly selected known motif collection without assembly.',
@@ -2031,6 +2045,7 @@ def _intent_instructions():
         'PAGA-initialized coordinates are distinct from ordinary UMAP. For a request for PAGA initialization, choose the registered run_scanpy init_pos=paga option or use an offered existing coordinate result with coordinate_initialization=paga. '
         'If the accepted requested layout and observation field already exist, use answer_scientific with coordinate_plot for the read-only display. Bind the two operands independently. '
         'Do not rerun pseudotime just to recolor or aggregate accepted numerical values.',
+        'For a joint UMAP of measured inputs and PT or OSP predictions, use project_response_umap on the prediction result. Compose the prediction only if requested. Include a measured outcome operand only if requested. Evaluation is independent. The projection provides state and condition fields on its own coordinates.',
         'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage. If a new layout is computed on data already carrying the requested field, use labels=coordinates and preserve that field. Otherwise choose an offered result or registered source, or new for a distinct planned result. Categorical and continuous numerical obs fields can both color coordinates. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. For original labels retained on the selected population, set labels=coordinates and use the field offered on that population, including a source: field on its verified lineage. Choose a separate registered label source when the researcher explicitly selects that separate file. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',
         'Scientific comparison requires explicit targets and a meaningful requested dimension; do not infer cross-result cell/cluster correspondence or rank importance without a criterion. focus=continue preserves only the scientific predecessor question. Navigation uses offered relations; previous is ambiguous if parent and previous-active differ; parent requires an explicit parent reference.',

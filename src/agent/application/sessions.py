@@ -813,6 +813,8 @@ class AnalysisSessions:
                 for earlier, current in zip(descriptions, live):
                     if earlier.get('derived_from') == legacy_lineage[current['handle']]:
                         earlier['derived_from'] = current['derived_from']
+                    if 'collections' not in earlier:
+                        current.pop('collections', None)
                     if 'observation_choices' not in earlier:
                         current.pop('observation_choices', None)
                     elif 'observation_choices' in current:

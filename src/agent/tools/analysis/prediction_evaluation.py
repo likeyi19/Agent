@@ -42,12 +42,18 @@ OSP_FIGURES = {
 }
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in OSP_FIGURES.items()})
 DELIVERY_FILES['da_ccres.tsv.gz'] = ('Measured differential cCREs and predicted changes', 'application/gzip')
-PT_FIGURES = {
+PT_ORIGINAL_FIGURES = {
     'pt-means.png': 'Predicted and measured mean accessibility at measured DA cCREs',
     'pt-direction.png': 'Direction accuracy by measured accessibility change',
     'pt-changes.png': 'Measured and predicted accessibility changes',
 }
+PT_FIGURES = {
+    **PT_ORIGINAL_FIGURES,
+    'pt-pcc.png': 'Pearson correlation per perturbation on the top 1,000 measured DA cCREs',
+    'pt-direction-boxplots.png': 'Direction accuracy across perturbations by requested cCRE count',
+}
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in PT_FIGURES.items()})
+DELIVERY_FILES['pt-comparisons.tsv'] = ('Population PCC and directional hits by perturbation', 'text/tab-separated-values')
 DELIVERY_FILES['pt-da.tsv.gz'] = ('Measured and predicted changes by cCRE', 'application/gzip')
 CLASSIFICATION_TABLES = {
     'per-class.tsv': 'Per-class classification metrics',
@@ -95,9 +101,9 @@ def evaluation_files(value):
             if value['has_states']:
                 files.append('osp-states.png')
             return tuple(files)
-        if value['has_measured_da']:
-            return ('metrics.json', 'pt-da.tsv.gz', *PT_FIGURES)
-        return ('metrics.json',)
+        figures = PT_FIGURES if value.get('has_comparisons') else PT_ORIGINAL_FIGURES
+        return ('metrics.json', *(('pt-comparisons.tsv',) if value.get('has_comparisons') else ()),
+                *(('pt-da.tsv.gz', *figures) if value['has_measured_da'] else ()))
     if value['result']['evaluation'] == 'imputation' and 'imputation_metrics' in value:
         metrics = tuple(value['imputation_metrics'])
         if metrics not in (tuple(CORRELATION_TITLES)[:2], tuple(CORRELATION_TITLES)):
@@ -198,6 +204,10 @@ def prepare_operation(arguments, context):
         return dict(result, reference_label=label) if label else result
     if arguments.get('evaluation') != 'perturbation_response':
         return arguments
+    return prepare_response_reference(arguments, context)
+
+
+def prepare_response_reference(arguments, context, *, projection=False):
     from agent.orchestration.scientific_inputs import ScientificInputRequirement, ScientificInputRequired
     import h5py
     from anndata.io import read_elem
@@ -205,7 +215,10 @@ def prepare_operation(arguments, context):
 
     source = context.existing(arguments.get('reference_path'))
     arguments = dict(arguments)
-    osp = _prepare_osp_contrast(arguments, context, source)
+    osp = _prepare_response_contrast(arguments, context, source)
+    if projection:
+        arguments.pop('control_label', None)
+        arguments.pop('ot_max_iterations', None)
     column = arguments.get('reference_label')
     choices = ()
     if source is not None:
@@ -222,13 +235,13 @@ def prepare_operation(arguments, context):
     if not column:
         raise ScientificInputRequired(ScientificInputRequirement('reference_label', 'reference_label',
             'scalar', choices=choices, messages=('Select the measured condition column.',)), bindings=arguments)
-    roles = [('control_label', 'control')]
+    roles = [] if projection else [('control_label', 'control')]
     if osp:
         roles.append(('stimulated_label', 'stimulated'))
     missing = [ScientificInputRequirement(key, key, 'scalar', choices=choices,
                 messages=(f'Select the measured {role} condition.',))
                for key, role in roles if not arguments.get(key) or choices and arguments[key] not in choices]
-    if osp and not missing and arguments['control_label'] == arguments['stimulated_label']:
+    if osp and not projection and not missing and arguments['control_label'] == arguments['stimulated_label']:
         missing.append(ScientificInputRequirement('stimulated_label', 'stimulated_label', 'scalar',
             choices=tuple(value for value in choices if value != arguments['control_label']),
             messages=('Select a stimulated condition distinct from the resting condition.',)))
@@ -246,7 +259,7 @@ def prepare_operation(arguments, context):
     return result
 
 
-def _prepare_osp_contrast(arguments, context, source):
+def _prepare_response_contrast(arguments, context, source):
     """Inherit a contrast only when the measured operand is the original Query."""
     import h5py
     from anndata.io import read_elem
@@ -276,6 +289,19 @@ def _prepare_osp_contrast(arguments, context, source):
                 **{'query_'+key: declaration.get('query_'+key) or training.get(key)
                    for key in ('resting_label','stimulated_label')})
     elif isinstance(operand, PriorOutputRef):
+        from .cell_representation import PT_PREDICT, OWNERS
+        if operand.binding.tool_name == PT_PREDICT and source and context.observe_existing:
+            prediction = context.existing(operand)
+            saved, _ = OWNERS[PT_PREDICT].load(Path(prediction.path).parent / 'manifest.json',
+                                                operand.binding.manifest_sha256)
+            info = saved['provenance']
+            if info['source_sha256'] == source.sha256:
+                arguments.setdefault('reference_assembly', info['assembly'])
+                if info.get('input_measurement'):
+                    arguments.setdefault('reference_matrix_semantics', info['input_measurement'])
+                if info.get('condition_column') and info.get('control_label'):
+                    if arguments.setdefault('reference_label', info['condition_column']) == info['condition_column']:
+                        arguments.setdefault('control_label', info['control_label'])
         osp = operand.binding.tool_name == OSP_PREDICT
         if osp and context.observe_existing:
             # The verified manifest already owns this metadata. Avoid scanning
@@ -584,6 +610,7 @@ def _execute(args, execution_identity):
         manifest.update(response_model='OSP', has_measured_da=(root/'da_ccres.tsv.gz').exists(),
                         has_direction=(root/'osp-direction.png').exists(), has_states=(root/'osp-states.png').exists())
     elif backed:
+        manifest['has_comparisons'] = (root/'pt-comparisons.tsv').exists()
         manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
     unchanged(before)
     path = root/'manifest.json'
@@ -636,6 +663,10 @@ def _evaluate_matrices(args, root, sources, paths, backed):
             reference, preparation, pins = prepare_pt_reference(predicted, reference, args, checksum, catalog)
             pins[hgnc['path']] = hgnc['sha256']
             scores = evaluate_populations(predicted, reference, args, root, vocab=vocabulary(hgnc['path']))
+            if not (root/'pt-comparisons.tsv').exists():
+                import pandas as pd
+                from .pt_comparisons import comparison_table
+                comparison_table(scores, pd.DataFrame()).to_csv(root/'pt-comparisons.tsv', sep='\t', index=False)
             scores.update(reference_preparation=preparation, hgnc_sha256=hgnc['sha256'],
                           vocabulary_sha256=reference.uns['vocabulary_sha256'],
                           frequency_sha256=reference.uns['frequency_sha256'])

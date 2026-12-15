@@ -26,7 +26,9 @@ def state_projection(vectors, states, cell_ids, seed):
 def draw_prediction(root, predicted, resting):
     for values,title,label,name in [
             (predicted,'Predicted stimulation signal','Mean predicted TF-IDF','osp-signal.png'),
-            (predicted-resting,'Predicted accessibility change','Predicted − resting mean TF-IDF','osp-change.png')]:
+            (None if resting is None else predicted-resting,'Predicted accessibility change','Predicted − resting mean TF-IDF','osp-change.png')]:
+        if values is None:
+            continue
         fig,(ax,)=panels()
         ax.hist(values,bins=80,color='#267880')
         if name == 'osp-change.png':

@@ -5,7 +5,7 @@ never grant these capabilities. No catalog, authority or scientific work lives h
 """
 from collections.abc import Mapping
 
-DEDICATED = ('annotate_scATAC_cell_types','predict_cell_types','impute_accessibility')
+DEDICATED = ('project_response_umap','annotate_scATAC_cell_types','predict_cell_types','impute_accessibility')
 NATIVE = ('run_snapatac2', 'run_scanpy', 'run_episcanpy')
 TOOLS = DEDICATED + NATIVE
 _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
@@ -113,6 +113,10 @@ def describe(tool, result):
     """Describe actual produced slots; retained fields are not new computations."""
     if tool not in TOOLS:
         return None
+    if tool == 'project_response_umap':
+        return dict(path_field='analysis_path', sha_field='analysis_sha256', coordinates='X_umap',
+                    coordinate_method='tl.umap', grouping=None, preserves_counts=False,
+                    preserves_cell_identity=False, input_argument='input_path')
     if tool in ('predict_cell_types','impute_accessibility'):
         return dict(path_field='analysis_path', sha_field='analysis_sha256', coordinates=None,
                     grouping=None, preserves_counts=tool=='predict_cell_types',
@@ -183,7 +187,7 @@ def file(tool, result):
 
 def planned_coordinates(tool, arguments, *, include_tsne=False):
     """Selection offer only; actual written slots are checked after acceptance."""
-    return (tool in NATIVE
+    return tool == 'project_response_umap' or (tool in NATIVE
         and arguments.get('function_name') in (('tl.umap', 'tl.tsne') if include_tsne else ('tl.umap',))
         and arguments.get('kwargs', {}).get('inplace', True) is not False)
 

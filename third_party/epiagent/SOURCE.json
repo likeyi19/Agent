@@ -142,10 +142,10 @@
       "git_blob": "af11d2815a7d85af62a2eb5ef6c8ab7e3694deae",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "4b3ff2753f2c0b6db0f3033ed600f8a045d4951ddba9e1f1ff9b80794cf08bf6",
-      "vendored_bytes": 48059,
+      "vendored_sha256": "566e61732c2da452426a13a46b2b5406323106743eda8e4f3b4efb1565bffab5",
+      "vendored_bytes": 52735,
       "byte_exact": false,
-      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW keeps optimizer state on the training device. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares fused AdamW support and records actual AMP update outcomes. RDI uses exact partial epochs, fused AdamW support, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches. DI-1 adds NoamLR for data imputation to the shared UFE trainer, retains LambdaLR as the native default and records initial, last-iteration and final optimizer learning rates. The managed imputation operation selects NoamLR by default."
+      "amendment": "Honor partial-epoch UFE step budgets. Optional fused AdamW keeps optimizer state on the training device. Record iterations and AMP-skipped updates without changing scheduler advancement. SCA shares fused AdamW support and records actual AMP update outcomes. RDI uses exact partial epochs, fused AdamW support, independent AMP update counts, and the actual 0.1 coefficient in loss summaries. OSP jointly optimizes the backbone, PER and focal classifier under the exact iteration budget, with deterministic seeding, AMP counters, loss history and final state files. The shared UFE trainer forwards explicit PT conditioning on five-element PT batches. DI-1 adds NoamLR for data imputation to the shared UFE trainer, retains LambdaLR as the native default and records initial, last-iteration and final optimizer learning rates. The managed imputation operation selects NoamLR by default. All four loops expose a managed restore boundary after optimizer, scaler and scheduler advancement, including the shared DI and PT paths."
     },
     {
       "path": "epiagent/utils.py",

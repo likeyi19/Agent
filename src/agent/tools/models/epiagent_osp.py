@@ -124,7 +124,13 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
                   learning_rate=options['learning_rate'], warmup_steps=options['warmup_steps'],
                   log_steps=options['log_steps'], is_logging=False)
     head = classifier(model.config.hidden_size, 2)
+    from .training_checkpoint import attach
+    if options.get('save_steps') is not None:
+        config['save_steps'] = options['save_steps']
+    attach(model, options, pairs=rows[fields[:4]].astype(str).values.tolist())
     fine_tune_epiagent_for_OSP(model, head, loader, device=device, save_dir=str(root), **config)
+    import inspect
+    config.setdefault('save_steps', inspect.signature(fine_tune_epiagent_for_OSP).parameters['save_steps'].default)
     record = dict(provenance, task='train_osp_model', model_class='EpiAgent_OSP', architecture=ARCHITECTURE,
         per=dict(parameter='per_embedding.weight', shape=[1, 512], initialization='nn.Embedding', position='add_to_CLS_before_encoder'),
         resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()},
@@ -191,6 +197,8 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
                         seen_types=seen, unseen_types=others if reference_complete else [],
                         unverified_types=[] if reference_complete else others)
     tfidf, sentences = _signals(query, frequency, options, provenance, bindings)
+    from .response_summary import verify_scale
+    comparable = verify_scale(query, provenance, saved, bindings)
     device = options['device']
     model = load_model(checkpoint, saved['architecture'], device, from_backbone=False)
     provenance.update(query_population=population, condition_column=column if column in data.obs else None,
@@ -225,23 +233,29 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     conditioned = np.concatenate(conditioned)
     embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
     baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32)
-    state_vectors = [baseline, conditioned]
-    states = ['Observed resting'] * query.n_obs + ['Predicted stimulated'] * query.n_obs
-    cell_ids = list(query.obs_names) * 2
-    rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel()
+    rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel() if comparable else None
     del model
-    from .osp_figure import state_projection, draw_prediction, draw_states
-    phase('joint_states')
-    projection = state_projection(state_vectors, states, cell_ids, options['seed'])
-    draw_states(root, projection)
+    from .osp_figure import draw_prediction
+    from .response_summary import describe_change, extremes, overview
+    import pandas as pd
+    if not tfidf.var_names.equals(query.var_names):
+        raise ValueError('Resting measurement and decoder cCRE order differ')
+    axis = np.asarray(query.var_names)
+    if comparable:
+        delta = mean - rest_mean
+        largest = extremes(axis, mean, rest_mean, labels[1], 'pooled', query.n_obs)
+        overview(root, axis, largest, [(labels[1], delta)],
+                 [describe_change(labels[1], 'pooled', query.n_obs, delta)],
+                 title=f'Predicted stimulation change · {query.n_obs} resting cells · {len(axis)} cCREs')
+        pd.DataFrame(dict(ccre=axis, predicted_mean=mean, measured_resting_mean=rest_mean,
+                          predicted_change=delta)).to_csv(root/'changes.tsv.gz', sep='\t', index=False)
     draw_prediction(root, mean, rest_mean)
-    provenance['state_projection'] = projection['method']
+    provenance.update(state_projection='Not requested', decoder_features=len(axis), query_controls=query.n_obs)
     phase('saving_result')
     from anndata.io import write_elem
     with h5py.File(path, 'r+') as handle:
         write_elem(handle['obsm'], 'X_epiagent_osp', conditioned)
         write_elem(handle['obsm'], 'X_epiagent_resting', baseline)
-        write_elem(handle['uns'], 'osp_state_projection', projection)
         write_elem(handle['uns'], 'matrix_semantics', MEASUREMENT)
         write_elem(handle['uns'], 'assembly', 'hg38')
         write_elem(handle['uns'], 'osp_prediction', provenance)

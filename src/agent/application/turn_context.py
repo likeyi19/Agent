@@ -245,6 +245,12 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
         latest_coordinate = next((op for op in reversed(operations)
             if '.tl.umap' in op.get('function_name', '') or '.tl.tsne' in op.get('function_name', '')), {})
         initialization = latest_coordinate.get('parameters', {}).get('kwargs', {}).get('init_pos')
+        collections = []
+        from agent.tools.analysis import cell_representation as representation
+        if step.tool_name == representation.PT_TRAIN:
+            from agent.tools.analysis.sequence_prediction import read
+            manifest = read(step.result['manifest_path'], step.result['manifest_sha256'])
+            collections = representation.training_collections(manifest['training'])
         result.append(dict(handle=group['handle'], outputs=[m['handle'] for m in group['members']],
             canonical_output=item['handle'], tool=step.tool_name, version=item['version'],
             relations=list(item['relations']), uses=['reference'],
@@ -260,6 +266,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                 **({'retained_slots': retained} if retained else {}),
                 **({'obs_fields': observed_fields} if observed_fields else {})),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
+            **({'collections': collections} if collections else {}),
             parameters=values, **({'observation_choices': observed} if observed else {}),
             **({'collection_member': collection} if collection is not None else {}),
             derived_from=derived_from))

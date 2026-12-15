@@ -55,6 +55,9 @@ def log_operation_event(logger, event, *, context=None, error=None, code=None,
                 else:
                     identity(key, value)
         if error is not None:
+            if reason == 'retained_field_unavailable':
+                identity('retained_field', error.retained_field)
+                row['match_count'] = error.match_count
             classes = frozenset(('IntentError', 'DeclarationGroundingError', 'ResourceAdmissionError',
                 'SessionError', 'SessionConflictError', 'OpenRouterPlanningError', 'PlanningModelError',
                 'JSONDecodeError', 'ValueError', 'TypeError', 'AttributeError', 'KeyError', 'NameError',

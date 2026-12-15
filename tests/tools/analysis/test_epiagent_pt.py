@@ -104,8 +104,53 @@ def test_query_summaries_use_measured_controls_and_shared_edges(tmp_path, monkey
     for (key, gene), sub in rows.groupby(['context', 'target_gene']):
         np.testing.assert_equal(sub.measured_control_mean.to_numpy(), baseline[key] if grouped else baseline.mean(axis=0))
         np.testing.assert_equal(sub.predicted_change.to_numpy(), 1 if gene == 'A' else -3)
-    for ax in figures.values():
+    summary = pd.read_csv(tmp_path/'change-summary.tsv',sep='\t')
+    assert summary.positive.tolist()==[2,0]*(2 if grouped else 1)
+    assert summary.negative.tolist()==[0,2]*(2 if grouped else 1)
+    assert summary.zero.sum()==0
+    assert "response-overview.png" in figures
+    for name in ("pt-signal.png", "pt-change.png"):
+        ax = figures[name]
         edges = [artist.get_data().edges for artist in ax.patches]
         assert len(edges) == (4 if grouped else 2)
         assert all(np.array_equal(e, edges[0]) for e in edges)
         assert all(artist.get_data().values.sum() == 2 for artist in ax.patches)
+
+
+def test_decoder_scale_and_stable_extremes():
+    from types import SimpleNamespace
+    from agent.tools.models.response_summary import verify_scale, extremes
+    keys=dict(frequency_sha256='f', vocabulary_sha256='v')
+    bindings=dict(frequency=dict(sha256='f'), vocabulary=dict(sha256='v'))
+    measured=SimpleNamespace(uns={})
+    declared=dict(preparation='ordered_native_tfidf')
+    assert not verify_scale(measured,declared,keys,bindings)
+    assert declared.pop('baseline_unavailable') == 'missing_external_tfidf_frequency'
+    with pytest.raises(ValueError,match='frequency'):
+        verify_scale(measured, dict(declared, supplied_preprocessing_identity={'frequency_sha256':'wrong'}), keys, bindings)
+    with pytest.raises(ValueError,match='resources'):
+        verify_scale(measured,{},dict(keys,vocabulary_sha256='other'),bindings)
+    declared['supplied_preprocessing_identity']=keys
+    verify_scale(measured,declared,keys,bindings)
+    rows=extremes(list('abcde'),np.array([2.,0.,2.,-1.,1.]),np.ones(5),'Y',None,3)
+    assert [r['ccre'] for r in rows]==list('acdb')
+    assert [r['predicted_change'] for r in rows]==[1,1,-2,-1]
+
+
+def test_pt_feature_modes_preserve_axis_and_defaults():
+    import inspect
+    import anndata as ad
+    from agent.tools.analysis.cell_representation import train_pt_model
+    from agent.tools.models.epiagent_pt import imputation_features
+    sig=inspect.signature(train_pt_model)
+    assert sig.parameters['feature_mode'].default=='top' and sig.parameters['top_n'].default==50000
+    data=ad.AnnData(sparse.csr_matrix([[0.,2.,2.,0.],[1.,0.,0.,3.]]))
+    data.var_names=list('abcd')
+    for mode,k,features,expected in [('all',50000,None,[0,1,2,3]),('top',2,None,[3,1]),
+                                   ('explicit',50000,['c','a'],[2,0])]:
+        idx=imputation_features(data,mode,k,features)
+        np.testing.assert_array_equal(idx,expected)
+        assert data.var_names[idx].tolist()==[data.var_names[i] for i in expected]
+    for mode,k,features in [('top',5,None),('explicit',0,['a','a']),('explicit',0,['unknown'])]:
+        with pytest.raises(ValueError):
+            imputation_features(data,mode,k,features)

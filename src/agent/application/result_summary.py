@@ -17,6 +17,12 @@ _OUTCOMES = {
        for rank, key in enumerate(RESPONSE_FIT_TITLES, -len(RESPONSE_FIT_TITLES))},
     **{f'{root}.{key}': rank for root in ('metrics', 'evaluation')
        for rank, key in enumerate(('predicted_cells', 'truth_cells', 'resting_cells'), -5)},
+    'metrics.macro_pearson_top1000': -16,
+    'metrics.defined_top1000_comparisons': -15,
+    'metrics.macro_direction_accuracy': -14,
+    'query_controls': -5,
+    'decoder_features': -3,
+    'condition_count': -2,
     'predicted_cells': -4,
     'observed_stimulated_cells': -3,
     'parameter_selection.actual_count': 0,
@@ -100,6 +106,13 @@ def candidates(evidence):
         metric = '.' in key and _metric_root(key)
         if priority is None and metric:
             priority = 6
+        if key == 'metrics.macro_direction_accuracy':
+            for side in ('up','down','combined'):
+                entry = value.get('1000', {}).get(side)
+                if isinstance(entry, Mapping) and entry.get('mean') is not None:
+                    yield dict(field=f'{path}.1000.{side}.mean', key='direction_'+side,
+                               label=side.title(), format='percentage', value=entry['mean']), priority
+            return
         if isinstance(value, Mapping):
             if depth < 4 and (path.split('.')[0] in _STRUCTURED or _metric_root(path)):
                 # A declared metric summary excludes its provenance and raw sub-tables.
@@ -158,6 +171,9 @@ def candidates(evidence):
             rows.append((dict(field=key, key='n_input_cells', label='Input cells', value=value), 7))
             continue
         if key == 'n_cells' and value == facts.get('predicted_cells'):
+            continue
+        if key == 'measurement' and facts.get('decoder_features') and facts.get('query_controls'):
+            rows.append((dict(field=key, key=key, label='Measurement', value=value), -1))
             continue
         if key == 'measurement' and value == 'unspecified_retained_measurement':
             continue

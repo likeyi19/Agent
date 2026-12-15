@@ -395,3 +395,155 @@ def test_ordered_argument_keeps_captured_source(registry):
     admitted = dict(inputs=inputs, arguments=[asdict(a) for a in decision.arguments])
     row, = bound_records(admitted, (), registry, current_utterance=text)
     assert row['value'] == items and role.items() <= row.items()
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+@pytest.mark.parametrize('collection', [True, False])
+def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explicit, collection):
+    from types import SimpleNamespace as NS
+    import anndata as ad
+    import pandas as pd
+    from agent.application.dialogue_execution import _research_intent, _validate_research_intent
+    from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.schemas.prior_output import PriorOutputBinding, PriorOutputRef
+    from agent.tools.analysis import cell_representation as rep
+    from agent.tools.analysis.unified_annotation import Gene, Vocabulary
+    from agent.tools._file_identity import checked_file, file_sha256
+    genes = 'ARID3A BRF2 CAD CDC5L CEBPB GABPA GATA1 HINFP POLR1D ZNF407'.split()
+    text = ('使用刚才训练好的模型，预测对照组细胞分别受到训练时留出的10个基因扰动后的染色质可及性信号。'
+            if collection else '使用刚才训练好的模型，预测对照组细胞分别受到 ' + '、'.join(genes) + ' 基因扰动后的染色质可及性信号。')
+    query = tmp_path/'filtered.h5ad'
+    ad.AnnData(obs=pd.DataFrame(dict(condition=['ctrl', *genes]), index=list('abcdefghijk'))).write_h5ad(query)
+    sha = file_sha256(query)
+    ids = {gene:f'HGNC:{i}' for i,gene in enumerate(genes,1)}
+    base = dict(sha256='b'*64)
+    training = dict(model_resource='base', method='epiagent', species='human', assembly='hg38',
+        resources=dict(checkpoint=base), source_sha256=sha, condition_column='condition', control_label='ctrl',
+        annotation_resources=dict(hgnc='c'*64), held_out=genes, supervised=[], graph=dict(genes=genes,hgnc=ids))
+    result = dict(handle='g3', tool=rep.PT_TRAIN, parameters=[], relations=['current'], derived_from=['g2'],
+                  collections=rep.training_collections(training))
+    filtered = dict(handle='g2',tool='subset_cells',parameters=[],relations=[],derived_from=[])
+    groups = [filtered, result]
+    interaction = NS(utterance=text, snapshot=dict(dialogue=dict(results=groups)))
+    public = context(registry, sources=0)
+    public['dialogue']['result_groups'] = groups
+    public["dialogue"]["planning_context"] = True
+    tool = rep.PT_PREDICT
+    ref = dict(result='g3', argument='held_out', consumer_tool=tool, consumer_argument='target_genes')
+    literal = dict(tool=tool, argument='target_genes', native_function=None, items=genes, evidence=text)
+    wire = execute([] if collection else [literal], target=tool, context='current', roles=[],
+                   input_results=['g3','g2'] if explicit else [],
+                   retain_parameters=[dict(ref, collection=True, requested_count=10)] if collection else [])
+    assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1, decision=wire))
+    decision = interpret_value(wire,text,public)
+    intent = _research_intent(interaction, decision)
+    interaction.admitted = dict(tool=tool, arguments=[asdict(d) for d in decision.arguments], **intent)
+    _validate_research_intent(interaction)
+    settings = _bind_arguments(registry, text, {}, decision.arguments)
+    binding = PriorOutputBinding('r3','train',rep.PT_TRAIN,'model','epiagent_pt_model.v1','a'*64,'b'*64,'c'*64)
+    model = PriorOutputRef(binding,'manifest_path')
+    item = ActiveContextItem('ctx.0',binding,selected=explicit,focused=True)
+    entries = [dict(id='base',kind='representation_model',resource=dict(method='epiagent',species='human',
+                assembly='hg38',files=dict(checkpoint=base)))]
+    monkeypatch.setattr(rep,'library',lambda:NS(entries=lambda:entries, check=lambda e:e['resource']))
+    monkeypatch.setattr(rep.OWNERS[rep.PT_TRAIN],'load',lambda path,pin:(dict(training=training),pin))
+    monkeypatch.setattr(rep.perturbation_panel,'vocabulary', lambda **_:Vocabulary([Gene(h,g) for g,h in ids.items()]))
+    def existing(value):
+        if isinstance(value, PriorOutputRef):
+            return NS(path='model',sha256=value.binding.manifest_sha256)
+        return NS(path=checked_file(query,sha),sha256=sha)
+    ctx = NS(tool=NS(name=tool),step_id='predict',properties=lambda *_:{'measurement.X':'fragment_counts'},
+        existing=existing, coordinate_context=lambda *a,**k:dict(conflicts=(),species='human',assembly='hg38'),
+        selected={}, admitted={}, interaction=NS(submission={}))
+    active = ActivePlanningContext('s','v3',3,(item,), (dict(result,reusable_inputs=['ctx.0']),), intent)
+    args = dict(input_path=str(query), trained_model_path=model)
+    if settings:
+        args['target_genes'], = settings.values()
+    with planning_context(active):
+        prepared = rep.prepare_operation(args,ctx,tool=tool)
+        assert prepared['target_genes'] == genes
+        assert (prepared['query_population'], prepared['control_label']) == ('by_condition','ctrl')
+        assert prepared['trained_model_path'] == model and prepared['input_path'] == str(query)
+        if collection:
+            other = dict(result,handle='g4',relations=[],reusable_inputs=['ctx.1'])
+            groups.append(other)
+            ambiguous = dict(wire,retain_parameters=[dict(ref,result='@model',collection=True,requested_count=10)],
+                             input_results=[])
+            assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1,decision=ambiguous))
+            choice = _research_intent(interaction,interpret_value(ambiguous,text,public))
+            second = ActiveContextItem('ctx.1',replace(binding,run_id='r4'))
+            menu = replace(active,items=(replace(item,selected=False),second),results=(*active.results,other),task=choice)
+            from agent.application.scientific_context import ScientificContext, accepted
+            view = ScientificContext(NS(_application=NS(registry=registry, run_store=None)),
+                NS(submission=None),menu.items,dict(context='current'),(),dict(model=[accepted(binding)]),{})
+            spec=registry.get(tool)
+            port=next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
+            with planning_context(menu):
+                _,offers=view.bind(spec,port,{})
+                assert len(offers)==2
+                chosen,_=view.bind(spec,port,{},answer=offers[1])
+                assert rep.prepare_operation(args|chosen,ctx,tool=tool)['target_genes']==genes
+            groups.pop()
+            training['held_out'] = genes[::-1]
+            assert rep.prepare_operation(args,ctx,tool=tool)['target_genes'] == genes[::-1]
+            for wrong in [dict(target_genes=genes), dict(trained_model_path=replace(model,binding=replace(binding,run_id='other')))]:
+                with pytest.raises(ScientificDiagnostic):
+                    rep.prepare_operation(args|wrong,ctx,tool=tool)
+            training['held_out'] = genes[:-1]
+            with pytest.raises(ScientificDiagnostic, match='contains 9'):
+                rep.prepare_operation(args,ctx,tool=tool)
+            del training['held_out']
+            with pytest.raises(ScientificDiagnostic):
+                rep.prepare_operation(args,ctx,tool=tool)
+            training['held_out'] = genes
+        query.write_bytes(b'changed')
+        with pytest.raises(ValueError):
+            rep.prepare_operation(args,ctx,tool=tool)
+    from agent.application.turn_decisions import RetainedParameter
+    with pytest.raises(IntentError) as error:
+        _research_intent(interaction, replace(decision,retain_parameters=(RetainedParameter(**ref),)))
+    assert error.value.match_count == 0 and error.value.retained_field == 'held_out'
+
+
+def test_multiple_models_scoped_to_consumer_and_exact_answer(registry):
+    from types import SimpleNamespace as NS
+    from agent.application.scientific_context import ScientificContext
+    from agent.orchestration.active_context import ActiveContextItem
+    from agent.schemas.prior_output import PriorOutputBinding
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools.analysis import cell_representation as rep
+    def item(i, name):
+        binding = PriorOutputBinding(f'r{i}', 'train', name, 'model', rep.OWNERS[name].CONTRACT,
+                                     'a'*64, 'b'*64, 'c'*64)
+        return ActiveContextItem(f'ctx.{i}', binding)
+    items = (item(0,rep.PT_TRAIN),item(1,rep.PT_TRAIN),item(2,rep.CLASSIFIER))
+    ctx = ScientificContext(NS(_application=NS(registry=registry,run_store=None)), NS(submission=None),
+                            items,dict(context='current'),(),{}, {})
+    def model(tool):
+        spec=registry.get(tool)
+        return spec, next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
+    spec,port=model(rep.PT_PREDICT)
+    values,offers=ctx.bind(spec,port,{})
+    assert not values and len(offers)==2
+    bound,questions=ctx.bind(spec,port,{},answer=offers[1])
+    assert not questions and bound['trained_model_path'].binding==items[1].binding
+    with pytest.raises(AuthorityError):
+        ctx.bind(spec,port,{},answer=dict(offers[1],handle='other'))
+    chosen,questions=ctx.bind(*model(rep.PREDICT),{})
+    assert not questions and chosen['trained_model_path'].binding==items[2].binding
+
+
+def test_checkpoint_selection_keeps_digest_literal_grounding(registry):
+    from agent.application.turn_decisions import ground_registered_argument
+    from agent.tools.analysis.cell_representation import TRAIN
+
+    text = '从最新的检查点继续训练'
+    item = dict(tool=TRAIN, argument='resume_checkpoint', literal='latest', evidence=text)
+    with pytest.raises(IntentError, match='ungrounded_operand'):
+        ground_registered_argument(item, text, registry)
+    choice = dict(item, argument='checkpoint_selection', literal='最新的检查点', value='latest')
+    grounded = ground_registered_argument(choice, text, registry)
+    assert grounded['value'] == 'latest' and text[grounded['start']:grounded['end']] == choice['literal']
+    digest = 'a' * 64
+    assert ground_registered_argument(dict(item, literal=digest, evidence=digest), digest, registry)['literal'] == digest

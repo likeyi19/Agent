@@ -423,7 +423,10 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 selected_source_pins[value] = dict(source_path=value, source_sha256=member['source_sha256'])
         return values
 
-    with scientific_resource_scope(None if reference_owner is None else reference_owner.library), planning_context(context), prior_output_store(app.run_store):
+    from agent.orchestration.prior_outputs import session_runs
+    with (scientific_resource_scope(None if reference_owner is None else reference_owner.library),
+          planning_context(context), prior_output_store(app.run_store),
+          session_runs(t.run_id for t in state.turns if t.run_id)):
         if candidate is None:
             planner = app.runtime.planner
             if not callable(getattr(planner, 'acquire_candidate', None)):

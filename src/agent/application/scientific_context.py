@@ -525,6 +525,21 @@ class ScientificContext:
                 candidates.append((reference, values, offer, 0))
         compatible = [(ref,values,offer,priority) for ref,values,offer,priority in candidates
                       if all(arguments.get(k,v) == v for k,v in values.items())]
+        if port.name == 'model':
+            from agent.orchestration.active_context import current_context
+            active = current_context()
+            for row in active.task.get('retained_parameters', ()) if active else ():
+                if row['tool'] != tool.name or 'collection' not in row:
+                    continue
+                handles = row.get('candidates', (row['result'],))
+                allowed = {h for group in active.results if group['handle'] in handles
+                           for h in group.get('reusable_inputs', ())}
+                keys = {key(accepted(item.binding)) for item in active.items if item.handle in allowed}
+                if explicit_bindings and not keys.intersection(explicit_bindings):
+                    raise AuthorityError('The selected model does not supply the requested collection.')
+                compatible = [option for option in compatible if key(option[0]) in keys]
+                if 'candidates' in row and not explicit_bindings:
+                    return tuple(compatible)
         explicit = [row for row in compatible if row[0].get('resource_id') in new_ids
                     or key(row[0]) in explicit_bindings]
         if reference_from:

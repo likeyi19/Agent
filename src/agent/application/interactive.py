@@ -173,8 +173,8 @@ def _present(outcome, state=None, *, turn_id=None):
         if current is not None:
             locale = conversation_language(state.interactions, through_turn=turn_id)
             group = preparation.grouped_requirements(item)
-            labels = (dict(items=[preparation.capture_labels(item, row, locale) for row in group])
-                      if group else preparation.capture_labels(item, current, locale))
+            labels = (dict(items=[preparation.capture_labels(item, row, locale, state.revisions) for row in group])
+                      if group else preparation.capture_labels(item, current, locale, state.revisions))
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
                              clarification=clarification, preparation_labels=labels, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),

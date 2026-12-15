@@ -622,6 +622,12 @@ summary::-webkit-details-marker { display: none; }
 #scientific-panel .scientific-table th { color: var(--ink); background: var(--canvas); }
 #scientific-panel .scientific-table :is(td, th) { overflow-wrap: normal; }
 #scientific-panel .scientific-table td.numeric, .sequence-match-table :is(th, td):not(:first-child) { text-align: end; }
+.pt-comparisons th { white-space: pre-line; }
+.pt-comparisons :is(td, th):not(:first-child) { text-align: end; font-variant-numeric: tabular-nums; }
+@container result-article (max-width: 440px) {
+  .pt-comparisons table { font-size: .78rem; }
+  .pt-comparisons :is(td, th) { padding-inline: .2rem; }
+}
 .partial-coverage { font-weight: 600; }
 .result-values { margin: 0; font-size: .9rem; }
 .scientific-result > .result-values, #result-operations .step-parameters,
@@ -728,6 +734,7 @@ summary::-webkit-details-marker { display: none; }
 .clarification-list > button:active:enabled { background: var(--selected); }
 .clarification-list > button:focus-visible { outline-offset: -2px; }
 .clarification-value { display: grid; color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+.checkpoint-title { flex-basis: 100%; min-width: 0; font-size: 14px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
 .clarification-group { display: grid; gap: 12px; min-width: 0; }
 .clarification-group fieldset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .clarification-group fieldset > :is(label, .requested-parameter, .message-text) { min-width: 0; flex: 1 1 14rem; }

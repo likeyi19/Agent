@@ -540,6 +540,27 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         application._application.sessions.complete_presentation(session_id, call_id)
         return workers.native_status(session_id)
 
+    @app.get('/api/v1/sessions/{session_id}/training-checkpoints')
+    def checkpoints(session_id: str):
+        from agent.tools.models.training_checkpoint import session_checkpoints
+        try:
+            return [dict(record, checkpoint=pointer['checkpoint'],
+                         training_complete=record['step'] == record['horizon'])
+                    for pointer, record in session_checkpoints(application._application, session_id)]
+        except (OSError, ValueError):
+            raise HTTPException(status_code=404) from None
+
+    @app.get('/api/v1/sessions/{session_id}/training-checkpoints/{checkpoint}/{member}')
+    def checkpoint_member(session_id: str, checkpoint: str, member: str):
+        from agent.tools.models.training_checkpoint import CheckpointDownload, session_checkpoints
+        try:
+            if checkpoint != 'latest':
+                for pointer, record in session_checkpoints(application._application, session_id, checkpoint):
+                    return _ScientificFileResponse(CheckpointDownload(pointer, record, member))
+        except (OSError, ValueError):
+            pass
+        raise HTTPException(status_code=404)
+
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/parameters')
     def result_parameters(session_id: str, revision_id: str):
         from agent.application.structured_parameters import result_parameters

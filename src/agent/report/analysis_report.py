@@ -759,6 +759,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     ccre_evolution.MACRO: "Macro-cCRE candidates",
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
+    "project_response_umap": "Joint response UMAP",
     "evaluate_cell_predictions": "Cell prediction evaluation",
     representation.species_models.JOINT: "Initialized two-species EpiZooX model",
     representation.cross.COMPARE: "Cross-species cell embedding comparison",

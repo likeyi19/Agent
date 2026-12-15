@@ -143,12 +143,16 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     cuda = torch.device(device).type == 'cuda'
     training = {key:options[key] for key in ('learning_rate','classifier_learning_rate','weight_decay','warmup_steps','save_steps','log_steps')}
     training.update(num_steps=options['steps'], optimizer_fused=cuda)
+    from .training_checkpoint import attach
+    from agent.tools._file_identity import file_sha256
+    attach(model, options, classes=list(map(str, classes)), pairs=file_sha256(root/'matching.tsv'))
     fine_tune_epiagent_for_RDI(model, batch_classifier, loader, device=device, save_dir=str(root),
                                **training)
     model.zero_grad(set_to_none=True)
     phase('saving_checkpoint')
-    torch.save(model.state_dict(), root/'model.pth')
-    torch.save(batch_classifier.state_dict(), root/'classifier.pth')
+    if not hasattr(model, '_agent_resume'):
+        torch.save(model.state_dict(), root/'model.pth')
+        torch.save(batch_classifier.state_dict(), root/'classifier.pth')
     phase('evaluating_reference')
     test = TestCellDatasetForRDI(sentences, max_length=common['max_length'], is_random=True, batch_ids=ids.tolist())
     inference_loader = DataLoader(test, batch_size=common['batch_size'], collate_fn=collate_fn_for_RDI_test)

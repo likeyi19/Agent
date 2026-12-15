@@ -170,7 +170,9 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
         report['macro_direction_accuracy'][n] = summary
     if root is not None:
         changes = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        from .pt_comparisons import comparison_table
         if not changes.empty:
+            comparison_table(report, changes).to_csv(root/'pt-comparisons.tsv', sep='\t', index=False)
             changes.to_csv(root/'pt-da.tsv.gz', sep='\t', index=False)
             _draw(changes, results, root, column)
     return report
@@ -179,6 +181,9 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
 def _draw(changes, results, root, column):
     from agent.tools.models.scientific_figures import panels, save
     scope = f"Measured controls grouped by {column}" if column else "Pooled measured controls"
+    from matplotlib import colormaps
+    palette = colormaps['turbo'](np.linspace(.05, .95, len(results)))
+    colors = {(row['target_gene'],row['context']):color for row,color in zip(results, palette)}
     selected = changes.loc[changes.top1000]
     for x, y, xlabel, ylabel, name in [
             ('predicted_mean', 'measured_mean', 'Predicted mean TF-IDF', 'Measured mean TF-IDF', 'pt-means.png'),
@@ -186,14 +191,15 @@ def _draw(changes, results, root, column):
         fig, (axis,) = panels()
         for (context, gene), frame in selected.groupby(['context','target_gene'], dropna=False, observed=True):
             label = gene if pd.isna(context) else f'{gene} ({context})'
+            color = colors[gene, None if pd.isna(context) else context]
             if x == 'predicted_mean':
-                score = next(r['pearson_available_da'] for r in results if r['target_gene'] == gene
+                score = next(r['pearson_top1000'] for r in results if r['target_gene'] == gene
                              and (r['context'] == context or (r['context'] is None and pd.isna(context))))
                 label += ' · r undefined' if score is None else f' · r={score:.3f}'
-            axis.scatter(frame[x], frame[y], s=8, alpha=.5, label=label)
-        axis.set(xlabel=xlabel, ylabel=ylabel, title=f'Highest-ranked measured DA cCREs (up to 1,000)\n{scope}')
-        if len(results) <= 12:
-            axis.legend(fontsize=8)
+            axis.scatter(frame[x], frame[y], s=8, alpha=.5, label=label, color=color)
+        axis.set(xlabel=xlabel, ylabel=ylabel, title=f'Overall top measured DA cCREs (up to 1,000 per comparison)\n{scope}')
+        if len(selected):
+            axis.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8, ncols=1+len(results)//20)
         save(fig, root, name)
     fig, axes = panels(3)
     fig.suptitle(scope)
@@ -207,12 +213,14 @@ def _draw(changes, results, root, column):
                 label = result['target_gene']
                 if result['context'] is not None:
                     label += f" ({result['context']})"
-                ax.plot(*zip(*pairs), 'o-', label=label)
+                ax.plot(*zip(*pairs), 'o-', label=label, color=colors[result['target_gene'], result['context']])
         ax.set(xlabel='Requested cCREs per direction', ylabel='Fraction correct among available',
                ylim=(-.05, 1.05), title={'up':'Upward', 'down':'Downward', 'combined':'Combined'}[direction])
-        if ax.lines and len(results) <= 12:
-            ax.legend(fontsize=8)
+    handles = {line.get_label():line for ax in axes for line in ax.lines}
+    if handles:
+        fig.legend(handles.values(), handles.keys(), loc='outside right center', fontsize=8)
     save(fig, root, 'pt-direction.png')
+    _comparison_figures(results, root, column)
 
 
 def osp_metrics(predicted_mean, resting_mean, observed_mean, predictions, measured, indices, scores, budget):
@@ -361,3 +369,68 @@ def evaluate_osp(predicted, reference, args, root, preparation, pins):
             metrics['state_populations'] = list(labels)
         draw_states(root, projection)
     return metrics
+
+
+def _comparison_figures(results, root, column):
+    """Display the already computed statistics, keeping context strata separate."""
+    from epiagent.utils import TOP_COUNTS
+    from agent.tools.models.scientific_figures import panels, save
+    from .pt_comparisons import training_role
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import PercentFormatter
+
+    fig, (ax,) = panels(width=7, height=max(3.3, .32*len(results)+1.6))
+    roles = {'held_out':'Held out', 'supervised':'Supervised', 'unknown':'Unknown role'}
+    labels = []
+    points = []
+    for index, row in enumerate(results):
+        label = row['target_gene']
+        if row['context'] is not None:
+            label += f" · {row['context']}"
+        labels.append(label + ' · ' + roles[training_role(row)])
+        score = row.get('pearson_top1000')
+        if score is not None:
+            points.append((score, index))
+        ax.text(1.02, index, '—' if score is None else f'{score:.4f}',
+                transform=ax.get_yaxis_transform(), va='center', fontsize=9)
+    ax.axvline(0, color='#aab6bb', lw=1, zorder=0)
+    if points:
+        ax.scatter(*zip(*points), color='#116e76', s=32)
+    ax.set(yticks=range(len(labels)), yticklabels=labels, ylim=(len(labels)-.5,-.5),
+           xlim=(-1.05,1.05), xlabel='Pearson r of predicted and measured means',
+           title=f'Overall top 1,000 measured DA cCREs · {len(points)}/{len(results)} defined')
+    ax.spines[['top','right','left']].set_visible(False)
+    ax.tick_params(axis='y', length=0)
+    save(fig, root, 'pt-pcc.png')
+
+    groups = {}
+    for row in results:
+        groups.setdefault((row['context'], training_role(row)), []).append(row)
+    fig = Figure(figsize=(9, 3.5*len(groups)+.65), layout='constrained')
+    axes = fig.subplots(len(groups), 2, squeeze=False, sharey=True)
+    fig.suptitle('Direction accuracy · both directions require N cCREs · included / total')
+    for ((context, role), rows), pair in zip(groups.items(), axes):
+        for ax, side, color in zip(pair, ('up','down'), ('#ac522e','#236e93')):
+            ticks = []
+            for i, n in enumerate(TOP_COUNTS):
+                scores = [entry[side]['accuracy'] for row in rows
+                          if (entry := row.get('direction_accuracy', {}).get(str(n)))
+                          and all(entry[d]['count'] == n and entry[d]['accuracy'] is not None for d in ('up', 'down'))]
+                ticks.append(f'{n:,}\n{len(scores)}/{len(rows)}')
+                if not scores:
+                    ax.text(i, .5, 'No eligible\ngroups', ha='center', va='center', fontsize=8, color='#555555')
+                if scores:
+                    ax.boxplot([scores], positions=[i], widths=.55, patch_artist=True,
+                               boxprops=dict(facecolor=color, alpha=.35), showfliers=False,
+                               medianprops=dict(color='#182d37', linewidth=1.6), manage_ticks=False)
+                    # Show each defined value once, including outliers.
+                    x = (np.arange(len(scores)) - (len(scores)-1)/2) * (.35/len(scores))
+                    ax.scatter(i+x, scores, color=color, s=12, alpha=.75, zorder=3)
+            ax.set_xticks(range(len(ticks)), ticks, fontsize=9)
+            ax.set_xlim(-.5, len(ticks)-.5)
+            ax.set(ylim=(-.05,1.05), xlim=(-.5,len(ticks)-.5), xlabel='Requested cCREs per direction',
+                   title=side.title() + ' · ' + roles[role] + (f' · {column} = {context}' if context is not None else ''))
+            ax.yaxis.set_major_formatter(PercentFormatter(1))
+            ax.spines[['top','right']].set_visible(False)
+            ax.grid(axis='y', alpha=.18)
+    save(fig, root, 'pt-direction-boxplots.png')

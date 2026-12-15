@@ -358,6 +358,22 @@ def _research_intent(interaction, decision):
     explicit = {(d.tool, d.argument, getattr(d, 'native_function', None)) for d in get('arguments', ())} if not isinstance(decision, Mapping) else set()
     for reference in get('retain_parameters', ()):
         row = by_handle.get(reference.result)
+        if reference.collection:
+            deferred = reference.result == '@model'
+            offered = [group['handle'] for group in (rows if deferred else [row]) if group
+                for c in group.get('collections', ()) if (c['argument'], c['consumer_tool'], c['consumer_argument']) ==
+                (reference.argument, reference.consumer_tool, reference.consumer_argument)]
+            consumer = reference.consumer_tool, reference.consumer_argument
+            if (not offered or len(offered) != len(set(offered)) or deferred and len(offered) < 2
+                    or reference.consumer_tool != get('target')):
+                raise IntentError('invalid_reference', diagnostic_reason='unoffered_collection')
+            if consumer in observation_consumers or any(pair[:2] == consumer for pair in explicit):
+                raise IntentError('conflicting_scientific_parameter')
+            observation_consumers.add(consumer)
+            retained.append(dict(result=reference.result, collection=reference.argument,
+                **({'candidates':offered} if deferred else {}),
+                requested_count=reference.requested_count, tool=consumer[0], argument=consumer[1]))
+            continue
         if reference.consumer_tool is not None:
             observed = [] if row is None else [p for p in row.get('observation_choices', ())
                                                if p['argument'] == reference.argument]
@@ -369,7 +385,11 @@ def _research_intent(interaction, decision):
                     observed = [dict(field=field, role=None, **{key: offered[key] for key in
                         ('revision_id', 'output_name', 'accepted_step_sha256')})]
             if len(observed) != 1:
-                raise IntentError('unavailable_context')
+                error = IntentError('unavailable_context', diagnostic_reason='retained_field_unavailable',
+                                    operand='parameter.field')
+                error.retained_field = reference.argument
+                error.match_count = len(observed)
+                raise error
             if any((tool, argument) == (reference.consumer_tool, reference.consumer_argument)
                    for tool, argument, _ in explicit):
                 continue
@@ -396,6 +416,8 @@ def _with_retained(registry, values, retained):
     values = dict(values)
     names = set()
     for row in retained:
+        if 'collection' in row:
+            continue  # Resolve from the verified model during preparation.
         if 'observation' in row:
             _, spec = _parameter_input(registry, row['tool'], row['observation_argument'])
             observation = row['observation']
@@ -446,7 +468,7 @@ def _retained_field_roles(sessions, interaction, retained, roles):
     explicit = {(r.tool, r.port) for r in roles}
     received = (interaction.submission or {}).get('execution_inputs', {})
     for row in retained:
-        if 'observation' in row:
+        if 'observation' in row or 'collection' in row:
             continue
         _, argument = _parameter_input(registry, row['tool'], row['argument'])
         port_name = argument.planning.observation_source
@@ -505,7 +527,9 @@ def _validate_research_intent(interaction):
         arguments=_scientific_arguments(_serialize(admitted.get('arguments', ()))),
         references=tuple(admitted.get('references', ())), delivery=tuple(admitted.get('delivery', ())),
         input_results=tuple(admitted.get('input_results', ())),
-        retain_parameters=tuple(RetainedParameter(row['result'], row['argument'],
+        retain_parameters=tuple(RetainedParameter(row['result'], row['collection'], row['tool'],
+            row['argument'], True, row['requested_count']) if 'collection' in row else
+            RetainedParameter(row['result'], row['argument'],
             row['tool'] if 'observation' in row else None, row.get('observation_argument')) for row in retained),
         unfulfilled=tuple(admitted.get('unfulfilled', ())), visualization=admitted.get('visualization'),
         comparison=admitted.get('comparison'))
@@ -701,7 +725,7 @@ def _validate_argument_record(interaction):
                 from agent.orchestration.native_parameters import declaration_input
                 names = {declaration_input(registry, d, _parameter_input(registry, d.tool, d.argument)[0]) for d in declarations}
                 names.update(_parameter_input(registry, row['tool'], row['argument'])[0]
-                             for row in admitted.get('retained_parameters', ()) if 'observation' not in row)
+                             for row in admitted.get('retained_parameters', ()) if 'observation' not in row and 'collection' not in row)
                 without = {k: v for k, v in values.items() if k not in names}
                 if 'arguments_added_inputs' in admitted:
                     added = admitted['arguments_added_inputs']
@@ -1869,7 +1893,8 @@ def planning_task(interaction, state, registry=None):
     if 'retained_parameters' in task:
         changed = {(d['tool'], d['argument'], d.get('native_function')) for record,record_owner in parameter_record_owners(interaction.admitted, state.interactions,interaction=interaction)
                    if record_owner is not None and record_owner.turn_id!=origin.turn_id for d in record.get('arguments', ())}
-        task['retained_parameters'] = [dict(row, result=rebind(row['result']))
+        task['retained_parameters'] = [dict(row, candidates=[rebind(h) for h in row['candidates']])
+            if 'candidates' in row else dict(row, result=rebind(row['result']))
             for row in task['retained_parameters'] if (row['tool'], row['argument'], row.get('native_function')) not in changed]
     return task
 
@@ -1931,7 +1956,7 @@ def admit(sessions, interaction, decision, inputs):
             names = {declaration_input(sessions._application.registry, d, _parameter_input(sessions._application.registry, d.tool, d.argument)[0])
                      for d in decision.arguments}
             names.update(_parameter_input(sessions._application.registry, row['tool'], row['argument'])[0]
-                         for row in admitted.get('retained_parameters', ()) if 'observation' not in row)
+                         for row in admitted.get('retained_parameters', ()) if 'observation' not in row and 'collection' not in row)
             if decision.arguments or admitted.get('retained_parameters'):
                 admitted['arguments_added_inputs'] = sorted(names - set(inputs or {}))
             admitted['arguments_received_inputs_sha256'] = digest({} if inputs is None else _serialize(inputs))

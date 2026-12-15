@@ -91,7 +91,7 @@ class TrainingInputs:
         device = options['device']
         encoding = dict(device=device, batch_size=options['batch_size'],
                         max_length=options['max_length'], is_random=False)
-        identity = dict(source={k: v for k, v in source.items() if k != 'ot_max_iterations'},
+        identity = dict(source={k: v for k, v in source.items() if k not in ('ot_max_iterations','training_start','checkpoint_parent')},
                         native_sources=_native_sources('preprocessing', 'tokenization', 'model', 'dataset', 'inference'),
                         architecture=ARCHITECTURE, model_class=model_class,
                         configuration=configuration, encoding=encoding, representation='unconditioned CLS',
@@ -149,7 +149,7 @@ class TrainingInputs:
             np.save(folder/'cls.npy', zero, allow_pickle=False)
             self._complete('preparation', files, identity, rng_before=initial,
                            rng_after=torch.get_rng_state().tolist(),
-                           signals={k: v for k, v in source.items() if k not in identity['source'] and k != 'ot_max_iterations'})
+                           signals={k: v for k, v in source.items() if k not in identity['source'] and k not in ('ot_max_iterations','training_start','checkpoint_parent')})
         return model, tfidf, sentences, zero
 
     def matching(self, budget, **contrast):

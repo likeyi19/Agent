@@ -114,13 +114,17 @@ def invoke(package, function_name, inputs, parameters, output_dir, outputs=None)
         parameters=parameters, output_dir=output_dir, **({'outputs': outputs} if outputs is not None else {})))
 
 
-def execute(values, execution_identity=None):
+def execute(values, execution_identity=None, *, checkpoint_parent=None):
     values = arguments(values)
-    return call('native_callable', dict(values=values, execution_identity=execution_identity),
-        lambda: _execute(values, execution_identity))
+    if (values['package'] == 'epiagent' and values['function_name'].startswith('train.')
+            and checkpoint_parent is None):
+        from agent.tools.models.training_checkpoint import parent
+        checkpoint_parent = parent(TOOL, values['parameters'], values['function_name'])
+    return call('native_callable', dict(values=values, execution_identity=execution_identity,
+        checkpoint_parent=checkpoint_parent), lambda: _execute(values, execution_identity, checkpoint_parent))
 
 
-def _execute(values, execution_identity):
+def _execute(values, execution_identity, checkpoint_parent=None):
     args = arguments(values)
     msbio_entry = (msbio.resolve(args['parameters'].get('resource_id'))
                    if args['package'] == msbio.PACKAGE else None)
@@ -174,6 +178,8 @@ def _execute(values, execution_identity):
         from agent.tools import training_progress
         if training_progress.current() is not None:
             request['training_attempt'] = training_progress.current()
+            if args['package'] == 'epiagent' and args['function_name'] in training_progress.TRAINING_FUNCTIONS['epiagent']:
+                request['checkpoint_parent'] = checkpoint_parent
             training_progress.phase('preparing_data')
         if is_r:
             request['inputs'] = prepare_r_inputs(args['inputs'], stage)
@@ -207,6 +213,9 @@ def _execute(values, execution_identity):
         implementation = sorted({p['path']: p for p in implementation + native_implementation}.values(), key=lambda p:p['path'])
         receipt['implementation'] = implementation
         receipt['input_construction'] = args['inputs']
+        if 'checkpoint_parent' in request:
+            from agent.tools.models.training_checkpoint import public_pointer
+            receipt['checkpoint_parent'] = public_pointer(checkpoint_parent)
         for name in ('result.json', 'preview.json'):
             shutil.copyfile(stage / name, root / name)
         shutil.move(str(stage / 'objects'), root / 'objects')

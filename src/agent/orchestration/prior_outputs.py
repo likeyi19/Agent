@@ -39,6 +39,28 @@ def session_runs(run_ids):
         _SESSION_RUNS.reset(token)
 
 
+def training_attempts(tool=None, function=None, *, with_arguments=False):
+    """Include interrupted attempts without granting result authority."""
+    from .run_store import RunNotFoundError
+    from agent.tools.training_progress import identity
+    for run_id in reversed(_SESSION_RUNS.get()):
+        try:
+            run = required_store().load(run_id)
+        except RunNotFoundError:
+            continue
+        for step in reversed(run.steps):
+            args = step.resolved_arguments or {}
+            if ((tool is None or step.tool_name == tool) and args.get('output_dir') and step.attempt_count
+                    and (function is None or args.get('package') == 'epiagent' and args.get('function_name') == function)):
+                from agent.tools.training_progress import target
+                if target(step.tool_name, args):
+                    # Registered trainers have no retryable error codes. Only
+                    # the attempt recorded by RunStore grants access.
+                    from agent.schemas.orchestration import _serialize
+                    attempt = identity(run_id, step.step_id, step.attempt_count, args['output_dir'])
+                    yield (attempt, _serialize(args)) if with_arguments else attempt
+
+
 def prior_stages(tool):
     """Only stages pinned by producing attempts in this Session, newest first."""
     from .run_store import RunNotFoundError

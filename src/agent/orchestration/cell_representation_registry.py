@@ -25,7 +25,16 @@ def embedding_contract(args):
     return ScientificContract(inputs={'dataset':{'format':'h5ad'}}, outputs={'dataset':data})
 
 
-def matrix_contract(name, args):
+def matrix_contract(name, args, *, inherited=()):
+    contract = _matrix_contract(name, args)
+    if inherited and any(args.get(k) for k in ('resume_checkpoint', 'checkpoint_selection',
+                                               'checkpoint_step', 'warm_start', 'extra_steps')):
+        from dataclasses import replace
+        return replace(contract, selection=dict(contract.selection, inherited_parameters=inherited))
+    return contract
+
+
+def _matrix_contract(name, args):
     if name == owner.EMBED:
         return embedding_contract(args)
     if name in ko.TOOLS:
@@ -63,6 +72,9 @@ def matrix_contract(name, args):
 def tool_specs():
     specs = []
     for name, operation in owner.OWNERS.items():
+        if name == owner.PROJECT:
+            specs.append(projection_spec(operation))
+            continue
         if name in owner.cross.KINDS:
             specs.append(cross_species_spec(operation))
             continue
@@ -246,6 +258,17 @@ def tool_specs():
             optional['matching_mode'] = arg((str,), 'Reference OT matching, cell_type by default or explicitly global.',
                                             choices=('cell_type', 'global'), **direct_choice)
         if training:
+            if name in owner.TRAINERS:
+                optional.update(
+                    save_steps=arg((int,), 'EpiAgent complete checkpoint interval in iterations.', minimum=1, scientific_parameter=True),
+                    checkpoint_selection=arg((str,), 'Resume training from the latest checkpoint or choose a saved checkpoint. Use the user language span and a normalized choice. For a weights-only restart select warm_start.',
+                        choices=('latest', 'choose', 'warm_start'), **direct_choice),
+                    checkpoint_step=arg((int,), 'Previously saved iteration selected by the researcher, distinct from the target.', minimum=1, scientific_parameter=True),
+                    resume_checkpoint=arg((str,), 'Only an explicit Session checkpoint digest. For natural-language requests use checkpoint_selection.',
+                        scientific_parameter=True, conversational_exact_string=True),
+                    warm_start=arg((bool,), 'Load only compatible checkpoint weights into a new EpiAgent training run.', scientific_parameter=True),
+                    extra_steps=arg((int,), 'Additional iterations after the selected checkpoint. Total steps must equal completed plus extra.',
+                        minimum=1, scientific_parameter=True))
             required['steps'] = arg((int,),'Requested training-loop iterations. AMP can skip an optimizer update.',
                                     operand_message='preparation.trainingSteps', minimum=1, scientific_parameter=True)
             optional.update(strategy=arg((str,),'EpiZoo embedding / MoE transformer / signal decoder. Default FFT/LoRA/LoRA.',
@@ -296,7 +319,7 @@ def tool_specs():
                                            ('label_column','Cell type column for evaluation and plotting only.')):
                     optional[field] = arg((str,), description, observation_source='dataset', scientific_parameter=True,
                                           conversational_exact_string=True)
-                for field in ('inference_batch_size','save_steps'):
+                for field in ('inference_batch_size',):
                     optional[field] = arg((int,), field.replace('_',' '), minimum=1, scientific_parameter=True)
                 optional['weight_decay'] = arg((float,int), 'AdamW weight decay for both optimizers.', minimum=0, scientific_parameter=True)
                 optional['classifier_learning_rate'] = arg((float,int), 'Batch classifier AdamW learning rate.', scientific_parameter=True)
@@ -374,6 +397,7 @@ def tool_specs():
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
+                *(('target_genes','query_population','control_label') if name == owner.PT_PREDICT else ()),
                 'method', 'species', 'assembly', 'model_resource_id', 'genome_resource_id', 'seam_resource_id',
                 'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',
                 'partner_matrix_semantics', 'dataset_role', 'state_b_matrix_semantics',
@@ -384,10 +408,13 @@ def tool_specs():
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
             source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
             source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
-            scientific_contract=partial(matrix_contract, name),
+            scientific_contract=partial(matrix_contract, name, inherited=tuple(
+                k for k, spec in {**required, **optional}.items()
+                if name in owner.TRAINERS and spec.planning and spec.planning.scientific_parameter)),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
-                tables=(('da_ccres.tsv.gz', 'tsv.gz'),) if name == owner.OSP_PREDICT else (),
+                tables=((('change-summary.tsv','tsv'), ('largest-changes.tsv', 'tsv')) if name in (owner.OSP_PREDICT,owner.PT_PREDICT) else ())
+                       + ((('da_ccres.tsv.gz', 'tsv.gz'),) if name == owner.OSP_PREDICT else ()),
                 h5ad_roles=(owner.DATA_FILES[name],'population.h5ad') if name in (ko.REFERENCE,ko.SIMULATE) else ('reference.h5ad',) if name == owner.RDI else () if training else (owner.DATA_FILES[name],)),
             result_contract=ResultContract(name, operation.RESULT_FIELDS,planning_fields={k:_planning_result('Model or representation publication.',bindable=True, artifact={owner.EMBED:Artifact.CELL_EMBEDDING,owner.IMPUTE:Artifact.SCATAC_CELL_BY_CCRE,owner.PREDICT:Artifact.SCATAC_CELL_TYPE_ANNOTATION}.get(name) if k=='analysis_path' else None)
                 for k in (*outputs,'manifest_path','manifest_sha256')}),
@@ -421,6 +448,44 @@ def tool_specs():
                 'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.', capability_ids=('species_adaptation',) if name in species_models.MODELS else ('embedding_analysis',) if name == owner.EMBED else ()),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))
     return (*specs, evaluation_spec())
+
+
+def projection_spec(operation):
+    pub = operation.publication
+    required = dict(output_dir=arg((str,Path), 'Managed projection directory.'),
+        input_path=arg((str,Path), 'Accepted PT or OSP prediction.', source=Source.UPSTREAM_RESULT_ONLY))
+    evaluation = evaluation_spec()
+    optional = {key:evaluation.optional_arguments[key] for key in
+                ('reference_path','reference_label','stimulated_label','reference_assembly','reference_matrix_semantics')}
+    optional['include_measured'] = arg((bool,), 'Select true only for an additional measured outcome population.',
+        scientific_parameter=True, planner_choice=True)
+    optional['seed'] = arg((int,), 'Joint UMAP seed. Inherits the prediction seed.', minimum=0, scientific_parameter=True)
+    ports = [Consumer('predictions',(member('dataset','input_path'),),True,accepted_upstream_types=('native_matrix_h5ad.v1',)),
+             next(p for p in evaluation.semantic_planning.consumer_ports if p.name == 'reference')]
+    ports.extend(scalar(k, required=k in required) for k in ('output_dir',*optional) if k!='reference_path')
+    output = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
+                      accepted_file_sha256_field='analysis_sha256')
+    return ToolSpec(name=operation.TOOL, function=owner.project_response_umap,
+        required_arguments=required, optional_arguments=optional,
+        preparation_owner=owner.prepare_projection,
+        application_inputs=frozenset(('reference_assembly','reference_matrix_semantics','reference_label','stimulated_label')),
+        source_encodings={'reference':('h5ad',)}, source_input_types={'reference':('h5ad',)},
+        scientific_contract=lambda args:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}},
+            outputs={'dataset':{'format':'h5ad','x':False,'obsm.X_umap':True}},
+            effects={'dataset_focus':'preserve'}, parameters={'required_ports': ('reference',),
+                'reference_lineage':{'reference':'predictions'}} if args.get('include_measured') else {}),
+        scientific_delivery=delivery_spec(operation,'scientific_native_result',figures=operation.FIGURES,h5ad_roles=('states.h5ad',)),
+        result_contract=ResultContract(operation.TOOL,operation.RESULT_FIELDS,planning_fields={k:_planning_result(
+            'Shared response coordinates.',artifact=Artifact.CELL_EMBEDDING if k=='analysis_path' else None,bindable=True) for k in ('analysis_path','analysis_sha256','manifest_path','manifest_sha256')}),
+        durable_hooks=DurableToolHooks(operation.execute,pub.recover), exception_classifier=classify,
+        recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
+            producer_ports=('dataset',),describe=pub.describe, publication_record=pub.publication_record,
+            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+        planning=_tool_planning(PlanningToolRole.OPERATION,
+            'Joint UMAP for accepted or newly predicted PT or OSP responses and their measured inputs. '
+            'For measured outcomes set include_measured=true. Select the linked measured input or an explicit reference. No performance evaluation. '
+            'Recolor saved coordinates by state or condition without a new fit.'),
+        semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
 
 def cross_species_spec(operation):
@@ -470,7 +535,7 @@ def _prediction_reference(args):
     source = args.get('input_path')
     return args.get('evaluation') == 'imputation' or (
         args.get('evaluation') == 'perturbation_response' and isinstance(source, PriorOutputRef)
-        and source.binding.tool_name == owner.OSP_PREDICT)
+        and source.binding.tool_name in (owner.OSP_PREDICT, owner.PT_PREDICT))
 
 
 def evaluation_spec():
@@ -560,7 +625,7 @@ def evaluation_spec():
         source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
         scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES,
             tables=tuple((prefix + role, 'tsv') for prefix in ('', 'standardized-')
-                         for role in ev.CLASSIFICATION_TABLES) + (('sankey.tsv', 'tsv'), ('da_ccres.tsv.gz', 'tsv.gz'), ('pt-da.tsv.gz', 'tsv.gz'))),
+                         for role in ev.CLASSIFICATION_TABLES) + (('sankey.tsv', 'tsv'), ('da_ccres.tsv.gz', 'tsv.gz'), ('pt-comparisons.tsv', 'tsv'), ('pt-da.tsv.gz', 'tsv.gz'))),
         result_contract=ResultContract(ev.TOOL,ev.RESULT_FIELDS,planning_fields={k:_planning_result('Fixed prediction evaluation.',
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,

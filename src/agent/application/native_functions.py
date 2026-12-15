@@ -414,7 +414,10 @@ def bind(app, session_id, payload):
 
 def execute(app, session_id, payload, prepared):
     request, plan = prepared
-    with scientific_resource_scope(app.resources.library), app._application.sessions.processing_lease(session_id, payload['call_id']):
+    from agent.orchestration.prior_outputs import session_runs
+    state = app._application.sessions.load(session_id)
+    with (scientific_resource_scope(app.resources.library), session_runs(t.run_id for t in state.turns if t.run_id),
+          app._application.sessions.processing_lease(session_id, payload['call_id'])):
         app._application.sessions.run(session_id, payload['call_id'], request,
             (OutputSelection('native_result', 'native', 'manifest_path'),),
             expected_generation=payload['expected_generation'], prepared_plan=plan)

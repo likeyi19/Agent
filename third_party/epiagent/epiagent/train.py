@@ -38,6 +38,9 @@ def fine_tune_epiagent_for_UFE(
     is_logging=True,
     optimizer_fused=None,
     scheduler: Literal['LambdaLR', 'NoamLR'] = 'LambdaLR',
+    resume_checkpoint: str = None,
+    warm_start: bool = False,
+    extra_steps: int = None,
 ):
     """
     Fine-tunes a pre-trained EpiAgent model using the provided DataLoader for unsupervised feature extraction.
@@ -122,8 +125,20 @@ def fine_tune_epiagent_for_UFE(
 
     num_epochs = (num_steps + len(train_dataloader) - 1) // len(train_dataloader)
     # Training loop
-    for epoch in range(num_epochs):
-        for step, batch in enumerate(train_dataloader):
+    state = getattr(model, '_agent_resume', None)
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
+        raise ValueError('Resume requires a Session-authorized training state')
+    if state is not None:
+        counters = state.begin(train_dataloader, num_steps, save_steps,
+            dict(model=model, optimizer=optimizer, scheduler=lr_scheduler, scaler=scaler),
+            dict(task='UFE', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
+                 optimizer_fused=optimizer_fused))
+        global_step = state.step
+        skipped_updates = counters.get('skips', 0)
+        if global_step and observer is not None:
+            observer(global_step, num_steps, global_step-skipped_updates)
+    for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
+        for step, batch in enumerate(state.batches() if state else train_dataloader):
             if global_step >= num_steps:
                 break
             optimizer.zero_grad()
@@ -243,7 +258,9 @@ def fine_tune_epiagent_for_UFE(
                     predicted_ccre_accessibility_list = []
 
             # Save the model checkpoint every `save_steps` steps
-            if (global_step % save_steps) == 0:
+            if state is not None:
+                state.complete(global_step, dict(skips=skipped_updates))
+            elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
@@ -288,6 +305,9 @@ def fine_tune_epiagent_for_SCA(
     warmup_steps=10000,
     is_logging=True,
     optimizer_fused=None,
+    resume_checkpoint: str = None,
+    warm_start: bool = False,
+    extra_steps: int = None,
 ):
     """
     Fine-tunes a pre-trained supervised EpiAgent model for Supervised Cell Type Annotation (SCA).
@@ -361,8 +381,20 @@ def fine_tune_epiagent_for_SCA(
         predicted_cell_type_list = []
 
     # Training loop
+    state = getattr(model, '_agent_resume', None)
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
+        raise ValueError('Resume requires a Session-authorized training state')
+    if state is not None:
+        counters = state.begin(train_dataloader, num_steps, save_steps,
+            dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler),
+            dict(task='SCA', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
+                 optimizer_fused=optimizer_fused))
+        global_step = state.step
+        skipped_updates = counters.get('skips', 0)
+        if global_step and observer is not None:
+            observer(global_step, num_steps, global_step-skipped_updates)
     while global_step < total_steps:
-        for batch in train_dataloader:
+        for batch in (state.batches() if state else train_dataloader):
             if global_step >= total_steps:
                 break  # Exit loop if we've reached the desired number of steps
 
@@ -430,7 +462,9 @@ def fine_tune_epiagent_for_SCA(
                     predicted_cell_type_list = []
 
             # Save the model checkpoint every `save_steps` steps
-            if (global_step % save_steps) == 0:
+            if state is not None:
+                state.complete(global_step, dict(skips=skipped_updates))
+            elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
@@ -483,7 +517,10 @@ def fine_tune_epiagent_for_OSP(
     warmup_steps=30000,
     is_logging=True,
     optimizer_fused=None,
-    seed=None
+    seed=None,
+    resume_checkpoint: str = None,
+    warm_start: bool = False,
+    extra_steps: int = None,
 ):
     """
     Fine-tunes a pre-trained EpiAgent model for the task of cellular response prediction under 
@@ -584,8 +621,21 @@ def fine_tune_epiagent_for_OSP(
     losses = []
     num_epochs = (num_steps + steps_in_epoch - 1) // steps_in_epoch
     # Training loop
-    for epoch in range(num_epochs):
-        for step, batch in enumerate(train_dataloader):
+    state = getattr(model, '_agent_resume', None)
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
+        raise ValueError('Resume requires a Session-authorized training state')
+    if state is not None:
+        counters = state.begin(train_dataloader, num_steps, save_steps,
+            dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model),
+            dict(task='OSP', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
+                 optimizer_fused=optimizer_fused))
+        global_step = state.step
+        skipped_updates = counters.get('skips', 0)
+        losses = counters.get('losses', [])
+        if global_step and observer is not None:
+            observer(global_step, num_steps, global_step-skipped_updates)
+    for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
+        for step, batch in enumerate(state.batches() if state else train_dataloader):
             optimizer.zero_grad()
 
             # Unpack the batch.
@@ -727,7 +777,9 @@ def fine_tune_epiagent_for_OSP(
                     classification_predicted_labels = []
 
             # Save a model checkpoint every 'save_steps' steps.
-            if (global_step % save_steps) == 0 and global_step < num_steps:
+            if state is not None:
+                state.complete(global_step, dict(skips=skipped_updates, losses=losses))
+            elif (global_step % save_steps) == 0 and global_step < num_steps:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
@@ -756,8 +808,9 @@ def fine_tune_epiagent_for_OSP(
     saving = getattr(model, '_checkpoint_observer', None)
     if saving is not None:
         saving()
-    torch.save(model.state_dict(), os.path.join(save_dir, "model.pth"))
-    torch.save(classifier_model.state_dict(), os.path.join(save_dir, "classifier.pth"))
+    if state is None or not state.split:
+        torch.save(model.state_dict(), os.path.join(save_dir, "model.pth"))
+        torch.save(classifier_model.state_dict(), os.path.join(save_dir, "classifier.pth"))
     with open(os.path.join(save_dir, "training_metrics.json"), "w") as report:
         json.dump(dict(losses=losses, **model.training_observations), report, allow_nan=False)
     return model
@@ -776,6 +829,9 @@ def fine_tune_epiagent_for_RDI(
     warmup_steps=30000,
     is_logging=True,
     *, classifier_learning_rate=1e-5, weight_decay=0.01, optimizer_fused=None,
+    resume_checkpoint: str = None,
+    warm_start: bool = False,
+    extra_steps: int = None,
 ):
     """
     Fine-tunes a pre-trained EpiAgent_BC model for the task of Reference Data Integration (RDI). 
@@ -867,8 +923,21 @@ def fine_tune_epiagent_for_RDI(
     model_skips = classifier_skips = 0
 
     # Training loop
-    for epoch in range(num_epochs):
-        for step, batch in enumerate(train_dataloader):
+    state = getattr(model, '_agent_resume', None)
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
+        raise ValueError('Resume requires a Session-authorized training state')
+    if state is not None:
+        counters = state.begin(train_dataloader, num_steps, save_steps,
+            dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model, classifier_optimizer=optimizer_classifier),
+            dict(task='RDI', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
+                 optimizer_fused=optimizer_fused, classifier_learning_rate=classifier_learning_rate, weight_decay=weight_decay))
+        global_step = state.step
+        model_skips = counters.get('skips', 0)
+        classifier_skips = counters.get('classifier_skips', 0)
+        if global_step and observer is not None:
+            observer(global_step, num_steps, global_step-model_skips)
+    for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
+        for step, batch in enumerate(state.batches() if state else train_dataloader):
             optimizer.zero_grad()
             optimizer_classifier.zero_grad()
 
@@ -1026,7 +1095,9 @@ def fine_tune_epiagent_for_RDI(
                     classification_predicted_labels = []
 
             # Save model checkpoint
-            if (global_step % save_steps) == 0:
+            if state is not None:
+                state.complete(global_step, dict(skips=model_skips, classifier_skips=classifier_skips))
+            elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
                 logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")

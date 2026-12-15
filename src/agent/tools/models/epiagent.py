@@ -64,7 +64,8 @@ def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size
                                          save_dir=str(output_dir), optimizer_fused=torch.device(device).type == 'cuda', **parameters)
     from agent.tools.training_progress import phase
     phase('saving_checkpoint')
-    torch.save(trained.state_dict(), output_dir / 'model.pth')
+    if not hasattr(trained, '_agent_resume'):
+        torch.save(trained.state_dict(), output_dir / 'model.pth')
     return trained
 
 

@@ -895,6 +895,13 @@ def invoke(request):
     if attempt is not None and not ot_call:
         with training_progress.scope(attempt):
             training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
+            if 'checkpoint_parent' in request:
+                from agent.tools.models.training_checkpoint import TrainingState, digest
+                config = {k:v for k,v in parameters.items() if k not in
+                          ('resume_checkpoint','warm_start','extra_steps','num_steps','log_steps','save_steps')}
+                inputs['model']._agent_resume = TrainingState(attempt,
+                    digest([name, request['inputs'], config, implementation]), request['checkpoint_parent'],
+                    warm_start=parameters.get('warm_start',False), extra_steps=parameters.get('extra_steps'), split=False)
     if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
         model_objects().check_cancer_loader(inputs['model'], inputs['dataloader'])
     if name.startswith('pl.') and package in ('scanpy', 'episcanpy'):

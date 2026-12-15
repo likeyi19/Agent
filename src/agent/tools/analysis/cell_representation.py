@@ -32,17 +32,18 @@ OSP_TRAIN = 'train_osp_model'
 OSP_PREDICT = 'predict_osp_response'
 PT_TRAIN = 'train_pt_model'
 PT_PREDICT = 'predict_pt_response'
+PROJECT = 'project_response_umap'
 OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, ko.REFERENCE, ko.EVALUATE)
 OSP_MEASUREMENT = 'osp_predicted_tfidf'
 DEFAULT_OT_ITERATIONS = 2_000_000
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, QDM, OSP_TRAIN, OSP_PREDICT)
 TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, OSP_TRAIN}
 MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), TRAIN: TRAIN, PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
-KINDS = {**cross.KINDS, **species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
+KINDS = {PROJECT:'response_umap', **cross.KINDS, **species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {**dict.fromkeys(cross.KINDS, 'cells.h5ad'), **ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {PROJECT:'states.h5ad', **dict.fromkeys(cross.KINDS, 'cells.h5ad'), **ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -101,6 +102,10 @@ def dataset_coordinates(arguments, context):
 
 def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
+    if tool in TRAINERS and any(arguments.get(key) is not None for key in
+            ('checkpoint_selection', 'checkpoint_step', 'resume_checkpoint', 'extra_steps', 'warm_start')):
+        from agent.tools.models.training_checkpoint import prepare_parent
+        arguments = prepare_parent(tool, arguments, context)
     if tool in species_models.MODELS or tool == EMBED and arguments.get('method') in (None,'epizoo') and arguments.get('trained_model_path'):
         prepared = species_models.prepare(tool, arguments, context)
         if prepared is not None:
@@ -429,6 +434,50 @@ def reference_gene_choices(path, sha256, column, control, *, vocab=None):
             for key in sorted(totals, key=vocab.names.get)]
 
 
+def training_collections(training):
+    """Offer roles and sizes only. Membership remains with the training owner."""
+    panel = training.get('graph', {}).get('genes', ())
+    return [dict(argument=key, count=len(values), consumer_tool=PT_PREDICT, consumer_argument='target_genes')
+            for key in ('held_out', 'supervised')
+            if isinstance((values := training.get(key)), (tuple, list)) and values
+            and all(isinstance(g, str) and g in panel for g in values) and len(set(values)) == len(values)]
+
+
+def _pt_continuation(arguments, training, context):
+    from agent.orchestration.active_context import current_context
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.schemas import PriorOutputRef
+    active = current_context()
+    if active is None:
+        return
+    source = context.existing(arguments.get('input_path'))
+    same = source and source.sha256 == training.get('source_sha256')
+    for row in active.task.get('retained_parameters', ()):
+        if row.get('tool') != PT_PREDICT or 'collection' not in row:
+            continue
+        model = arguments.get('trained_model_path')
+        handles = row.get('candidates', (row['result'],))
+        groups = [group for group in active.results if group['handle'] in handles]
+        valid = isinstance(model, PriorOutputRef) and any(
+            item.binding == model.binding and item.handle in group.get('reusable_inputs', ())
+            for group in groups for item in active.items)
+        key = row['collection']
+        if not valid or key not in {c['argument'] for c in training_collections(training)}:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select the model defining this collection.')
+        genes = list(training[key])
+        if row['requested_count'] not in (None, len(genes)):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                f'The selected training collection contains {len(genes)} genes. Check the requested count.')
+        if arguments.get('target_genes') and selected_genes(arguments['target_genes']) != genes:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Target genes conflict with the model collection.')
+        arguments['target_genes'] = genes
+    if (same and training.get('condition_column') and training.get('control_label')
+            and arguments.get('query_population') != 'control_only'
+            and all(arguments.get(k, training[k]) == training[k] for k in ('condition_column', 'control_label'))):
+        arguments.update(query_population='by_condition', condition_column=training['condition_column'],
+                         control_label=training['control_label'])
+
+
 def model_gene_choices(training):
     supervised = set(training['supervised'])
     return [dict(value=name, label=name + ' · ' + training['graph']['hgnc'][name] + (' (supervised)' if name in supervised else ' (held out)'))
@@ -450,9 +499,23 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     elif training:
+        _pt_continuation(arguments, training, context)
+        source = context.existing(arguments.get('input_path'))
+        if source and source.sha256 != training.get('source_sha256') and arguments.get('query_population') != 'control_only':
+            if not any(arguments.get(k) for k in ('query_population','condition_column','control_label')):
+                raise ScientificInputRequired(ScientificInputRequirement('query_population','query_population','scalar',
+                    choices=('control_only','by_condition'),
+                    messages=('Does this input contain only controls, or should a field select controls?',)), bindings=arguments)
+            for key in ('condition_column', 'control_label'):
+                if not arguments.get(key):
+                    raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar'), bindings=arguments)
         rows = model_gene_choices(training)
         vocab = perturbation_panel.vocabulary(expected=training['annotation_resources']['hgnc'])
     else:
+        from agent.orchestration.active_context import current_context
+        active = current_context()
+        if active and any('collection' in row and row['tool'] == tool for row in active.task.get('retained_parameters', ())):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select the accepted model defining this collection.')
         return
     if not rows:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'No perturbation targets are available.')
@@ -581,9 +644,10 @@ FIGURE_TITLES = {**cross.FIGURES, species_models.JOINT:{'mapping.png':'Partner t
     RDI: {'rdi-batch.png':'Reference integration by batch','rdi-cell-types.png':'Reference integration by cell type'},
     QDM: {'qdm-source.png':'Joint reference and query UMAP','qdm-transfer.png':'L2 and cosine label transfer',
           'qdm-composition.png':'Query predicted composition'},
-    PT_PREDICT: {'pt-signal.png':'Predicted accessibility distributions', 'pt-change.png':'Accessibility changes from query controls',
+    PROJECT: {'state.png':'Joint UMAP by measured or predicted state','condition.png':'Joint UMAP by condition'},
+    PT_PREDICT: {'response-overview.png':'Predicted mean changes from measured controls (descriptive only)', 'pt-signal.png':'Predicted accessibility distributions', 'pt-change.png':'Accessibility changes from query controls',
                  'pt-states.png':'Joint unconditioned and conditioned query cell states'},
-    OSP_PREDICT: {'osp-signal.png':'Predicted stimulation signal','osp-states.png':'Joint cell-state UMAP',
+    OSP_PREDICT: {'response-overview.png':'Predicted mean changes from resting cells (descriptive only)', 'osp-signal.png':'Predicted stimulation signal','osp-states.png':'Joint cell-state UMAP',
                   'osp-change.png':'Predicted accessibility change','osp-fitting.png':'Predicted and observed mean signals',
                   'osp-direction.png':'Up and down direction accuracy','osp-da-changes.png':'Changes at differential cCREs'}}
 HISTORICAL_FIGURES = {OSP_PREDICT: ('osp.png','osp'), RDI: ('umap.png','umap'), QDM: ('qdm.png','umap')}
@@ -615,14 +679,19 @@ def _owner(tool):
             'mapping-overlap.json': ('Observed native mapping overlap','application/json')})
         if tool == species_models.POSTTRAIN:
             files['partner-df.npy'] = ('Partner document frequency','application/octet-stream')
+    if tool in TRAINERS:
+        files.update({'resume.json': ('Training checkpoint receipt', 'application/json'),
+                      'optimizer.pt': ('Optimizer, schedule, scaler and random state', 'application/octet-stream')})
     if tool == PT_TRAIN:
         files.update({'ot_matches.tsv.gz': ('Per-gene control to measured cell matches','application/gzip'),
                       'decoder.tsv.gz': ('Frozen ordered cCRE decoder axis','application/gzip')})
     if tool == TRAIN:
         files.update({'training.csv': ('Native training loss history', 'text/csv'),
                       'training.png': ('Native EpiZooCancer SR and CCA losses', 'image/png')})
-    if tool == PT_PREDICT:
-        files['changes.tsv.gz'] = ('Mean accessibility change by gene and cCRE','application/gzip')
+    if tool in (PT_PREDICT, OSP_PREDICT):
+        files['change-summary.tsv'] = ('Descriptive predicted TF-IDF changes by condition', 'text/tab-separated-values')
+        files['largest-changes.tsv'] = ('Largest positive and negative predicted mean changes','text/tab-separated-values')
+        files['changes.tsv.gz'] = ('Predicted mean TF-IDF change by cCRE','application/gzip')
     if tool == OSP_TRAIN:
         files.update({'classifier.pth': ('OSP condition classifier weights', 'application/octet-stream'),
                       'ot_matches.tsv.gz': ('Resting to stimulated reference cell matches', 'application/gzip'),
@@ -651,7 +720,7 @@ def _owner(tool):
         files.update(ko.files(tool))
     titles = FIGURE_TITLES.get(tool, {})
     files.update({name:(title,'image/png') for name,title in titles.items()})
-    figures = tuple((name,Path(name).stem) for name in titles)
+    figures = tuple((name, ('response-' if tool == PROJECT else '') + Path(name).stem) for name in titles)
     if tool == TRAIN:
         figures += (('training.png', 'training'),)
     if tool in HISTORICAL_FIGURES:
@@ -660,6 +729,8 @@ def _owner(tool):
     figures_profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
     profile = digest([kind, 'prediction only v3']) if tool == OSP_PREDICT else figures_profile
     def publication_files(value):
+        if tool == PROJECT:
+            return set(files)
         if tool == TRAIN and cancer.is_cancer(value['training']):
             return {'model.pth', 'training.json', 'training.csv', 'training.png', *value['output_files']}
         if tool in cross.KINDS:
@@ -697,18 +768,29 @@ def _owner(tool):
                 names = {n for n in names if not n.startswith('comparison')}
             return names
         if tool == PT_PREDICT:
-            return [name for name in files if name != 'pt-states.png' or value['provenance']['state_projection'] == 'Joint UMAP']
+            if value['provenance'].get('baseline_unavailable'):
+                return {'predicted.h5ad', 'pt-signal.png'}
+            required = {'predicted.h5ad', 'changes.tsv.gz', 'pt-signal.png', 'pt-change.png'}
+            if value['provenance']['state_projection'] == 'Joint UMAP':
+                required.add('pt-states.png')
+            if value['provenance']['state_projection'] == 'Not requested':
+                required.update(('change-summary.tsv','largest-changes.tsv','response-overview.png'))
+            return required
         if tool in (OSP_TRAIN, PT_TRAIN):
             periodic = [name for name in value['output_files']
                         if name.startswith('checkpoint_step_') and name.endswith('.pth')
                         and name[16:-4].isdigit()]
-            return (*files, *periodic)
+            return (*(key for key in files if key not in ('resume.json','optimizer.pt') or key in value['output_files']), *periodic)
         if tool == OSP_PREDICT:
+            if value['provenance'].get('baseline_unavailable'):
+                return ['predicted.h5ad', 'osp-signal.png']
             required = ['predicted.h5ad']
             if value['profile'] == old_profile:
                 required.append('osp.png')
             else:
                 required.extend(['osp-signal.png','osp-change.png'])
+                if value['provenance']['state_projection'] == 'Not requested':
+                    required.extend(('changes.tsv.gz','change-summary.tsv','largest-changes.tsv','response-overview.png'))
                 if value['provenance']['state_projection'] == 'Joint UMAP':
                     required.append('osp-states.png')
                 if value['profile'] == profile:
@@ -760,15 +842,21 @@ def _owner(tool):
         verify_result=publication.verify_result, arguments=_serialize, execute=partial(execute,tool))
 
 
-def execute(tool, values, execution_identity=None, *, prior=None):
+def execute(tool, values, execution_identity=None, *, prior=None, checkpoint_parent=None):
     if tool == PREDICT and 'rare_threshold' in values:
         _validate_rare_threshold(values['rare_threshold'])
     args = _serialize(values)
     if prior is None and tool in (OSP_TRAIN, PT_TRAIN):
         from agent.orchestration.prior_outputs import prior_stages
         prior = list(prior_stages(tool))
-    return call('cell_representation', dict(tool=tool, values=args, execution_identity=execution_identity, prior=prior),
-                lambda: _execute(tool, args, execution_identity, prior=prior))
+    if tool in TRAINERS and (args.get('checkpoint_selection') or args.get('checkpoint_step')) and not args.get('resume_checkpoint'):
+        raise ValueError('Select an exact checkpoint through preparation before execution.')
+    if tool in TRAINERS and checkpoint_parent is None:
+        from agent.tools.models.training_checkpoint import parent
+        checkpoint_parent = parent(tool, args)
+    return call('cell_representation', dict(tool=tool, values=args, execution_identity=execution_identity,
+                prior=prior, checkpoint_parent=checkpoint_parent),
+                lambda: _execute(tool, args, execution_identity, prior=prior, checkpoint_parent=checkpoint_parent))
 
 
 def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, assembly=None, input_path=None,
@@ -820,7 +908,9 @@ def fine_tune_foundation_model(input_path, output_dir, method=None, species=None
                                max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
                                log_steps=None, model_type=None, trained_model_path=None, trained_model_sha256=None,
                                cancer_column=None, cancer_labels=None, cca_alpha=None, use_amp=None,
-                               weight_decay=None, epoch_decay=None, scheduler=None):
+                               weight_decay=None, epoch_decay=None, scheduler=None,
+        save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(TRAIN, locals())
 
 
@@ -828,7 +918,9 @@ def train_cell_type_classifier(input_path, output_dir, method, species, assembly
                                label_table_path=None, table_label_column=None, cell_id_column=None,
                                validation_path=None, validation_label_column=None, validation_matrix_semantics=None,
                                model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
-                               device='cuda', seed=0, learning_rate=None, warmup_steps=None, log_steps=None):
+                               device='cuda', seed=0, learning_rate=None, warmup_steps=None, log_steps=None,
+        save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(CLASSIFIER, locals())
 
 
@@ -842,7 +934,9 @@ def predict_cell_types(input_path, output_dir, method, species, assembly, *, tra
 def train_imputation_model(input_path, output_dir, method, species, assembly, steps, *,
                            strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=2,
                            max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
-                           log_steps=None, scheduler=None):
+                           log_steps=None, scheduler=None,
+        save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(DI, locals())
 
 
@@ -852,7 +946,9 @@ def integrate_reference_data(input_path, output_dir, method, species, assembly, 
                              max_length=8192, device='cuda', seed=0, learning_rate=5e-4,
                              classifier_learning_rate=1e-5, weight_decay=0.01, warmup_steps=30000,
                              log_steps=1000, save_steps=50000,
-                             ot_max_iterations=DEFAULT_OT_ITERATIONS):
+                             ot_max_iterations=DEFAULT_OT_ITERATIONS,
+        resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(RDI, locals())
 
 
@@ -867,7 +963,9 @@ def train_osp_model(input_path, output_dir, method, species, assembly, steps, co
                     resting_label, stimulated_label, cell_type_column=None, *, matching_mode='cell_type',
                     model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
                     device='cuda', seed=0, learning_rate=4e-5, warmup_steps=30000, log_steps=500,
-                    ot_max_iterations=DEFAULT_OT_ITERATIONS):
+                    ot_max_iterations=DEFAULT_OT_ITERATIONS,
+        save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(OSP_TRAIN, locals())
 
 
@@ -884,8 +982,22 @@ def train_pt_model(input_path, output_dir, method, species, assembly, steps, con
                    feature_mode='top', top_n=50000, features=None, model_resource_id=None,
                    matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
                    learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None,
-                   ot_max_iterations=DEFAULT_OT_ITERATIONS):
+                   ot_max_iterations=DEFAULT_OT_ITERATIONS,
+        save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
+        checkpoint_selection=None, checkpoint_step=None):
     return execute(PT_TRAIN, locals())
+
+
+def prepare_projection(arguments, context):
+    if arguments.get('reference_path') is None:
+        return arguments
+    from .prediction_evaluation import prepare_response_reference
+    return prepare_response_reference(arguments, context, projection=True)
+
+
+def project_response_umap(input_path, output_dir, *, include_measured=None, reference_path=None, reference_label=None,
+                          reference_assembly=None, reference_matrix_semantics=None, stimulated_label=None, seed=None):
+    return execute(PROJECT, {k:v for k,v in locals().items() if v is not None})
 
 
 def predict_pt_response(input_path, output_dir, method, species, assembly, trained_model_path,
@@ -937,8 +1049,11 @@ def native_device(value):
     return value
 
 
-def _execute(tool, args, execution_identity, *, prior=None):
+def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=None):
     from . import ccre_evolution
+    if tool == PROJECT:
+        from .response_projection import execute as project
+        return project(args, execution_identity)
     if tool == ccre_evolution.REVIEW:
         from .ccre_refinement import evidence
         return evidence(**args)
@@ -1221,6 +1336,21 @@ def _execute(tool, args, execution_identity, *, prior=None):
             if official:
                 classes = encoded_classes
     n_cells = data.n_obs if data is not None else 0
+    if training and method == 'epiagent':
+        from agent.tools.training_progress import current as attempt
+        from agent.tools.models.training_checkpoint import digest as training_digest, public_pointer
+        if not attempt() and checkpoint_parent:
+            raise ValueError('Checkpoint restore requires a managed training attempt')
+        if attempt():
+            controls = {'output_dir','steps','save_steps','log_steps','resume_checkpoint','extra_steps','warm_start','checkpoint_selection','checkpoint_step'}
+            contract = training_digest([tool, _serialize({k:v for k,v in options.items() if k not in controls}), source_pins])
+            options['_checkpoint'] = dict(attempt=attempt(), contract=contract, parent=checkpoint_parent, source_sha256=input_sha,
+                                          warm_start=options['warm_start'], extra_steps=options['extra_steps'])
+            provenance['checkpoint_parent'] = public_pointer(checkpoint_parent)
+            provenance['training_start'] = ('pretrained' if checkpoint_parent is None else
+                'warm_start' if options['warm_start'] else 'resume')
+    elif training and (options.get('save_steps') or checkpoint_parent):
+        raise ValueError('Complete training state applies to EpiAgent')
     if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('loading_model')
     if tool in ko.TOOLS:
         provenance['setting_sources'] = {
@@ -1311,13 +1441,16 @@ def _execute(tool, args, execution_identity, *, prior=None):
         sentences, counts = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
                                                      bindings, continuous=continuous)
     if training and tool not in (RDI, OSP_TRAIN, PT_TRAIN):
-        if method=='epiagent': observe_trainer(model)
+        if method=='epiagent':
+            from agent.tools.models.training_checkpoint import attach
+            attach(model, options, classes=classes if classifier else None)
+            observe_trainer(model)
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
-        kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps') if options[k] is not None}
+        kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps', 'save_steps') if options[k] is not None}
         record = dict(provenance,
                       parameters={k:v for k,v in options.items() if k not in (
-                          'input_path','output_dir','validation_path','label_table_path')},
+                          '_checkpoint','input_path','output_dir','validation_path','label_table_path')},
                       resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()})
         record['task'] = tool
         if classifier:

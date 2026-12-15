@@ -1367,7 +1367,13 @@ def _analyze_candidate(
     for step in _semantic_order(candidate):
         tool = registry.get(step.tool_name)
         state = states[step.step_id]
+        application_inputs = tool.application_inputs
         if prepare_inputs is not None and not deferred_preparation:
+            # An owner may fill absent settings from a selected, verified parent.
+            # Existing explicit settings retain the ordinary conflict checks.
+            selection = tool.selected_scientific_contract(state.arguments).selection
+            application_inputs = application_inputs.union(
+                key for key in selection.get('inherited_parameters', ()) if key not in state.arguments)
             prepared = prepare_inputs(tool, dict(state.arguments),
                 {selected.step_id: (selected.tool_name, dict(states[selected.step_id].arguments))
                  for selected in candidate.steps}, step_id=step.step_id)
@@ -1377,7 +1383,7 @@ def _analyze_candidate(
                                   and (spec := (tool.required_arguments.get(name)
                                                 or tool.optional_arguments.get(name))) is not None
                                   and spec.planning is not None and spec.planning.observation_source is not None}
-            if not changed <= tool.application_inputs | observation_inputs:
+            if not changed <= application_inputs | observation_inputs:
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Preparation changed a non-owned scientific operand.')
             for name in changed:
                 value = prepared.get(name)
@@ -1417,7 +1423,7 @@ def _analyze_candidate(
             argument = tool.required_arguments.get(name, tool.optional_arguments.get(name))
             port = next((p.name for p in tool.semantic_planning.consumer_ports
                          if any(m.field_name == name for m in p.members)), name) if tool.semantic_planning else name
-            kind = ('application' if name in tool.application_inputs or name == 'output_dir' else
+            kind = ('application' if name in application_inputs or name == 'output_dir' else
                     'scalar' if argument and argument.planning and argument.planning.scientific_parameter else 'external_input')
             requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
                 state.arguments.get('function_name'), port, name, kind,

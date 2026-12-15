@@ -363,6 +363,19 @@ accuracy, a measured DA table and an optional three-state plot. Each published P
 
 Training uses the managed original EpiAgent checkpoint and its canonical vocabulary and frequency files. The GO mapping is the pinned GEARS Dataverse 6153417 conversion in `resources/references/ontologies/go/gears-dataverse-6153417/gene-to-go.json.gz`, with approved human names resolved using the managed HGNC reference. Training publishes a checkpoint, ordered decoder axis, per-gene OT matches and configuration. The default decoder covers the 50,000 highest summed training TF-IDF features. `feature_mode` also accepts `all` and `explicit`. Use `top_n` with `top` for a different training-ranked width.
 
+When provisioning PT, include the original gzipped mapping alongside the HGNC
+release in the deployment payload. Verify SHA-256
+`372438e6b892fb6b4e26f04596a333eb8cc643ff17232beff2fe1f1c1b3bac73`
+before installation and at the destination. The destination is relative to
+the parent of the configured library directory. The EpiAgent model registration
+covers the checkpoint, BED and corrected document frequencies. The GEARS file is
+a separate training dependency. GO enrichment annotations have a different
+format and role. Preparation checks both annotation resources before panel
+selection and execution verifies the exact files again. Existing PT models
+carry their trained graph. Prediction and evaluation require no fresh GO graph.
+For independent evaluation, also verify the isolated epiScanpy 0.4.0 runtime
+and its `tl.rank_features` function.
+
 `predict_pt_response` restores that model for one or several panel genes. Declare `query_population=control_only` or identify the controls in a mixed Query with `by_condition`. The output has one row per selected gene and query cell, continuous decoder values, both cell embeddings and an ordered feature axis. The change table uses the measured Query controls as its baseline. Experiments from a previously unseen cell line can supply Query cells. Cross-context prediction accuracy requires independent measurements.
 
 PT, gene-based knockout and perturbation evaluation share the approved HGNC

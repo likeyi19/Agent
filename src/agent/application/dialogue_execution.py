@@ -255,6 +255,8 @@ def scientific_parameters(registry):
                 if spec.planning.conversational_member_pattern is not None:
                     item['member_pattern'] = spec.planning.conversational_member_pattern
             elif is_exact_string_argument(spec):
+                if list in spec.accepted_types:
+                    item['ordered_list'] = True
                 item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
                 if spec.planning.observation_source is not None:
                     from .local_resources import source_ports

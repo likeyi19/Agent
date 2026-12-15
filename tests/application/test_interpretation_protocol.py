@@ -320,3 +320,78 @@ def test_raw_reference_selection_can_bind_an_offered_handle_with_verbatim_resear
     assert text[parsed.fragments.resource_preference['start']:parsed.fragments.resource_preference['end']]==text
     raw['decision']['fragments']['resource_preference']=None
     with pytest.raises(IntentError):parse_decision(json.dumps(raw),utterance='继续')
+
+
+@pytest.mark.parametrize('tool,name,text,items', [
+    ('train_pt_model', 'training_genes', '训练：G1、G10、G2。', ['G1', 'G10', 'G2']),
+    ('predict_pt_response', 'target_genes', 'Predict G10, G1.', ['G10', 'G1']),
+    ('summarize_cell_observations', 'fields', 'Use "A, one" and "B β".', ['A, one', 'B β']),
+    ('split_cells', 'counts', '数量为 20、30、20。', ['20', '30', '20']),
+    ('enrich_gene_ontology', 'genes', 'Étudier les gènes G1 et G2.', ['G1', 'G2']),
+])
+def test_ordered_argument_preserves_evidence_and_plan(registry, tool, name, text, items):
+    from agent.application.structured_parameters import bound_records
+    argument = dict(tool=tool, argument=name, native_function=None, items=items, evidence=text)
+    value = execute([argument], target=tool, roles=[])
+    public = context(registry)
+    assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1, decision=value))
+    decision = interpret_value(value, text, public)
+    assert [text[m.start:m.end] for m in decision.arguments[0].members] == items
+    inputs = _bind_arguments(registry, text, {}, decision.arguments)
+    assert list(inputs.values()) == [items]
+    admitted = dict(inputs=inputs, arguments=[asdict(d) for d in decision.arguments])
+    row, = bound_records(admitted, (), registry, current_utterance=text)
+    assert row['value'] == items
+    plan = AgentPlan('p', 'r', text, (PlanStep('run', tool, {name: items}),))
+    _check_parameter_plan(registry, plan, admitted, ())
+
+
+@pytest.mark.parametrize('items,reason', [
+    (['A', 'B'], 'ambiguous_parameter'), (['C'], 'ungrounded_operand'), (['B', 'A'], 'ungrounded_operand')
+])
+def test_list_requires_unique_ordered_evidence(registry, items, reason):
+    text = 'Use A or A with B.'
+    argument = dict(tool='summarize_cell_observations', argument='fields', items=items, evidence=text)
+    with pytest.raises(IntentError, match=reason):
+        interpret_value(execute([argument]), text, context(registry))
+
+
+def test_list_json_types_scalar_boundary_and_explicit_override(registry):
+    literal = '[1, true, "1", "a,b"]'
+    row = dict(tool='score_dna_variants', argument='groups', literal=literal, evidence=literal)
+    d = interpret_value(execute([row]), literal, context(registry))
+    result, = _bind_arguments(registry, literal, {}, d.arguments).values()
+    assert json.dumps(result) == literal
+    row = dict(tool='train_pt_model', argument='control_label', items=['a', 'b'], evidence='a, b')
+    with pytest.raises(IntentError, match='invalid_parameter_value'):
+        interpret_value(execute([row]), 'a, b', context(registry))
+    row['argument'] = 'training_genes'
+    value = execute([row])
+    decision = parse_decision(json.dumps(dict(turn_schema_version=1, decision=value)), utterance='a, b',
+        authoritative=[dict(tool='train_pt_model', argument='training_genes', value=['b'])])
+    assert not decision.arguments
+
+
+def test_quoted_brackets_stay_scalar_and_long_enumeration_stays_ordered(registry):
+    row = dict(tool='summarize_cell_observations', argument='fields')
+    text = 'Use "[1]".'
+    d = interpret_value(execute([dict(row, literal='[1]', evidence=text)]), text, context(registry))
+    assert list(_bind_arguments(registry, text, {}, d.arguments).values()) == ['[1]']
+    items = [f'field{i:02}' for i in range(40)]
+    text = ', '.join(items)
+    d = interpret_value(execute([dict(row, items=items, evidence=text)]), text, context(registry))
+    assert list(_bind_arguments(registry, text, {}, d.arguments).values()) == [items]
+
+
+def test_ordered_argument_keeps_captured_source(registry):
+    text = 'Summarize batch, condition and cell_type.'
+    items = ['batch', 'condition', 'cell_type']
+    tool = 'summarize_cell_observations'
+    role = dict(tool=tool, source='source.0', port='dataset')
+    argument = dict(role, argument='fields', native_function=None, items=items, evidence=text)
+    decision = interpret_value(execute([argument], target=tool, roles=[role]), text, context(registry))
+    inputs = _bind_arguments(registry, text, {}, decision.arguments)
+    from agent.application.structured_parameters import bound_records
+    admitted = dict(inputs=inputs, arguments=[asdict(a) for a in decision.arguments])
+    row, = bound_records(admitted, (), registry, current_utterance=text)
+    assert row['value'] == items and role.items() <= row.items()

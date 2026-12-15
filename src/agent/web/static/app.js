@@ -1980,7 +1980,7 @@ function restoreConversationUi(history, captured) {
   const turn = Array.from(history.children).find((node) => node.dataset.turnId === captured.focus.turnId);
   const target = turn && Array.from(turn.querySelectorAll("[data-action-key]")).find((node) =>
     node.dataset.actionKey === captured.focus.actionKey);
-  if (target && target !== document.activeElement) target.focus({ preventScroll: true });
+  if (target && target !== document.activeElement) focusControl(target, { preventScroll: true });
 }
 
 // Draft storage contains opaque references and display labels, never file bytes.
@@ -2583,6 +2583,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "Der Plan verwendet die ausgewählte registrierte H5AD-Datei nicht.",
     "error.h5adSpeciesRequired": "Deklarieren Sie für die Inferenz mit dem Zielmodell die Art des Datensatzes.",
     "error.hgncAmbiguous": "Mehrere HGNC-Vokabulare passen. Bitten Sie die Administration, eine einzige genehmigte Version für diese Analyse einzurichten.",
+    "error.ptGoMissing": "Die Gen-GO-Zuordnung für PT fehlt. Bitte die Administration, gene-to-go.json.gz aus GEARS Dataverse 6153417 zu installieren.",
+    "error.ptGoInvalid": "PT konnte gene-to-go.json.gz nicht prüfen. Lass den Zugriff und die SHA-256-Prüfsumme für GEARS Dataverse 6153417 prüfen.",
+    "error.ptModelInvalid": "Die PT-Modellressourcen fehlen oder sind inkompatibel. Lass den EpiAgent-Checkpoint für den Menschen (hg38), das cCRE-Vokabular und die Häufigkeitsdatei prüfen.",
     "error.hgncInvalid": "Die Prüfung des HGNC-Vokabulars ist fehlgeschlagen. Lassen Sie die registrierte Datei und ihre Prüfsumme überprüfen.",
     "error.hgncMissing": "Das benötigte genehmigte HGNC-Vokabular fehlt. Bitten Sie die Administration, die benötigte Version in der wissenschaftlichen Ressourcenbibliothek zu installieren.",
     "error.httpOperation": "Die angeforderte HTTP-Operation ist nicht verfügbar.",
@@ -3924,6 +3927,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "The plan does not consume the selected registered H5AD.",
     "error.h5adSpeciesRequired": "Declare the dataset species for target-model inference.",
     "error.hgncAmbiguous": "Several HGNC vocabularies match. Ask the operator to configure a single approved release for this analysis.",
+    "error.ptGoMissing": "The PT gene-to-GO mapping is missing. Ask the operator to install gene-to-go.json.gz from GEARS Dataverse 6153417.",
+    "error.ptGoInvalid": "PT could not verify gene-to-go.json.gz. Ask the operator to check access and the SHA-256 for GEARS Dataverse 6153417.",
+    "error.ptModelInvalid": "The PT model resources are unavailable or incompatible. Ask the operator to verify the human hg38 EpiAgent checkpoint, cCRE vocabulary and frequency file.",
     "error.hgncInvalid": "The managed HGNC vocabulary failed verification. Ask the operator to check the registered file and checksum.",
     "error.hgncMissing": "The required approved HGNC vocabulary is missing. Ask the operator to install the required release in the scientific resource library.",
     "error.httpOperation": "The requested HTTP operation is unavailable.",
@@ -5265,6 +5271,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "El plan no utiliza el H5AD registrado seleccionado.",
     "error.h5adSpeciesRequired": "Declare la especie del conjunto de datos para la inferencia con el modelo de destino.",
     "error.hgncAmbiguous": "Coinciden varios vocabularios de HGNC. Solicite al administrador que configure una única versión aprobada para este análisis.",
+    "error.ptGoMissing": "Falta la correspondencia de genes y GO para PT. Solicita al administrador que instale gene-to-go.json.gz de GEARS Dataverse 6153417.",
+    "error.ptGoInvalid": "PT no pudo verificar gene-to-go.json.gz. Solicita al administrador que compruebe el acceso y el SHA-256 de GEARS Dataverse 6153417.",
+    "error.ptModelInvalid": "Los recursos del modelo PT no están disponibles o son incompatibles. Solicita que se verifiquen el punto de control de EpiAgent humano (hg38), el vocabulario de cCRE y el archivo de frecuencias.",
     "error.hgncInvalid": "No se pudo verificar el vocabulario de HGNC. Solicite al administrador que revise el archivo registrado y su suma de comprobación.",
     "error.hgncMissing": "Falta el vocabulario aprobado de HGNC. Solicite al administrador que instale la versión necesaria en la biblioteca de recursos científicos.",
     "error.httpOperation": "La operación HTTP solicitada no está disponible.",
@@ -6606,6 +6615,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "Le plan n’utilise pas le fichier H5AD enregistré sélectionné.",
     "error.h5adSpeciesRequired": "Déclarez l’espèce du jeu de données pour l’inférence avec le modèle cible.",
     "error.hgncAmbiguous": "Plusieurs vocabulaires du HGNC correspondent. Demandez à l’administrateur de configurer une seule version approuvée pour cette analyse.",
+    "error.ptGoMissing": "La correspondance entre gènes et GO manque pour PT. Demandez à l’administrateur d’installer gene-to-go.json.gz de GEARS Dataverse 6153417.",
+    "error.ptGoInvalid": "PT ne peut pas vérifier gene-to-go.json.gz. Demandez à l’administrateur de vérifier les accès et le SHA-256 de GEARS Dataverse 6153417.",
+    "error.ptModelInvalid": "Les ressources du modèle PT sont indisponibles ou incompatibles. Faites vérifier le point de contrôle EpiAgent humain (hg38), le vocabulaire cCRE et le fichier de fréquences.",
     "error.hgncInvalid": "La vérification du vocabulaire du HGNC a échoué. Demandez à l’administrateur de vérifier le fichier enregistré et sa somme de contrôle.",
     "error.hgncMissing": "Le vocabulaire approuvé du HGNC est absent. Demandez à l’administrateur d’installer la version requise dans la bibliothèque de ressources scientifiques.",
     "error.httpOperation": "L’opération HTTP demandée est indisponible.",
@@ -7947,6 +7959,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "計画では、選択した登録済み H5AD を使用しません。",
     "error.h5adSpeciesRequired": "対象モデルで推論するため、データセットの生物種を宣言してください。",
     "error.hgncAmbiguous": "該当する HGNC 語彙が複数あります。管理者にこの解析用の承認版を 1 つ設定するよう依頼してください。",
+    "error.ptGoMissing": "PT の遺伝子と GO の対応表がありません。管理者に GEARS Dataverse 6153417 の gene-to-go.json.gz のインストールを依頼してください。",
+    "error.ptGoInvalid": "PT で gene-to-go.json.gz を検証できません。管理者にアクセス権と GEARS Dataverse 6153417 の SHA-256 の確認を依頼してください。",
+    "error.ptModelInvalid": "PT モデルのリソースが利用できないか互換性がありません。管理者にヒト hg38 EpiAgent のチェックポイント、cCRE 語彙、頻度ファイルの確認を依頼してください。",
     "error.hgncInvalid": "HGNC 語彙の検証に失敗しました。管理者に登録ファイルとチェックサムの確認を依頼してください。",
     "error.hgncMissing": "必要な HGNC 承認遺伝子語彙がありません。管理者に必要な版を科学リソースライブラリにインストールするよう依頼してください。",
     "error.httpOperation": "要求された HTTP 操作は利用できません。",
@@ -9288,6 +9303,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "계획에서 선택한 등록 H5AD를 사용하지 않습니다.",
     "error.h5adSpeciesRequired": "대상 모델 추론을 위해 데이터 세트의 종을 선언하세요.",
     "error.hgncAmbiguous": "일치하는 HGNC 목록이 여러 개입니다. 관리자에게 분석에 사용할 승인 버전 하나를 설정하도록 요청하세요.",
+    "error.ptGoMissing": "PT 유전자와 GO 간 매핑이 없습니다. 관리자에게 GEARS Dataverse 6153417의 gene-to-go.json.gz 설치를 요청하세요.",
+    "error.ptGoInvalid": "PT에서 gene-to-go.json.gz를 확인할 수 없습니다. 관리자에게 접근 권한과 GEARS Dataverse 6153417의 SHA-256 확인을 요청하세요.",
+    "error.ptModelInvalid": "PT 모델 리소스를 사용할 수 없거나 호환되지 않습니다. 관리자에게 사람 hg38 EpiAgent 체크포인트, cCRE 어휘 및 빈도 파일 확인을 요청하세요.",
     "error.hgncInvalid": "HGNC 목록 검증에 실패했습니다. 관리자에게 등록된 파일과 체크섬 확인을 요청하세요.",
     "error.hgncMissing": "필요한 HGNC 승인 유전자 목록이 없습니다. 관리자에게 과학 리소스 라이브러리에 해당 버전을 설치하도록 요청하세요.",
     "error.httpOperation": "요청한 HTTP 작업을 사용할 수 없습니다.",
@@ -10629,6 +10647,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "计划没有使用所选的已登记 H5AD。",
     "error.h5adSpeciesRequired": "请声明用于目标模型推断的数据集物种。",
     "error.hgncAmbiguous": "有多个匹配的 HGNC 词表。请联系管理员为本次分析配置唯一的核准版本。",
+    "error.ptGoMissing": "缺少 PT 基因到 GO 的映射。请联系管理员安装 GEARS Dataverse 6153417 的 gene-to-go.json.gz。",
+    "error.ptGoInvalid": "PT 无法验证 gene-to-go.json.gz。请联系管理员检查文件访问权限和 GEARS Dataverse 6153417 的 SHA-256。",
+    "error.ptModelInvalid": "PT 模型资源不可用或不兼容。请联系管理员核对人类 hg38 EpiAgent 预训练权重、cCRE 词表和频率文件。",
     "error.hgncInvalid": "HGNC 词表验证失败。请联系管理员检查已注册的文件及校验和。",
     "error.hgncMissing": "缺少所需的 HGNC 核准基因词表。请联系管理员在科学资源库中安装所需版本。",
     "error.httpOperation": "请求的 HTTP 操作不可用。",
@@ -11970,6 +11991,9 @@ const UI_CATALOG = {
     "error.h5adSourceMismatch": "此計畫未使用所選已登錄的 H5AD。",
     "error.h5adSpeciesRequired": "請宣告資料集的物種，供目標模型推論使用。",
     "error.hgncAmbiguous": "有多個相符的 HGNC 詞表。請聯絡管理員為本次分析設定唯一的核准版本。",
+    "error.ptGoMissing": "缺少 PT 基因到 GO 的對應資料。請聯絡管理員安裝 GEARS Dataverse 6153417 的 gene-to-go.json.gz。",
+    "error.ptGoInvalid": "PT 無法驗證 gene-to-go.json.gz。請聯絡管理員檢查檔案存取權限和 GEARS Dataverse 6153417 的 SHA-256。",
+    "error.ptModelInvalid": "PT 模型資源無法使用或不相容。請聯絡管理員核對人類 hg38 EpiAgent 預訓練權重、cCRE 詞彙表和頻率檔案。",
     "error.hgncInvalid": "HGNC 詞表驗證失敗。請聯絡管理員檢查已註冊的檔案及校驗和。",
     "error.hgncMissing": "缺少所需的 HGNC 核准基因詞表。請聯絡管理員在科學資源庫中安裝所需版本。",
     "error.httpOperation": "要求的 HTTP 操作無法使用。",
@@ -12993,7 +13017,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"PT_GO_MISSING": ["error.ptGoMissing"], "PT_GO_INVALID": ["error.ptGoInvalid"], "PT_MODEL_INVALID": ["error.ptModelInvalid"], "HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -13548,7 +13572,7 @@ function renderHistory({presentationOnly = false} = {}) {
             select.setAttribute("aria-label", question.label);
             const prompt = question.category_selection ? "selection.chooseValue" : "conversation.chooseATissueScope";
             selectOptions(select, [["", wording(prompt)],
-              ...options.map((option) => [option.handle, option.display_label || option.label, option.display_label ? resolveLocale(language) : ""])]);
+              ...options.map((option) => [option.handle, option.display_label || option.label, option.display_label ? resolveLocale(language) : "", unavailableChoice(option)])]);
             const confirm = document.createElement("button");
             confirm.type = "button";
             confirm.dataset.requiresSelection = "true";
@@ -14605,6 +14629,7 @@ function renderSelectedResults() {
 }
 
 function inputContext() {
+  element("resource-choice").refreshSelection();
   // Repeat the operator-admitted display label without deriving scientific context.
   const choice = element("input-choice").selectedOptions[0];
   const resources = [...selectedResourceIds().map((id) => state.resources.find((choice) => choice.resource_id === id)),
@@ -15254,14 +15279,17 @@ function navigateToolbarMenu(event, closeMenu, selector = '[role="menuitemradio"
   event.preventDefault();
 }
 
+function focusControl(control, options) {
+  if (control?.focusSelection) control.focusSelection(options);
+  else control?.focus(options);
+}
+
 function installSelectionMenus() {
   // The select still owns the values, validation and existing change handler.
-  // Small screens and touch input keep the platform's picker.
-  const wide = matchMedia("(min-width: 901px)");
-  const touch = matchMedia("(pointer: coarse)");
+  const selector = "select:not([multiple]):not([size])";
   const menu = document.createElement("div");
   menu.id = "selection-menu";
-  menu.hidden = true;
+  menu.popover = "manual";
   menu.setAttribute("role", "menu");
   document.body.append(menu);
   let active = null;
@@ -15271,27 +15299,29 @@ function installSelectionMenus() {
     const {trigger} = active;
     active = null;
     trigger.setAttribute("aria-expanded", "false");
-    menu.hidden = true;
+    menu.hidePopover();
     if (returnFocus) trigger.focus({preventScroll: true});
   }
 
   function position() {
     if (!active) return;
     const anchor = active.trigger.getBoundingClientRect();
+    active.anchor = anchor;
     const below = innerHeight - anchor.bottom - 18;
     const above = anchor.top - 18;
-    const placeAbove = below < 180 && above > below;
     const minimum = active.select.dataset.selectionMenu === "navigation" ? anchor.width : Math.max(anchor.width, 160);
     menu.style.minWidth = `${Math.min(minimum, innerWidth - 24)}px`;
-    menu.style.maxHeight = `${Math.max(72, placeAbove ? above : below)}px`;
+    menu.style.removeProperty("--available");
+    const placeAbove = above > below && below < menu.offsetHeight;
+    menu.style.setProperty("--available", `${placeAbove ? above : below}px`);
     const width = menu.getBoundingClientRect().width;
     menu.style.left = `${Math.max(12, Math.min(anchor.left, innerWidth - width - 12))}px`;
     menu.style.top = `${placeAbove ? anchor.top - menu.offsetHeight - 6 : anchor.bottom + 6}px`;
   }
 
   const optionDisabled = option => option.disabled || (option.parentElement.tagName === "OPTGROUP" && option.parentElement.disabled);
-  const menuKey = select => JSON.stringify([select.value, Array.from(select.options, option =>
-    [option.value, option.label, option.lang, optionDisabled(option)])]);
+  const menuKey = select => JSON.stringify([select.selectedIndex, Array.from(select.options, option =>
+    [option.value, option.label, option.lang, option.hidden, optionDisabled(option)])]);
 
   function renderOptionLabel(label, option, expanded = false) {
     const primary = document.createElement("span");
@@ -15326,11 +15356,13 @@ function installSelectionMenus() {
     menu.search = "";
     menu.searchAt = 0;
     menu.setAttribute("aria-label", trigger.getAttribute("aria-label"));
-    menu.replaceChildren(...Array.from(select.options, option => {
+    (select.closest("dialog") || document.body).append(menu);
+    menu.replaceChildren(...Array.from(select.options).filter(option => !option.hidden).map(option => {
       const item = document.createElement("button");
       item.type = "button";
       item.tabIndex = -1;
       item.value = option.value;
+      item.optionIndex = option.index;
       item.setAttribute("role", "menuitemradio");
       item.setAttribute("aria-checked", String(option.selected));
       const label = document.createElement("span");
@@ -15341,7 +15373,7 @@ function installSelectionMenus() {
       item.disabled = optionDisabled(option);
       return item;
     }));
-    menu.hidden = false;
+    menu.showPopover();
     trigger.setAttribute("aria-expanded", "true");
     position();
     const choices = Array.from(menu.children).filter(item => !item.disabled);
@@ -15351,45 +15383,56 @@ function installSelectionMenus() {
     focus?.scrollIntoView({block: "nearest"});
   }
 
-  const selects = document.querySelectorAll("select[data-selection-menu]");
-  for (const select of selects) {
+  function install(select) {
+    if (select.refreshSelection) return;
     const trigger = document.createElement("button");
     trigger.type = "button";
-    trigger.className = `selection-trigger selection-${select.dataset.selectionMenu}`;
+    trigger.className = `selection-trigger selection-${select.dataset.selectionMenu || "field"}`;
     trigger.setAttribute("aria-haspopup", "menu");
     trigger.setAttribute("aria-controls", menu.id);
     trigger.setAttribute("aria-expanded", "false");
     const text = document.createElement("span");
     text.className = "selection-label";
     trigger.append(text, element("selection-chevron").content.cloneNode(true));
-    select.after(trigger);
     const control = {select, trigger};
-    select.focusSelection = (options) => (select.hidden ? trigger : select).focus(options);
+    select.focusSelection = options => trigger.focus(options);
     select.refreshSelection = () => {
-      const useMenu = wide.matches && !touch.matches;
-      const previous = document.activeElement;
-      const labels = Array.from(select.labels, label => label.textContent.trim());
       const value = select.selectedOptions[0];
       const caption = value?.dataset.selectionPrimary
         ? [value.dataset.selectionPrimary, value.dataset.selectionSecondary].filter(Boolean).join(" · ")
         : value?.label || "";
+      const name = select.getAttribute("aria-label") || Array.from(select.labels, label =>
+        Array.from(label.childNodes).filter(node => node !== select && node !== trigger)
+          .map(node => node.textContent).join("").trim()).join(" ");
       renderOptionLabel(text, value);
-      trigger.setAttribute("aria-label", [...labels, caption].filter(Boolean).join(" · "));
+      trigger.setAttribute("aria-label", [name, caption].filter(Boolean).join(" · "));
       trigger.title = caption;
-      trigger.disabled = select.disabled || !select.options.length;
-      select.hidden = useMenu;
-      trigger.hidden = !useMenu;
-      if (active === control && (!useMenu || trigger.disabled || control.menuKey !== menuKey(select))) close(useMenu);
-      if ((previous === select && useMenu) || (previous === trigger && !useMenu)) {
-        select.focusSelection({preventScroll:true});
+      for (const attr of ["aria-invalid", "aria-describedby", "data-action-key"]) {
+        if (select.hasAttribute(attr)) trigger.setAttribute(attr, select.getAttribute(attr));
+        else trigger.removeAttribute(attr);
       }
+      trigger.disabled = select.disabled || !Array.from(select.options).some(option => !option.hidden && !optionDisabled(option));
+      trigger.hidden = select.hidden;
+      if (active === control && (trigger.disabled || trigger.hidden || control.menuKey !== menuKey(select))) close(true);
     };
-    new MutationObserver(() => select.refreshSelection()).observe(select, {
-      subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["disabled", "label", "lang", "selected", "value"],
+    const focused = select === document.activeElement;
+    select.after(trigger);
+    select.refreshSelection();
+    if (focused) trigger.focus({preventScroll: true});
+    new MutationObserver(select.refreshSelection).observe(select, {
+      subtree:true, childList:true, characterData:true, attributes:true,
+      attributeFilter:["disabled", "hidden", "label", "lang", "selected", "value", "aria-label", "aria-invalid", "aria-describedby"],
     });
     select.addEventListener("change", select.refreshSelection);
+    select.addEventListener("invalid", event => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      trigger.setAttribute("aria-invalid", "true");
+      trigger.title = select.validationMessage;
+      if (select === select.form?.querySelector(":invalid:not(fieldset)")) trigger.focus();
+    });
     for (const label of select.labels) label.addEventListener("click", event => {
-      if (!select.hidden) return;
+      if (event.target.closest("button, input, a")) return;
       event.preventDefault();
       trigger.focus();
     });
@@ -15400,19 +15443,25 @@ function installSelectionMenus() {
       open(control, event.key);
     });
   }
-  function refresh() {
-    for (const select of selects) select.refreshSelection();
-  }
-  wide.addEventListener("change", refresh);
-  touch.addEventListener("change", refresh);
+  document.querySelectorAll(selector).forEach(install);
+  // Forms, results and clarifications mount their controls after startup.
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      if (node.matches(selector)) install(node);
+      else if (node.childElementCount) node.querySelectorAll(selector).forEach(install);
+    }
+    if (active && (!active.trigger.getClientRects().length || active.trigger.matches(":disabled"))) close();
+  }).observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:["hidden", "disabled", "open"]});
   menu.addEventListener("click", event => {
     const item = event.target.closest('[role="menuitemradio"]');
     if (!active || !item || item.disabled) return;
     const {select} = active;
     close(true);
-    const matches = Array.from(select.options).filter(option => option.value === item.value);
-    if (select.value === item.value || matches.length !== 1 || optionDisabled(matches[0])) return;
-    select.value = item.value;
+    const option = select.options[item.optionIndex];
+    if (!option || option.selected || option.hidden || optionDisabled(option) || option.value !== item.value) return;
+    select.selectedIndex = option.index;
+    select.dispatchEvent(new Event("input", {bubbles:true}));
     select.dispatchEvent(new Event("change", {bubbles:true}));
   });
   menu.addEventListener("keydown", event => {
@@ -15427,9 +15476,11 @@ function installSelectionMenus() {
   });
   window.addEventListener("resize", position);
   window.addEventListener("scroll", event => {
-    if (!menu.contains(event.target)) close(false);
+    if (!active || menu.contains(event.target)) return;
+    // A focus scroll queued before opening may arrive after the click.
+    const anchor = active.trigger.getBoundingClientRect();
+    if (anchor.top !== active.anchor.top || anchor.left !== active.anchor.left) close();
   }, true);
-  refresh();
 }
 
 modelChoice.addEventListener("click", () => modelMenu.hidden ? openModelMenu() : closeModelMenu(true));
@@ -15785,10 +15836,15 @@ element("reopen-form").addEventListener("submit", (event) => {
 });
 
 
+function unavailableChoice(choice) {
+  return Boolean(choice.disabled) || choice.available === false;
+}
+
 function selectOptions(select, rows) {
-  select.replaceChildren(...rows.map(([value, label, language]) => {
+  select.replaceChildren(...rows.map(([value, label, language, disabled]) => {
     const option = document.createElement("option"); option.value = value; option.textContent = label;
     if (language !== undefined) option.lang = language;
+    if (disabled) option.disabled = true;
     return option;
   }));
 }
@@ -16101,8 +16157,8 @@ function clusterRefinementControl(turn) {
       })));
     }
     update();
-    if (focusKey) Array.from(form.querySelectorAll("[data-action-key]"))
-      .find((item) => item.dataset.actionKey === focusKey)?.focus({preventScroll: true});
+    if (focusKey) focusControl(Array.from(form.querySelectorAll("[data-action-key]"))
+      .find((item) => item.dataset.actionKey === focusKey), {preventScroll: true});
   }
   function submit(action) {
     if (!live || state.posting || !isCurrent()) return;
@@ -16381,7 +16437,7 @@ function groupedParameters(turnId, items, options, language) {
     const select = document.createElement("select");
     select.required = true;
     selectOptions(select, [...(offered.length > 1 ? [["", uiMessage(language, "selection.chooseValue")]] : []),
-      ...offered.map(o => [o.handle, o.display_label ?? o.label])]);
+      ...offered.map(o => [o.handle, o.display_label ?? o.label, undefined, unavailableChoice(o)])]);
     caption.append(select); fields.append(caption);
     return () => ({handle: select.value, label, value: select.selectedOptions[0].textContent});
   });
@@ -16435,7 +16491,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
     if (grouped) form.readOverride = () => {
       const values = form.readSelection();
       if (values) return overrideFor(wrap(values));
-      form.querySelector("input, select")?.focus();
+      focusControl(form.querySelector("input, select"));
     };
     return form;
   }
@@ -16447,7 +16503,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
       label.className = "selection-mapping-row";
       input.required = true;
       selectOptions(input, [["", wording("selection.chooseValue")], ...row.choices.map(choice => [choice.value,
-        choice.display_label ?? choice.label, choice.display_label ? resolveLocale(language) : ""])]);
+        choice.display_label ?? choice.label, choice.display_label ? resolveLocale(language) : "", unavailableChoice(choice)])]);
       bindMessage(input.options[0], "selection.chooseValue", language);
       input.value = row.value || "";
       label.append(selectionCaption(row), input); form.append(label);
@@ -16478,7 +16534,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
     const boxes = option.multiple_selection.map(choice => {
       const box = document.createElement("input");
       box.type = "checkbox"; box.value = choice.value;
-      box.disabled = Boolean(choice.disabled) || choice.available === false;
+      box.disabled = unavailableChoice(choice);
       box.checked = !box.disabled && option.select_all;
       const item = document.createElement("label");
       item.className = "selection-row";
@@ -16617,7 +16673,7 @@ function describeParameterError(input, error, helpId = "") {
     input.setAttribute("aria-invalid", "true");
     input.setAttribute("aria-describedby", [helpId, error.id].filter(Boolean).join(" "));
     for (let group = input.closest("details"); group; group = group.parentElement.closest("details")) group.open = true;
-    input.focus();
+    focusControl(input);
   };
   input.addEventListener("input", clear);
   input.addEventListener("change", clear);
@@ -17992,7 +18048,7 @@ element('native-form').addEventListener('submit', async event => {
       const group = editor.closest('details');
       if (group) group.open = true;
       field.showError(editor, error.message);
-      editor.focus();
+      focusControl(editor);
     } else { nativeError(error); element('native-status').textContent = ''; }
   } finally { nativeView.submitting = false; nativeAvailability(); }
 });

@@ -7,6 +7,9 @@ import re
 
 
 RESOURCE_ERROR_IDS = {
+    'PT_GO_MISSING': 'error.ptGoMissing',
+    'PT_GO_INVALID': 'error.ptGoInvalid',
+    'PT_MODEL_INVALID': 'error.ptModelInvalid',
     'HGNC_RESOURCE_MISSING': 'error.hgncMissing',
     'HGNC_RESOURCE_AMBIGUOUS': 'error.hgncAmbiguous',
     'HGNC_RESOURCE_INVALID': 'error.hgncInvalid',

@@ -10,7 +10,7 @@ from agent.schemas.orchestration import _serialize
 from agent.orchestration.native_parameters import declaration_input
 from agent.tools.analysis.native_clustering import TARGET_PARAMETERS
 from agent.tools.analysis.target_cluster_count import CANDIDATE_SOURCE, DEFAULTS as TARGET_DEFAULTS, TARGET_FIELDS
-from .turn_decisions import ExplicitArgument, IntentError, argument_identity
+from .turn_decisions import ExplicitArgument, IntentError, ScalarChoiceArgument, argument_identity
 
 
 def pending_slots(interaction, registry=None):
@@ -243,8 +243,8 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
                 # A pure plan assertion has no utterance owner; its already
                 # admitted inputs still provide the exact function-scoped value.
                 value = record['inputs'][input_key(registry, scope | {'value': None})]
-            elif spec.planning.observation_source:
-                value = getattr(declaration, 'value', declaration.literal)
+            elif spec.planning.observation_source and isinstance(declaration, ScalarChoiceArgument):
+                value = declaration.value
             else:
                 recorded = record.get('inputs', {}).get(input_key(registry, scope | {'value': None}))
                 value = admit_scientific_argument(declaration, utterance, spec, recorded_value=recorded)

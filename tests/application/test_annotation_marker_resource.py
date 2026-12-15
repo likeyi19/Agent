@@ -212,3 +212,37 @@ def test_hgnc_component_does_not_open_marker_database(library):
     entry = install(library, 'fixture')
     Path(entry['resource']['database']['path']).unlink()
     assert hgnc_resource(library) == entry['resource']['approved_hgnc']
+
+
+def test_pt_preparation_requires_pinned_gears_file(library, monkeypatch):
+    from agent.locales import localized_public_error
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis import cell_representation as owner, perturbation_panel as panel
+
+    install(library, 'markers')
+    go = library.root.parent / panel.GO_PATH
+    go.parent.mkdir(parents=True)
+    for code in ('PT_GO_MISSING', 'PT_GO_INVALID'):
+        with pytest.raises(ScientificDiagnostic) as error:
+            owner._prepare_pt_panel(owner.PT_TRAIN, {'input_path': 'pending'}, None,
+                                    SimpleNamespace(existing=lambda _: None), library)
+        assert error.value.code == code
+        assert '6153417' in localized_public_error('zh-CN', code, str(error.value))
+        go.write_bytes(b'changed')
+    monkeypatch.setattr(panel, 'GO_SHA256', file_sha256(go))
+    refs = panel.training_resources(library)
+    assert refs['go']['path'] == str(go)
+    assert refs['hgnc'] == panel.hgnc_resource(library)
+
+
+def test_pt_preparation_localizes_unavailable_model(library):
+    from agent.application.shared_resources import scientific_resource_scope
+    from agent.locales import localized_public_error
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.tools.analysis import cell_representation as owner
+
+    with scientific_resource_scope(library), pytest.raises(ScientificDiagnostic) as error:
+        owner.prepare_operation(dict(method='epiagent', species='human', assembly='hg38'),
+                                SimpleNamespace(), tool=owner.PT_TRAIN)
+    assert error.value.code == 'PT_MODEL_INVALID'
+    assert 'hg38' in localized_public_error('zh-CN', error.value.code, str(error.value))

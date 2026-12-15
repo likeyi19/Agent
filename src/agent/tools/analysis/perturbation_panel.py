@@ -7,8 +7,26 @@ from . import unified_annotation
 from .sequence_prediction import library
 
 
-def _resource_error(code):
+GO_PATH = 'references/ontologies/go/gears-dataverse-6153417/gene-to-go.json.gz'
+GO_SHA256 = '372438e6b892fb6b4e26f04596a333eb8cc643ff17232beff2fe1f1c1b3bac73'
+
+
+def resource_error(code):
     return ScientificDiagnostic(code, message('en', RESOURCE_ERROR_IDS[code]))
+
+
+def training_resources(catalog):
+    """PT uses the exact GEARS conversion, independent of GO enrichment releases."""
+    path = str(catalog.root.parent / GO_PATH)
+    try:
+        go, = (current() or VerificationContext()).files([path])
+    except FileNotFoundError as exc:
+        raise resource_error('PT_GO_MISSING') from exc
+    except (OSError, AuthorityError) as exc:
+        raise resource_error('PT_GO_INVALID') from exc
+    if go['sha256'] != GO_SHA256:
+        raise resource_error('PT_GO_INVALID')
+    return dict(go=go, hgnc=hgnc_resource(catalog))
 
 
 def hgnc_resource(catalog=None, *, expected=None):
@@ -24,18 +42,18 @@ def hgnc_resource(catalog=None, *, expected=None):
                 continue
             pin = next(row for row in files if row['path'] == ref['path'])
         except (KeyError, TypeError, ValueError) as exc:
-            raise _resource_error('HGNC_RESOURCE_INVALID') from exc
+            raise resource_error('HGNC_RESOURCE_INVALID') from exc
         if pin != refs.setdefault(pin['path'], pin):
-            raise _resource_error('HGNC_RESOURCE_INVALID')
+            raise resource_error('HGNC_RESOURCE_INVALID')
     if not refs:
-        raise _resource_error('HGNC_RESOURCE_MISSING')
+        raise resource_error('HGNC_RESOURCE_MISSING')
     if len({pin['sha256'] for pin in refs.values()}) != 1:
-        raise _resource_error('HGNC_RESOURCE_AMBIGUOUS')
+        raise resource_error('HGNC_RESOURCE_AMBIGUOUS')
     try:
         if (current() or VerificationContext()).files(refs) != [refs[path] for path in sorted(refs)]:
-            raise _resource_error('HGNC_RESOURCE_INVALID')
+            raise resource_error('HGNC_RESOURCE_INVALID')
     except (OSError, AuthorityError) as exc:
-        raise _resource_error('HGNC_RESOURCE_INVALID') from exc
+        raise resource_error('HGNC_RESOURCE_INVALID') from exc
     # Identical managed copies have exactly the same vocabulary identity.
     path = min(refs)
     return dict(path=path, sha256=refs[path]['sha256'])

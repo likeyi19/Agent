@@ -117,7 +117,7 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
     assert not executor.plans
     article = 'article[data-turn-id="scope"]'
     select = article + ' .clarification-select select'
-    confirm = article + ' .clarification-select button'
+    confirm = article + ' .clarification-select [data-requires-selection]'
     script = lambda code, *args: firefox.request('POST', firefox.path + '/execute/sync', dict(script=code, args=args))
     snapshots = os.environ.get('AGENT_ANNOTATION_TISSUE_SCREENSHOTS')
     witness = 'known' if anatomy else 'prose' if answer == 'prose' else 'missing'
@@ -158,11 +158,11 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
             question_view = service.turn('session', question_turn)
             assert question_view.status == 'clarification'
             article = f'article[data-turn-id="{question_turn}"]'
-            select, confirm = article + ' .clarification-select select', article + ' .clarification-select button'
+            select, confirm = article + ' .clarification-select select', article + ' .clarification-select [data-requires-selection]'
             eventually(lambda: firefox.element(select))
         script("document.querySelector(arguments[0]).scrollIntoView({block: 'center'});", article + ' .assistant')
         bounds = script("""const box = document.querySelector(arguments[0]).getBoundingClientRect();
-            return [box.left, box.right, innerWidth, box.top, box.bottom, innerHeight];""", select)
+            return [box.left, box.right, innerWidth, box.top, box.bottom, innerHeight];""", select + " + .selection-trigger")
         assert 0 <= bounds[0] < bounds[1] <= bounds[2] <= 520
         assert 0 <= bounds[3] < bounds[4] <= bounds[5]
         if snapshots:
@@ -172,7 +172,8 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
             firefox.click('#submit-turn')
         else:
             option = next(c for c in question_view.clarification_choices if c['label'] == answer)
-            firefox.click(select + f' option[value="{option["handle"]}"]')
+            firefox.click(select + ' + .selection-trigger')
+            firefox.click(f'#selection-menu button[value="{option["handle"]}"]')
             firefox.click(confirm)
         latest = eventually(lambda: next((i for i in reversed(sessions.load('session').interactions)
             if i.turn_id not in ('scope', question_turn) and i.presentation is not None), None))

@@ -33,7 +33,7 @@ def matrix_preflight():
 
     worker = Path(__file__).with_name('native_matrix_worker.py')
     for owner, functions in (
-        (EPISCANPY, ('pp.neighbors', 'tl.umap')),
+        (EPISCANPY, ('pp.neighbors', 'tl.umap', 'tl.rank_features')),
         (SCANPY, ('pp.neighbors', 'tl.leiden', 'tl.umap')),
         (SNAPATAC2, ('pp.import_fragments', 'pp.select_features', 'tl.spectral')),
     ):

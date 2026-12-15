@@ -13,20 +13,12 @@ import torch
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import selected_genes
-from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, hgnc_resource, identities, selected_symbols, vocabulary
+from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, selected_symbols, vocabulary
 from agent.tools.analysis.sequence_prediction import write
 from agent.tools.training_progress import observe_trainer, phase, observe_batch_writes
 from . import epiagent
 from .cell_prediction import imputation_features
 from .epiagent_osp import ARCHITECTURE, _signals
-
-
-def resource_files(library):
-    from agent.tools._file_identity import checked_file
-    folder = library.root.parent / 'references/ontologies/go/gears-dataverse-6153417'
-    go = folder / 'gene-to-go.json.gz'
-    checked_file(go, '372438e6b892fb6b4e26f04596a333eb8cc643ff17232beff2fe1f1c1b3bac73')
-    return dict(go=str(go), hgnc=hgnc_resource(library)['path'])
 
 
 def observed_graph(observed, resources, vocab):

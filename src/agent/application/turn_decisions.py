@@ -142,7 +142,7 @@ class SourceScopedChoiceArgument(ScalarChoiceArgument):
 
 @dataclass(frozen=True)
 class ArgumentMember:
-    """One reviewed object member, grounded in the same user utterance."""
+    """One object member or indexed list item, grounded in the same utterance."""
 
     name: str
     kind: str
@@ -165,7 +165,7 @@ class StructuredArgument(ScopedArgument):
 
     def __post_init__(self):
         super().__post_init__()
-        if (type(self.members) is not tuple or not 1 <= len(self.members) <= 32
+        if (type(self.members) is not tuple or not 1 <= len(self.members) <= 4096
                 or any(not isinstance(m, ArgumentMember) or not self.start <= m.start < m.end <= self.end
                        for m in self.members)
                 or len({m.name for m in self.members}) != len(self.members)):
@@ -1062,6 +1062,35 @@ def normalize_native_declarations(arguments, registry):
     return tuple(declarations.values())
 
 
+def _ground_list(item, utterance):
+    """Locate an ordered sequence inside one exact clause, without interpreting separators."""
+    values = item['items']
+    if ('evidence' not in item or 'literal' in item or type(values) is not list or not values or len(values) > len(utterance)
+            or any(type(v) is not str or not v.strip() for v in values)):
+        raise IntentError('invalid_decision')
+    clause = _ground_declaration({k: v for k, v in item.items() if k != 'items'} |
+                                 dict(literal=item['evidence']), utterance)
+    text = clause['literal']
+    # Earliest and latest ordered placements must agree, even for repeated labels.
+    offsets = []
+    start = 0
+    for value in values:
+        index = text.find(value, start)
+        if index < 0:
+            raise IntentError('ungrounded_operand')
+        offsets.append(index)
+        start = index + len(value)
+    end = len(text)
+    for index, value in reversed(list(zip(offsets, values))):
+        if text.rfind(value, 0, end) != index:
+            raise IntentError('ambiguous_parameter')
+        end = index
+    return dict(clause, members=[
+        dict(name=str(i), kind='string', literal=value, start=clause['start'] + offset,
+             end=clause['start'] + offset + len(value))
+        for i, (offset, value) in enumerate(zip(offsets, values))])
+
+
 def ground_registered_argument(item, utterance, registry):
     """Use the same registry operand semantics during initial capture and partial correction."""
     from .dialogue_execution import _parameter_input
@@ -1070,6 +1099,10 @@ def ground_registered_argument(item, utterance, registry):
         _, spec = _parameter_input(registry, item['tool'], item['argument'])
     except IntentError:
         spec = None  # Structural parsing does not authorize an unknown tool.
+    if 'items' in item:
+        if not spec or not is_exact_string_argument(spec) or list not in spec.accepted_types:
+            raise IntentError('invalid_parameter_value')
+        return _ground_list(item, utterance)
     return _ground_declaration(item, utterance,
         _string_literal=spec is not None and is_exact_string_argument(spec),
         _kind=('boolean' if spec.accepted_types == (bool,) else
@@ -1261,6 +1294,9 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                     placeholder = {k: v for k, v in item.items() if k not in {'evidence', 'start', 'end'}} | dict(start=0, end=1)
                     if placeholder.get('native_function', True) is None:
                         placeholder.pop('native_function')
+                    if 'items' in placeholder:
+                        del placeholder['items']
+                        placeholder['literal'] = '?'
                     if 'members' in placeholder:
                         placeholder.setdefault('literal', '?')
                         placeholder['members'] = [dict(name=m['name'], kind=m['kind'], literal=m['literal'],
@@ -1437,7 +1473,9 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
     boolean = dict(value={'type': 'boolean'}, intent=enum(('enable', 'disable', 'ambiguous', 'conflicting')),
         subject=dict(text(4096), description='Verbatim setting or action within literal. For natural boolean intent literal is the full directive including negation.'))
     forms = [identity | quote | boolean, identity | quote, identity | quote | dict(value=text(80)),
-             identity | dict(members=array(ref('member'), 32, 1))]
+             identity | dict(members=array(ref('member'), 32, 1)),
+             identity | dict(items=array(text(4096), 4096, 1),
+                             evidence=dict(text(4096), description='One unique verbatim clause containing every list item in order.'))]
     variants = []
     for form in forms:
         form = form | dict(native_function=dict(optional(text()), description='Registered function scope; function_name uses the same canonical value. Null only without a function.'))
@@ -1667,6 +1705,11 @@ def _offered_schema(schema, public, *, utterance=None):
             props['native_function'] = dict(nullable(functions), description=props['native_function']['description'])
         if 'members' in props and member_name == {'type': 'null'}:
             continue
+        if 'items' in props:
+            lists = [r['argument'] for r in parameter_rows if r.get('ordered_list')]
+            if not lists:
+                continue
+            props['argument'] = exact('offered_list_argument', lists)
         if 'intent' in props:
             booleans = [r['argument'] for r in parameter_rows if r.get('boolean')]
             if not booleans:
@@ -1956,6 +1999,7 @@ def _intent_instructions():
         'For an execution request based on an already available cell embedding, include embedding_evidence as the exact researcher phrase requesting that input. Capture an explicitly named slot as native kwargs.use_rep on the representation consumer, using its exact key. For an unspecified existing embedding, Preparation binds or asks for the representation on the selected scientific input.',
         'Use matrix_semantics only for a researcher declaration about an existing input measurement. Keep requested output measurements in the task objective.',
         'For boolean parameters use the plain literal form for explicit true/false or yes/no. For explicit natural instructions use intent=enable with value=true or disable with value=false according to the registered meaning. Quote the complete directive as literal including negation and identify the exact subject inside it. A mention, related task or default implies no setting. Omit unspecified options. For uncertainty or conflicting instructions ask for clarification.',
+        'For ordered_list parameters expressed as an enumeration in any language, supply one declaration with items (an array of exact individual strings in utterance order) and evidence (one verbatim clause containing the entire list). Preserve spelling, punctuation inside names, and duplicates. Exclude separators and enclosing quotes. Never join multiple items into one literal. For an explicit JSON array use its entire verbatim literal and evidence to retain JSON types. A single exact value may use literal. If membership is ambiguous use missing_parameters.',
         'For structured parameters, verbatim explicit JSON is one literal; prose assignments use members with canonical name, kind and separate literal/evidence. Do not fabricate JSON or combine conflicting JSON/prose. kind=string excludes quote delimiters and preserves Unicode/case/whitespace; number preserves tokens; boolean quotes explicit true/false, yes/no or equivalent; json quotes an actual JSON value.',
         'For normalized offered choices value is canonical, while literal and evidence remain verbatim researcher text: Chinese “用 Scanpy 构建邻居图” can use literal=构建邻居图, value=pp.neighbors, native_function=pp.neighbors; it cannot use literal=pp.neighbors unless those bytes occur in the utterance. Exact field/representation strings such as X_pca remain exact literals. Use a source-qualified field form only for a parameter with observation_source in its metadata. For an explicitly named column on a derived result with no offered observation_source, use an exact literal and leave the file association to its selected producer. Agent-produced fields are Planner/Preparation dependencies, never researcher declarations. Roles and field source must agree; never borrow another source’s field or change mode after refusal.',
         'dialogue.source_fields lists the observed field names on each exact captured source. Use the current researcher wording, the consumer parameter purpose and the selected source role together. When the researcher identifies a field by meaning and exactly one offered field clearly fits, use mode=offered with the exact field as value and the researcher’s phrase as literal. Field presence, categorical storage and list order do not establish scientific relevance. Mode=literal requires the explicitly named column. If multiple fields could serve the stated purpose, the names are insufficient, or the researcher asks to choose, leave the operand to Preparation on the selected consumer source and continue planning.',
@@ -2195,6 +2239,20 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
         except (ValueError, TypeError) as exc:
             raise IntentError('invalid_parameter_value') from exc
         return declaration.value
+    if isinstance(declaration, StructuredArgument) and not is_json_object_argument(argument_spec):
+        if not is_exact_string_argument(argument_spec) or list not in argument_spec.accepted_types:
+            raise IntentError('invalid_parameter_value')
+        value = []
+        previous = start
+        scalar_spec = replace(argument_spec, accepted_types=(str,))
+        for i, member in enumerate(declaration.members):
+            if member.kind != 'string' or member.name != str(i) or member.start < previous:
+                raise IntentError('invalid_parameter_value')
+            scalar = ScopedArgument(declaration.tool, declaration.argument, member.literal, member.start, member.end)
+            value.append(admit_scientific_argument(scalar, utterance, scalar_spec))
+            previous = member.end
+        argument_spec.validate(declaration.argument, value)
+        return value
     if is_json_object_argument(argument_spec):
         if (str in argument_spec.accepted_types and recorded_value == literal
                 and not isinstance(declaration, StructuredArgument)):
@@ -2213,6 +2271,8 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             raise ValueError('Non-finite JSON value')
         try:
             if isinstance(declaration, StructuredArgument):
+                if len(declaration.members) > 32:
+                    raise ValueError('Too many object members')
                 planning = argument_spec.planning
                 if planning.conversational_member_pattern is None:
                     allowed = dict(planning.conversational_members)
@@ -2314,10 +2374,15 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
                 or any(c and unicodedata.category(c).startswith('M') for c in (before, after))):
             raise IntentError('ungrounded_operand')
         try:
-            argument_spec.validate(declaration.argument, literal)
-        except (ValueError, TypeError) as exc:
+            value = literal
+            if (list in argument_spec.accepted_types and literal.startswith('[')
+                    and before not in quotes and recorded_value != literal):
+                value = json.loads(literal)
+                freeze_json_mapping({'items': value}, 'scientific argument')
+            argument_spec.validate(declaration.argument, value)
+        except (ValueError, TypeError, RecursionError) as exc:
             raise IntentError('invalid_parameter_value') from exc
-        return literal
+        return value
     if argument_spec.accepted_types == (bool,):
         # Bounded conventional boolean words, independent of scientific tools.
         if (start and _word_continuation(utterance[start-1])

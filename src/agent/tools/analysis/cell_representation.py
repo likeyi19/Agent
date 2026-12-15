@@ -14,6 +14,7 @@ from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS, count_like_matrix
 from agent.tools.data.authority_context import current
 from agent.tools.data.scatac_reference import canonical_species, species_match
+from . import perturbation_panel
 from . import cancer_context as cancer, cross_species_cells as cross, knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
@@ -194,6 +195,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     try:
         catalog = library()
     except NativeExecutionError as exc:
+        if tool in (PT_TRAIN, PT_PREDICT):
+            raise perturbation_panel.resource_error('PT_MODEL_INVALID') from exc
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Configure the scientific model resource library.') from exc
     if not species:
         explicit, assembly = arguments.get('model_resource_id'), arguments.get('assembly')
@@ -310,6 +313,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if chosen is None and len(ids) == 1:
             chosen = ids[0]
         if chosen not in ids:
+            if tool in (PT_TRAIN, PT_PREDICT) and (not ids or chosen):
+                raise perturbation_panel.resource_error('PT_MODEL_INVALID')
             if not ids:
                 if not applicable and canonical_species(species) is None:
                     message = f'The declared species {species!r} could not be resolved to a compatible model species.'
@@ -329,6 +334,8 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         try:
             catalog.check(applicable[chosen])
         except (OSError, ValueError) as exc:
+            if tool in (PT_TRAIN, PT_PREDICT):
+                raise perturbation_panel.resource_error('PT_MODEL_INVALID') from exc
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                        'Required model or preprocessing files are unavailable or have changed.') from exc
         result['model_resource_id'] = chosen
@@ -339,7 +346,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if not 2 <= arguments['max_length'] <= capacity:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', f'EpiAgent sequence length must be 2–{capacity}, including CLS and SEP.')
     if tool in (PT_TRAIN, PT_PREDICT):
-        _prepare_pt_panel(tool, result, training, context)
+        _prepare_pt_panel(tool, result, training, context, catalog)
     if tool == OSP_TRAIN and arguments.get('matching_mode', 'cell_type') == 'cell_type' and not arguments.get('cell_type_column'):
         raise ScientificInputRequired(ScientificInputRequirement('cell_type_column','cell_type_column','scalar',
             messages=('Select the reference observation column for cell-type-stratified OT.',)), bindings=result)
@@ -413,9 +420,8 @@ def reference_gene_choices(path, sha256, column, control, *, vocab=None):
     checked_file(path, sha256)
     if control not in counts or any(not isinstance(v, str) or not v.strip() for v in counts):
         raise ValueError('Check the control identity and missing condition labels.')
-    from .perturbation_panel import identities, vocabulary
-    vocab = vocab or vocabulary()
-    ids, _ = identities((name for name in counts if name != control), vocab)
+    vocab = vocab or perturbation_panel.vocabulary()
+    ids, _ = perturbation_panel.identities((name for name in counts if name != control), vocab)
     totals = Counter()
     for label, key in ids.items():
         totals[key] += counts[label]
@@ -429,23 +435,23 @@ def model_gene_choices(training):
             for name in training['graph']['genes']]
 
 
-def _prepare_pt_panel(tool, arguments, training, context):
+def _prepare_pt_panel(tool, arguments, training, context, catalog):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
-    from .perturbation_panel import selected_symbols, vocabulary
     field = 'training_genes' if tool == PT_TRAIN else 'target_genes'
     if tool == PT_TRAIN:
+        resources = perturbation_panel.training_resources(catalog)
         column, control = arguments.get('condition_column'), arguments.get('control_label')
         observed = context.existing(arguments['input_path'])
         if not observed or not column or not control:
             return
-        vocab = vocabulary()
+        vocab = perturbation_panel.vocabulary(resources['hgnc']['path'])
         try:
             rows = reference_gene_choices(observed.path, observed.sha256, column, control, vocab=vocab)
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     elif training:
         rows = model_gene_choices(training)
-        vocab = vocabulary(expected=training['annotation_resources']['hgnc'])
+        vocab = perturbation_panel.vocabulary(expected=training['annotation_resources']['hgnc'])
     else:
         return
     if not rows:
@@ -456,7 +462,7 @@ def _prepare_pt_panel(tool, arguments, training, context):
             messages=(('Select supervised perturbations. Unchecked genes are held out.' if tool == PT_TRAIN else
                        'Select genes for independent single-gene predictions.'),)), bindings=arguments)
     try:
-        genes = selected_symbols(selected_genes(arguments[field]), vocab)
+        genes = perturbation_panel.selected_symbols(selected_genes(arguments[field]), vocab)
     except ValueError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     if not set(genes).issubset(row['value'] for row in rows):
@@ -1080,12 +1086,11 @@ def _execute(tool, args, execution_identity, *, prior=None):
     vocabulary = bindings['vocabulary']
     sources.update(r['path'] for r in entry['files'])
     if tool == PT_TRAIN:
-        from agent.tools.models.epiagent_pt import resource_files
-        pt_resources = resource_files(catalog)
+        pt_annotations = perturbation_panel.training_resources(catalog)
+        pt_resources = {key: ref['path'] for key, ref in pt_annotations.items()}
         sources.update(pt_resources.values())
     elif tool == PT_PREDICT:
-        from .perturbation_panel import hgnc_resource
-        ref = hgnc_resource(catalog, expected=saved['annotation_resources']['hgnc'])
+        ref = perturbation_panel.hgnc_resource(catalog, expected=saved['annotation_resources']['hgnc'])
         sources.add(ref['path'])
     baseline_publication = None
     if tool in (ko.SIMULATE,ko.REFERENCE) and options.get('baseline_embedding_path'):
@@ -1105,6 +1110,8 @@ def _execute(tool, args, execution_identity, *, prior=None):
     before = snapshots(sources)
     source_pins = file_closure(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
+    if tool == PT_TRAIN and any(pins[r['path']] != r['sha256'] for r in pt_annotations.values()):
+        raise ValueError('The managed perturbation annotations changed during preparation')
     if tool in (OSP_TRAIN, PT_TRAIN) and any(pins[r['path']] != r['sha256'] for r in bindings.values()):
         raise ValueError('Pretrained model or preprocessing resources changed during preparation')
     if feature_axis is not None:

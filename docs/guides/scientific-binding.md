@@ -11,6 +11,17 @@ exact original attachment in its captured raw declaration. Its derived native
 registration does not replace that identity or extend the parameter to a
 downstream matrix, another file, or another input port.
 
+## Ordered arguments
+
+For registered parameters that accept both exact text and lists, the Interpreter
+can declare an ordered array of verbatim strings in `items` with one exact
+`evidence` quote. Each item must have a unique placement in sequence within
+that quote. Agent records the item offsets, preserves duplicates and source
+scope, and passes the array through plan binding. The scientific consumer
+decides whether repeated values are valid. Ambiguous placements enter the
+existing parameter clarification flow. Explicit JSON arrays keep their JSON
+types. A single exact string and structured form submissions remain supported.
+
 ## Reusing scientific objects in a Session
 
 AI Research derives available scientific objects from the Session's input

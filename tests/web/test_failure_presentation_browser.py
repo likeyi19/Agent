@@ -98,3 +98,43 @@ def test_firefox_unsuccessful_turns_keep_diagnostics_in_execution_details(tmp_pa
         firefox.click(unavailable + ' summary')
         assert 'INTERACTIVE_PRESENTATION_UNAVAILABLE' in visible(unavailable)
         firefox.screenshot(tmp_path / 'failures-technical-details.png')
+
+
+def test_firefox_retry_stays_beside_the_error_and_retries_once(tmp_path, monkeypatch, firefox):
+    from test_saved_attempts import fail_stage, submit
+    from test_submission_browser import browser_script, open_research_session
+
+    h = harness(tmp_path)
+    fail_stage(monkeypatch, 'turn_schema_version', ['PROVIDER_TIMEOUT', 'PROVIDER_CONNECTION_FAILED'])
+    assert submit(h).retry_attempt == 0
+    with serve(h.service) as port:
+        open_research_session(firefox, f'http://127.0.0.1:{port}')
+        firefox.click('#language-toggle')
+        firefox.click('#language-menu [value="zh-CN"]')
+        button = '[data-action-key="retry"]'
+        for width in (1440, 500):
+            firefox.request('POST', firefox.path + '/window/rect', dict(width=width, height=900))
+            assert browser_script(firefox, """
+                const retry = document.querySelector(arguments[0]), turn = retry.closest('.turn');
+                const text = turn.querySelector('.turn-error p').getBoundingClientRect();
+                const note = turn.querySelector('.turn-status-note').getBoundingClientRect();
+                const box = retry.getBoundingClientRect();
+                return note.top >= Math.max(text.bottom, box.bottom) && turn.scrollWidth <= turn.clientWidth
+                  && box.left > text.right && box.left - text.right <= 12
+                  && Math.abs(text.top + text.height/2 - box.top - box.height/2) < 1;
+            """, button)
+            firefox.screenshot(tmp_path / f'retry-{width}.png')
+        # Firefox enforces a minimum window width. Exercise a narrower chat column too.
+        assert browser_script(firefox, """
+            const retry = document.querySelector(arguments[0]), turn = retry.closest('.turn');
+            turn.style.maxWidth = '220px';
+            const box = retry.getBoundingClientRect();
+            return box.top >= turn.querySelector('.turn-error').getBoundingClientRect().bottom
+              && turn.querySelector('.turn-status-note').getBoundingClientRect().top >= box.bottom
+              && turn.scrollWidth <= turn.clientWidth;
+        """, button)
+        firefox.screenshot(tmp_path / 'retry-wrapped.png')
+        firefox.click(button)
+        eventually(lambda: h.service.turn('session', 'inspect').retry_attempt == 1)
+        eventually(lambda: browser_script(firefox, "return document.querySelectorAll('[data-action-key=retry]').length === 1"))
+        assert not h.science_calls

@@ -2,8 +2,8 @@
 import gzip
 import json
 import tempfile
+from contextlib import nullcontext
 from importlib import metadata
-from pathlib import Path
 
 import anndata as ad
 import h5py
@@ -195,61 +195,54 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     return record
 
 
-def summarize_query(signal, measured, axis, requested, graph, obs, context, root):
-    """Summarize published predictions against the corresponding measured Query rows."""
+def summarize_query(totals, measured, axis, requested, graph, codes, groups, context, root):
+    """Turn the per-context decoder sums into means and reuse the same storage for plots."""
     from .scientific_figures import panels, save
-    strata = context_labels(obs, context) if context else np.full(len(obs), 'pooled')
-    width = len(axis)
-    block = max(1, 1_000_000 // width)
+    from .response_summary import describe_change, extremes, overview
     scope = f'grouped by {context}' if context else 'pooled'
     limits = [[np.inf, -np.inf] for _ in range(2)]
-    from .response_summary import describe_change, extremes, overview
     series, largest, summaries = [], [], []
     axis = np.asarray(axis)
-    if (measured is not None and measured.shape != (len(obs), width)) or signal.shape != (len(obs)*len(requested), width):
+    if measured is not None and measured.shape != (len(codes), len(axis)):
         raise ValueError('Prediction and measured control axes differ')
-    from contextlib import nullcontext
-    table = gzip.open(root/'changes.tsv.gz', 'wt') if measured is not None else nullcontext()
-    with tempfile.TemporaryDirectory(dir=root) as tmp, table as stream:
-        for group in pd.unique(strata):
-            rows = np.flatnonzero(strata == group)
-            baseline = None if measured is None else np.asarray(measured[rows].mean(axis=0, dtype=np.float64)).ravel()
+    table = gzip.open(root/'changes.tsv.gz', 'wt', compresslevel=4) if measured is not None else nullcontext()
+    with table as stream:
+        for k, group in enumerate(groups):
+            rows = np.flatnonzero(codes == k)
+            if measured is not None:
+                controls = measured if len(groups) == 1 else measured[rows]
+                baseline = np.asarray(controls.mean(axis=0, dtype=np.float64)).ravel()
             for i, gene in enumerate(requested):
-                total = np.zeros(width, dtype=np.float64)
-                for start in range(0, len(rows), block):
-                    idx = i * len(obs) + rows[start:start + block]
-                    total += signal[idx, :].sum(axis=0, dtype=np.float64)
-                mean = total / len(rows)
-                values = (mean,)
-                if baseline is not None:
+                values = totals[k, i]
+                mean = values[0]
+                mean /= len(rows)
+                if measured is not None:
                     largest.extend(extremes(axis, mean, baseline, gene, group, len(rows)))
-                    values = (mean, mean - baseline)
+                    np.subtract(mean, baseline, out=values[1])
                     summaries.append(describe_change(gene, group, len(rows), values[1]))
                     changes = pd.DataFrame(dict(target_gene=gene, target_hgnc_id=graph['hgnc'][gene],
                         context_column=context, context=group, query_controls=len(rows), ccre=axis,
                         predicted_mean=mean, measured_control_mean=baseline, predicted_change=values[1]))
                     changes.to_csv(stream, sep='\t', index=False, header=not series)
-                path = Path(tmp)/f'{len(series)}.npy'
-                np.save(path, values)
-                series.append((gene if not context else f'{gene} ({group})', path))
+                    del changes
+                series.append((gene if not context else f'{gene} ({group})', values))
                 for limit, vector in zip(limits, values):
                     limit[:] = min(limit[0], vector.min()), max(limit[1], vector.max())
-        for index, (title, output) in enumerate([
-                ('Predicted mean accessibility', 'pt-signal.png'),
-                ('Predicted change from measured Query controls', 'pt-change.png')]):
-            if index and measured is None:
-                return
-            edges = np.histogram_bin_edges(limits[index], bins=60)
-            fig, (ax,) = panels()
-            for label, path in series:
-                vector = np.load(path, mmap_mode='r')[index]
-                ax.stairs(np.histogram(vector, bins=edges)[0], edges, label=label)
-            ax.set(title=f'{title}\nMeasured Query controls · {scope}', xlabel='Native TF-IDF', ylabel='cCREs',
-                   xlim=(edges[0], edges[-1]))
-            ax.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8)
-            save(fig, root, output)
-        overview(root, axis, largest, [(name, np.load(path, mmap_mode='r')[1]) for name,path in series[:24]], summaries,
-                 title=f'Predicted changes from controls · {len(requested)} perturbations · {len(obs)} input cells')
+    for index, (title, output) in enumerate([
+            ('Predicted mean accessibility', 'pt-signal.png'),
+            ('Predicted change from measured Query controls', 'pt-change.png')]):
+        if index and measured is None:
+            return
+        edges = np.histogram_bin_edges(limits[index], bins=60)
+        fig, (ax,) = panels()
+        for label, values in series:
+            ax.stairs(np.histogram(values[index], bins=edges)[0], edges, label=label)
+        ax.set(title=f'{title}\nMeasured Query controls · {scope}', xlabel='Native TF-IDF', ylabel='cCREs',
+               xlim=(edges[0], edges[-1]))
+        ax.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8)
+        save(fig, root, output)
+    overview(root, axis, largest, [(name, values[1]) for name, values in series[:24]], summaries,
+             title=f'Predicted changes from controls · {len(requested)} perturbations · {len(codes)} input cells')
 
 
 def predict(data, checkpoint, frequency, root, options, provenance, bindings, saved, hgnc_path):
@@ -303,10 +296,15 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     source = CellDataset(sentences, max_length=options['max_length'], is_random=False)
     loader = DataLoader(source, batch_size=options['batch_size'], collate_fn=collate_fn)
     context = options['context_column']
-    if context:
-        context_labels(data.obs, context)
+    strata = context_labels(data.obs, context) if context else np.full(data.n_obs, 'pooled')
+    codes, groups = pd.factorize(strata)
     conditioned = np.empty((len(obs),resting.shape[1]),dtype='f4')
-    with torch.inference_mode(), torch.autocast(device_type=torch.device(device).type, enabled=torch.device(device).type=='cuda'), h5py.File(path,'r+') as h:
+    device_type = torch.device(device).type
+    with (torch.inference_mode(), torch.autocast(device_type=device_type, enabled=device_type=='cuda'),
+          h5py.File(path,'r+') as h, tempfile.TemporaryFile(dir=root) as scratch):
+        # File-backed sums and optional changes keep wide panels out of the Python heap.
+        totals = np.memmap(scratch, mode='w+', dtype=np.float64,
+                           shape=(len(groups), len(requested), 2 if comparable else 1, len(axis)))
         genes = model.gene_representations()
         X = h.create_dataset('X', shape=(len(obs),len(axis)),dtype='f4',chunks=True)
         X.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
@@ -318,15 +316,22 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             result = model(batch.to(device), cls_condition_cached=genes[graph['genes'].index(gene)].expand(len(batch),-1),
                            return_SD_output=True)
             signal = result['predicted_signals'].float().cpu().numpy()
-            if not np.isfinite(signal).all():
-                raise ValueError('Nonfinite PT decoder output')
+            if signal.shape != (len(batch), len(axis)) or not np.isfinite(signal).all():
+                raise ValueError('Invalid PT decoder dimensions or nonfinite predictions')
             X[start:stop] = signal
+            for offset, row in enumerate(signal, start):
+                target, cell = divmod(offset, data.n_obs)
+                totals[codes[cell], target, 0] += row
             conditioned[start:stop] = result['transformer_outputs'][:,0].float().cpu().numpy()
             start = stop
-        summarize_query(X, tfidf.X[:, axis] if comparable else None, frozen.ccre, requested, graph, data.obs, context, root)
+        phase('prediction_summary')
+        measured = tfidf.X if comparable else None
+        if comparable and (len(axis) != tfidf.n_vars or not np.array_equal(axis, np.arange(tfidf.n_vars))):
+            measured = measured[:, axis]
+        summarize_query(totals, measured, frozen.ccre, requested, graph, codes, groups, context, root)
         write_elem(h['obsm'],'X_epiagent_pt',conditioned)
         write_elem(h['obsm'],'X_epiagent_control',np.tile(resting,(len(requested),1)))
-        query_contexts = sorted(set(map(str,data.obs[context].dropna()))) if context in data.obs else []
+        query_contexts = sorted(set(map(str, groups))) if context else []
         known_contexts = set(saved['training_contexts']) if context and context == saved['context_column'] else set()
         provenance.update(condition_column=condition or saved['condition_column'],
             control_label=options['control_label'] or saved['control_label'], context_column=context, analysis_scope='grouped' if context else 'pooled',

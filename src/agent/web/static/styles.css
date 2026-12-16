@@ -409,6 +409,9 @@ summary::-webkit-details-marker { display: none; }
 .turn-metadata summary { color: var(--muted); font-size: 12px; font-weight: 400; }
 .turn-checkpoint { color: var(--muted); font: 12px/1.6 var(--mono); margin-top: 10px; overflow-wrap: anywhere; }
 .view-result::after { content: " →" / ""; }
+.turn-error-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 10px; }
+.turn-error-row .turn-error { min-width: 0; margin: 0; }
+.assistant .turn-error-row .message-text > :last-child { margin-bottom: 0; }
 .turn > .turn-error { padding: 8px 10px; border-inline-start: 2px solid var(--error); }
 .turn-error { color: var(--error); margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .composer-inputs { max-height: min(25dvh, 240px); overflow: auto; overscroll-behavior: contain; }

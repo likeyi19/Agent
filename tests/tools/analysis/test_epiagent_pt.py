@@ -97,9 +97,13 @@ def test_query_summaries_use_measured_controls_and_shared_edges(tmp_path, monkey
     monkeypatch.setattr(scientific_figures, 'save', lambda fig, root, name: figures.update({name:fig.axes[0]}))
     obs = pd.DataFrame(dict(batch=[0, 1], cell_line=['X', 'Y']))
     baseline = np.array([[1., 3.], [2., 4.]])
-    signal = np.vstack([baseline + 1, baseline - 3])
-    epiagent_pt.summarize_query(signal, sparse.csr_matrix(baseline), ['x', 'y'], ['A', 'B'],
-        dict(hgnc={'A':'HGNC:1', 'B':'HGNC:2'}), obs, 'batch' if grouped else None, tmp_path)
+    codes, groups = pd.factorize(obs.batch if grouped else np.array(['pooled', 'pooled']))
+    totals = np.zeros((len(groups), 2, 2, 2))
+    for cell, group in enumerate(codes):
+        totals[group, 0, 0] += baseline[cell] + 1
+        totals[group, 1, 0] += baseline[cell] - 3
+    epiagent_pt.summarize_query(totals, sparse.csr_matrix(baseline), ['x', 'y'], ['A', 'B'],
+        dict(hgnc={'A':'HGNC:1', 'B':'HGNC:2'}), codes, groups, 'batch' if grouped else None, tmp_path)
     rows = pd.read_csv(tmp_path/'changes.tsv.gz', sep='\t')
     for (key, gene), sub in rows.groupby(['context', 'target_gene']):
         np.testing.assert_equal(sub.measured_control_mean.to_numpy(), baseline[key] if grouped else baseline.mean(axis=0))

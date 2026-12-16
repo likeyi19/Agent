@@ -862,6 +862,7 @@
   "progress.otIncomplete": "Incomplete group {group} ({source} → {target})",
   "progress.pending": "Pending",
   "progress.pendingBranches": "Pending branches: {pending_branches}",
+  "progress.predictionSummary": "Summarizing predictions",
   "progress.preparingData": "Preparing data",
   "progress.preparingOptimalTransport": "Optimal transport groups completed",
   "progress.ready": "Ready",

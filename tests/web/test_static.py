@@ -827,6 +827,20 @@ def test_inference_progress_preserves_counts_and_reports_the_native_phase(tool, 
     assert value['phase'] == label and value['quantity'] == '104/2034' and value['percent'] == '5.1%'
 
 
+@pytest.mark.parametrize('tool,phase,label', [
+    ('train_pt_model', 'iterations_complete', '训练收尾中…'),
+    ('predict_pt_response', 'prediction_summary', '正在汇总预测结果'),
+])
+def test_pt_finalization_replaces_counts_and_percentage(tool, phase, label):
+    step = dict(tool_name=tool, status='RUNNING', attempts=1, model_name='EpiAgent',
+                training_progress=dict(phase=phase, completed=20, total=20, elapsed_seconds=10))
+    value = _execution_progress_javascript('const step = ' + json.dumps(step) + ';' + """
+      const [row, phase, measure] = stepProgress([step], 'running', true, 'zh-CN').children[0].children;
+      return [phase.textContent, !phase.hidden, row.children[1].hidden, measure.hidden];
+    """)
+    assert value == [label, True, True, True]
+
+
 def test_workflow_percentage_counts_only_finished_operations_and_completion_keeps_order():
     value = _execution_progress_javascript("""
       const steps = ["SUCCEEDED","RUNNING","PENDING"].map((status, i) => ({

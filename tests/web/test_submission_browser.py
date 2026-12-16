@@ -72,7 +72,8 @@ def test_firefox_training_confirmations_keep_their_question_and_answer(tmp_path,
             assert script("""const pending = document.querySelector('[data-local-submission]');
               window.echo = pending.querySelector('.user .message-text');
               window.sentId = pending.dataset.turnId;
-              return echo.textContent === arguments[1]
+              return prompt.textContent === promptText && prompt.getClientRects().length > 0
+                && echo.textContent === arguments[1] && echo.getClientRects().length > 0
                 && document.querySelector(arguments[0] + ' .clarification-choices').hidden;""", original, first_answer)
             assert not executor.plans
             firefox.screenshot(tmp_path / 'species-submitted.png')

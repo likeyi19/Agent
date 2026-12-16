@@ -174,12 +174,21 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     info=dict(preparation='ordered_native_tfidf',seed=4,device='cpu',max_length=8,batch_size=2,model_resource='base',
               assembly='hg38',source_sha256=file_sha256(ref),checkpoint_sha256=file_sha256(folder/'model.pth'),
               hgnc_sha256=vsha)
-    assert pt.predict(data,folder/'model.pth',None,root,args,info,files,saved,bed)==6
+    import h5py
+    read = h5py.Dataset.__getitem__
+    def guard(dataset, key):
+        assert dataset.name != '/X', 'PT summaries must not reread the prediction matrix'
+        return read(dataset, key)
+    with monkeypatch.context() as patch:
+        patch.setattr(h5py.Dataset, '__getitem__', guard)
+        assert pt.predict(data,folder/'model.pth',None,root,args,info,files,saved,bed)==6
     publish(rep.PT_PREDICT,root,args,provenance=info)
     pred=ad.read_h5ad(root/'predicted.h5ad')
     assert list(pred.var_names)==list(data.var_names[indices]) and pred.shape==(6,3)
     assert 'X_umap' not in pred.obsm and not (root/'pt-states.png').exists()
-    assert pd.read_csv(root/'changes.tsv.gz',sep='\t').shape[0]==6
+    changes = pd.read_csv(root/'changes.tsv.gz', sep='\t')
+    assert changes.target_gene.tolist() == ['B'] * 3 + ['A'] * 3
+    np.testing.assert_allclose(changes.predicted_mean, pred.X.reshape(2, 3, 3).mean(axis=1, dtype='f8').ravel())
     assert (root/'response-overview.png').exists()
     import umap
     fits=[]

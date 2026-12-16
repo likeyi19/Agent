@@ -3210,6 +3210,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "Unvollständige Gruppe {group} ({source} → {target})",
     "progress.pending": "Ausstehend",
     "progress.pendingBranches": "Offene Zweige: {pending_branches}",
+    "progress.predictionSummary": "Vorhersagen zusammenfassen",
     "progress.preparingData": "Daten werden vorbereitet",
     "progress.preparingOptimalTransport": "Abgeschlossene Gruppen für optimalen Transport",
     "progress.ready": "Bereit",
@@ -4613,6 +4614,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "Incomplete group {group} ({source} → {target})",
     "progress.pending": "Pending",
     "progress.pendingBranches": "Pending branches: {pending_branches}",
+    "progress.predictionSummary": "Summarizing predictions",
     "progress.preparingData": "Preparing data",
     "progress.preparingOptimalTransport": "Optimal transport groups completed",
     "progress.ready": "Ready",
@@ -6016,6 +6018,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "Grupo incompleto {group} ({source} → {target})",
     "progress.pending": "Pendiente",
     "progress.pendingBranches": "Ramas pendientes: {pending_branches}",
+    "progress.predictionSummary": "Resumiendo las predicciones",
     "progress.preparingData": "Preparando los datos",
     "progress.preparingOptimalTransport": "Grupos de transporte óptimo completados",
     "progress.ready": "Listo",
@@ -7419,6 +7422,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "Groupe incomplet {group} ({source} → {target})",
     "progress.pending": "En attente",
     "progress.pendingBranches": "Branches en attente : {pending_branches}",
+    "progress.predictionSummary": "Synthèse des prédictions",
     "progress.preparingData": "Préparation des données",
     "progress.preparingOptimalTransport": "Groupes de transport optimal terminés",
     "progress.ready": "Prêt",
@@ -8822,6 +8826,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "未完了グループ {group}（{source} → {target}）",
     "progress.pending": "待機中",
     "progress.pendingBranches": "処理待ちの分岐: {pending_branches}",
+    "progress.predictionSummary": "予測結果を集計中",
     "progress.preparingData": "データを準備中",
     "progress.preparingOptimalTransport": "最適輸送の完了グループ数",
     "progress.ready": "準備完了",
@@ -10225,6 +10230,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "미완료 그룹 {group} ({source} → {target})",
     "progress.pending": "대기 중",
     "progress.pendingBranches": "대기 중인 분기: {pending_branches}",
+    "progress.predictionSummary": "예측 결과 집계 중",
     "progress.preparingData": "데이터 준비 중",
     "progress.preparingOptimalTransport": "최적 수송 완료 그룹 수",
     "progress.ready": "준비됨",
@@ -11628,6 +11634,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "未完成组 {group}（{source} → {target}）",
     "progress.pending": "待运行",
     "progress.pendingBranches": "待处理 {pending_branches} 个分支",
+    "progress.predictionSummary": "正在汇总预测结果",
     "progress.preparingData": "准备数据",
     "progress.preparingOptimalTransport": "最优传输已完成组数",
     "progress.ready": "就绪",
@@ -11650,7 +11657,7 @@ const UI_CATALOG = {
     "progress.submittingRequest": "正在提交请求…",
     "progress.succeeded": "已完成",
     "progress.training": "训练",
-    "progress.trainingFinalizing": "迭代已完成 · 正在完成训练",
+    "progress.trainingFinalizing": "训练收尾中…",
     "progress.trainingIterations": "训练迭代",
     "progress.verifyingPublication": "验证发布",
     "reasoning.high": "高",
@@ -13031,6 +13038,7 @@ const UI_CATALOG = {
     "progress.otIncomplete": "未完成群組 {group}（{source} → {target}）",
     "progress.pending": "待處理",
     "progress.pendingBranches": "待處理 {pending_branches} 個分支",
+    "progress.predictionSummary": "正在彙總預測結果",
     "progress.preparingData": "正在準備資料",
     "progress.preparingOptimalTransport": "最佳傳輸已完成組數",
     "progress.ready": "就緒",
@@ -13918,6 +13926,17 @@ function submittedClarification(turnId) {
     && submission?.body.clarification_choice?.question_turn_id === turnId;
 }
 
+function setClarificationHidden(choices, hide) {
+  // The correction button shares a row with the question only while it is active.
+  const fields = choices.querySelector(":scope.clarification-group > fieldset");
+  const prompt = fields && choices.parentElement.querySelector(".message-text");
+  if (prompt) {
+    if (hide) choices.before(prompt);
+    else fields.prepend(prompt);
+  }
+  choices.hidden = hide;
+}
+
 function checkpointLabel(label, timestamp, language) {
   if (!timestamp || typeof label !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(timestamp)) return label;
   const instant = new Date(timestamp.replace(" ", "T"));
@@ -14107,7 +14126,6 @@ function renderHistory({presentationOnly = false} = {}) {
           const oneClick = !referenceUpload && !needsSourceUpload && !question?.single_selection
             && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
           const list = oneClick && !confirming && !question?.items;
-          choices.hidden = submittedClarification(turn.turn_id);
           if (list) choices.classList.add("clarification-list");
           const actions = confirming ? document.createElement("div") : choices;
           if (confirming) {
@@ -14258,9 +14276,8 @@ function renderHistory({presentationOnly = false} = {}) {
           choices.bindingKey = key;
           response.append(choices);
         }
-      }
-      if (confirming && question.correction_handle && text) {
-        response.querySelector(".clarification-group > fieldset")?.prepend(response.querySelector(".message-text"));
+        const controls = response.querySelector(".clarification-choices");
+        if (controls) setClarificationHidden(controls, submittedClarification(turn.turn_id));
       }
       if (stagedSource) response.append(preparationButton(turn, "conversation.useUploadedFiles"));
       if (turn.response && !presentationOnly) loadRequestedArtifacts(turn);
@@ -14405,7 +14422,13 @@ function renderHistory({presentationOnly = false} = {}) {
         button.dataset.actionKey = operation;
         button.textContent = wording(label);
         button.addEventListener("click", () => resumeTurn(turn, operation));
-        article.append(button);
+        const message = operation === "retry" && response?.querySelector(".turn-error");
+        if (message) {
+          const row = document.createElement("div");
+          row.className = "turn-error-row";
+          message.replaceWith(row);
+          row.append(message, button);
+        } else article.append(button);
       };
       if (turn.retry_attempt != null) action("retry", "conversation.retryProvider");
       if (!retry && ((!turn.response && ["interrupted", "cancelled"].includes(turn.status)) || error.code === "INTERACTIVE_PROCESSING_INTERRUPTED" || (turn.status === "finalizing" && turn.response))) {
@@ -14455,7 +14478,7 @@ function updateControls() {
     const hide = submittedClarification(choices.closest(".turn").dataset.turnId);
     if (choices.hidden !== hide) {
       if (hide && choices.contains(document.activeElement)) history.focus({preventScroll: true});
-      choices.hidden = hide;
+      setClarificationHidden(choices, hide);
     }
   });
   history.querySelectorAll(".clarification-choices button[data-handle]").forEach(button => {
@@ -14669,7 +14692,7 @@ function scientificProgress(progress, language, operation, key) {
   };
   const phases = {
     preparing_data: "progress.preparingData", loading_model: "progress.loadingModel",
-    iterations_complete: "progress.trainingFinalizing",
+    iterations_complete: "progress.trainingFinalizing", prediction_summary: "progress.predictionSummary",
     preparing_ot: "progress.preparingOptimalTransport", training: "progress.training",
     saving_checkpoint: "progress.savingCheckpoint", evaluating_reference: "progress.evaluatingReference",
     verifying_publication: "progress.verifyingPublication", saving_result: "progress.savingResult",

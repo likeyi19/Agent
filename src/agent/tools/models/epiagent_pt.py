@@ -13,7 +13,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import selected_genes
-from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, panel_identity, supervision, vocabulary
+from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, supervision, vocabulary
 from agent.tools.analysis.sequence_prediction import write
 from agent.tools.training_progress import observe_trainer, phase, observe_batch_writes
 from . import epiagent
@@ -82,9 +82,6 @@ def training_population(data, options, resources):
     vocab = vocabulary(resources['hgnc'])
     names, graph = observed_graph(observed, resources, vocab)
     supervised = supervision(set(graph['genes']), vocab, positive=options['training_genes'])
-    pin = options.get('pt_panel_sha256')
-    if pin and panel_identity(labels, control, graph['hgnc'], supervised) != pin:
-        raise ValueError('The PT reference, graph or supervision changed after preparation.')
     context = options['context_column']
     eligible = labels.map(names).isin(supervised)
     if context:

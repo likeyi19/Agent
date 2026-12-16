@@ -660,7 +660,7 @@ class AnalysisSessions:
             self._validate_locator(output)
             binding = binding_for_locator(output, self._application.run_store, self._application.registry)
             validate_binding(binding, store=self._application.run_store,
-                             registry=self._application.registry, integrity=True)
+                             registry=self._application.registry)
             if binding not in bindings:
                 items.append(ActiveContextItem(f'ctx.{len(items)}', binding))
                 bindings.add(binding)

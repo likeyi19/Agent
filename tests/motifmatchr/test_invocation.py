@@ -7,6 +7,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from agent.tools._file_identity import file_closure
 from scipy import sparse
 from scipy.io import mmwrite
 
@@ -35,7 +36,7 @@ def native(tmp_path,monkeypatch):
     resource = dict(metadata=dict(path=str(metadata)),release='simulated',collection='CORE',tax_group='vertebrates',
         citation='simulated',license='simulated')
     monkeypatch.setattr(owner.sequence_reference,'resolve_motif_resources',lambda args,peaks,stage:
-        ('',dict(assembly='test'),resource,dict(id='simulated'),owner.file_closure([metadata])))
+        ('',dict(assembly='test'),resource,dict(id='simulated'),file_closure([metadata])))
     def run(args,stage,fasta,motif):
         calls.append(args)
         assert not (stage/'counts.mtx').exists()

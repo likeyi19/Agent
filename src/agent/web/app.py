@@ -615,7 +615,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.get('/api/v1/sessions/{session_id}/interaction-options')
     def interaction_options(session_id: str, resource_ids: list[str] = Query(default=[])):
         from agent.application.structured_parameters import interaction_options
-        from agent.application.local_resources import group_choices, source_field_choices, source_slot_choices
+        from agent.application.local_resources import group_choices, source_field_choices
         state = application._application.sessions.load(session_id)
         result = interaction_options(application._application.sessions, state)
         from agent.application.scientific_context import model_choices
@@ -626,8 +626,8 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             result.update(group_choices(binding, application._application.registry))
             for row, member in zip(result['sources'], binding.members):
                 row['resource_id'] = member['resource_id']
-            result['fields'] = source_field_choices(binding)
-            result['slots'] = source_slot_choices(binding)
+            result['slots'] = []
+            result['fields'] = source_field_choices(binding, slots=result['slots'])
         return result
 
     @app.get('/api/v1/sessions/{session_id}/turns/{turn_id}/indexed-options')

@@ -1252,7 +1252,7 @@ def _analyze_candidate(
                 if additions != expected:
                     raise ValueError('Scientific context changed an atomic accepted port.')
                 try:
-                    validate_binding(binding, registry=registry, integrity=True)
+                    validate_binding(binding, registry=registry)
                 except (ValueError, OSError) as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                         'The accepted scientific input could not be verified.') from exc

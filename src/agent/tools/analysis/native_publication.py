@@ -65,6 +65,16 @@ class NativePublication:
         return self.result(value,path,sha)
 
 
+    def selected(self, path, sha):
+        context = current()
+        if context is not None and ((str(path), sha) in context.accepted or
+                context.locations.get((self.kind, str(path)), (None, None))[1] == sha):
+            value, _ = self.load(path, sha)
+            return value, self.result(value, path, sha)
+        result = self.verify_publication(path, expected_sha256=sha)
+        return self.load(path, sha)[0], result
+
+
     def verify_result(self,args,output):
         path, sha = output['manifest_path'], output['manifest_sha256']
         context = current()
@@ -87,6 +97,10 @@ class NativePublication:
         value,actual = self.load(path,sha);files = context.files([path,*(r['path'] for r in value['files'])])
         if [r for r in files if r['path']!=str(path)]!=value['files']:
             raise AuthorityError('Native scientific artifact integrity changed')
+        return self.description(path, actual, value, files, context)
+
+
+    def description(self, path, actual, value, files, context):
         identity = dict(kind=self.kind,manifest=value,files=files,historical_sources=value['sources'],upstream={},
             execution_identity=context.execution_for(self.kind,path),profile=value['profile'],verifier=self.verifier,qualification={})
         return dict(kind=self.kind,manifest_path=str(path),manifest_sha256=actual,manifest=value,proof_identity=identity,

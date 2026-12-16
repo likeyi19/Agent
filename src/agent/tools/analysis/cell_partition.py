@@ -8,7 +8,7 @@ import re
 
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
-from .native_matrix import NativeInvocationError, _pins, arguments, subset_input
+from .native_matrix import NativeInvocationError, _pins, arguments, slice_cells
 from .native_publication import NativePublication
 from .sequence_prediction import write
 
@@ -78,7 +78,8 @@ def requested_sizes(total, proportions=None, counts=None):
             raise ValueError('Use positive ratios, fractions or percentages for subset proportions.') from exc
         if len(weights) < 2 or any(weight <= 0 for weight in weights):
             raise ValueError('A partition needs at least two positive subset proportions.')
-        exact = [total * value / sum(weights) for value in weights]
+        total_weight = sum(weights)
+        exact = [total * value / total_weight for value in weights]
         sizes = [int(value) for value in exact]
         order = sorted(range(len(exact)), key=lambda index: exact[index] - sizes[index], reverse=True)
         for index in order[:total - sum(sizes)]:
@@ -282,9 +283,8 @@ def _execute(values, execution_identity):
             raise NativeInvocationError(str(exc)) from exc
         membership = np.empty(matrix.n_obs, dtype=int)
         for indices, row in zip(memberships, subsets):
-            subset, selected = subset_input(matrix, dict(input_path=path,
-                cell_subset=dict(positions=indices, source_sha256=source['sha256'])), source)
-            if not subset.var_names.equals(matrix.var_names) or selected['cell_ids'] != subset.obs_names.tolist():
+            subset = slice_cells(matrix, indices)
+            if not subset.var_names.equals(matrix.var_names) or not subset.obs_names.equals(matrix.obs_names[indices]):
                 raise AuthorityError('AnnData slice changed source feature or cell identity.')
             with anndata.settings.override(allow_write_nullable_strings=True):
                 subset.write_h5ad(root / row['filename'], convert_strings_to_categoricals=False)

@@ -573,7 +573,7 @@ def gene_annotation_component(receipt, source, *, source_sha256=None, supplied=N
             applicability=dict(assembly=receipt.get('assembly')), messages=(message,)))
     observations = None
     if isinstance(source, (str, Path)):
-        observations = assembly_observations(source, source_sha256 or file_sha256(source))
+        observations = assembly_observations(source, source_sha256)
     mapped = receipt.get('source_reference')
     mapped_labels = set()
     if mapped is not None:

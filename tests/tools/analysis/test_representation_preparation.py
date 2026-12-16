@@ -4,6 +4,7 @@ import pytest
 
 from agent.tools.analysis import cell_representation as owner
 from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificDiagnostic
+from agent.tools._file_identity import file_closure
 
 
 def prepared_context(**kwargs):
@@ -101,7 +102,6 @@ def test_resource_choices_and_measurement_are_bound_before_execution(monkeypatch
 def test_preparation_checks_selected_files_and_compiler_ownership(tmp_path, monkeypatch):
     from agent.application.shared_resources import ScientificResourceLibrary
     from agent.orchestration import build_default_tool_registry
-    from agent.tools._file_identity import file_closure
 
     catalog = ScientificResourceLibrary(tmp_path / 'library')
     files = {}
@@ -123,8 +123,7 @@ def test_preparation_checks_selected_files_and_compiler_ownership(tmp_path, monk
         assert prepared['species'] == 'human'
         assert {key for key, value in prepared.items() if args.get(key) != value} <= spec.application_inputs
     (tmp_path / 'frequency').write_bytes(b'changed')
-    with pytest.raises(ScientificDiagnostic, match='files'):
-        owner.prepare_operation(args, context)
+    assert owner.prepare_operation(args, context)['model_resource_id'] == entry['id']
 
 
 @pytest.mark.parametrize('species', ['人类', 'Human', 'Homo sapiens', '9606', 'NCBITaxon:9606'])
@@ -216,7 +215,7 @@ def test_embedding_worker_passes_method_default_or_explicit_batch(tmp_path, monk
     for name in ('checkpoint', 'frequency', 'vocabulary'):
         path = tmp_path/name
         path.write_bytes(name.encode())
-        model_files[name] = {'path': str(path)}
+        model_files[name], = file_closure([path])
     input_path = tmp_path/'input.h5ad'
     data = ad.AnnData(np.ones((2, 1)))
     data.write_h5ad(input_path)

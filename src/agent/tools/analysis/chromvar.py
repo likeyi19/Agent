@@ -16,12 +16,12 @@ from scipy.io import mmread, mmwrite
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
 from agent.tools.data.authority_context import current, owned_verification
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 
 from agent.tools.analysis.figure_fonts import save_figure
 from .sequence_prediction import read, write, arguments
 from . import peak_h5ad
-from .sequence_reference import resolve_motif_resources, metadata_declarations, coordinates, check_declarations
+from .sequence_reference import resolve_motif_resources, metadata_declarations, coordinates, check_metadata
 
 TOOL = 'compute_motif_accessibility'
 KIND = 'motif_accessibility'
@@ -76,22 +76,21 @@ def observe_input(path):
     """Read-only declarations for exact offered sources, not a readiness gate."""
     peak_h5ad.inspect(path,require_matrix=False,max_logical_bytes=None)
     with h5py.File(path,'r') as handle:
-        var=read_elem(handle['var'])
-        known=metadata_declarations(handle,'X',{},var)
+        known=metadata_declarations(handle,'X',{})
         slots=(['X'] if 'X' in handle else [])+['layers/'+key for key in handle.get('layers',{})]
     return dict(default_slot='X',slots=slots,recorded_declarations=known,
         missing_declarations=[key for key in ('assembly','coordinate_system','matrix_semantics') if key not in known],
         scope='source metadata only; not numeric eligibility, execution authority or user instructions')
 
 
-def _count_declarations(handle, args, var):
+def _count_declarations(handle, args):
     """One owner of slot scope and required declarations, before numeric work."""
     slot=args.get('count_slot','X')
     if slot!='X' and not slot.startswith('layers/'):
         slot='layers/'+slot
     if slot not in handle:
         raise ValueError('Selected count matrix is absent')
-    effective=metadata_declarations(handle,slot,args,var)
+    effective=metadata_declarations(handle,slot,args)
     effective['count_slot']=slot
     missing=[key for key in ('assembly','coordinate_system') if not effective.get(key)]
     if effective.get('matrix_semantics') not in ('peak_counts','fragment_counts','insertion_counts','binary_accessibility'):
@@ -113,7 +112,7 @@ def parameter_prerequisites(inputs):
     if not isinstance(path,(str,Path)):
         return ()
     with h5py.File(path,'r') as handle:
-        _,missing=_count_declarations(handle,inputs,read_elem(handle['var']))
+        _,missing=_count_declarations(handle,inputs)
     return missing
 
 
@@ -122,9 +121,9 @@ def prepare_input(args, stage):
     peak_h5ad.inspect(args['input_path'], require_matrix=False, max_logical_bytes=None)
     with h5py.File(args['input_path'],'r') as f:
         obs,var=read_elem(f['obs']),read_elem(f['var'])
-        effective,missing=_count_declarations(f,args,var)
+        effective,missing=_count_declarations(f,args)
         slot=effective['count_slot']
-        check_declarations(args['input_path'],effective)
+        check_metadata(f,effective)
         if 'matrix_semantics' in missing:
             raise ValueError('Declare actual raw peak/fragment/insertion counts or binary accessibility for the selected slot; normalized or transformed values are not native counts')
         semantics=effective['matrix_semantics']
@@ -153,7 +152,7 @@ def native(args, stage, fasta, motif):
     rscript=str(runtime_rscript('chromVAR'))
     if not Path(rscript).is_file():raise ValueError('Provision the optional isolated chromVAR R runtime; unrelated tools do not require it')
     script=Path(__file__).parent/'r/chromvar_v1.R'
-    implementation=file_closure([rscript,script])
+    implementation=file_pins([rscript,script])
     request=dict(stage=str(stage),fasta=fasta,motifs=motif['pfm']['path'],
         seed=args.get('seed',20261030),background_iterations=args.get('background_iterations',50),p_cutoff=args.get('p_cutoff',5e-5))
     if type(request['seed']) is not int or not 0<=request['seed']<2**31:
@@ -177,7 +176,7 @@ def native(args, stage, fasta, motif):
     if receipt['completion']!='succeeded':raise AuthorityError('Missing native completion')
     if any(receipt[k]!=request[k] for k in ('seed','background_iterations','p_cutoff')):
         raise AuthorityError('Native completion parameters differ from the actual request')
-    if file_closure([rscript,script])!=implementation:raise AuthorityError('Native implementation changed during execution')
+    if file_pins([rscript,script])!=implementation:raise AuthorityError('Native implementation changed during execution')
     receipt['implementation']=implementation
     return receipt
 
@@ -215,7 +214,7 @@ def _execute(values, execution_identity=None):
     import anndata as ad
     args=arguments(values);root=Path(args['output_dir']);root.mkdir(parents=True,exist_ok=True)
     if any(root.iterdir()):raise ValueError('Output directory is not empty; native retry requires a new execution')
-    source=file_closure([args['input_path']])[0]
+    source=file_pins([args['input_path']])[0]
     if args.get('input_sha256') and source['sha256']!=args['input_sha256']:raise AuthorityError('Selected H5AD bytes changed')
     with tempfile.TemporaryDirectory(prefix='.chromvar-',dir=root) as temp:
         stage=Path(temp)
@@ -286,10 +285,10 @@ def _execute(values, execution_identity=None):
             cells_axes='original cell order, including native undefined values',receipt=receipt)
         write(root/'metadata.json',metadata)
         expected={r['path']:r for r in [source,*sources,*receipt['implementation']]}
-        sources=file_closure(expected)
+        sources=file_pins(expected)
         if sources!=sorted(expected.values(),key=lambda r:r['path']):raise AuthorityError('Input or resource changed during native execution')
     value=dict(contract=CONTRACT,profile=PROFILE,arguments=args,execution_identity=execution_identity,result=summary,
-        files=file_closure(root/name for name in FILES),sources=sources,native_completion='succeeded')
+        files=file_pins(root/name for name in FILES),sources=sources,native_completion='succeeded')
     path=root/'manifest.json';sha=write(path,value)
     if current() is not None:current().register_execution(KIND,root,execution_identity)
     return verify_publication(path,expected_sha256=sha)
@@ -302,12 +301,14 @@ def compute_motif_accessibility(input_path,output_dir,input_sha256=None,count_sl
 
 
 def load(path,sha=None):
-    value=read(path,sha);root=Path(path).parent
+    context = current()
+    value = context.read_manifest(path, sha, read) if context is not None else read(path, sha)
+    root = Path(path).parent
     if (value['contract']!=CONTRACT or value['profile']!=PROFILE or root!=Path(value['arguments']['output_dir'])
             or Path(path).name!='manifest.json' or value['native_completion']!='succeeded'
             or {r['path'] for r in value['files']}!={str(root/name) for name in FILES} or len(value['files'])!=len(FILES)):
         raise AuthorityError('Invalid motif publication identity or membership')
-    return value,file_closure([path])[0]['sha256']
+    return value, sha if sha is not None else file_pins([path])[0]['sha256']
 
 
 def result(value,path,sha):
@@ -318,7 +319,7 @@ def result(value,path,sha):
 @owned_verification(KIND)
 def verify_publication(path,*,expected_sha256):
     value,sha=load(path,expected_sha256)
-    if file_closure(r['path'] for r in value['files']+value['sources'])!=sorted(value['files']+value['sources'],key=lambda r:r['path']):
+    if file_pins(r['path'] for r in value['files']+value['sources'])!=sorted(value['files']+value['sources'],key=lambda r:r['path']):
         raise AuthorityError('Motif publication or source integrity changed')
     return result(value,path,sha)
 

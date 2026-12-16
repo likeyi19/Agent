@@ -111,8 +111,8 @@ def load_fragment_authority(store, run_id, step_id, *, source_policy=None):
 from .prior_outputs import source_load_guard
 
 @source_load_guard
-def _load_context(store, run_id, source_policy):
-    from agent.tools.data.authority_context import VerificationContext, ScientificProof
+def _load_context(store, run_id, source_policy, *, steps=None, context=None):
+    from agent.tools.data.authority_context import VerificationContext, ScientificProof, current
     from agent.tools.scientific_authority import tool_kind, _publication_record
     from agent.schemas.orchestration import freeze_json_mapping
     from pathlib import Path
@@ -120,14 +120,33 @@ def _load_context(store, run_id, source_policy):
         raise AuthorityError('Unsupported source freshness policy.')
     registry = build_default_tool_registry()
     state = store.load(run_id)
-    context = VerificationContext()
     from .prior_outputs import import_plan_sources
-    import_plan_sources(state.plan, context, store)
+    if context is None:
+        context = VerificationContext()
+        if current() is not None:
+            context._hashes = current()._hashes
+            context._manifests = current()._manifests
+    if steps is None:
+        import_plan_sources(state.plan, context, store)
+    else:
+        from agent.schemas import StepOutputRef
+        by_id = {step.step_id: step for step in state.plan.steps}
+        pending = list(steps)
+        steps = set()
+        while pending:
+            key = pending.pop()
+            if key in steps:
+                continue
+            steps.add(key)
+            pending.extend(v.step_id for v in by_id[key].arguments.values() if isinstance(v, StepOutputRef))
+        import_plan_sources(state.plan, context, store, steps=steps)
     selected = []
     qualified = _qualified_records(store, run_id)
     if not set(qualified) <= {step.step_id for step in state.steps}:
         raise AuthorityError('Qualification refers to an unknown accepted step.')
     for step in state.steps:
+        if steps is not None and step.step_id not in steps:
+            continue
         if (step.step_id not in qualified
                 and (step.verification is None or step.verification.artifact_authority is None)):
             continue
@@ -135,13 +154,43 @@ def _load_context(store, run_id, source_policy):
         if authority.record['schema_version'] != 2:
             continue  # no implicit upgrade of .1 or legacy verification
         record = authority.record
-        context.accepted[record['publication_path'], record['manifest_sha256']] = {
-            'record': record, 'identity': authority.identity_sha256}
+        location = record['publication_path'], record['manifest_sha256']
+        accepted = dict(record=record, identity=authority.identity_sha256)
+        if location in context.accepted:
+            if context.accepted[location] != accepted:
+                raise AuthorityError('Conflicting historical scientific authorities.')
+            continue
+        context.accepted[location] = accepted
         selected.append((stored, authority, identity, anchor))
     for stored, authority, identity, anchor in selected:
         record = authority.record
         if set(record['resources']) != {'scientific_proof_sha256', 'manifest_identity', 'result_metadata'}:
             raise AuthorityError('Missing scientific authority resource bindings.')
+        if steps is not None:
+            # Reconstruct the recorded native proof from its accepted manifest and file
+            # identities. Consumers check selected members, full audits still describe all.
+            from agent.tools.analysis.native_publication import NativePublication
+            from agent.tools.analysis import sequence_prediction
+            from agent.tools.scientific_authority import hooks_for_tool
+            from agent.schemas.orchestration import _serialize
+            hooks = hooks_for_tool(stored.tool_name, registry)
+            owner = getattr(hooks.describe, '__self__', None) if hooks else None
+            if hooks and hooks.describe is sequence_prediction.describe:
+                owner = sequence_prediction
+            if owner is sequence_prediction or isinstance(owner, NativePublication):
+                path, sha = record['publication_path'], record['manifest_sha256']
+                value = _serialize(record['resources']['manifest_identity'])
+                description = owner.description(path, sha, value, _serialize(record['files']), context)
+                key = digest(description['proof_identity'])
+                if (key != record['resources']['scientific_proof_sha256']
+                        or owner.result(value, path, sha) != _serialize(stored.result)
+                        or value['arguments'] != owner.arguments(stored.resolved_arguments)):
+                    raise AuthorityError('Accepted native publication differs from its producer.')
+                kind = description['kind']
+                context.proofs[key] = ScientificProof(key, kind, freeze_json_mapping(description, 'proof'),
+                                                      record['resources']['result_metadata'])
+                context.locations[kind, path] = (key, sha)
+                continue
         described = _publication_record(context, stored.tool_name, stored.resolved_arguments,
             stored.result, identity, record['resources']['result_metadata'])
         if described != authority:

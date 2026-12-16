@@ -16,7 +16,7 @@ from agent.orchestration.scientific_inputs import (
 from agent.schemas import StepOutputRef
 from agent.schemas.verification_authority import digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools.data.scatac_reference import canonical_species
 from . import ccre_evolution as ccre, ccre_refinement, sequence_reference
 from .sequence_prediction import library
@@ -319,7 +319,7 @@ def population_rows(source, field, entries):
 
 def observe(source, entries, *, interactive=False):
     field = grouping_field(source, interactive)
-    pin = source.sha256 or file_closure([source.path])[0]['sha256']
+    pin = source.sha256 or file_pins([source.path])[0]['sha256']
     groups = {}
     missing_coordinates = False
 
@@ -748,7 +748,7 @@ def rows(source):
 
 
 def identities(sources):
-    paths = file_closure(source.path for source in sources)
+    paths = file_pins(source.path for source in sources)
     expected = {source.path: source.sha256 for source in sources if source.sha256}
     if any(row['path'] in expected and expected[row['path']] != row['sha256'] for row in paths):
         raise ValueError('Exact motif sequence or interval source bytes changed.')

@@ -84,6 +84,10 @@ def test_field_offers_are_bounded_and_do_not_follow_source_symlinks(tmp_path):
     binding = RegisteredInputGroup((member(source, 1),), {})
     choice, = source_field_choices(binding)
     assert len(choice['fields']) == 64 and not choice['complete']
+    from agent.application.source_observations import existing_object
+    from agent.tools.analysis.categorical import has_field
+    assert has_field(source, 'category_65')
+    assert 'category_65' in existing_object(source, {}, None).fields('obs')
     renamed = source.rename(tmp_path/'relocated.h5ad'); source.symlink_to(renamed)
     choice, = source_field_choices(binding)
     assert choice['fields'] == [] and not choice['complete']
@@ -175,3 +179,72 @@ def test_retained_grouping_field_is_qualified_on_the_consumed_dataset(tmp_path, 
     dataset(first, ['donor_group', 'changed'])
     assert not _matches_observation_input(source, existing_object(first, {}, registry))
     assert result_reading.observation_input(None, registry, choice, axis='var') is None
+
+
+def test_nullable_fields_and_late_numeric_choice(tmp_path, monkeypatch):
+    from agent.application import InteractiveAgentApplication
+    from agent.providers import PlanningModelFactoryRegistry
+    from agent.tools.analysis import categorical
+    from test_human_epizoo_mapping import WithholdScience
+    from test_multi_input_role_admission import PROFILE
+    from test_session_scientific_context import request_source
+    from test_interpretation_protocol import execute
+
+    target = 'evaluate_cell_clustering'
+    ports = dict(analysis='analysis_path', ground_truth_dataset='reference_h5ad_path')
+
+    class Model:
+        model_id = PROFILE.model_id
+
+        def complete(self, *, prompt, response_schema):
+            value = json.loads(prompt)
+            if 'turn_schema_version' in value:
+                roles = [dict(tool=target, port=key, source='source.0') for key in ports]
+                return json.dumps(dict(turn_schema_version=1, language='en',
+                                       decision=execute([], target=target, roles=roles)))
+            if 'semantic_prompt_version' in value:
+                sources = [request_source(k, v) for k, v in ports.items()]
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                    dict(step_id='score', tool=target, sources=sources, control_dependencies=[])])))
+            if 'output_selection_schema_version' in value:
+                return json.dumps(dict(outputs=[dict(name='score', step_id='score', output_key='report_path')],
+                    **({'retain': []} if value['output_selection_schema_version'] == 2 else {})))
+            raise AssertionError(value.keys())
+
+    data = ad.AnnData(np.eye(4))
+    data.obs['leiden'] = ['a', 'a', 'b', 'b']
+    data.obs['text'] = pd.array(['x', 'x', 'y', 'y'], dtype='string')
+    data.obs['flag'] = pd.array([True, True, False, False], dtype='boolean')
+    for i in range(61):
+        data.obs[f'item{i}'] = ['a', 'b', 'a', 'b']
+    data.obs['late'] = pd.array([1, 1, 2, 2], dtype='Int64')
+    path = tmp_path/'labels.h5ad'
+    with ad.settings.override(allow_write_nullable_strings=True):
+        data.write_h5ad(path, convert_strings_to_categoricals=False)
+    with h5py.File(path) as handle:
+        assert [handle['obs'][key].attrs['encoding-type'] for key in ('text', 'flag', 'late')] == [
+            'nullable-string-array', 'nullable-boolean', 'nullable-integer']
+    assert 'text' in categorical.fields(path) and 'late' not in categorical.fields(path)
+    for name in ('text', 'flag', 'late'):
+        assert categorical.has_field(path, name) and not categorical.has_field(path, name, axis='var')
+
+    registry = build_default_tool_registry()
+    executor = WithholdScience(registry)
+    app = InteractiveAgentApplication(tmp_path/'workspace', model_profiles=(PROFILE,),
+        default_profile_id=PROFILE.profile_id, registry=registry, executor=executor,
+        approved_source_roots=(tmp_path,), planning_model_factory_registry=PlanningModelFactoryRegistry(
+            {'scripted': lambda _: Model()}))
+    app.create_session('session')
+    record = app.resources.register('source', path, input_type='h5ad', label='Labels',
+                                    session_id='session', attribution='test')
+    group = app.resources.compose_group([record.resource_id], attachment_candidates=True)
+    assert 'late' not in source_field_choices(group)[0]['fields']
+    question = app.submit_turn('session', 'task', 'Evaluate clustering.', expected_generation=0,
+                               registered_input=group, attachment_ids=[record.resource_id])
+    choices = {row['value']: row['handle'] for row in question.clarification_choices}
+    assert len(choices) == 64 and 'leiden' not in choices and 'late' in choices, question.error
+    monkeypatch.setattr(categorical, 'fields', lambda *a, **kw: pytest.fail('Repeated field scan'))
+    answer = app.submit_turn('session', 'answer', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='task', handle=choices['late']))
+    assert executor.plans, answer.error
+    assert executor.plans[0].steps[0].arguments['label_key'] == 'late'

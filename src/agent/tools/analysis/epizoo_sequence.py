@@ -4,7 +4,6 @@ from dataclasses import asdict, fields
 import csv
 import hashlib
 from itertools import repeat
-import json
 import os
 from pathlib import Path
 import random
@@ -16,7 +15,7 @@ import numpy as np
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 from agent.tools.models import epizoo_sequence as native
@@ -119,9 +118,19 @@ def selected_model(args, required=True):
         return resource['bundle']['path'], entry['files']
     if parent:
         sha = args['sequence_model_sha256']
-        prior = verify_training(parent, expected_sha256=sha)
+        from agent.tools.data.authority_context import current
+        context = current()
         manifest, _ = shared.load(parent, sha)
-        return prior['model_path'], [*manifest['files'], *file_closure([parent])]
+        if manifest['kind'] != TRAIN_KIND:
+            raise ValueError('Select a trained sequence model')
+        if context is None or (str(parent), sha) not in context.accepted:
+            prior = verify_training(parent, expected_sha256=sha)
+        else:
+            prior = shared.result(manifest, parent, sha)
+        sources = file_pins([parent, prior['model_path']])
+        if any(pin['sha256'] != (sha if pin['path'] == str(parent) else prior['model_sha256']) for pin in sources):
+            raise ValueError('Selected sequence model changed')
+        return prior['model_path'], sources
     if required:
         raise ValueError('Select a trained EpiZooSeq model with fixed group embeddings')
     return None, []
@@ -163,7 +172,7 @@ def _output(args, execution_identity, kind, operation):
         summary, sources, provenance = operation(stage)
         cancellation_checkpoint()
         sources = sorted({r['path']: r for r in sources}.values(), key=lambda r: r['path'])
-        if file_closure(r['path'] for r in sources) != sources:
+        if file_pins(r['path'] for r in sources) != sources:
             raise AuthorityError('A captured EpiZooSeq source changed during processing')
         elapsed = time.monotonic() - start
         provenance['runtime'] = dict(completion='succeeded', seconds=elapsed)
@@ -545,7 +554,7 @@ def _predict(args, stage):
                               coverage='ordered slice sums divided by the window count; uncovered positions are zero',
                               coordinates='zero-based half-open interval; one value at every integer position',
                               native_function='epizoo.inference.track.predict_genomic_track',
-                              implementation_sha256=file_closure([native_track.__file__])[0]['sha256'])
+                              implementation_sha256=file_pins([native_track.__file__])[0]['sha256'])
     shared.write(stage / 'metadata.json', dict(model=metadata, queried_dna=queried, selected_groups=groups,
                  max_tokens=tokens, n_truncated=sum(r['truncated'] for r in rows),
                  batch_size=batch_size, device=device, use_amp=use_amp,
@@ -747,7 +756,7 @@ def _evaluate(args, stage):
         if parent['kind'] != TRACK_KIND:
             raise ValueError('Genomic-position observations require an accepted continuous track')
         result = _evaluate_track(args, stage, base, parent, prediction, path, observed_format == 'bigwig')
-        sources = [*parent['files'], *file_closure([parent_path]), pin]
+        sources = [*parent['files'], *file_pins([parent_path]), pin]
         return result, sources, dict(prediction_manifest_sha256=sha, evaluation_level='genomic_position')
     rows = shared.read(base / 'sequence-records.json')
     with np.load(base / 'predictions.npz', allow_pickle=False) as data:
@@ -851,7 +860,7 @@ def _evaluate(args, stage):
     by_peak.hist([s['pcc'] for s in peak_stats if s['pcc'] is not None], bins=np.linspace(-1, 1, 21))
     by_peak.set(xlabel='Peak PCC', ylabel='Peaks')
     save_figure(fig, stage / 'evaluation.png', dpi=140)
-    sources = [*parent['files'], *file_closure([parent_path]), pin]
+    sources = [*parent['files'], *file_pins([parent_path]), pin]
     limitations = 'Only supplied, exactly matched accessibility observations are included. ' \
                   'Undefined PCC remains null. The training holdout is documented by the model split.'
     return dict(n_observations=len(matched), measurement=measurement, metrics=metrics, limitations=limitations), sources, {

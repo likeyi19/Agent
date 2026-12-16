@@ -1,6 +1,5 @@
 """Shared bounded HDF5 download I/O; no scientific algorithm or authority."""
 
-from collections.abc import Mapping
 from contextlib import contextmanager
 import re
 
@@ -63,17 +62,6 @@ def _strings(item, *, private=False):
             _reject(not text or any(ord(c) < 32 or ord(c) == 127 for c in text)
                     or (not private and _PATH_TEXT.search(text) is not None))
             yield text
-
-
-def _scalar(item, expected, *, private=False):
-    _reject(not isinstance(item, h5py.Dataset) or item.shape != ())
-    if isinstance(expected, str):
-        _attrs(item, {'encoding-type': 'string', 'encoding-version': '0.2.0'})
-        _reject(next(_strings(item, private=private)) != expected)
-    else:
-        _attrs(item, {'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0'})
-        _reject(type(expected) is not int or item.dtype.kind != 'i' or item.dtype.itemsize != 8
-                or item[()] != expected)
 
 
 def _safe_objects(file, max_bytes, *, numeric_kinds=frozenset({'i', 'f'}), max_depth=5, max_objects=96):

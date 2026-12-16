@@ -101,8 +101,7 @@ def test_resolved_historical_source_must_be_selected_and_intact(registry, monkey
     plan = candidate(rep.PROJECT)
     calls = []
 
-    def check(binding, *, integrity, registry):
-        assert integrity
+    def check(binding, *, registry):
         calls.append(binding)
         if binding == selected:
             raise ValueError('changed artifact')

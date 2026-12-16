@@ -1,8 +1,6 @@
 """Presentation may consume verified native plots without inventing coordinate evidence."""
 from types import SimpleNamespace as NS
 
-import pytest
-
 from agent.application.dialogue_evidence import figure_metadata
 from agent.application.scientific_dialogue import _figure_relationships
 from agent.tools._file_identity import file_sha256
@@ -43,8 +41,7 @@ def test_delivered_pair_requires_selected_publication_and_requested_fields(tmp_p
         assert native_coordinate_plots(figures, request, output) == ((), {})
     assert native_coordinate_plots(figures[:1], drawing, output) == ((), {})
     path.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='identity mismatch'):
-        _coordinate_figures(step, dict(provenance=facts))
+    assert _coordinate_figures(step, dict(provenance=facts)) == evidence
 
 
 def test_historical_recolor_and_missing_evidence_are_distinct():

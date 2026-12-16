@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from agent.tools._file_identity import file_closure
 
 from agent.tools.analysis import sequence_prediction as shared, sequence_optimization as owner
 from agent.orchestration import AgentPlan, AgentRequest, PlanStep
@@ -138,7 +139,7 @@ def test_all_design_downloads_use_shared_snapshot_privacy(tmp_path,native):
     from agent.application import sequence_delivery
     from agent.application.matrix_delivery import MatrixDownloadPreparer
     values=args(tmp_path);source=tmp_path/'source.fasta';source.write_text('>/private/research/source\n'+'A'*2114+'\n')
-    values.pop('sequence');values.update(sequence_path=str(source),sequence_sha256=shared.file_closure([source])[0]['sha256'])
+    values.pop('sequence');values.update(sequence_path=str(source),sequence_sha256=file_closure([source])[0]['sha256'])
     result=owner.execute(values);manifest,_=shared.load(result['manifest_path'],result['manifest_sha256'])
     manager=MatrixDownloadPreparer()
     for pin in manifest['files']:

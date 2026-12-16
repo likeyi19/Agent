@@ -79,7 +79,7 @@ def test_positive_assembly_conflicts_are_diagnosed_without_matrix_read(tmp_path,
     with pytest.raises(ScientificDiagnostic, match='assembly'):
         owner.check_declarations(path, dict(assembly='hg38'))
     with h5py.File(path,'r') as f:
-        with pytest.raises(ScientificDiagnostic): owner.metadata_declarations(f,'X',dict(assembly='hg38'),data.var)
+        with pytest.raises(ScientificDiagnostic): owner.metadata_declarations(f,'X',dict(assembly='hg38'))
 
 
 def test_assembly_aliases_require_exact_qualified_reference_identity():

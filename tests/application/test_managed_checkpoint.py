@@ -186,15 +186,12 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
             dict(tool=TRAIN,argument='checkpoint_selection',literal='只加载',value='warm_start',evidence=text),
             dict(tool=TRAIN,argument='checkpoint_step',literal='3',evidence='第3步'),
             dict(tool=TRAIN,argument='steps',literal='2',evidence='重新训练2步')]
-        question=app.submit_turn('session','warm',text,expected_generation=2)
-        assert question.status=='clarification',question.to_dict()
-        assert '权重' in question.to_dict()['response']['text']
-        result=choose(app,question,'restart','resume_checkpoint',pointer['checkpoint'],generation=2)
+        result=app.submit_turn('session','warm',text,expected_generation=2)
         assert result.status=='succeeded',result.to_dict()
         record=saved('session')[0][1]
         assert record['warm_start'] and record['parent']['checkpoint']==pointer['checkpoint']
         assert record['step']==record['counters']['optimizer_updates']==2
-        print('Warm start from step 3',question.to_dict()['response']['text'], '2 new updates.')
+        print('Warm start from step 3, 2 new updates.')
     finally:
         hook.remove()
 

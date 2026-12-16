@@ -3,7 +3,7 @@ from pathlib import Path
 
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
 from .native_publication import NativePublication
@@ -211,27 +211,24 @@ def prepare_response_reference(arguments, context, *, projection=False):
     from agent.orchestration.scientific_inputs import ScientificInputRequirement, ScientificInputRequired
     import h5py
     from anndata.io import read_elem
-    from agent.tools._file_identity import checked_file
 
     source = context.existing(arguments.get('reference_path'))
     arguments = dict(arguments)
-    osp = _prepare_response_contrast(arguments, context, source)
-    if projection:
-        arguments.pop('control_label', None)
-        arguments.pop('ot_max_iterations', None)
+    osp = _prepare_response_contrast(arguments, context, source, projection=projection)
     column = arguments.get('reference_label')
     choices = ()
     if source is not None:
-        checked_file(source.path, source.sha256)
+        before = snapshots([source.path])
         with h5py.File(source.path) as handle:
             obs = handle['obs']
             if column in tuple(obs.attrs['column-order']):
-                labels = read_elem(obs[column])
-                choices = tuple(sorted({v for v in labels if isinstance(v, str) and v.strip()}))
+                if osp or not projection:
+                    labels = read_elem(obs[column])
+                    choices = tuple(sorted({v for v in labels if isinstance(v, str) and v.strip()}))
             else:
                 column = None
                 choices = tuple(obs.attrs['column-order'])
-        checked_file(source.path, source.sha256)
+        unchanged(before)
     if not column:
         raise ScientificInputRequired(ScientificInputRequirement('reference_label', 'reference_label',
             'scalar', choices=choices, messages=('Select the measured condition column.',)), bindings=arguments)
@@ -259,7 +256,7 @@ def prepare_response_reference(arguments, context, *, projection=False):
     return result
 
 
-def _prepare_response_contrast(arguments, context, source):
+def _prepare_response_contrast(arguments, context, source, *, projection=False):
     """Inherit a contrast only when the measured operand is the original Query."""
     import h5py
     from anndata.io import read_elem
@@ -290,9 +287,10 @@ def _prepare_response_contrast(arguments, context, source):
                    for key in ('resting_label','stimulated_label')})
     elif isinstance(operand, PriorOutputRef):
         from .cell_representation import PT_PREDICT, OWNERS
+        from agent.orchestration.prior_outputs import validate_binding
         if operand.binding.tool_name == PT_PREDICT and source and context.observe_existing:
-            prediction = context.existing(operand)
-            saved, _ = OWNERS[PT_PREDICT].load(Path(prediction.path).parent / 'manifest.json',
+            prediction = validate_binding(operand.binding, registry=context.registry)
+            saved, _ = OWNERS[PT_PREDICT].load(prediction.result['manifest_path'],
                                                 operand.binding.manifest_sha256)
             info = saved['provenance']
             if info['source_sha256'] == source.sha256:
@@ -300,15 +298,15 @@ def _prepare_response_contrast(arguments, context, source):
                 if info.get('input_measurement'):
                     arguments.setdefault('reference_matrix_semantics', info['input_measurement'])
                 if info.get('condition_column') and info.get('control_label'):
-                    if arguments.setdefault('reference_label', info['condition_column']) == info['condition_column']:
+                    if arguments.setdefault('reference_label', info['condition_column']) == info['condition_column'] and not projection:
                         arguments.setdefault('control_label', info['control_label'])
         osp = operand.binding.tool_name == OSP_PREDICT
         if osp and context.observe_existing:
             # The verified manifest already owns this metadata. Avoid scanning
             # the full decoder matrix again just to ask about the contrast.
             from .cell_representation import OWNERS
-            prediction = context.existing(operand)
-            manifest = Path(prediction.path).parent / 'manifest.json'
+            prediction = validate_binding(operand.binding, registry=context.registry)
+            manifest = prediction.result['manifest_path']
             saved, _ = OWNERS[OSP_PREDICT].load(manifest, operand.binding.manifest_sha256)
             declaration = saved['provenance']
             original = source is not None and source.sha256 == declaration['source_sha256']
@@ -328,7 +326,8 @@ def _prepare_response_contrast(arguments, context, source):
                 original = source is not None and source.sha256 == declaration['source_sha256']
         checked_file(prediction.path, prediction.sha256)
     if osp:
-        arguments.setdefault('ot_max_iterations', DEFAULT_OT_ITERATIONS)
+        if not projection:
+            arguments.setdefault('ot_max_iterations', DEFAULT_OT_ITERATIONS)
         if original:
             for key, field in (('reference_label','condition_column'), ('reference_assembly','assembly'),
                                ('reference_matrix_semantics','input_measurement')):
@@ -336,6 +335,8 @@ def _prepare_response_contrast(arguments, context, source):
                     arguments.setdefault(key, declaration[field])
             if arguments.get('reference_label') == declaration.get('condition_column'):
                 for role, key in [('resting','control_label'), ('stimulated','stimulated_label')]:
+                    if projection and role == 'resting':
+                        continue
                     if value := declaration.get('query_'+role+'_label'):
                         arguments.setdefault(key, value)
     return osp
@@ -573,7 +574,7 @@ def _execute(args, execution_identity):
     if classification and args.get('coordinates_path'):
         paths.add(args['coordinates_path'])
     before = snapshots(paths)
-    sources = file_closure(paths)
+    sources = file_pins(paths)
     if stages:
         checksums = {pin['path']: pin['sha256'] for pin in sources}
         if any(checksums[source['path']] != source['sha256'] for source in stages.values()):
@@ -586,7 +587,7 @@ def _execute(args, execution_identity):
         scores, resource = evaluate_frames(data, roles, resolved, reference_cells, root,
             source_pins={pin['path']: pin for pin in sources})
         if resource is not None and resource['path'] not in paths:
-            pinned = file_closure([resource['path']])
+            pinned = file_pins([resource['path']])
             if pinned[0]['sha256'] != resource['sha256']:
                 raise ValueError('Evaluation identity reference changed')
             sources = sorted([*sources, *pinned], key=lambda row: row['path'])
@@ -600,7 +601,7 @@ def _execute(args, execution_identity):
         scores, n_cells, sources = _evaluate_matrices(args, root, sources, paths, backed)
     write(root/'metrics.json',scores)
     output = dict(status='success',evaluation=args['evaluation'],n_cells=n_cells)
-    manifest = dict(arguments=args,result=output,sources=sources,files=file_closure(root.iterdir()),
+    manifest = dict(arguments=args,result=output,sources=sources,files=file_pins(root.iterdir()),
         contract=CONTRACT,profile=publication.profile,execution_identity=execution_identity,native_completion='succeeded')
     if classification:
         manifest['has_umap'] = 'umap' in scores
@@ -653,6 +654,7 @@ def _evaluate_matrices(args, root, sources, paths, backed):
             from agent.tools.training_progress import phase
             phase('preparing_data')
             reference, preparation, pins = _prepare_native_reference(predicted, reference, args, checksum, catalog)
+            pins.update((row['path'], row['sha256']) for row in sources)
             scores = evaluate_osp(predicted, reference, args, root, preparation, pins)
             phase('verifying_publication')
         elif backed:
@@ -677,7 +679,7 @@ def _evaluate_matrices(args, root, sources, paths, backed):
             scores['reference_preparation'] = preparation
             if label:
                 scores['reference_label'] = label
-        sources = sorted([*sources, *file_closure(set(pins) - paths)], key=lambda row: row['path'])
+        sources = sorted([*sources, *file_pins(set(pins) - paths)], key=lambda row: row['path'])
         if any(row['path'] in pins and pins[row['path']] != row['sha256'] for row in sources):
             raise ValueError('Evaluation reference resource changed')
         return scores, predicted.n_obs, sources

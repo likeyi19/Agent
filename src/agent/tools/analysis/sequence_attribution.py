@@ -11,7 +11,7 @@ from agent.orchestration.scientific_inputs import (
 )
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 from agent.tools.models import epizoo_sequence as model_bundle
@@ -68,8 +68,7 @@ def _sequence_labels(path, *, accepted=False):
                                          if line.strip() and not line.startswith('#')), 1) if len(row) >= 3]
 
 
-def _track_labels(path, sha):
-    manifest, _ = sequence.load(path, sha)
+def _track_labels(manifest):
     if manifest['kind'] != model_owner.TRACK_KIND:
         raise ValueError('Select the discrete DNA output for a discrete prediction.')
     pin, = (pin for pin in manifest['files'] if Path(pin['path']).name == 'sequence-records.json')
@@ -93,7 +92,8 @@ def prepare_operation(arguments, context):
     if track is not None:
         observed = context.existing(track)
         if observed is not None:
-            windows = _track_labels(observed.path, observed.sha256)
+            manifest, _ = sequence.load(observed.path, observed.sha256)
+            windows = _track_labels(manifest)
             arguments = choose(arguments, context, 'track_windows', windows,
                                'Select the genomic windows and orientations to interpret.')
             selected = _selected_ids(arguments.get('track_windows'), {row['value']: row['label'] for row in windows})
@@ -109,10 +109,9 @@ def prepare_operation(arguments, context):
             arguments = context.coordinate_arguments(arguments, path)
             observed = context.existing(path)
             if observed is not None and not arguments.get('pairs'):
-                from agent.tools._file_identity import checked_file
-                checked_file(observed.path, observed.sha256)
+                before = observed.checked_snapshot()
                 labels = _sequence_labels(observed.path, accepted=observed.accepted_binding is not None)
-                checked_file(observed.path, observed.sha256)
+                unchanged(before)
                 if not paired:
                     arguments = choose(arguments, context, 'sequence_ids', labels, 'Select DNA records for attribution.')
 
@@ -162,7 +161,7 @@ def track_records(args):
 
     path, sha = args['track_manifest_path'], args['track_manifest_sha256']
     manifest, _ = sequence.load(path, sha)
-    choices = _track_labels(path, sha)
+    choices = _track_labels(manifest)
     selected = args.get('track_windows')
     if selected == 'all':
         selected = [choice['value'] for choice in choices]
@@ -172,6 +171,7 @@ def track_records(args):
     windows = _selected_ids(selected, available)
     pin, = (pin for pin in manifest['files'] if Path(pin['path']).name == 'window-orientations.npz')
     from agent.tools._file_identity import checked_file
+    before = snapshots([pin['path']])
     checked_file(pin['path'], pin['sha256'])
     reference = manifest['provenance']['reference']
     chrom = manifest['arguments']['region'].split(':')[0]
@@ -187,19 +187,18 @@ def track_records(args):
                 original_sequence=dna, sequence_sha256=hashlib.sha256(dna.encode('ascii')).hexdigest(),
                 center=int(saved['centers'][index]),
                 **track_coordinates(chrom, contigs[chrom], start, end, strand, dna)))
-    checked_file(pin['path'], pin['sha256'])
-    return rows, [*file_closure([path]), pin, index_pin], reference
+    unchanged(before)
+    return rows, [*file_pins([path]), pin, index_pin], reference
 
 
 def reference_contigs(fai):
     from agent.tools._file_identity import checked_file
 
+    before = snapshots([fai['path']])
     index_path = checked_file(fai['path'], fai['sha256'])
     with index_path.open(encoding='utf-8') as stream:
         contigs = {name: int(length) for name, length, *_ in (line.split('\t') for line in stream)}
-    pin, = file_closure([index_path])
-    if pin['sha256'] != fai['sha256']:
-        raise ValueError('The accepted track reference index changed.')
+    unchanged(before)
     return contigs
 
 
@@ -538,7 +537,7 @@ def _attribution(args, stage):
     gpu = dict(peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                peak_reserved_bytes=torch.cuda.max_memory_reserved(device)) if device.startswith('cuda') else {}
     from agent.tools._file_identity import file_sha256
-    provenance = dict(method='epizoo.inference.seq.run_seq_attribution', implementation_sha256=file_sha256(getfile(run_seq_attribution)), model_bundle_sha256=file_sha256(bundle), model=metadata,
+    provenance = dict(method='epizoo.inference.seq.run_seq_attribution', implementation_sha256=file_sha256(getfile(run_seq_attribution)), model_bundle_sha256=next(row['sha256'] for row in sources if row['path'] == str(bundle)), model=metadata,
         reference=reference, query_species=args.get('species') or (reference['species'] if reference else None),
         query_assembly=args.get('assembly') or (reference['assembly'] if reference else None), settings=settings,
         baseline='zero input embeddings', target='native scalar accessibility score for one fixed model group',

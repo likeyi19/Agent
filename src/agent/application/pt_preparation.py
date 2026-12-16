@@ -5,7 +5,7 @@ from dataclasses import replace
 from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
 from agent.schemas import StepOutputRef
 from agent.schemas.verification_authority import digest
-from agent.tools.analysis.cell_representation import PT_DECLARATIONS, PT_TRAIN
+from agent.tools.analysis.cell_representation import PT_TRAIN
 from agent.tools.analysis.cell_subsetting import TOOL, combine_filters
 
 
@@ -29,7 +29,7 @@ def unrequested_subset(operations, explicit, admitted):
     return changes
 
 
-def reference_choice(arguments, selected, answer, registry):
+def reference_choice(arguments, selected, answered, registry):
     """Compare actual columns before asking about category restrictions on the PT field."""
     from .observation_preparation import equivalent_field
     from .source_observations import existing_object, observation_frame
@@ -52,6 +52,20 @@ def reference_choice(arguments, selected, answer, registry):
     observed = existing_object(parent.get('input_path'), selected, registry)
     if not observed or observed.sha256 != parent.get('input_sha256'):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Produce and select the filter input first.')
+    identity = digest([source, parent['input_path'], observed.sha256, condition, filters])
+    if answered:
+        answer, requirement = answered
+        proposal = requirement['applicability']
+        if proposal.get('exclusion_sha256') != identity or answer not in requirement['offers']:
+            raise ScientificDiagnostic('PREPARATION_CONTEXT_CHANGED', 'The proposed PT reference changed.')
+        if answer['handle'] == 'pt.remove':
+            return
+        independent = [f for i, f in enumerate(filters) if i not in proposal['excluded_predicates']]
+        if independent:
+            parent['filters'] = independent
+        else:
+            arguments['input_path'] = parent['input_path']
+        return source.step_id, independent, proposal['pt_exclusion']
     frame = observation_frame(observed, (condition, *(f['field'] for f in filters)))
     same = {field for field in fields if equivalent_field((condition, field), frame.__getitem__)}
     if not same:
@@ -66,22 +80,13 @@ def reference_choice(arguments, selected, answer, registry):
     if not all(isinstance(v, str) for v in lost):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select the measured perturbation field.')
     names = sorted(lost)
-    identity = digest([source, parent['input_path'], observed.sha256, condition, filters])
-    options = tuple(dict(handle=key, label=label, exclusion_sha256=identity) for key, label in (
+    excluded = [i for i, f in enumerate(filters) if f not in independent]
+    options = tuple(dict(handle=key, label=label) for key, label in (
         ('pt.hold', 'Keep graph targets and withhold supervision'),
         ('pt.remove', 'Remove cells before constructing the graph')))
-    if not answer:
-        raise ScientificInputRequired(ScientificInputRequirement('held_out_genes', 'held_out_genes',
-            offers=options, applicability=dict(observed_selection=True, pt_exclusion=names)), bindings=arguments)
-    if answer not in options:
-        raise ScientificDiagnostic('PREPARATION_CONTEXT_CHANGED', 'The proposed PT reference changed.')
-    if answer['handle'] == 'pt.remove':
-        return
-    if independent:
-        parent['filters'] = independent
-    else:
-        arguments['input_path'] = parent['input_path']
-    return source.step_id, independent, names
+    raise ScientificInputRequired(ScientificInputRequirement('held_out_genes', 'held_out_genes',
+        offers=options, applicability=dict(observed_selection=True, pt_exclusion=names,
+            exclusion_sha256=identity, excluded_predicates=excluded)), bindings=arguments)
 
 
 def apply_choice(analysis, changes):
@@ -102,43 +107,6 @@ def apply_choice(analysis, changes):
                             d for d in (*op.dependencies, *step.dependencies) if d != producer)))
                 if op.step_id == consumer else op for op in analysis.operations if op.step_id != producer))
     return analysis
-
-
-def split_binding(arguments):
-    return digest({k: arguments.get(k) for k in (
-        'input_path', 'condition_column', 'control_label', 'training_genes', 'pt_panel_sha256', 'resume_checkpoint')})
-
-
-def receipt(op, initial, prior):
-    return dict(step_id=op.step_id, pt_split=split_binding(op.arguments),
-                declarations={k: digest(v) for k, v in initial.items() if k in PT_DECLARATIONS},
-                replaces_filter=prior.step_id if prior else None,
-                superseded={k: digest(v) for k, v in (prior.arguments if prior else {}).items()
-                            if k in ('criteria', 'selections')})
-
-
-def check_declarations(plan, rows, admitted):
-    """Match preparation-only requests to their exact resolved positive-list consumer."""
-    from .turn_decisions import IntentError
-    bindings = [r for r in admitted.get('native_resource_bindings', ()) if 'pt_split' in r]
-    for binding in bindings:
-        step = next((s for s in plan.steps if s.step_id == binding['step_id'] and s.tool_name == PT_TRAIN), None)
-        if not step or split_binding(step.arguments) != binding['pt_split']:
-            raise IntentError('planning_failed')
-    remaining = []
-    for row in rows:
-        if row['tool'] == PT_TRAIN and row['argument'] in PT_DECLARATIONS:
-            matches = [b for b in bindings if row.get('step_id') in (None, b['step_id'])
-                       and b['declarations'].get(row['argument']) == digest(row['value'])]
-            if len(matches) != 1:
-                raise IntentError('planning_failed')
-        elif row['tool'] == TOOL and any(
-                row.get('step_id') in (None, b['replaces_filter'])
-                and b['superseded'].get(row['argument']) == digest(row['value']) for b in bindings):
-            continue
-        else:
-            remaining.append(row)
-    return tuple(remaining)
 
 
 def reference_binding(admitted, operations, changes, registry):
@@ -191,8 +159,11 @@ def prepare_edit(sessions, interaction, state, stored, args, edits):
             saved, _ = OWNERS[PT_TRAIN].load(stored.result['manifest_path'], stored.result['manifest_sha256'])
             if ctx.existing(args['input_path']).sha256 != saved['training']['source_sha256']:
                 raise ParameterEditUnavailable('The original PT reference changed.')
-            if edits.intersection({'condition_column', 'control_label', 'training_genes'}):
-                args.pop('pt_panel_sha256', None)
+            if args.get('training_genes') is not None and edits <= {'steps', 'log_steps', 'save_steps'}:
+                if args.get('resume_checkpoint'):
+                    from agent.tools.models.training_checkpoint import prepare_parent
+                    return prepare_parent(PT_TRAIN, args, ctx)
+                return args
             if 'training_genes' not in args and not args.get('resume_checkpoint'):
                 args['supervision'] = 'all'
             prepared = spec.preparation_owner(args, ctx)

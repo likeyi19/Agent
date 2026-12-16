@@ -828,6 +828,10 @@ def prepare_result_edit(sessions, interaction):
         recorded = (stored[step.step_id].result or {}).get('parameters', {})
         selection = recorded.get('parameter_selection')
         args = dict(step.arguments)
+        if step.tool_name == PT_TRAIN:
+            # Accepted plans can contain retired preparation arguments.
+            spec = registry.get(step.tool_name)
+            args = {k: v for k, v in args.items() if k in spec.required_arguments or k in spec.optional_arguments}
         if selection is not None:
             parameter = selection['parameter']
             effective = recorded.get('effective_native_parameters', {})

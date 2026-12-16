@@ -23,7 +23,7 @@ from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._native_process import run, r_environment, NativeExecutionError
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as _pins
 from . import peak_h5ad
 from .native_publication import NativePublication
 from .sequence_prediction import arguments as path_arguments, library, read, write
@@ -50,11 +50,6 @@ def _files(value):
 def _outputs(value):
     local = value['arguments'].get('local_peaks')
     return dict(matrix=None if local else 'result.h5ad', local_evidence='local-evidence.h5ad' if local else None)
-
-
-def _pins(paths):
-    context = current()
-    return context.files(paths) if context is not None else file_closure(paths)
 
 
 def native_kwargs(functions, args):
@@ -115,7 +110,7 @@ def declarations(handle, args):
     slot = args.get('count_slot', 'X')
     if slot != 'X' and not slot.startswith('layers/'):
         slot = 'layers/' + slot
-    effective = metadata_declarations(handle, slot, args, read_elem(handle['var']))
+    effective = metadata_declarations(handle, slot, args)
     # A declaration is not reference qualification or permission to relabel X.
     uns = handle.get('uns', {})
     recorded = {}
@@ -143,7 +138,7 @@ def prepare_input(args, stage, *, source=None):
     if backed_subset:
         backed = ad.read_h5ad(args['input_path'], backed='r')
         try:
-            original, membership = subset_input(backed, args, source or file_closure([args['input_path']])[0])
+            original, membership = subset_input(backed, args, source or _pins([args['input_path']])[0])
         finally:
             backed.file.close()
         effective['_cell_subset'] = membership
@@ -167,7 +162,7 @@ def prepare_input(args, stage, *, source=None):
         from .native_gene_activity import project_grouping
         matrix, effective['_grouping_projection'] = project_grouping(matrix, args, source)
     if subset and not backed_subset:
-        matrix, membership = subset_input(matrix, args, source or file_closure([args['input_path']])[0])
+        matrix, membership = subset_input(matrix, args, source or _pins([args['input_path']])[0])
         effective['_cell_subset'] = membership
     if args.get('root_group') is not None and args.get('root_cell') is None:
         from .native_clustering import representative_root
@@ -222,16 +217,20 @@ def subset_input(matrix, args, source):
             raise AuthorityError('Cell subset differs from the selected source grouping membership')
         membership['provenance'] = 'exact source obs membership; group labels retain their source meaning'
         membership['complete_group_membership'] = set(positions) == set(group_positions)
+    return slice_cells(matrix, positions, args.get('input_orientation')), membership
+
+
+def slice_cells(matrix, positions, orientation=None):
     selected = matrix[positions, :]
     subset = selected.to_memory() if matrix.isbacked else selected.copy()
     if 'iroot' in subset.uns:
         # AnnData copies uns on row selection. A DPT root is a position on
         # the old axis, so retain it only when its exact observation survives.
         old_root = subset.uns.pop('iroot')
-        if args.get('input_orientation') != 'features_by_cells' and isinstance(old_root, (int, np.integer)):
+        if orientation != 'features_by_cells' and isinstance(old_root, (int, np.integer)):
             if not isinstance(old_root, (bool, np.bool_)) and positions.count(old_root) == 1:
                 subset.uns['iroot'] = positions.index(old_root)
-    return subset, membership
+    return subset
 
 
 @lru_cache(maxsize=128)
@@ -290,8 +289,8 @@ class MatrixPackage:
             return context.planned(source,seen=seen)
         if observed is None:
             return {}
-        from agent.tools._file_identity import checked_file
-        checked_file(observed.path,observed.sha256)
+        from agent.tools._file_identity import snapshots, unchanged
+        before = snapshots([observed.path])
         with h5py.File(observed.path,'r') as handle:
             from .peak_h5ad import metadata_item
             graphs=[]
@@ -317,7 +316,7 @@ class MatrixPackage:
             graphs=[]
         contents=peak_h5ad.scientific_properties(observed.path,
             ('x','fragment_storage','paired_fragments','native_values','storage_kind','representations'))
-        checked_file(observed.path,observed.sha256)
+        unchanged(before)
         return dict(contents,graphs=tuple(graphs),root=valid_root,observed=True)
 
     def scientific_contract(self, arguments):
@@ -611,7 +610,7 @@ class MatrixPackage:
 
     def prepare_operation(self, arguments, context):
         """Preparable presence checks; native numerical/graph validation still runs."""
-        from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, parameter_requirements
+        from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement, parameter_requirements
         function=arguments.get('function_name');kwargs=arguments.get('kwargs',{})
         if function is not None and not self.parameter_selection_applicable(arguments):
             raise ScientificDiagnostic('NATIVE_PARAMETER_SELECTION_NOT_APPLICABLE',
@@ -656,7 +655,6 @@ class MatrixPackage:
                     kwargs = dict(kwargs, neighbors_key=usable[0])
                     arguments = dict(arguments, kwargs=kwargs)
                 elif not props.get(default) and len(usable) > 1:
-                    from agent.orchestration.scientific_inputs import ScientificInputRequirement
                     raise ScientificInputRequired(ScientificInputRequirement('kwargs', 'kwargs', 'scalar',
                         member='neighbors_key', choices=usable, dependencies=('source:bytes',),
                         applicability=dict(observed_selection=True)), bindings=arguments)
@@ -697,9 +695,8 @@ class MatrixPackage:
             if known is not None:
                 bound_kwargs[name]=known
                 continue
-            from agent.orchestration.scientific_inputs import ScientificInputRequirement
             observed=context.existing(arguments.get('input_path'))
-            choices=observed.fields('obs') if observed is not None and name in ('groupby','groups','batch') else ()
+            choices=observed.fields('obs')[:64] if observed is not None and name in ('groupby','groups','batch') else ()
             needs.append(ScientificInputRequirement('kwargs','kwargs','scalar',member=name,
                 choices=tuple(choices),dependencies=('source:bytes',),
                 applicability=dict(expected_types=metadata.get(name,{}).get('types',()),native_required=True),
@@ -1098,7 +1095,7 @@ class MatrixPackage:
         if _pins(implementation_paths) != implementation:
             raise AuthorityError('Native implementation changed during invocation')
         native_implementation = receipt.get('implementation', [])
-        if native_implementation and file_closure(r['path'] for r in native_implementation) != sorted(native_implementation, key=lambda r:r['path']):
+        if native_implementation and _pins(r['path'] for r in native_implementation) != sorted(native_implementation, key=lambda r:r['path']):
             raise AuthorityError('Native package implementation changed during invocation')
         receipt['implementation'] = sorted(implementation + native_implementation, key=lambda r:r['path'])
         if is_r:

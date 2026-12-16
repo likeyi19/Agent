@@ -9,7 +9,7 @@ import tempfile
 from time import monotonic
 
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, file_sha256
+from agent.tools._file_identity import pins as file_pins, file_sha256
 from agent.tools._native_process import run
 from . import meme_suite
 from .sequence_prediction import read, write
@@ -73,7 +73,7 @@ def prepare(library, entry, bin_dir, destination):
     resource = library.check(entry)
     pfm = resource['pfm']['path']
     executable = meme_suite.utility(bin_dir, 'jaspar2meme')
-    converter_pin, = file_closure([executable.resolve()])
+    converter_pin, = file_pins([executable.resolve()])
     cache_id = digest(dict(resource_id=entry['id'], version=meme_suite.VERSION, converter=converter_pin['sha256'],
                            format='JASPAR bundled ACGT with zero pseudocount'))
     base = library.root.parent / 'references' / 'motifs' / 'meme-format'

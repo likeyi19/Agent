@@ -7,7 +7,7 @@ import zipfile
 from functools import lru_cache
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest, AuthorityError
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools._native_process import call, run, r_environment
 from agent.tools.data.authority_context import current
 from . import meme_suite, msbio
@@ -124,8 +124,39 @@ def execute(values, execution_identity=None, *, checkpoint_parent=None):
         checkpoint_parent=checkpoint_parent), lambda: _execute(values, execution_identity, checkpoint_parent))
 
 
+def _selected_files(binding):
+    from .native_callable_worker import read_result, selected_descriptor
+    root = Path(binding['root'])
+    path = binding['result_path']
+    available = {pin['path']: pin for pin in binding['files']}
+    receipt = available[path]
+    if Path(path) != root.parent / 'result.json' or binding['result_sha256'] != receipt['sha256']:
+        raise AuthorityError('Accepted result identity changed')
+    context = current()
+    def read(name, sha):
+        return read_result(name, sha, receipt['size_bytes'])
+    data = context.read_manifest(path, receipt['sha256'], read) if context else read(path, receipt['sha256'])
+    selected = selected_descriptor(binding, data)
+
+    def members(value):
+        if isinstance(value, dict):
+            for name, item in value.items():
+                if name in ('file', 'embeddings') and 'encoding' in value and isinstance(item, str):
+                    yield str(root / item)
+                elif value.get('encoding') != 'json':
+                    yield from members(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from members(item)
+
+    paths = set(members(selected))
+    if any(name not in available or Path(name).parent != root for name in paths):
+        raise AuthorityError('Unbound native object member')
+    return [receipt, *(available[name] for name in sorted(paths))]
+
+
 def _execute(values, execution_identity, checkpoint_parent=None):
-    args = arguments(values)
+    args = values
     msbio_entry = (msbio.resolve(args['parameters'].get('resource_id'))
                    if args['package'] == msbio.PACKAGE else None)
     exe = Path(msbio_entry['resource']['files']['launcher']['path']) if msbio_entry else executable(args['package'])
@@ -143,16 +174,17 @@ def _execute(values, execution_identity, checkpoint_parent=None):
         if binding['adapter'] == 'cell_loader' and 'source' in binding:
             bindings.append(binding['source'])
         if 'path' in binding:
-            pin = file_closure([binding['path']])[0]
+            pin = file_pins([binding['path']])[0]
             if pin['sha256'] != binding['sha256']: raise AuthorityError('Selected input bytes changed')
             sources.append(pin)
             if binding['adapter'] == 'anndata' or binding['adapter'] == 'r_matrix' and binding.get('format') == 'h5ad':
                 from .peak_h5ad import inspect as inspect_h5ad
                 inspect_h5ad(binding['path'], require_matrix=False, max_logical_bytes=None)
         elif binding['adapter'] in ('accepted', 'goea_study', 'library_genome'):
-            for pin in binding['files']:
-                if file_closure([pin['path']])[0] != pin: raise AuthorityError('Accepted input bytes changed')
-                sources.append(pin)
+            entries = _selected_files(binding) if binding['adapter'] == 'accepted' else binding['files']
+            if file_pins(p['path'] for p in entries) != sorted(entries, key=lambda p:p['path']):
+                raise AuthorityError('Accepted input bytes changed')
+            sources.extend(entries)
     sources = sorted({p['path']: p for p in sources}.values(), key=lambda p: p['path'])
     is_r = args['package'] in R_RUNTIMES
     script = Path(__file__).parent / ('r/native_callable.R' if is_r else 'native_callable_worker.py')
@@ -170,7 +202,7 @@ def _execute(values, execution_identity, checkpoint_parent=None):
     implementation_paths = [script, exe.resolve()]
     if not is_r and args['function_name'].startswith('pl.'):
         implementation_paths.append(script.with_name('figure_fonts.py'))
-    implementation = file_closure(implementation_paths)
+    implementation = file_pins(implementation_paths)
     with tempfile.TemporaryDirectory(prefix='.msbio-' if msbio_entry else '.invocation-', dir=root) as temp:
         stage = Path(temp)
         request = dict(package=args['package'], function=args['function_name'], inputs=args['inputs'],
@@ -208,7 +240,7 @@ def _execute(values, execution_identity, checkpoint_parent=None):
                 raise ValueError(error['native_execution'] + ': ' + error['message'])
         receipt = read(stage / 'execution.json')
         native_implementation = receipt.get('implementation', [])
-        if native_implementation and file_closure(p['path'] for p in native_implementation) != sorted(native_implementation, key=lambda p:p['path']):
+        if native_implementation and file_pins(p['path'] for p in native_implementation) != sorted(native_implementation, key=lambda p:p['path']):
             raise AuthorityError('Native implementation changed during execution')
         implementation = sorted({p['path']: p for p in implementation + native_implementation}.values(), key=lambda p:p['path'])
         receipt['implementation'] = implementation
@@ -216,11 +248,11 @@ def _execute(values, execution_identity, checkpoint_parent=None):
         if 'checkpoint_parent' in request:
             from agent.tools.models.training_checkpoint import public_pointer
             receipt['checkpoint_parent'] = public_pointer(checkpoint_parent)
-        for name in ('result.json', 'preview.json'):
-            shutil.copyfile(stage / name, root / name)
+        preview = read(stage / 'preview.json')
+        (stage / 'result.json').rename(root / 'result.json')
         shutil.move(str(stage / 'objects'), root / 'objects')
         write(root / 'execution.json', receipt)
-    if file_closure(p['path'] for p in sources) != sources or file_closure(p['path'] for p in implementation) != implementation:
+    if file_pins(p['path'] for p in sources) != sources or file_pins(p['path'] for p in implementation) != implementation:
         raise AuthorityError('Input or invocation implementation changed during native execution')
     training_progress.phase('verifying_publication')
     with zipfile.ZipFile(root / 'outputs.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -229,14 +261,14 @@ def _execute(values, execution_identity, checkpoint_parent=None):
             archive.write(path, 'objects/' + path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.pth' else zipfile.ZIP_DEFLATED)
     summary = dict(status='partial' if receipt.get('native_execution') == 'partial' else 'success',
         contract_version=CONTRACT,
-        function_name=args['package'] + '.' + args['function_name'], preview=read(root / 'preview.json'),
+        function_name=args['package'] + '.' + args['function_name'], preview=preview,
         parameters=args['parameters'], native_output_type=receipt['native_output_type'])
     if 'ot_max_iterations' in receipt:
         summary['parameters'] = dict(summary['parameters'], ot_max_iterations=receipt['ot_max_iterations'])
     output_files = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.is_file())
     manifest = dict(contract=CONTRACT, profile=PROFILE, arguments=args, execution_identity=execution_identity,
         native_completion='succeeded', sources=sorted(sources + implementation, key=lambda p: p['path']), output_files=output_files,
-        files=file_closure(root / n for n in output_files), result=summary)
+        files=file_pins(root / n for n in output_files), result=summary)
     path = root / 'manifest.json'; checksum = write(path, manifest)
     if current() is not None: current().register_execution(KIND, root, execution_identity)
     return verify_publication(path, expected_sha256=checksum)

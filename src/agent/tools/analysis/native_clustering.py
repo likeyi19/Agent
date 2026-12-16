@@ -328,11 +328,14 @@ def invoke(function, a, package, name, kwargs, policy, graphs, *, require_asw=Fa
             evidence['candidates'].append(dict(value=value, asw=score, n_labels=count, undefined_reason=reason))
             # Keep only native-written grouping data (and native params), avoiding
             # a full count/graph copy for every candidate or replay of the winner.
+            improved = score is not None and (best is None or score > best[1])
+            if not improved and value != default:
+                continue
             snapshot = (value, score, result.copy() if independent else target.obs[key].copy(),
                         deepcopy(target.uns.get(uns_key)), independent)
             if value == default:
                 fallback = snapshot
-            if score is not None and (best is None or score > best[1]):
+            if improved:
                 best = snapshot
     restore()
     winner = best or fallback

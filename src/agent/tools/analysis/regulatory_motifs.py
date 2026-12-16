@@ -6,7 +6,7 @@ from shutil import copyfile
 
 from agent.orchestration.scientific_inputs import ScientificContract, ScientificInputRequired, parameter_requirements
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import checked_file, file_closure, file_sha256
+from agent.tools._file_identity import checked_file, pins as file_pins, file_sha256, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 
@@ -94,8 +94,10 @@ def prepare_operation(arguments, context):
 
 def _pinned(args, field):
     path = Path(args[field + '_path'])
-    checked_file(path, args[field + '_sha256'])
-    return path
+    pin, = file_pins([path])
+    if pin['sha256'] != args[field + '_sha256']:
+        raise ValueError('Selected motif source changed')
+    return path, pin
 
 
 def _query(args, stage, bin_dir):
@@ -110,11 +112,12 @@ def _query(args, stage, bin_dir):
     destination = stage / 'motif-query.meme'
     sources, rows, parent, profiles = [], [], None, {}
     if path_routes == ['attribution_manifest']:
-        path = _pinned(args, 'attribution_manifest')
+        path = Path(args['attribution_manifest_path'])
         parent = _parent(path, args['attribution_manifest_sha256'])
         pin, = (pin for pin in parent['files'] if Path(pin['path']).name == 'attributions.npz')
+        before = snapshots([pin['path']])
         checked_file(pin['path'], pin['sha256'])
-        sources = [*file_closure([path]), pin]
+        sources = [*file_pins([path]), pin]
         labels = {choice['value']: choice['label'] for choice in _labels(parent)}
         selected = attribution._selected_ids(args.get('attribution_ids'), labels)
         mode = args.get('mode', 'activator')
@@ -146,10 +149,10 @@ def _query(args, stage, bin_dir):
                         if 'chrom' in row:
                             row['strand'] = record['interval']['strand']
                         rows.append(row)
-        checked_file(pin['path'], pin['sha256'])
+        unchanged(before)
     elif path_routes:
-        path = _pinned(args, 'motif_query')
-        sources = file_closure([path])
+        path, query_pin = _pinned(args, 'motif_query')
+        sources = [query_pin]
         with path.open(encoding='utf-8') as stream:
             first = next((line.strip() for line in stream if line.strip() and not line.startswith('#')), '')
             stream.seek(0)
@@ -316,8 +319,8 @@ def _annotate(args, stage):
     if args.get('motif_reference_path'):
         if args.get('motif_collection'):
             raise ValueError('Select either an installed motif collection or a supplied MEME reference.')
-        path = _pinned(args, 'motif_reference')
-        sources.extend(file_closure([path]))
+        path, reference_pin = _pinned(args, 'motif_reference')
+        sources.append(reference_pin)
         copyfile(path, stage / 'known.meme')
         reference = dict(label='Supplied DNA motif collection', sha256=args['motif_reference_sha256'])
     else:

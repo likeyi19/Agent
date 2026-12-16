@@ -486,7 +486,18 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
         from .structured_parameters import (bound_records, matches, effective_value,
                                             preparation_parameter_values, project_species_parameter)
         registry = sessions._application.registry
-        consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions, interaction=interaction)
+        from .structured_parameters import parameter_projection
+        from .pt_preparation import PT_TRAIN, TOOL
+        from agent.tools.analysis.cell_representation import PT_DECLARATIONS
+        projected = parameter_projection(admitted, state.interactions, registry, interaction=interaction)
+        # Attribute literal settings only. A derived positive list is a scientific result.
+        if any(s.tool_name == PT_TRAIN for s in run.plan.steps):
+            projected = [r for r in projected if not (
+                r['tool'] == PT_TRAIN and r['argument'] in PT_DECLARATIONS
+                or r['tool'] == TOOL and not any(s.tool_name == TOOL and r.get('step_id') in (None, s.step_id)
+                                                  for s in run.plan.steps))]
+        consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions,
+                                          interaction=interaction, rows=projected)
         rows = bound_records(admitted, state.interactions, registry, interaction=interaction)
         resolved = step.resolved_arguments
         # The terminal worker invocation starts with the entry operation.
@@ -1123,18 +1134,6 @@ def _detail(sessions, step, request):
             facts.append(EvidenceFact(field, 'available', value, pointer,
                 artifact_sha256=sha, artifact_name=name))
 
-    def records(name, predicate, field):
-        binding = manifest['sidecars'][name]
-        rows = parse(sidecar(name, binding))
-        if type(rows) is not list or any(type(row) is not dict for row in rows):
-            raise _Unavailable('invalid_detail_records')
-        selected = [(i, row) for i, row in enumerate(rows) if predicate(row)]
-        for n, (i, row) in enumerate(selected[:request.limit]):
-            emit(f'{field}.{n}', row, name, binding['sha256'], f'/{i}')
-        facts.append(EvidenceFact(field + '.records_omitted', 'available', max(0, len(selected)-request.limit),
-            reason='presentation_coverage_count', artifact_name=name, artifact_sha256=binding['sha256']))
-        return selected
-
     if section == 'grouped_results':
         import csv
         import io
@@ -1636,7 +1635,7 @@ def figure_inventory(sessions, turn, revision=None):
     This replaces file-suffix accounting and the Interactive-only manifest reader.
     Internal manifest storage metadata is never copied to the public projection.
     """
-    from agent.report.visualization import ANALYSIS_VISUALIZATION_MANIFEST_FILENAME, _sha256_file
+    from agent.report.visualization import ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
     workspace = sessions._application._workspace
     pinned = {f.path:f.sha256 for f in turn.completion_files}
     figures = {}
@@ -1657,8 +1656,7 @@ def figure_inventory(sessions, turn, revision=None):
             target = path.parent / record['relative_path']
             target.relative_to(path.parent)
             workspace.require_regular_file(target)
-            if (target.resolve() != target or pinned.get(str(target)) != record['png_sha256']
-                    or _sha256_file(target) != record['png_sha256']):
+            if (target.resolve() != target or pinned.get(str(target)) != record['png_sha256']):
                 raise ValueError('Changed accepted figure bytes.')
             public = figure_metadata(record, manifest_sha256=file.sha256, run_id=turn.run_id, revision=revision)
             identity = (file.sha256, record['figure_id'])

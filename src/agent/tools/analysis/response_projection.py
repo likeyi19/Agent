@@ -6,7 +6,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from agent.tools._file_identity import checked_file, file_closure, snapshots, unchanged
+from agent.tools._file_identity import checked_file, pins as file_pins, snapshots, unchanged
 from agent.tools.data.authority_context import current
 from .sequence_prediction import library, write
 
@@ -41,14 +41,18 @@ def populations(prediction, observed=None):
     genes = prediction.obs.target_gene.to_numpy() if pt else np.full(len(ids), info['query_stimulated_label'])
     if not len(ids) or not pd.MultiIndex.from_arrays([ids,genes]).is_unique or pd.isna(ids).any() or pd.isna(genes).any():
         raise ValueError('Expected distinct source cell and condition pairs')
-    codes, unique = pd.factorize(ids, sort=False)
-    first = np.flatnonzero(~pd.Index(ids).duplicated())
     controls = np.asarray(prediction.obsm['X_epiagent_control' if pt else 'X_epiagent_resting'])
     predicted = np.asarray(prediction.obsm['X_epiagent_pt' if pt else 'X_epiagent_osp'])
-    if not np.array_equal(controls, controls[first][codes]):
-        raise ValueError('Inconsistent shared controls')
+    unique = ids
+    if pt:
+        codes, unique = pd.factorize(ids, sort=False)
+        first = np.flatnonzero(~pd.Index(ids).duplicated())
+        shared = controls[first]
+        if not np.array_equal(controls, shared[codes]):
+            raise ValueError('Inconsistent shared controls')
+        controls = shared
     groups = [('Input', unique, info.get('control_label' if pt else 'query_resting_label', 'Control'),
-               controls[first], source), ('Prediction', ids, genes, predicted, source)]
+               controls, source), ('Prediction', ids, genes, predicted, source)]
     if observed is not None:
         groups.append(('Measured', *observed))
     frames, vectors = [], []
@@ -75,8 +79,9 @@ def measured(pred, path, checksum, args, parent, pins, pt):
     model_path = parent['arguments']['trained_model_path']
     model_sha = parent['arguments']['trained_model_sha256']
     owner = rep.OWNERS[rep.PT_TRAIN if pt else rep.OSP_TRAIN]
-    training = owner.load(model_path, model_sha)[0]['training']
-    trained = owner.publication.verify_publication(model_path, expected_sha256=model_sha)
+    manifest, trained = owner.publication.selected(model_path, model_sha)
+    training = manifest['training']
+    checked_file(trained['model_path'], trained['model_sha256'])
     if (info['checkpoint_sha256'] != trained['model_sha256'] or
             info['trained_model_sha256' if pt else 'trained_manifest_sha256'] != model_sha):
         raise ValueError('Changed prediction encoder')
@@ -90,10 +95,13 @@ def measured(pred, path, checksum, args, parent, pins, pt):
             options.setdefault('reference_matrix_semantics', info.get('input_measurement'))
         data, _, extra = _prepare_native_reference(pred, reference, options, checksum, catalog, pt=pt)
         pins.update(extra)
-        vocab = catalog.get(info['model_resource'])['resource']['files']['vocabulary']
-        checked_file(vocab['path'], info['vocabulary_sha256'])
-        pins[vocab['path']] = info['vocabulary_sha256']
-        if (not data.var_names.equals(_vocabulary(vocab['path'])[1])
+        if not extra:
+            vocab = catalog.get(info['model_resource'])['resource']['files']['vocabulary']
+            checked_file(vocab['path'], info['vocabulary_sha256'])
+            pins[vocab['path']] = info['vocabulary_sha256']
+            if not data.var_names.equals(_vocabulary(vocab['path'])[1]):
+                raise ValueError('Measured states require the full ordered native cCRE axis')
+        if (not pt and not data.var_names.equals(pred.var_names)
                 or data.uns.get('preprocessing', 'epiagent.preprocessing.global_TFIDF') != 'epiagent.preprocessing.global_TFIDF'
                 or data.uns.get('model_resource',info['model_resource']) != info['model_resource'] or
                 not data.obs_names.is_unique or any(data.uns.get(k) != info[k]
@@ -173,7 +181,8 @@ def execute(args, identity):
     source = path.with_name('manifest.json')
     reference = measured_reference(args)
     before = snapshots([path, source, *([reference] if reference else [])])
-    pins = {item['path']:item['sha256'] for item in file_closure(before)}
+    sources = file_pins(before)
+    pins = {item['path']:item['sha256'] for item in sources}
     pred = ad.read_h5ad(path, backed='r')
     try:
         pt = pred.uns.get('matrix_semantics') == 'pt_predicted_tfidf'
@@ -199,14 +208,14 @@ def execute(args, identity):
         repeated_coordinates=len(frame)-len(np.unique(xy,axis=0)), draw_order='seeded permutation')
     ad.AnnData(obs=frame, obsm={'X_umap':xy}, uns={'projection':metadata}).write_h5ad(root/'states.h5ad')
     owner = rep.OWNERS[rep.PROJECT]
-    sources = file_closure(pins)
+    sources = sorted([*sources, *file_pins(set(pins) - before.keys())], key=lambda row: row['path'])
     if any(pins[row['path']] != row['sha256'] for row in sources):
         raise ValueError('Projection source changed')
     unchanged(before)
     result = dict(status='success', method='epiagent', species='human', n_cells=len(frame),
                   runtime_seconds=time.monotonic()-start)
     record = dict(arguments=args, contract=owner.CONTRACT, profile=owner.publication.profile, result=result,
-        sources=sources, files=file_closure(root.iterdir()), native_completion='succeeded', execution_identity=identity,
+        sources=sources, files=file_pins(root.iterdir()), native_completion='succeeded', execution_identity=identity,
         provenance=metadata)
     sha = write(root/'manifest.json', record)
     if current() is not None:

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import shutil
 
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools._native_process import run, r_environment
 from agent.tools.data.liftover_chain import native_chain_path
 from .gwas_inputs import chrom_name, scope_id
@@ -35,7 +35,7 @@ def _convert(trait, destination, entry):
     executable = shutil.which('liftOver')
     if executable is None:
         raise ValueError('Native UCSC liftOver is not installed on the configured PATH.')
-    software, = file_closure([Path(executable).resolve()])
+    software, = file_pins([Path(executable).resolve()])
     resource = entry['resource']
     sizes = {}
     with open(resource['input_fai']['path'], encoding='utf-8') as stream:

@@ -237,6 +237,19 @@ def association(left_ids, left, right_ids, right, *, offset=0, limit=8, left_sou
                 **_page(rows, offset, len(pairs)))
 
 
+def _eligible_field(item, axis, include_numeric):
+    encoding = item.attrs.get('encoding-type')
+    if isinstance(item, h5py.Dataset):
+        if axis == 'uns':
+            return item.ndim == 0
+        return item.ndim <= (2 if axis == 'obsm' else 1) and (
+            axis != 'obs' or include_numeric or 'categories' in item.attrs
+            or h5py.check_string_dtype(item.dtype) is not None)
+    return axis in ('obs', 'var') and (
+        encoding in ('categorical', 'nullable-string-array')
+        or include_numeric and encoding in ('nullable-integer', 'nullable-boolean', 'nullable-float'))
+
+
 def has_field(path, name, *, axis='obs'):
     """Check the actual declared axis, including an explicitly named field."""
     if axis not in ('obs', 'var', 'uns', 'obsm'):
@@ -254,19 +267,20 @@ def has_field(path, name, *, axis='obs'):
         field = metadata_item(handle, axis + '/' + name)
         if field is None:
             return False
-        return bool(isinstance(field, h5py.Dataset) and field.ndim <= (0 if axis == 'uns' else 2 if axis=='obsm' else 1)
-                    or axis != 'uns' and field.attrs.get('encoding-type') == 'categorical')
+        return _eligible_field(field, axis, include_numeric=axis == 'obs')
 
 
 def fields(path, *, axis='obs', include_numeric=False):
     """Inspect shallow field identities, without decoding matrix or field values."""
     if axis not in ('obs', 'var', 'uns', 'obsm'):
         raise ValueError('Unknown source field axis.')
-    if is_label_table(path):
+    from contextlib import nullcontext
+    if not isinstance(path, h5py.File) and is_label_table(path):
         return table_fields(path) if axis == 'obs' else []
-    with h5py.File(path, 'r') as handle:
+    with (nullcontext(path) if isinstance(path, h5py.File) else h5py.File(path, 'r')) as handle:
         from .peak_h5ad import inspect
-        inspect(handle, require_matrix=False, observation_fields=())
+        if not isinstance(path, h5py.File):
+            inspect(handle, require_matrix=False, observation_fields=())
         if axis not in handle:
             return []
         if not isinstance(handle.get(axis, getlink=True), h5py.HardLink):
@@ -275,13 +289,7 @@ def fields(path, *, axis='obs', include_numeric=False):
         names = obs.attrs['column-order'] if axis not in ('uns','obsm') else tuple(obs)
         if any(not isinstance(obs.get(key, getlink=True), h5py.HardLink) for key in names):
             raise ValueError('Indirect observation fields are unsupported.')
-        return [str(key) for key in names
-                if ((axis != 'obs' or include_numeric) and isinstance(obs[key], h5py.Dataset) and obs[key].ndim <= (0 if axis == 'uns' else 2 if axis=='obsm' else 1)
-                    or obs[key].attrs.get('encoding-type') in ('categorical', 'string-array', 'nullable-string-array')
-                    or include_numeric and obs[key].attrs.get('encoding-type') in ('nullable-integer', 'nullable-boolean', 'nullable-float')
-                    or 'categories' in obs[key].attrs
-                    or isinstance(obs[key], h5py.Dataset) and h5py.check_string_dtype(obs[key].dtype) is not None)
-                and (axis != 'uns' or isinstance(obs[key], h5py.Dataset) and obs[key].ndim == 0)]
+        return [str(key) for key in names if _eligible_field(obs[key], axis, include_numeric)]
 
 
 def _series(item):

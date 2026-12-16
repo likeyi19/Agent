@@ -9,7 +9,7 @@ import zlib
 
 from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshot
+from agent.tools._file_identity import pins as verified_files, snapshot
 from agent.tools._native_process import NativeExecutionError
 from .sequence_prediction import library
 
@@ -58,7 +58,7 @@ def qualify(resource):
 
 @lru_cache(maxsize=8)
 def _checked_index(path, sha, stat_identity):
-    pin, = file_closure([path])
+    pin, = verified_files([path])
     if pin['sha256'] != sha or snapshot(path) != stat_identity:
         raise ValueError('Installed Catalog index changed.')
 

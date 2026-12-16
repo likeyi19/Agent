@@ -54,7 +54,7 @@ def prepare_matrix(data, vocabulary, *, assembly, reference_assembly,
         raise ValueError('Source and cCRE reference assemblies must agree')
     if data.X is None:
         raise ValueError('A measured matrix is required')
-    target, names = _vocabulary(vocabulary)
+    target, names = vocabulary if isinstance(vocabulary, tuple) else _vocabulary(vocabulary)
     canonical_names = coordinate_source == "feature_names" and coordinate_system == "zero_based_half_open"
     if canonical_names and data.var_names.equals(names):
         return data, 'ordered_cCRE_matrix'
@@ -109,7 +109,7 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
         raise ValueError('Source and model vocabulary assemblies differ')
     path = str(path)
     with h5py.File(path, 'r') as handle:
-        obs = read_elem(handle['obs'])
+        axis = None
         if 'uns' in handle and 'assembly' in handle['uns'] and read_elem(handle['uns']['assembly']) != assembly:
             raise ValueError('Declared assembly differs from the source')
         measurement = matrix_measurement(handle, 'X')
@@ -118,14 +118,17 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
         measured = (measurement or declared_measurement) in MEASUREMENTS and not (
             measurement and declared_measurement and measurement != declared_measurement)
         if measured and 'X' in handle and handle['X'].attrs.get('encoding-type') not in ('null', b'null'):
-            var = read_elem(handle['var'])
-            _, names = _vocabulary(vocabulary['path'])
-            if var.index.equals(names):
+            from agent.tools.analysis.peak_h5ad import _axis_names
+            var = pd.Index(_axis_names(handle, 'var'))
+            axis = _vocabulary(vocabulary['path'])
+            _, names = axis
+            if var.equals(names):
                 return ad.read_h5ad(path), 'ordered_cCRE_matrix', path, checksum
-            if len(var) == len(names) and var.index.is_unique:
-                order = var.index.get_indexer(names)
+            if len(var) == len(names) and var.is_unique:
+                order = var.get_indexer(names)
                 if (order >= 0).all():
                     return ad.read_h5ad(path)[:, order], 'reordered_cCRE_matrix', path, checksum
+        obs = read_elem(handle['obs'])
     lineage = population_ancestry(path, checksum, context) if context is not None else {(path,checksum):range(len(obs))}
     for (source, source_sha), positions in lineage.items():
         if not scientific_properties(source, ('fragment_storage',)).get('fragment_storage'):
@@ -165,7 +168,7 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
             if not matrix.obs_names.equals(obs.index):
                 raise ValueError('Native region matrix changed selected cell order')
             matrix.obs = obs.copy()
-            matrix, route = prepare_matrix(matrix, vocabulary['path'], assembly=assembly,
+            matrix, route = prepare_matrix(matrix, axis or vocabulary['path'], assembly=assembly,
                                            reference_assembly=reference_assembly)
             if route == 'summed_peak_signal':
                 raise ValueError('Native count matrix differs from the model vocabulary')
@@ -178,6 +181,6 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
                 raise ValueError('Model preprocessing requires count-like accessibility, a supported measurement declaration, or source fragments')
     data = ad.read_h5ad(path)
     coordinate_source = 'var_columns' if {'chrom', 'start', 'end'} <= set(data.var) else 'feature_names'
-    matrix, route = prepare_matrix(data, vocabulary['path'], assembly=assembly,
+    matrix, route = prepare_matrix(data, axis or vocabulary['path'], assembly=assembly,
                                    reference_assembly=reference_assembly, coordinate_source=coordinate_source)
     return matrix,route,path,checksum

@@ -10,7 +10,7 @@ from time import monotonic
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from . import meme_suite, motif_figures, motif_inputs, motif_resources, motif_results
 from .native_publication import NativePublication
@@ -165,7 +165,7 @@ def publish(args, identity, root, parameters, provenance, sources, summary, star
                  native_completion='succeeded')
     value['output_files'] = sorted(str(path.relative_to(root)) for path in root.rglob('*')
                                    if not path.is_dir() and path.name != 'manifest.json')
-    value['files'] = file_closure(root / name for name in publication_files(value))
+    value['files'] = file_pins(root / name for name in publication_files(value))
     value['result'] = dict(summary, runtime_seconds=monotonic() - start)
     path = root / 'manifest.json'
     return result(value, path, write(path, value))
@@ -183,7 +183,7 @@ def _replot(args, identity, root, parameters, start):
                 if not Path(pin['path']).name.startswith('motif-') or Path(pin['path']).suffix not in ('.pdf', '.png')
                 or Path(pin['path']).parent != parent_root}
     before = snapshots([parent['path'], *(pin['path'] for pin in required.values())])
-    pins = file_closure(before)
+    pins = file_pins(before)
     if any(row['sha256'] != (parent['sha256'] if row['path'] == parent['path']
            else required[str(Path(row['path']).relative_to(parent_root))]['sha256']) for row in pins):
         raise ValueError('An accepted motif scientific file changed.')
@@ -353,7 +353,7 @@ def _execute(args, identity):
         lib.check(entry)
     pins.extend(pin for entry in (*genomes.values(), motif_collection) for pin in entry['files'])
     if parent is not None:
-        pin, = file_closure([parent['path']])
+        pin, = file_pins([parent['path']])
         if pin['sha256'] != parent['sha256']:
             raise ValueError('Selected landscape identity changed.')
         pins.append(pin)

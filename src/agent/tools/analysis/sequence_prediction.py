@@ -6,7 +6,6 @@ ordered sequences separately from scores. Reads never repeat inference.
 """
 import csv
 import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +17,7 @@ from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools.data.authority_context import current, owned_verification
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools._file_identity import read_json
 from agent.tools.data import scatac_matrix_contract as matrix
 
@@ -120,6 +119,9 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
     """Preserve original labels, order, source bytes and exact extraction semantics."""
     from Bio import SeqIO
     rows, sources, reference = [], [], None
+    index = args.get('sequence_index')
+    if index is not None and (type(index) is not int or index < 1):
+        raise ValueError('sequence_index must identify an existing 1-based candidate in the selected source')
     inline = args.get('sequence')
     path = args.get('sequence_path')
     if (inline is None) == (path is None):
@@ -127,17 +129,46 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
     if inline is not None:
         if args.get('sequence_sha256') is not None:
             raise ValueError('Inline DNA does not accept a file identity')
+        if index not in (None, 1):
+            raise ValueError('Inline DNA has only one sequence')
         rows = [dict(original_header='inline sequence', original_sequence=inline, sequence=inline)]
     else:
-        if not epizoo and Path(path).stat().st_size > 32 * 1024**2:
+        if index is None and not epizoo and Path(path).stat().st_size > 32 * 1024**2:
             raise ValueError('Sequence input exceeds the 32 MiB execution bound')
-        sources = file_closure([path])
+        sources = file_pins([path])
         if sources[0]['sha256'] != args.get('sequence_sha256'):
             raise ValueError('Sequence input changed from its captured identity')
-        with open(path) as stream:
-            first = next((line for line in stream if line.strip()), '')
-        if first.startswith('>'):
-            for r in SeqIO.parse(path, 'fasta'):
+        with open(path, 'rb') as stream:
+            first = next((line for line in stream if line.strip()), b'')
+            fasta_input = first.startswith(b'>')
+            if index is not None:
+                from io import StringIO
+                stream.seek(0)
+                number = 0
+                selected = bytearray()
+                for line in stream:
+                    if fasta_input:
+                        if line.startswith(b'>'):
+                            number += 1
+                    elif line.partition(b'#')[0].strip():
+                        number += 1
+                    else:
+                        continue
+                    if number > index:
+                        break
+                    if number == index:
+                        selected.extend(line)
+                        if not epizoo and len(selected) > 32 * 1024**2:
+                            raise ValueError('Selected sequence exceeds the 32 MiB execution bound')
+                        if not fasta_input:
+                            break
+                if not selected:
+                    raise ValueError('sequence_index must identify an existing 1-based candidate in the selected source')
+                path_input = StringIO(selected.decode())
+            else:
+                path_input = path
+        if fasta_input:
+            for r in SeqIO.parse(path_input, 'fasta'):
                 rows.append(dict(original_header=r.description, original_sequence=str(r.seq), sequence=str(r.seq)))
                 if len(rows) > max_records:
                     raise ValueError(f'Execution supports at most {max_records} records per request')
@@ -153,7 +184,7 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
                 raise ValueError('This model is qualified for human conditions; nonhuman BED input is not supported')
             reference = genome
             sources += genome_entry['files']
-            table = pd.read_csv(path, sep='\t', comment='#', header=None, dtype=str, keep_default_na=False)
+            table = pd.read_csv(path_input, sep='\t', comment='#', header=None, dtype=str, keep_default_na=False)
             if not 3 <= table.shape[1] <= 6 or not 0 < len(table) <= max_records:
                 raise ValueError(f'Supply BED3 through BED6 contiguous intervals, at most {max_records} records; BED12 blocks are not contiguous sequences')
             with pysam.FastaFile(genome['genome']['fasta']['path'], filepath_index=genome['genome']['fai']['path']) as fasta:
@@ -173,11 +204,6 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
                                       coordinates='0-based half-open; exact interval; no genomic expansion')))
     if not rows or len(rows) > max_records:
         raise ValueError(f'Supply between one and {max_records} sequence records')
-    index = args.get('sequence_index')
-    if index is not None:
-        if type(index) is not int or not 1 <= index <= len(rows):
-            raise ValueError('sequence_index must identify an existing 1-based candidate in the selected source')
-        rows = [rows[index-1]]
     # Exact accepted genomic ancestry is available through the existing operation
     # proof context. A FASTA port does not erase a known nonhuman origin.
     context = current()
@@ -218,7 +244,7 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
                 sequence_id = source_id
         row.update(sequence=seq, sequence_id=sequence_id,
                    sequence_sha256=hashlib.sha256(seq.encode('ascii')).hexdigest(),
-                   ordinal=i + 1)
+                   ordinal=index or i + 1)
         if not epizoo:
             row['native_zero_padding'] = context_bases - len(seq)
         elif sequence_id in accepted_records:
@@ -348,7 +374,7 @@ def execute(values, execution_identity=None):
         fig.colorbar(plot, ax=ax, label=MEASUREMENTS[head]); fig.tight_layout()
         fig.savefig(stage / 'scores.png', dpi=120)
         cancellation_checkpoint()
-        if file_closure(r['path'] for r in sources) != sources:
+        if file_pins(r['path'] for r in sources) != sources:
             raise AuthorityError('Sequence or selected scientific resource changed during prediction')
         names = ('sequence-records.json','sequences.fasta','scores.tsv','predictions.npz','metadata.json','scores.png')
         for name in names: os.link(stage / name, root / name)
@@ -395,14 +421,15 @@ def publish(args, execution_identity, kind, contract, summary, sources, names, p
     root = Path(args['output_dir'])
     value = dict(contract=contract, kind=kind, profile=publication_type(kind)['profile'], arguments=args,
         execution_identity=execution_identity, result=summary,
-        files=file_closure(root / name for name in names), sources=sources, provenance=provenance)
+        files=file_pins(root / name for name in names), sources=sources, provenance=provenance)
     path = root / 'manifest.json'; sha = write(path, value)
     if current() is not None: current().register_execution(authority_kind(kind), root, execution_identity)
     return verifier(kind)(path, expected_sha256=sha)
 
 
 def load(path, sha=None):
-    value = read(path, sha)
+    context = current()
+    value = context.read_manifest(path, sha, read) if context is not None else read(path, sha)
     definition = publication_type(value['kind'])
     if value['contract'] != definition['contract']:
         raise AuthorityError('Unknown sequence publication')
@@ -411,7 +438,7 @@ def load(path, sha=None):
     expected = set(definition['names'] + sequence_figure_names(value['kind'], value['result']))
     if {f['path'] for f in value['files']} != {str(Path(path).parent / n) for n in expected} or len(value['files']) != len(expected):
         raise AuthorityError('Sequence publication membership differs')
-    return value, file_closure([path])[0]['sha256']
+    return value, sha if sha is not None else file_pins([path])[0]['sha256']
 
 
 def result(value, path, sha):
@@ -424,7 +451,7 @@ def result(value, path, sha):
 
 def _verify(path, sha, kind):
     value, actual = load(path, sha)
-    if value['kind'] != kind or file_closure(r['path'] for r in value['files'] + value['sources']) != sorted(value['files'] + value['sources'], key=lambda r:r['path']):
+    if value['kind'] != kind or file_pins(r['path'] for r in value['files'] + value['sources']) != sorted(value['files'] + value['sources'], key=lambda r:r['path']):
         raise AuthorityError('Sequence publication or source integrity changed')
     # The native receipt is bound to this producing execution and exact artifacts.
     # No inference, extraction, or observed-data metrics are rerun on reads.
@@ -485,6 +512,10 @@ def describe(path, sha, context):
     files = context.files([path, *(r['path'] for r in value['files'])])
     if [r for r in files if r['path'] != str(path)] != value['files']:
         raise AuthorityError('Sequence artifact integrity changed')
+    return description(path, actual, value, files, context)
+
+
+def description(path, actual, value, files, context):
     kind = authority_kind(value['kind'])
     identity = dict(kind=kind, manifest=value, files=files, historical_sources=value['sources'],
         execution_identity=context.execution_for(kind, path), profile=value['profile'], verifier=VERIFIER)
@@ -528,7 +559,7 @@ def execute_evaluation(values, execution_identity=None):
         return epizoo_sequence.execute(epizoo_sequence.EVAL_KIND, args, execution_identity)
     prediction = verify_prediction(args['prediction_manifest_path'], expected_sha256=args['prediction_manifest_sha256'])
     truth_path = args['observations_path']
-    sources = file_closure([args['prediction_manifest_path'], prediction['scores_path'], truth_path])
+    sources = file_pins([args['prediction_manifest_path'], prediction['scores_path'], truth_path])
     if next(r['sha256'] for r in sources if r['path'] == truth_path) != args['observations_sha256']:
         raise ValueError('Observed measurement table changed')
     with open(prediction['scores_path'], newline='') as stream:
@@ -578,7 +609,7 @@ def execute_evaluation(values, execution_identity=None):
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()): raise ValueError('Evaluation output already exists')
     write(root / 'metrics.json', summary)
-    if file_closure(r['path'] for r in sources) != sources: raise AuthorityError('Evaluation inputs changed')
+    if file_pins(r['path'] for r in sources) != sources: raise AuthorityError('Evaluation inputs changed')
     cancellation_checkpoint()
     return publish(args, execution_identity, EVAL_KIND, EVAL_CONTRACT, summary, sources, ('metrics.json',),
                    dict(prediction_manifest_sha256=args['prediction_manifest_sha256']))

@@ -409,7 +409,6 @@ class H5ADUploadAdmission:
                         raise UploadError('UPLOAD_CONFLICT')
             self._check_directories()
             fresh = not paired and accepted is None and components[0]['stream'] is not None
-            registration_source = destination
             for component in components:
                 stream, temporary = component['stream'], component['temporary']
                 if stream is not None:
@@ -422,7 +421,8 @@ class H5ADUploadAdmission:
                     if not stat.S_ISREG(staged.st_mode):
                         raise UploadError('UPLOAD_STORAGE_INVALID')
                 else:
-                    _, sha, size = self.resources._source(component['path'], integrity=True)
+                    _, sha, size, observed = self.resources._source(component['path'], integrity=True, include_snapshot=True)
+                    component['verified'] = _PublishedUpload(component['path'], observed, sha)
                     if (component['digest'].hexdigest(), component['size']) != (sha, size):
                         raise UploadError('UPLOAD_CONFLICT')
             published = []
@@ -443,6 +443,7 @@ class H5ADUploadAdmission:
                 self._sync_directory(self.completed)
                 self._sync_directory(self.staging)
             source = components[0]
+            registration_source = source.get('verified', destination)
             if fresh:
                 writer = source['stream']
                 live = os.fstat(writer.fileno())
@@ -459,7 +460,7 @@ class H5ADUploadAdmission:
             index_arguments = {}
             if paired:
                 index = components[1]
-                index_arguments = {'source_index_path': index['path'],
+                index_arguments = {'source_index_path': index.get('verified', index['path']),
                     'expected_source_index_sha256': index['digest'].hexdigest(),
                     'expected_source_index_size_bytes': index['size']}
             if not fresh:

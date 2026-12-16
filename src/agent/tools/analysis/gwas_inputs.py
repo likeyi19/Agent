@@ -7,7 +7,7 @@ from agent.orchestration.scientific_inputs import (
 )
 from agent.schemas import StepOutputRef
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools.data.scatac_reference import standardized_scope_mappings
 from . import ccre_evolution as ccre, ccre_refinement, motif_inputs as intervals
 
@@ -147,7 +147,7 @@ def source_info(args, role):
     path = args.get(role + '_path')
     if not path:
         return None
-    pin, = file_closure([path])
+    pin, = file_pins([path])
     if args.get(role + '_sha256', pin['sha256']) != pin['sha256']:
         raise ValueError(f'The selected {role} file changed.')
     return pin
@@ -301,7 +301,7 @@ def member_selections(args, *, counts_only=False):
         source_pins = [*pins.values(), *beds.values(), embedding,
             dict(path=args['landscape_path'], sha256=args['landscape_sha256']),
             dict(path=lineage['model_manifest_path'], sha256=lineage['model_manifest_sha256'])]
-    actual = {row['path']: row['sha256'] for row in file_closure(pin['path'] for pin in source_pins)}
+    actual = {row['path']: row['sha256'] for row in file_pins(pin['path'] for pin in source_pins)}
     if any(actual[pin['path']] != pin['sha256'] for pin in source_pins):
         raise ValueError('An accepted model or landscape file changed on disk.')
     selections, backgrounds = {}, {}

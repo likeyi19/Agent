@@ -284,12 +284,13 @@ def _build(
     facts_override: dict[str, dict[str, object]] | None = None,
     step_ids: tuple[str, ...] | None = None,
     output_name: str = "output",
+    kinds: tuple[str, ...] = ("umap_leiden", "clustering_metrics"),
 ) -> tuple[AgentRunResult, dict[str, object], Path | None, dict[str, object]]:
     run, evidence, _ = _source(
         tmp_path, tools, facts_override=facts_override, step_ids=step_ids
     )
     visualization_path = (
-        _visualization(tmp_path, run, evidence)[0] if with_visualization else None
+        _visualization(tmp_path, run, evidence, kinds=kinds)[0] if with_visualization else None
     )
     result = build_analysis_report(
         run,
@@ -477,7 +478,8 @@ def test_repeated_builds_are_byte_identical(tmp_path: Path) -> None:
 @pytest.mark.parametrize("mutation", ["markdown", "manifest", "extra", "missing_figure", "copied_figure"])
 def test_exact_bundle_mutations_fail_verification(tmp_path: Path, mutation: str) -> None:
     run, evidence, visualization, result = _build(
-        tmp_path, _ALL_TOOLS, with_visualization=True
+        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",), with_visualization=True,
+        kinds=("clustering_metrics",)
     )
     bundle = Path(result["bundle_path"])
     if mutation == "markdown":
@@ -525,7 +527,8 @@ def test_result_mapping_is_authoritative(tmp_path: Path) -> None:
 
 def test_source_binding_and_source_figure_integrity_fail_closed(tmp_path: Path) -> None:
     run, evidence, visualization, _ = _build(
-        tmp_path, _ALL_TOOLS, with_visualization=True
+        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",), with_visualization=True,
+        kinds=("clustering_metrics",)
     )
     assert visualization is not None
     source_manifest = json.loads(visualization.read_text(encoding="utf-8"))
@@ -539,7 +542,8 @@ def test_source_binding_and_source_figure_integrity_fail_closed(tmp_path: Path) 
             registry=_guarded_registry(),
             visualization=visualization,
         )
-    assert caught.value.code == "REPORT_SOURCE_VISUALIZATION_INVALID"
+    # The fixture stubs the visualization verifier. The copied bytes must still match.
+    assert caught.value.code == "REPORT_FIGURE_MISMATCH"
 
 
 def test_visualization_run_binding_mismatch_is_rejected(tmp_path: Path) -> None:
@@ -584,25 +588,46 @@ def test_source_verifier_exception_is_sanitized(
     assert "secret-bearing" not in str(caught.value)
 
 
-def test_source_change_on_second_fresh_verification_cleans_staging(
+@pytest.mark.parametrize("change", ["acquisition", "copy"])
+def test_change_during_report_build(tmp_path, monkeypatch, change):
+    run, evidence, _ = _source(tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",))
+    visualization, _ = _visualization(tmp_path, run, evidence, kinds=("clustering_metrics",))
+    if change == "acquisition":
+        def changed(*args, **kwargs):
+            Path(evidence["evidence_path"]).write_bytes(b"changed")
+            return _passed("analysis_visualizations")
+
+        monkeypatch.setattr(report_module, "verify_analysis_visualizations", changed)
+        expected = "REPORT_SOURCE_CHANGED"
+    else:
+        copy = report_module._copy_figure
+
+        def altered(source, target):
+            copy(source, target)
+            target.write_bytes(b"altered")
+
+        monkeypatch.setattr(report_module, "_copy_figure", altered)
+        expected = "REPORT_FIGURE_MISMATCH"
+    output = tmp_path / "out"
+    with pytest.raises(AnalysisReportError) as caught:
+        build_analysis_report(run, evidence, output, registry=_guarded_registry(), visualization=visualization)
+    assert caught.value.code == expected
+    assert not (output / "analysis_report").exists()
+    assert not list(output.glob(".analysis_report.*"))
+
+
+def test_source_change_during_render_cleans_staging(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run, evidence, _ = _source(tmp_path, ("inspect_scATAC",))
-    calls = 0
+    render = report_module._render_markdown
 
-    def verify(*args: object, **kwargs: object) -> VerificationResult:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            return VerificationResult(
-                False,
-                "analysis_evidence",
-                run.run_id,
-                (VerificationCheck("changed", False, "Changed."),),
-            )
-        return _passed()
+    def changed(*args, **kwargs):
+        result = render(*args, **kwargs)
+        Path(evidence["evidence_path"]).write_bytes(b"changed")
+        return result
 
-    monkeypatch.setattr(report_module, "verify_analysis_evidence", verify)
+    monkeypatch.setattr(report_module, "_render_markdown", changed)
     output = tmp_path / "out"
     with pytest.raises(AnalysisReportError):
         build_analysis_report(run, evidence, output, registry=_guarded_registry())

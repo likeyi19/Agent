@@ -119,9 +119,9 @@ def main():
         write('execution.json',receipt)
         produced=[]
         for path in sorted(work.rglob('*')):
-            if path.is_dir(): continue
-            if before.get(path) == checksum(path): continue
             if path.is_symlink(): raise ValueError('Native-produced symbolic links are not portable outputs')
+            if path.is_dir(): continue
+            if path in before and before[path] == checksum(path): continue
             target=objects/('file-'+str(len(produced))+path.suffix);shutil.copyfile(path,target)
             produced.append(dict(name=str(path.relative_to(work)),file=target.name))
         if (root/'stdout.txt').stat().st_size:

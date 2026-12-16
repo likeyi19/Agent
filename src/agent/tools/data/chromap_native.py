@@ -13,9 +13,9 @@ from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools._native_process import run, r_environment
 from agent.tools.analysis.native_matrix import NativeInvocationError, arguments as path_arguments, native_kwargs
 from agent.tools.analysis.native_publication import NativePublication
-from agent.tools.analysis.sequence_prediction import read, write
+from agent.tools.analysis.sequence_prediction import write
 from .authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 
 TOOL = 'run_chromap'
 KIND = 'native_chromap'
@@ -113,12 +113,12 @@ def execute(values, execution_identity=None):
         if args.get(key) is None:
             continue
         paths = args[key] if isinstance(args[key], list) else [args[key]]
-        if len(paths) > 32 or not paths:
-            raise ValueError('Native input lane list exceeds execution bound')
+        if not paths:
+            raise ValueError('Supply at least one input lane')
         for path in paths:
             if ',' in str(path):
                 raise ValueError('Chromap comma-separated source lists cannot represent a path containing a comma')
-            pins = file_closure([path])
+            pins = file_pins([path])
             expected = args.get(key.removesuffix('_path') + '_sha256')
             if expected is not None and pins[0]['sha256'] != expected:
                 raise AuthorityError('Native Chromap input identity changed')
@@ -126,7 +126,7 @@ def execute(values, execution_identity=None):
     executable = Path(os.environ.get('AGENT_CHROMAP_BIN', ''))
     if not executable.is_absolute() or not executable.is_file():
         raise ValueError('Provision the native Chromap executable through AGENT_CHROMAP_BIN')
-    implementation = file_closure([executable.resolve()])
+    implementation = file_pins([executable.resolve()])
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Output directory is not empty; retry requires a new authorized execution')
@@ -157,10 +157,10 @@ def execute(values, execution_identity=None):
             if not message or peak_h5ad._PATH.search(message) or any(ord(c)<32 for c in message):
                 message='Native Chromap failed; its private diagnostic is retained'
             raise NativeInvocationError(message)
-        if not (stage / filename).is_file():
+        if (stage / filename).is_symlink() or not (stage / filename).is_file():
             raise AuthorityError('Chromap did not produce its declared output')
         expected = {p['path']: p for p in sources + implementation}
-        sources = file_closure(expected)
+        sources = file_pins(expected)
         if sources != sorted(expected.values(), key=lambda p: p['path']):
             raise AuthorityError('Chromap source or executable changed during invocation')
         patched = implementation[0]['sha256'] == '7ba402d0d69d08fedd525a4de83a4dd749670e88d4de507c236b07f03a285649'
@@ -171,10 +171,11 @@ def execute(values, execution_identity=None):
             source_identity=dict(files=[{k:p[k] for k in ('sha256', 'size_bytes')} for p in sources]),
             software_versions=dict(chromap=version, support_representation=receipt['support_representation']),
             measurement='native_chromap_bed_mappings' if args['function_name'] == 'map' else 'native_reference_index', limitations=LIMITATIONS)
-        cancellation_checkpoint(); shutil.copyfile(stage / filename, root / filename)
+        cancellation_checkpoint()
+        (stage / filename).rename(root / filename)
         write(root / 'native-receipt.json', receipt); write(root / 'metadata.json', dict(summary=summary, receipt=receipt))
     value = dict(contract=CONTRACT, profile=PROFILE, arguments=args, execution_identity=execution_identity,
-        result=summary, files=file_closure(root / name for name in publication_files(dict(arguments=args))),
+        result=summary, files=file_pins(root / name for name in publication_files(dict(arguments=args))),
         sources=sources, native_completion='succeeded')
     cancellation_checkpoint(); path = root / 'manifest.json'; sha = write(path, value)
     if current() is not None: current().register_execution(KIND, root, execution_identity)

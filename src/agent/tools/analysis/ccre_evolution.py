@@ -11,7 +11,7 @@ import warnings
 
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -197,8 +197,12 @@ def _published_source(tool, path, sha):
         return posttrained(path, sha)
     from .sequence_prediction import read
     ancestor = EXTRACT if tool == LANDSCAPE else LANDSCAPE
-    if tool in (MACRO, MERGE) and read(path, sha)['contract'] == OWNERS[MERGE].CONTRACT:
-        ancestor = MERGE
+    if tool in (MACRO, MERGE):
+        from agent.tools.data.authority_context import current
+        context = current()
+        manifest = context.read_manifest(path, sha, read) if context is not None else read(path, sha)
+        if manifest['contract'] == OWNERS[MERGE].CONTRACT:
+            ancestor = MERGE
     return OWNERS[ancestor].load(path, sha)[0]
 
 
@@ -211,7 +215,7 @@ def _exact_sources(path, sha, pins):
     locators = {row['path']: row['sha256'] for row in pins}
     locators[str(path)] = sha
     before = snapshots(locators)
-    closure = file_closure(locators)
+    closure = file_pins(locators)
     if any(locators[row['path']] != row['sha256'] for row in closure):
         raise ValueError('Scientific files differ from the selected exact upstream result.')
     unchanged(before)
@@ -459,7 +463,7 @@ def execute(tool, args, identity):
         native_completion='succeeded', result=dict(status='success', n_tokens=lineage['n_tokens'],
             species=' and '.join(lineage['species'][role]['species'] for role in ROLES),
             runtime_seconds=time.monotonic() - start, summary=summary))
-    manifest['files'] = file_closure(root / name for name in _files(tool, manifest))
+    manifest['files'] = file_pins(root / name for name in _files(tool, manifest))
     path = root / 'manifest.json'
     sha = write(path, manifest)
     return owner.result(manifest, path, sha)

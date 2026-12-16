@@ -92,7 +92,9 @@ class VerificationContext:
         observed = snapshot(name)
         key = (name, sha, observed)
         if key not in self._manifests:
-            value = read(name, sha)
+            # A producer may have pinned the exact bytes before parsing the manifest.
+            pin = self._hashes.get((name, observed))
+            value = read(name, None if pin and pin['sha256'] == sha else sha)
             if snapshot(name) != observed:
                 raise AuthorityError('Scientific manifest changed during validation.')
             if sha is not None:
@@ -194,6 +196,7 @@ def execution_authorities(function):
         from agent.orchestration.annotation_runs import child_source_context
         from agent.orchestration.prior_outputs import merge_context
         sources = child_source_context()
+        outer = current()
         plan = args[1] if len(args) > 1 else kwargs.get('plan')
         if references(plan):
             from agent.orchestration.verification_authority import _load_context
@@ -201,18 +204,16 @@ def execution_authorities(function):
             if run_id is None:
                 raise AuthorityError('Historical execution requires durable run persistence.')
             context = _load_context(required_store(), run_id, 'historical_verified_sources.v1')
-            if sources is not None:
-                merge_context(context, sources)
-            context.defer_hash_cancellation = True
-            with authority_operation(context):
-                return function(*args, **kwargs)
-        if kwargs.get('durable_run_id') is None or kwargs.get('completed_steps'):
+        elif kwargs.get('durable_run_id') is None or kwargs.get('completed_steps'):
             return function(*args, **kwargs)
-        context = VerificationContext()
+        else:
+            context = VerificationContext()
+            if outer is not None:
+                context._hashes = outer._hashes
+                context._manifests = outer._manifests
         if sources is not None:
             merge_context(context, sources)
-        if context is not None:
-            context.defer_hash_cancellation = True
+        context.defer_hash_cancellation = True
         with authority_operation(context):
             return function(*args, **kwargs)
     return execute

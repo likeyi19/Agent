@@ -131,7 +131,7 @@ def accepted_parent_source(store, registry, source):
         return None
     semantic = registry.get(binding.tool_name).semantic_planning
     port = next(p for p in semantic.consumer_ports if p.name == producer.lineage_from_port)
-    validate_binding(binding, store=store, registry=registry, integrity=True)
+    validate_binding(binding, store=store, registry=registry)
     stored, authority, _, _ = _accepted(store, binding.run_id, binding.step_id, registry=registry)
     path = stored.resolved_arguments.get(port.members[0].field_name)
     return next((pin for pin in authority.record['historical_sources'] if pin['path'] == path), None)
@@ -280,10 +280,14 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_nu
         return dict(fields=[], complete=True)
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
     entries, unavailable = [], []
+    previous = None
     for location, file in _files(sessions, run, step, output_key).items():
         # Metadata discovery is shallow. Selected reading checks the exact bytes.
         try:
-            names = fields(file['path'], include_numeric=include_numeric)
+            identity = file['path'], file['sha256']
+            if previous != identity:
+                names = fields(file['path'], include_numeric=include_numeric)
+                previous = identity
             classifier_fields = (annotation_fields(file['path'], names)
                                  if location == 'result' and step.tool_name == 'predict_cell_types' else None)
         except (ValueError, OSError, KeyError):
@@ -330,7 +334,7 @@ def _column(sessions, run, step, selected, *, associate=False, include_numeric=F
     if location == 'source':
         # A source field must describe the exact entity axis of this result.
         own = files.get('result')
-        if own is not None:
+        if own is not None and (own['path'], own['sha256']) != (file['path'], file['sha256']):
             from agent.tools.analysis.categorical import axis, require_same_cells
             require_same_cells(ids, axis(own['path'], own['sha256']),
                 left_source=file['sha256'], right_source=own['sha256'])

@@ -127,8 +127,10 @@ def test_fresh_process(tmp_path):
         assert len(list(folder.glob('*.json'))) == 2
         (folder/'999999999999.pt').write_bytes(b'orphan')
         (root/'full'/'optimizer.pt').write_bytes(b'corrupt')
-        assert discover([attempt(root/'full')], 'latest')['step'] == 6
-        for allowed, key in [([],record['checkpoint']), ([attempt(root/'full')],record['checkpoint']),
+        # A receipt still identifies the exact saved step. Integrity is checked on load.
+        assert discover([attempt(root/'full')], 'latest') == record
+        assert discover([attempt(root/'full')], record['checkpoint']) == record
+        for allowed, key in [([],record['checkpoint']),
                              ([attempt(root/'partial')],'../model.pth')]:
             with pytest.raises(ValueError):
                 discover(allowed,key)
@@ -176,14 +178,27 @@ def test_atomic_and_restore_boundaries(tmp_path):
     equal(model.state_dict(), branch.state_dict())
     assert state.step == 3
     root = tmp_path/'first'
+    (root/'optimizer.pt').write_bytes(b'corrupt')
+    _, branch = start('weights-only', parent=pin, warm_start=True)
+    equal(model.state_dict(), branch.state_dict())
+    with pytest.raises(ValueError, match='integrity'):
+        start('corrupt-resume', parent=pin, horizon=6)
+    (root/'optimizer.pt').unlink()
+    _, branch = start('without-optimizer', parent=pin, warm_start=True)
+    equal(model.state_dict(), branch.state_dict())
+    with pytest.raises(ValueError, match='Unsafe'):
+        start('missing-resume', parent=pin, horizon=6)
     (root/'model.pth').chmod(0o644)
-    with pytest.raises(ValueError):
-        discover([attempt(root)], 'latest')
+    with pytest.raises(ValueError, match='Unsafe'):
+        start('public-model', parent=pin, warm_start=True)
     (root/'model.pth').rename(root/'old.pth')
     (root/'old.pth').chmod(0o600)
     (root/'model.pth').symlink_to(root/'old.pth')
-    with pytest.raises(ValueError):
-        discover([attempt(root)], 'latest')
+    with pytest.raises(ValueError, match='Unsafe'):
+        start('indirect-model', parent=pin, warm_start=True)
+    (root/'model.pth').unlink()
+    with pytest.raises(ValueError, match='Unsafe'):
+        start('missing-model', parent=pin, warm_start=True)
     legacy = tmp_path/'old'
     legacy.mkdir()
     torch.save(model.state_dict(),legacy/'model.pth')
@@ -219,6 +234,31 @@ def test_checkpoint_download_session_scope(tmp_path):
         assert result.headers['X-Artifact-Content-SHA256']==row['files']['state']
         assert client.get(link.replace('owner','other')).status_code == 404
         assert client.get(link.removesuffix('state')+'model').status_code == 404
+        combined = original.folder/'000000000001.pt'
+        combined.write_bytes(b'changed')
+        assert client.get(link).status_code == 404
+        combined.unlink()
+        assert client.get(link).status_code == 404
+        pointer = discover([attempt(root)], row['checkpoint'])
+        branch = TrainingState(attempt(tmp_path/'branch'), 'original', pointer, warm_start=True)
+        with pytest.raises(ValueError, match='Unsafe'):
+            branch.begin(loader, 5, 1, dict(model=Network(4, 2)), {})
+
+        original.complete(5, dict(skips=0))
+        latest = client.get(prefix).json()[0]
+        base = prefix+'/'+latest['checkpoint']
+        weights = (root/'model.pth').read_bytes()
+        optimizer = root/'optimizer.pt'
+        optimizer.write_bytes(b'corrupt')
+        for missing in (False, True):
+            if missing:
+                optimizer.unlink()
+            assert client.get(base+'/model').content == weights
+            assert client.get(base+'/state').status_code == 404
+        (root/'model.pth').write_bytes(b'corrupt')
+        assert client.get(base+'/model').status_code == 404
+        (root/'model.pth').unlink()
+        assert client.get(base+'/model').status_code == 404
 
 
 def test_managed_trainers_have_no_same_step_retries():
@@ -278,7 +318,12 @@ def test_preparation_distinguishes_parents_and_rechecks_digest(tmp_path,monkeypa
     with pytest.raises(ScientificInputRequired) as restart:
         prepare_parent(TRAIN,dict(args,resume_checkpoint=right,warm_start=True),context)
     assert restart.value.requirements[0].argument=='steps'
+    unique = prepare_parent(TRAIN, dict(args, seed=1), context)
+    assert unique['resume_checkpoint'] == right
     (directory(attempts[1][0])/'000000000003.pt').write_bytes(b'corrupt')
-    with pytest.raises(ScientificDiagnostic):
-        prepare_parent(TRAIN,dict(args,resume_checkpoint=right),context)
+    chosen = prepare_parent(TRAIN, dict(args, resume_checkpoint=right), context)
+    assert chosen['resume_checkpoint'] == right
+    restore = TrainingState(attempt(tmp_path/'restore'), 'task', discover([attempts[1][0]], right))
+    with pytest.raises(ValueError, match='integrity'):
+        restore.begin(loader, 8, 3, dict(model=Network(4, 2)), {})
     assert prepare_parent(TRAIN,dict(args,resume_checkpoint=left),context)['seed']==0

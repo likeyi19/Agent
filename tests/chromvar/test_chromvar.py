@@ -5,6 +5,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+from agent.tools._file_identity import file_closure
 from scipy import sparse
 from scipy.io import mmread,mmwrite
 from agent.tools.analysis import chromvar as owner
@@ -25,7 +26,7 @@ def native(tmp_path,monkeypatch):
     calls=[];metadata=tmp_path/'motif_metadata.tsv'
     metadata.write_text('matrix_id\tclass\tfamily\ttax_id\tspecies\nMA1.1\tx\ty\t9606\thuman\nMA2.1\tx\ty\t9606\thuman\n')
     resource=dict(metadata=dict(path=str(metadata)),release='simulated',collection='CORE',tax_group='vertebrates',license='simulated',citation='simulated')
-    monkeypatch.setattr(owner,'resolve_motif_resources',lambda args,peaks,stage:('',dict(assembly='test'),resource,dict(id='simulated'),owner.file_closure([metadata])))
+    monkeypatch.setattr(owner,'resolve_motif_resources',lambda args,peaks,stage:('',dict(assembly='test'),resource,dict(id='simulated'),file_closure([metadata])))
     def run(args,stage,fasta,motif):
         calls.append(1);x=mmread(stage/'counts.mtx').tocsr();keep=np.flatnonzero(np.asarray(x.sum(1)).ravel()>0)
         n=x.shape[1];m=2

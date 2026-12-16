@@ -589,7 +589,8 @@ def test_category_choices_preserve_observed_types_and_all_levels(tmp_path):
     import anndata
     import numpy as np
     import pandas as pd
-    from agent.application.source_observations import ExistingObject, category_choices, file_sha256
+    from agent.application.source_observations import ExistingObject, category_choices
+    from agent.tools._file_identity import file_sha256
 
     path = tmp_path / 'data.h5ad'
     obs = pd.DataFrame(dict(code=pd.Categorical([str(i) for i in range(150)] + [None],
@@ -609,7 +610,8 @@ def test_observation_statistic_collects_independent_dimensions_and_measure(tmp_p
     import numpy as np
     import pandas as pd
     from types import SimpleNamespace
-    from agent.application.source_observations import ExistingObject, file_sha256
+    from agent.application.source_observations import ExistingObject
+    from agent.tools._file_identity import file_sha256
     from agent.orchestration.observation_statistics_registry import prepare_operation, tool_spec
     from agent.orchestration.scientific_inputs import ScientificInputRequired
 

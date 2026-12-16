@@ -4,7 +4,7 @@ import h5py
 from pathlib import Path
 from anndata.io import read_elem
 from agent.schemas.verification_authority import AuthorityError
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from .sequence_prediction import library
 
 
@@ -62,7 +62,7 @@ def resolve_motif_resources(args, peaks, stage):
         # Existing ordinary source binding supplies this private FASTA. Build only
         # its task-local index; never modify the uploaded source or shared library.
         fasta = Path(args['genome_path'])
-        pin = file_closure([fasta])[0]
+        pin = file_pins([fasta])[0]
         if args.get('genome_sha256') and pin['sha256'] != args['genome_sha256']:
             raise AuthorityError('Selected genome bytes changed')
         sources.append(pin)
@@ -71,7 +71,7 @@ def resolve_motif_resources(args, peaks, stage):
         fasta_path = str(local)
         if not args.get('taxonomy_id'):
             raise ValueError('A task FASTA requires its species taxonomy_id to select appropriate motifs')
-        genome_identity = dict(assembly=assembly,taxonomy_id=args['taxonomy_id'],fasta_sha256=pin['sha256'],fai_sha256=file_closure([str(local)+'.fai'])[0]['sha256'],source='task FASTA')
+        genome_identity = dict(assembly=assembly,taxonomy_id=args['taxonomy_id'],fasta_sha256=pin['sha256'],fai_sha256=file_pins([str(local)+'.fai'])[0]['sha256'],source='task FASTA')
     else:
         candidates = [e for e in lib.entries() if e['kind']=='genome' and e['resource']['assembly']==assembly
             and (not args.get('genome_resource') or args['genome_resource'] in (e['id'],e['label']))]
@@ -149,9 +149,8 @@ def reconcile_assembly(observations, declared=None, *, entries=()):
     return declared or (sorted(labels)[0] if labels else None)
 
 
-def metadata_declarations(handle, slot, args, var):
+def metadata_declarations(handle, slot, args):
     """Read declarations and corroborate all bounded conventional assembly claims."""
-    from agent.tools._file_identity import file_sha256
     effective = dict(args)
     uns = handle.get('uns')
     for key in ('coordinate_system', 'matrix_semantics'):
@@ -161,7 +160,7 @@ def metadata_declarations(handle, slot, args, var):
             value = read_elem(uns[key])
             if isinstance(value, str):
                 effective[key] = value.replace('-', '_') if key == 'coordinate_system' else value
-    observed = assembly_observations(handle.filename, file_sha256(handle.filename))
+    observed = _assembly(handle, None)
     # Catalog metadata supplies only qualified identity equivalence, never a default.
     labels = {v for row in observed['observations'] for v in row['values']}
     if args.get('assembly') is not None:
@@ -179,75 +178,85 @@ def assembly_observations(path, sha256):
     Only conventional assembly metadata is decoded. Count matrices and unrelated
     nested metadata are never read to choose a scientific reference.
     """
-    from agent.tools._file_identity import checked_file, file_sha256
-    from .peak_h5ad import inspect, metadata_item
-    path = checked_file(path, sha256)
-    rows = []
-    with h5py.File(path, 'r') as handle:
-        for name in ('uns/assembly', 'var/genome', 'uns/source/assembly', 'uns/source/reference'):
-            item = metadata_item(handle, name)
-            if item is None:
-                continue
-            paths = [name]
-            if name == 'var/genome' and not (
-                    isinstance(item, h5py.Dataset) and item.ndim == 1 and h5py.check_string_dtype(item.dtype) is not None
-                    or 'categories' in item.attrs
-                    or item.attrs.get('encoding-type') in ('categorical', 'nullable-string-array')):
-                rows.append(dict(origin='var.genome', values=[], complete=False))
-                continue
-            if name != 'var/genome' and (not isinstance(item, h5py.Dataset) or item.ndim != 0):
-                rows.append(dict(origin=name.replace('/', '.'), values=[], complete=False))
-                continue
-            # Older AnnData categoricals point to a sibling categories array.
-            if 'categories' in item.attrs:
-                paths.append(item.parent.name.strip('/') + '/' + item.attrs['categories'])
-            try:
-                inspect(handle, require_matrix=False, metadata_paths=paths, max_logical_bytes=8 * 1024**2)
-            except ValueError as exc:
-                if 'exceed' not in str(exc):
-                    raise
-                rows.append(dict(origin=name.replace('/', '.'), values=[], complete=False))
-                continue
-            from .categorical import _series
-            value = _series(item) if name == 'var/genome' else read_elem(item)
-            values = list(value) if name == 'var/genome' else [value]
-            from .peak_h5ad import _PATH
-            def usable_label(value):
-                return (isinstance(value, str) and value.strip() == value and bool(value)
-                        and len(value) <= 128 and not _PATH.search(value) and not any(ord(c) < 32 for c in value))
-            observed = sorted({v for v in values if usable_label(v)})
-            usable = bool(values) and all(usable_label(v) for v in values)
-            rows.append(dict(origin=name.replace('/', '.'), values=observed,
-                             complete=bool(usable)))
-    if file_sha256(path) != sha256:
+    from agent.tools._file_identity import snapshots, unchanged, pins
+    before = snapshots([path])
+    pin, = pins([path])
+    if sha256 is not None and pin['sha256'] != sha256:
         raise ValueError('Assembly observation source bytes changed.')
+    with h5py.File(path, 'r') as handle:
+        observed = _assembly(handle, pin['sha256'])
+    unchanged(before)
+    return observed
+
+
+def _assembly(handle, sha256):
+    from .peak_h5ad import inspect, metadata_item
+    rows = []
+    for name in ('uns/assembly', 'var/genome', 'uns/source/assembly', 'uns/source/reference'):
+        item = metadata_item(handle, name)
+        if item is None:
+            continue
+        paths = [name]
+        if name == 'var/genome' and not (
+                isinstance(item, h5py.Dataset) and item.ndim == 1 and h5py.check_string_dtype(item.dtype) is not None
+                or 'categories' in item.attrs
+                or item.attrs.get('encoding-type') in ('categorical', 'nullable-string-array')):
+            rows.append(dict(origin='var.genome', values=[], complete=False))
+            continue
+        if name != 'var/genome' and (not isinstance(item, h5py.Dataset) or item.ndim != 0):
+            rows.append(dict(origin=name.replace('/', '.'), values=[], complete=False))
+            continue
+        # Older AnnData categoricals point to a sibling categories array.
+        if 'categories' in item.attrs:
+            paths.append(item.parent.name.strip('/') + '/' + item.attrs['categories'])
+        try:
+            inspect(handle, require_matrix=False, metadata_paths=paths, max_logical_bytes=8 * 1024**2)
+        except ValueError as exc:
+            if 'exceed' not in str(exc):
+                raise
+            rows.append(dict(origin=name.replace('/', '.'), values=[], complete=False))
+            continue
+        from .categorical import _series
+        value = _series(item) if name == 'var/genome' else read_elem(item)
+        values = list(value) if name == 'var/genome' else [value]
+        from .peak_h5ad import _PATH
+        def usable_label(value):
+            return (isinstance(value, str) and value.strip() == value and bool(value)
+                    and len(value) <= 128 and not _PATH.search(value) and not any(ord(c) < 32 for c in value))
+        observed = sorted({v for v in values if usable_label(v)})
+        usable = bool(values) and all(usable_label(v) for v in values)
+        rows.append(dict(origin=name.replace('/', '.'), values=observed,
+                         complete=bool(usable)))
     return dict(source_sha256=sha256, observations=rows)
 
 
 
 def check_declarations(path, args):
     """Corroborate standard source metadata; never substitute it silently."""
-    from agent.tools._file_identity import file_sha256
-    observed = assembly_observations(path, file_sha256(path))
+    observed = assembly_observations(path, None)
     labels = {v for row in observed['observations'] for v in row['values']}
     if args.get('assembly') is not None:
         labels.add(args['assembly'])
     reconcile_assembly(observed, args.get('assembly'), entries=qualified_genome_entries() if len(labels) > 1 else ())
     with h5py.File(path, 'r') as handle:
-        uns = handle.get('uns')
-        if uns is None:
-            return
-        for key in ('species', 'coordinate_system'):
-            if key in uns and args.get(key) is not None:
-                saved = read_elem(uns[key])
-                if key == 'coordinate_system' and isinstance(saved, str):
-                    saved = saved.replace('-', '_')
-                if isinstance(saved, str) and saved != args[key]:
-                    raise ValueError(f'Declared {key} conflicts with recorded source metadata')
-        if args.get('count_slot', 'X') == 'X' and 'matrix_semantics' in uns and args.get('matrix_semantics'):
-            saved = read_elem(uns['matrix_semantics'])
-            if isinstance(saved, str) and saved != args['matrix_semantics']:
-                raise ValueError('Declared X measurement conflicts with source metadata')
+        check_metadata(handle, args)
+
+
+def check_metadata(handle, args):
+    uns = handle.get('uns')
+    if uns is None:
+        return
+    for key in ('species', 'coordinate_system'):
+        if key in uns and args.get(key) is not None:
+            saved = read_elem(uns[key])
+            if key == 'coordinate_system' and isinstance(saved, str):
+                saved = saved.replace('-', '_')
+            if isinstance(saved, str) and saved != args[key]:
+                raise ValueError(f'Declared {key} conflicts with recorded source metadata')
+    if args.get('count_slot', 'X') == 'X' and 'matrix_semantics' in uns and args.get('matrix_semantics'):
+        saved = read_elem(uns['matrix_semantics'])
+        if isinstance(saved, str) and saved != args['matrix_semantics']:
+            raise ValueError('Declared X measurement conflicts with source metadata')
 
 
 def coordinates(var, args):

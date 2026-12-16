@@ -18,7 +18,7 @@ from agent.tools.analysis.clustering_evaluation import (
     _load_evaluation_report,
     _report_from_snapshot,
 )
-from agent.tools.analysis.embedding_analysis import EPIZOO_EMBEDDING_DIM, _load_cell_ids
+from agent.tools.analysis.embedding_analysis import EPIZOO_EMBEDDING_DIM
 from agent.tools.analysis.label_transfer import (
     LABEL_TRANSFER_ARTIFACT_SCHEMA_VERSION,
     LABEL_TRANSFER_BACKEND,
@@ -375,53 +375,10 @@ def _verify_inspection(
     )
 
 
-def _artifact_checks(
-    result: Mapping[str, object], checks: _VerificationChecks
-) -> None:
-    for field_name in ("embedding_path", "cell_ids_path"):
-        value = result.get(field_name)
-        path = Path(value) if isinstance(value, str) and value.strip() else None
-        try:
-            exists_as_file = path is not None and path.is_file()
-        except OSError:
-            exists_as_file = False
-        checks.add(
-            f"{field_name}_exists",
-            exists_as_file,
-            f"Artifact {field_name} exists as a regular file.",
-            f"Artifact {field_name} is missing or is not a regular file.",
-            "ARTIFACT_MISSING",
-        )
-        nonempty = False
-        if exists_as_file and path is not None:
-            try:
-                nonempty = path.stat().st_size > 0
-            except OSError:
-                nonempty = False
-        checks.add(
-            f"{field_name}_nonempty",
-            nonempty,
-            f"Artifact {field_name} is nonempty.",
-            f"Artifact {field_name} is empty or unavailable.",
-            "ARTIFACT_EMPTY",
-        )
 
 
 
 
-
-
-
-
-def _verify_analysis_digest(result, checks):
-    if 'analysis_sha256' in result:
-        from agent.tools.analysis.embedding_analysis import _analysis_digest
-        try:
-            matches = _analysis_digest(result['analysis_path']) == result['analysis_sha256']
-        except (OSError, ValueError, TypeError, KeyError):
-            matches = False
-        checks.add('analysis_payload_identity', matches, 'Analysis bytes match the producer digest.',
-                   'Analysis bytes differ from the producer digest.', 'RESULT_IDENTITY_MISMATCH')
 
 
 

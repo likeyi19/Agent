@@ -96,6 +96,26 @@ def test_mutation_axis_change_and_exact_reuse(app, monkeypatch):
     finally: snapshot.close()
 
 
+def test_reuse_checks_only_chosen_native_object(app, monkeypatch):
+    def arrays():
+        return (np.arange(4), np.arange(8))
+    install(monkeypatch, arrays)
+    row = call(app, 'arrays')
+    state = app._application.sessions.load('native')
+    run = app._application.run_store.load(state.revisions[-1].run_id)
+    root = Path(run.steps[0].result['manifest_path']).parent
+    first, second = json.loads((root/'result.json').read_bytes())['return_value']['items']
+    (root/'objects'/second['file']).write_bytes(b'changed')
+    def consume(data):
+        return data.tolist()
+    install(monkeypatch, consume)
+    source = dict(adapter='accepted', revision_id=row['revision_id'], output='return/0')
+    saved = call(app, 'first', inputs={'data': source})
+    assert saved['status'] == 'succeeded'
+    (root/'objects'/first['file']).write_bytes(b'changed')
+    assert call(app, 'changed', inputs={'data': source})['status'] == 'failed'
+
+
 def test_returns_are_complete_previews_are_bounded(tmp_path):
     value={'series':pd.Series([1,2],name=None), 'named_frame':pd.DataFrame({'x':[1,2]}).rename_axis(index='row',columns='column'), 'array':np.arange(1000,dtype=np.int32), 'tuple':(None,True,'text'), 'frame':pd.DataFrame({'x':np.array([1,2],dtype=np.int64)})}
     nonfinite = worker.preserve(float('inf'), tmp_path, 'nonfinite')

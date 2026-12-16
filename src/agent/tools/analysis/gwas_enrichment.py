@@ -14,7 +14,7 @@ import re
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from . import ccre_annotations, gwas_figures, gwas_inputs, gwas_statistics as statistics
 from .native_publication import NativePublication
@@ -112,7 +112,7 @@ def publish(root, args, identity, start, parameters, sources, scientific, pages)
                     runtime_seconds=monotonic() - start, summary=dict(tests=rows[:24],
                         additional_tests=max(0, len(rows) - 24), figure_pages=pages,
                         correction_family_size=n_valid, method='Empirical upper-tail hypergeometric resampling')))
-    value['files'] = file_closure(root / name for name in publication_files(value))
+    value['files'] = file_pins(root / name for name in publication_files(value))
     path = root / 'manifest.json'
     return result(value, path, write(path, value))
 
@@ -125,7 +125,7 @@ def replot(root, args, identity, start, options):
         raise ValueError('A figure-only edit cannot change the original scientific arguments.')
     required = {Path(pin['path']).name: pin for pin in saved['files'] if Path(pin['path']).name in SCIENCE_FILES}
     before = snapshots([path, *(pin['path'] for pin in required.values())])
-    sources = file_closure(before)
+    sources = file_pins(before)
     expected = {pin['path']: pin['sha256'] for pin in required.values()}
     expected[path] = sha
     if any(expected[pin['path']] != pin['sha256'] for pin in sources):
@@ -298,7 +298,7 @@ def _execute(args, identity):
                             if args.get(key))
     populations, traits, evidence, pins = measurement_inputs(args)
     before = snapshots(pin['path'] for pin in pins)
-    sources = file_closure(before)
+    sources = file_pins(before)
     expected = {pin['path']: pin['sha256'] for pin in pins}
     if any(expected[pin['path']] != pin['sha256'] for pin in sources):
         raise ValueError('A scientific input changed before overlap.')

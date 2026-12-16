@@ -11,7 +11,7 @@ import time
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
 from agent.tools.data.authority_context import current, owned_verification
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from .sequence_prediction import read, write, arguments, library
 
 TOOL = 'call_scATAC_peaks'
@@ -133,13 +133,13 @@ def prepare_fragments(args,stage):
     from . import peak_h5ad
     from .native_callable import executable
     from agent.tools._native_process import run
-    source=file_closure([args['input_path']])[0]
+    source=file_pins([args['input_path']])[0]
     if args.get('input_sha256') is not None and source['sha256']!=args['input_sha256']:
         raise AuthorityError('Selected fragment-backed H5AD changed')
     peak_h5ad.inspect(args['input_path'],require_matrix=False,max_logical_bytes=None)
     worker=Path(__file__).with_name('macs3_fragments_worker.py')
     python=executable('snapatac2')
-    implementation=file_closure([worker,python.resolve()])
+    implementation=file_pins([worker,python.resolve()])
     request=dict(input_path=args['input_path'],stage=str(stage),exclude_contigs=args.get('exclude_contigs',[]))
     write(stage/'export-request.json',request)
     code=run([str(python),'-I',str(worker),str(stage/'export-request.json')],stage/'export.log',environment=dict(os.environ))
@@ -153,7 +153,7 @@ def prepare_fragments(args,stage):
         population='pooled exact selected native H5AD cells',source_identity=source,
         species=exported['declarations'].get('species'),assembly=exported['declarations'].get('assembly'),
         contigs=exported['analyzed_contigs'],parameters=parameters)
-    lineage=dict(source=source,export=exported,native_input=file_closure([stage/'input.frag'])[0],
+    lineage=dict(source=source,export=exported,native_input=file_pins([stage/'input.frag'])[0],
         preparation='native export; original coordinates and barcode IDs; explicit contig exclusions only; no second shift')
     return contigs,summary,lineage,[source,*implementation]
 
@@ -166,7 +166,7 @@ def native(parameters,stage):
     from agent.tools.data.scatac_fragments_v2_verifier import take_snapshots, check_snapshots
     snapshots=take_snapshots([runtime,*(r['path'] for r in pin['files'])])
     if (pin['version']!='3.1.0' or str(executable) not in {p['path'] for p in pin['files']}
-            or file_closure(p['path'] for p in pin['files'])!=pin['files']):
+            or file_pins(p['path'] for p in pin['files'])!=pin['files']):
         raise AuthorityError('Pinned MACS3 runtime changed')
     version=subprocess.run([str(executable),'--version'],capture_output=True,text=True,check=True).stdout.strip()
     if version!='macs3 3.1.0':raise ValueError('MACS3 release differs from the qualified 3.1.0 runtime')
@@ -180,7 +180,7 @@ def native(parameters,stage):
         raise RuntimeError('Native MACS3 failed; diagnostics retained, no fallback or threshold change')
     check_snapshots(snapshots)
     return dict(completion='succeeded',version=version,command=command,parameters=parameters,
-        elapsed_seconds=time.monotonic()-start,runtime=dict(version=pin['version'],python=pin['python'],identity=file_closure([runtime])[0]),log_sha256=file_closure([stage/'native.log'])[0]['sha256'])
+        elapsed_seconds=time.monotonic()-start,runtime=dict(version=pin['version'],python=pin['python'],identity=file_pins([runtime])[0]),log_sha256=file_pins([stage/'native.log'])[0]['sha256'])
 
 
 def inspect_peaks(stage,contigs):
@@ -239,11 +239,11 @@ def execute(values,execution_identity=None):
         write(root/'native-receipt.json',receipt)
         write(root/'metadata.json',dict(summary=summary,lineage=lineage))
         pins={p['path']:p for p in sources}
-        if file_closure(pins)!=sorted(pins.values(),key=lambda p:p['path']):raise AuthorityError('Sources changed during native execution')
+        if file_pins(pins)!=sorted(pins.values(),key=lambda p:p['path']):raise AuthorityError('Sources changed during native execution')
     files=[root/name for name in (*FILES,'cells.tsv')]
     if (root/'native.log').exists():files.append(root/'native.log')
     value=dict(contract=CONTRACT,profile=PROFILE,arguments=args,execution_identity=execution_identity,result=summary,
-        lineage=lineage,files=file_closure(files),sources=sorted(pins.values(),key=lambda p:p['path']),native_completion='succeeded')
+        lineage=lineage,files=file_pins(files),sources=sorted(pins.values(),key=lambda p:p['path']),native_completion='succeeded')
     for output in files:
         with output.open('rb') as stream:os.fsync(stream.fileno())
     path=root/'manifest.json';sha=write(path,value)
@@ -259,7 +259,9 @@ def call_scATAC_peaks(*,input_path,output_dir,effective_genome_size=None,genome_
 
 
 def load(path,sha=None):
-    value=read(path,sha);root=Path(path).parent
+    context = current()
+    value = context.read_manifest(path, sha, read) if context is not None else read(path, sha)
+    root = Path(path).parent
     # Historical v1 publications retain their exact files and profile; no old execution path.
     legacy=value['contract']==LEGACY_CONTRACT
     expected={str(root/name) for name in FILES}|({str(root/'population/manifest.json'),str(root/'population/cells.tsv.gz')} if legacy else {str(root/'cells.tsv')})
@@ -269,7 +271,7 @@ def load(path,sha=None):
             or Path(path).name!='manifest.json' or value['native_completion']!='succeeded'
             or {r['path'] for r in value['files']}!=expected or len(value['files'])!=len(expected)):
         raise AuthorityError('Invalid peak publication identity or membership')
-    return value,file_closure([path])[0]['sha256']
+    return value, sha if sha is not None else file_pins([path])[0]['sha256']
 
 
 def result(value,path,sha):
@@ -287,7 +289,7 @@ def result(value,path,sha):
 @owned_verification(KIND)
 def verify_publication(path,*,expected_sha256):
     value,sha=load(path,expected_sha256)
-    if file_closure(r['path'] for r in value['files']+value['sources'])!=sorted(value['files']+value['sources'],key=lambda r:r['path']):
+    if file_pins(r['path'] for r in value['files']+value['sources'])!=sorted(value['files']+value['sources'],key=lambda r:r['path']):
         raise AuthorityError('Peak publication or source integrity changed')
     return result(value,path,sha)
 

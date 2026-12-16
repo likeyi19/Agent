@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from agent.schemas import StepOutputRef, PriorOutputRef
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_sha256, checked_file
+from agent.tools._file_identity import pins, checked_file, snapshots, unchanged, snapshot
 
 
 def checksum_field(port):
@@ -38,9 +38,10 @@ def observation_frame(observed, fields, *, axis='obs'):
     from agent.tools.analysis.categorical import selected_observations
     from agent.tools.analysis.cell_subsetting import positions
     filters = observed.filters if axis == 'obs' else ()
-    with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
+    before = observed.checked_snapshot()
+    with h5py.File(observed.path, 'r') as handle:
         frame = selected_observations(handle, (*fields, *(f['field'] for f in filters)), axis=axis)
-    checked_file(observed.path, observed.sha256)
+    unchanged(before)
     if filters:
         frame = frame.iloc[positions(frame, filters)]
     return frame
@@ -61,13 +62,14 @@ def observed_category_counts(path, sha, fields):
     import h5py
     from agent.tools.analysis.categorical import selected_observations
 
+    before = snapshots([path])
     pinned = checked_file(path, sha)
     try:
         with h5py.File(pinned, 'r') as handle:
             frame = selected_observations(handle, fields)
     except (ValueError, KeyError, TypeError, OSError):
         frame = None
-    checked_file(path, sha)
+    unchanged(before)
     return {} if frame is None else {name: int(frame[name].nunique()) for name in fields}
 
 
@@ -81,6 +83,13 @@ class ExistingObject:
     graph_inputs: tuple = ()
     publication_parameters: Mapping = field(default_factory=dict)
     filters: tuple = ()
+    verified_snapshot: tuple | None = field(default=None, repr=False, compare=False)
+
+    def checked_snapshot(self):
+        before = snapshots([self.path])
+        if self.verified_snapshot != before[self.path]:
+            checked_file(self.path, self.sha256)
+        return before
 
     def matches_sha256(self, value, registry):
         """Compare a literal digest or its exact accepted atomic-port member."""
@@ -92,21 +101,24 @@ class ExistingObject:
         field=checksum_field(port)
         return field is not None and value.output_key==field
 
-    def fields(self, axis):
+    def fields(self, axis, *, include_numeric=False):
         from agent.tools.analysis.categorical import fields
         from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-        checked_file(self.path, self.sha256)
-        names = fields(self.path, axis=axis)
-        checked_file(self.path, self.sha256)
-        return tuple(name for name in names[:64] if len(name) <= 80 and name.strip()
-            and not _unsafe_fact_field(name) and not _unsafe_fact_value(name))
+        before = self.checked_snapshot()
+        names = fields(self.path, axis=axis, include_numeric=include_numeric)
+        unchanged(before)
+        return tuple(name for name in names if len(name) <= 80 and name.strip()
+                     and not _unsafe_fact_field(name) and not _unsafe_fact_value(name))
 
     def read_bytes(self, *, max_bytes=4*1024**2):
         """Bounded exact manifest bytes, retaining the selected file identity."""
-        checked_file(self.path,self.sha256)
+        import hashlib
+        before = snapshots([self.path])
         with open(self.path,'rb') as stream:raw=stream.read(max_bytes+1)
         if len(raw)>max_bytes:raise ValueError('Selected manifest exceeds the preparation metadata bound.')
-        checked_file(self.path,self.sha256)
+        unchanged(before)
+        if before[self.path] != self.verified_snapshot and hashlib.sha256(raw).hexdigest() != self.sha256:
+            raise ValueError('Selected manifest identity changed.')
         return raw
 
     def slots(self, section):
@@ -114,13 +126,14 @@ class ExistingObject:
         if section not in ('layers','obsm','obsp'):raise ValueError('Unknown slot section.')
         import h5py
         from agent.tools.analysis.peak_h5ad import metadata_item
-        checked_file(self.path,self.sha256)
+        before = self.checked_snapshot()
         with h5py.File(self.path,'r') as handle:
             group=metadata_item(handle,section)
             from itertools import islice
-            names=tuple(islice(group,64)) if isinstance(group,h5py.Group) else ()
-            names=tuple(name for name in names[:64] if len(name)<=80 and metadata_item(handle,section+'/'+name) is not None)
-        checked_file(self.path,self.sha256)
+            names = group if isinstance(group, h5py.Group) else ()
+            names = tuple(islice((name for name in names if len(name) <= 80
+                                  and metadata_item(handle, section+'/'+name) is not None), 64))
+        unchanged(before)
         return names
 
     def identity(self):
@@ -164,7 +177,7 @@ def accepted_scientific_context(reference, registry, *, store=None, reference_ro
     if binding.verification_mode != 'scientific-authority.v2':
         return {}
     store = required_store() if store is None else store
-    validate_binding(binding, store=store, registry=registry, integrity=True)
+    validate_binding(binding, store=store, registry=registry)
     port = source_port(registry, binding.tool_name, binding.source_port)
     if reference.output_key not in {member.field_name for member in port.members}:
         raise AuthorityError('Scientific context member is outside the accepted source port.')
@@ -280,7 +293,7 @@ def existing_object(value, selected, registry, *, store=None):
     if isinstance(value, PriorOutputRef):
         from agent.orchestration.prior_outputs import validate_binding, source_port
         from agent.schemas.verification_authority import AuthorityError
-        stored = validate_binding(value.binding, store=store, registry=registry, integrity=True)
+        stored = validate_binding(value.binding, store=store, registry=registry)
         port = source_port(registry, value.binding.tool_name, value.binding.source_port)
         if value.output_key not in {m.field_name for m in port.members}:
             raise AuthorityError('Observation member is outside the accepted source port.')
@@ -291,13 +304,16 @@ def existing_object(value, selected, registry, *, store=None):
         sha = stored.result[sha_field]
         if not isinstance(path,(str,Path)) or not isinstance(sha,str):
             raise AuthorityError('Selected operation did not publish this observable file and digest.')
-        checked_file(path, sha)
+        before = snapshot(path)
+        if value.binding.verification_mode != 'accepted-file.v1':
+            checked_file(path, sha)
         table_format=stored.result.get('result_format') if port.semantic_type=='native_genomic_table.v1' else None
         graph_inputs=stored.result.get('parameters', {}).get('graph_inputs', ()) if port.semantic_type=='native_matrix_h5ad.v1' else ()
         parameters=stored.result.get('parameters',{}) if port.semantic_type=='native_matrix_h5ad.v1' else {}
-        return ExistingObject(str(path), sha, value.binding, table_format, stored.result.get('object_type'), tuple(graph_inputs), parameters)
+        return ExistingObject(str(path), sha, value.binding, table_format, stored.result.get('object_type'), tuple(graph_inputs), parameters, verified_snapshot=before)
     if isinstance(value, (str, Path)):
-        return ExistingObject(str(value), file_sha256(value))
+        before = snapshot(value)
+        return ExistingObject(str(value), pins([value])[0]['sha256'], verified_snapshot=before)
     return None
 
 
@@ -378,7 +394,6 @@ def apply_source_choices(admitted, answers, requirements, registry, *, captured_
     grouped = metadata is not None and 'members' in metadata
     members = [] if not grouped else _serialize(metadata['members'])
     roles = [] if not grouped else _serialize(metadata['roles'])
-    changed = False
     for answer in source_answers:
         option = answer['value']
         req = requirements[answer['requirement_id']]
@@ -398,9 +413,6 @@ def apply_source_choices(admitted, answers, requirements, registry, *, captured_
                 raise ValueError('A selected source registration changed.')
             role = dict(tool=tool.name,port=port.name,source='source.'+str(indices[0]))
             if role not in roles: roles.append(role)
-        changed = True
-    if not changed:
-        return admitted
     admitted = dict(admitted, inputs=values)
     if grouped:
         binding = RegisteredInputGroup(members, values, roles=roles, attachment_candidates=True,

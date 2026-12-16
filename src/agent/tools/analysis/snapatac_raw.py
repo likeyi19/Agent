@@ -13,7 +13,7 @@ from anndata.io import read_elem
 from agent.schemas.verification_authority import AuthorityError
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 
 FUNCTIONS = {
     'pp.make_fragment_file': ('is_paired', 'barcode_tag', 'barcode_regex', 'umi_tag', 'umi_regex',
@@ -460,7 +460,7 @@ def execute(owner, args, execution_identity):
     kwargs = owner.native_arguments(args)
     sources = []
     for path, sha in input_paths(args):
-        pin = file_closure([path])[0]
+        pin = file_pins([path])[0]
         if sha is not None and pin['sha256'] != sha:
             raise AuthorityError('Selected native input bytes changed')
         sources.append(pin)
@@ -478,7 +478,7 @@ def execute(owner, args, execution_identity):
             receipt['gene_activity_count_encoding'] = encoding
         is_bam = name == 'pp.make_fragment_file'
         payload = fragment_name(args) if is_bam else 'result.h5ad'
-        if not (stage / payload).is_file():
+        if (stage / payload).is_symlink() or not (stage / payload).is_file():
             raise AuthorityError('Native function did not produce its declared output')
         cells, features = (None, None) if is_bam else axes(stage / payload)
         if before is not None:
@@ -557,16 +557,16 @@ def execute(owner, args, execution_identity):
                 selected_barcodes=len(cells) if kwargs.get('inplace', True) else receipt['selected_count'],
                 output_barcodes=len(cells), applied=kwargs.get('inplace', True))
         expected = {r['path']: r for r in [*sources, *receipt['implementation']]}
-        sources = file_closure(expected)
+        sources = file_pins(expected)
         if sources != sorted(expected.values(), key=lambda r: r['path']):
             raise AuthorityError('Source or implementation changed during native preprocessing')
         cancellation_checkpoint()
-        shutil.copyfile(stage / payload, root / payload)
+        (stage / payload).rename(root / payload)
         write(root / 'native-receipt.json', receipt)
         write(root / 'metadata.json', dict(summary=summary, receipt=receipt, sources=sources))
     value = dict(contract=owner.CONTRACT, profile=owner.PROFILE, arguments=args, execution_identity=execution_identity,
         result=summary, sources=sources, native_completion='succeeded')
-    value['files'] = file_closure(root / name for name in files(value))
+    value['files'] = file_pins(root / name for name in files(value))
     cancellation_checkpoint()
     path = root / 'manifest.json'; sha = write(path, value)
     if current() is not None:

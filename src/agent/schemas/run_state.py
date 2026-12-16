@@ -308,12 +308,6 @@ def _parse_aware_timestamp(value: object, field_name: str) -> datetime:
     return parsed
 
 
-def _require_aware_timestamp(value: object, field_name: str) -> str:
-    _parse_aware_timestamp(value, field_name)
-    assert isinstance(value, str)
-    return value
-
-
 def _step_payload_is_clean(result: StepExecutionResult) -> bool:
     if result.status is StepStatus.PENDING:
         return (

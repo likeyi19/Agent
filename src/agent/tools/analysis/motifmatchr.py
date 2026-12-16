@@ -14,7 +14,7 @@ from scipy.io import mmread
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from .sequence_prediction import read, write, library, arguments as _arguments
 from . import sequence_reference, peak_h5ad
 
@@ -78,12 +78,13 @@ def native_arguments(args):
     return kwargs
 
 
-def declarations(path, args):
+def declarations(path, args, *, coordinates=False):
     with h5py.File(path,'r') as handle:
-        var = read_elem(handle['var'])
-        effective = sequence_reference.metadata_declarations(handle,'X',args,var)
-    # Matrix measurements belong to count consumers, not genomic ranges.
-    effective.pop('matrix_semantics',None)
+        var = read_elem(handle['var']) if coordinates else None
+        effective = sequence_reference.metadata_declarations(handle,'X',args)
+        effective.pop('matrix_semantics',None)
+        if coordinates:
+            sequence_reference.check_metadata(handle, effective)
     return var,effective
 
 
@@ -114,11 +115,10 @@ def parameter_prerequisites(inputs):
 
 
 def prepare_input(args,stage):
-    from .sequence_reference import coordinates, check_declarations
+    from .sequence_reference import coordinates
     from .replicate_pseudobulk import _strict_ids
     peak_h5ad.inspect(args['input_path'],require_matrix=False,max_logical_bytes=None)
-    var,effective = declarations(args['input_path'],args)
-    check_declarations(args['input_path'],effective)
+    var,effective = declarations(args['input_path'],args, coordinates=True)
     features = _strict_ids(var.index,'feature')
     if not features or any(any(c in s for c in '\t\r\n') for s in features):
         raise ValueError('Nonempty unique peak labels without tabs/newlines are required for native exchange')
@@ -137,7 +137,7 @@ def native(args,stage,fasta,motif):
     if not Path(rscript).is_file():
         raise ValueError('The operator must provision the existing optional motifmatchr R runtime')
     script = Path(__file__).parent/'r/motifmatchr_v1.R'
-    implementation = file_closure([rscript,script])
+    implementation = file_pins([rscript,script])
     request = dict(stage=str(stage),function_name=args['function_name'],fasta=fasta,motifs=motif['pfm']['path'],kwargs=kwargs)
     request_sha = write(stage/'request.json',request)
     from agent.tools._native_process import run, r_environment
@@ -159,7 +159,7 @@ def native(args,stage,fasta,motif):
     if (receipt['completion']!='succeeded' or receipt['request_sha256']!=request_sha
             or receipt['function_name']!=args['function_name'] or receipt['chromVAR_loaded']):
         raise AuthorityError('Native completion does not identify the requested matchMotifs invocation')
-    if file_closure([rscript,script])!=implementation:
+    if file_pins([rscript,script])!=implementation:
         raise AuthorityError('Native implementation changed during execution')
     receipt['implementation'] = implementation
     return receipt
@@ -170,7 +170,7 @@ def execute(values,execution_identity=None):
     root = Path(args['output_dir']);root.mkdir(parents=True,exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Output directory is not empty; native retry requires a new execution')
-    source = file_closure([args['input_path']])[0]
+    source = file_pins([args['input_path']])[0]
     if args.get('input_sha256') and source['sha256']!=args['input_sha256']:
         raise AuthorityError('Selected peak source bytes changed')
     with tempfile.TemporaryDirectory(prefix='.matchmotifs-',dir=root) as temp:
@@ -228,11 +228,11 @@ def execute(values,execution_identity=None):
             coordinate_system='zero_based_half_open',native_coordinates='GRanges: start + 1, end unchanged',
             receipt=receipt))
         expected = {r['path']:r for r in [source,*sources,*receipt['implementation']]}
-        sources = file_closure(expected)
+        sources = file_pins(expected)
         if sources!=sorted(expected.values(),key=lambda r:r['path']):
             raise AuthorityError('Input or reference changed during native invocation')
     value = dict(contract=CONTRACT,profile=PROFILE,arguments=args,execution_identity=execution_identity,
-        result=summary,files=file_closure(root/name for name in publication_files(dict(arguments=args))),sources=sources,native_completion='succeeded')
+        result=summary,files=file_pins(root/name for name in publication_files(dict(arguments=args))),sources=sources,native_completion='succeeded')
     path = root/'manifest.json';sha = write(path,value)
     if current() is not None:
         current().register_execution(KIND,root,execution_identity)

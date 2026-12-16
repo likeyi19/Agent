@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from agent.tools._file_identity import file_closure
 
 from agent.tools.analysis import sequence_prediction as owner
 from agent.orchestration import AgentPlan, PlanStep, AgentRequest, build_default_tool_registry
@@ -15,7 +16,7 @@ from agent.application import ResearchAgentApplication
 
 def source(tmp_path, text):
     path = tmp_path / 'input.fasta'; path.write_text(text)
-    return dict(sequence_path=str(path), sequence_sha256=owner.file_closure([path])[0]['sha256'])
+    return dict(sequence_path=str(path), sequence_sha256=file_closure([path])[0]['sha256'])
 
 
 @pytest.fixture
@@ -33,6 +34,16 @@ def native(tmp_path, monkeypatch):
         return a,dict(completion='succeeded',settings=dict(device='cpu'))
     monkeypatch.setattr(owner,'native_predict',predict)
     return calls
+
+
+def test_ordinal_preserves_source_order_and_only_validates_selected_record(tmp_path):
+    args = source(tmp_path, '>invalid\nN\n>chosen\nacgt\n>later\nAX\n')
+    rows, pins, _ = owner.records(dict(args, sequence_index=2), max_records=1)
+    row, = rows
+    assert (row['sequence_id'], row['ordinal'], row['original_header'], row['sequence']) == ('sequence-2', 2, 'chosen', 'ACGT')
+    assert pins[0]['sha256'] == args['sequence_sha256']
+    with pytest.raises(ValueError):
+        owner.records(dict(args, sequence_index=1))
 
 
 def test_wrapping_case_repeated_labels_and_ordinals(tmp_path):
@@ -143,7 +154,7 @@ def test_evaluation_correspondence_and_scale(tmp_path,native,monkeypatch):
             w=csv.DictWriter(f,fieldnames=fields,delimiter='\t');w.writeheader();w.writerow(row)
     save()
     def args(name):return dict(prediction_manifest_path=r['manifest_path'],prediction_manifest_sha256=r['manifest_sha256'],
-        observations_path=str(path),observations_sha256=owner.file_closure([path])[0]['sha256'],output_dir=str(tmp_path/name))
+        observations_path=str(path),observations_sha256=file_closure([path])[0]['sha256'],output_dir=str(tmp_path/name))
     monkeypatch.setattr(owner,'native_predict',lambda *a:pytest.fail('evaluation repeated inference'))
     e=owner.execute_evaluation(args('eval'))
     assert e['metrics'][0]['rmse'] == .5 and e['metrics'][0]['pearson'] is None
@@ -158,7 +169,7 @@ def test_bed_exact_extraction_strand_and_bounds(tmp_path,monkeypatch):
     import pysam
     fasta=tmp_path/'genome.fa';fasta.write_text('>chr1\nAACCGGTTACGT\n');pysam.faidx(str(fasta))
     genome=dict(assembly='test',species=dict(taxonomy_id=9606),genome=dict(fasta=dict(path=str(fasta)),fai=dict(path=str(fasta)+'.fai')))
-    entry=dict(kind='genome',resource=genome,files=owner.file_closure([fasta,str(fasta)+'.fai']))
+    entry=dict(kind='genome',resource=genome,files=file_closure([fasta,str(fasta)+'.fai']))
     class Library:
         def entries(self):return (entry,)
         def check(self,e):assert e == entry;return genome
@@ -168,8 +179,11 @@ def test_bed_exact_extraction_strand_and_bounds(tmp_path,monkeypatch):
     assert rows[0]['sequence']=='CGGTT' and rows[0]['native_zero_padding']==495
     with pytest.raises(ValueError,match='explicit genome'):owner.records(args)
     with pytest.raises(ValueError,match='unique qualified'):owner.records(dict(args,assembly='other'))
+    args = source(tmp_path, '# annotation\nchr1\t0\t20\nchr1\t0\t5\tregion\t0\t-\n')
+    rows, _, _ = owner.records(dict(args, assembly='test', sequence_index=2), max_records=1)
+    assert len(rows) == 1 and rows[0]['sequence'] == 'CGGTT' and rows[0]['ordinal'] == 2
     Path(args['sequence_path']).write_text('chr1\t0\t20\n')
-    args['sequence_sha256']=owner.file_closure([args['sequence_path']])[0]['sha256']
+    args['sequence_sha256']=file_closure([args['sequence_path']])[0]['sha256']
     with pytest.raises(ValueError,match='out-of-bounds'):owner.records(dict(args,assembly='test'))
 
 
@@ -198,7 +212,7 @@ def test_binary_metrics_require_exact_labels_and_measurement(tmp_path,native):
         'sequence-1\tbiosample-0\tDNase_peak_call\t0\tsimulated\n'
         'sequence-2\tbiosample-0\tDNase_peak_call\t1\tsimulated\n')
     args=dict(prediction_manifest_path=r['manifest_path'],prediction_manifest_sha256=r['manifest_sha256'],
-        observations_path=str(truth),observations_sha256=owner.file_closure([truth])[0]['sha256'],
+        observations_path=str(truth),observations_sha256=file_closure([truth])[0]['sha256'],
         output_dir=str(tmp_path/'evaluation'))
     metrics=owner.execute_evaluation(args)['metrics'][0]
     assert metrics['auroc'] == .5 and metrics['average_precision'] == .5
@@ -209,7 +223,7 @@ def test_binary_metrics_require_exact_labels_and_measurement(tmp_path,native):
 def test_model_resource_change_during_execution_is_not_published(tmp_path,native,monkeypatch):
     resource,entry=owner.resolve_model()
     checkpoint=tmp_path/'checkpoint';checkpoint.write_bytes(b'simulated checkpoint')
-    entry=dict(entry,files=owner.file_closure([checkpoint]))
+    entry=dict(entry,files=file_closure([checkpoint]))
     monkeypatch.setattr(owner,'resolve_model',lambda:(resource,entry))
     original=owner.native_predict
     def changed(*args):

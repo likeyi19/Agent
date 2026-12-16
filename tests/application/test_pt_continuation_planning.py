@@ -59,7 +59,7 @@ class PTReplay(Replay):
 
 
 @pytest.fixture
-def accepted_pt(tmp_path,monkeypatch):
+def accepted_pt(tmp_path,monkeypatch,request):
     provider=PTReplay()
     catalog=ScientificResourceLibrary(tmp_path/'library')
     paths={key:tmp_path/key for key in ('checkpoint','vocabulary','frequency')}
@@ -70,7 +70,7 @@ def accepted_pt(tmp_path,monkeypatch):
         label='panel',version='1',provenance='synthetic',usage='binding only')
     vocab=Vocabulary([Gene(f'HGNC:{i}',g) for i,g in enumerate([*GENES,'X'],1)])
     monkeypatch.setattr(rep,'library',lambda:catalog)
-    monkeypatch.setattr(rep.perturbation_panel,'training_resources',lambda _:dict(hgnc=dict(path='fixture')))
+    monkeypatch.setattr(rep.perturbation_panel,'hgnc_resource',lambda _:dict(path='fixture'))
     monkeypatch.setattr(rep.perturbation_panel,'vocabulary',lambda *a,**kw:vocab)
     data=ad.AnnData(np.eye(12))
     data.obs['condition']=['ctrl',*GENES,'X']
@@ -87,7 +87,8 @@ def accepted_pt(tmp_path,monkeypatch):
         root.mkdir(parents=True,exist_ok=True)
         training=dict(task=TRAIN,method='epiagent',species='human',assembly='hg38',source_sha256=registered.source_sha256,
             model_resource=resource['id'],resources=resource['resource']['files'],condition_column='condition',
-            control_label='ctrl',held_out=GENES,supervised=['X'],training_rows=1,conditioned_rows=1,decoder_features=12,
+            control_label='ctrl', held_out=GENES if 'training_genes' in args else [],
+            supervised=args.get('training_genes', [*GENES, 'X']), training_rows=1,conditioned_rows=1,decoder_features=12,
             supervised_neighbors={},annotation_resources=dict(hgnc='b'*64),
             graph=dict(genes=[*GENES,'X'],hgnc={v:k for k,v in vocab.names.items()}))
         pub=rep.OWNERS[TRAIN].publication
@@ -112,9 +113,16 @@ def accepted_pt(tmp_path,monkeypatch):
     group=app.resources.compose_group([registered.resource_id],attachment_candidates=True)
     settings=dict(method='epiagent',species='human',assembly='hg38',matrix_semantics='peak_counts',steps=1,
                   condition_column='condition',control_label='ctrl',training_genes=['X'])
-    first=app.submit_turn('s','train','Train PT',expected_generation=0,registered_input=group,
-        attachment_ids=[registered.resource_id],parameter_overrides=[
-            dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
+    with monkeypatch.context() as historical:
+        if hasattr(request, 'param'):
+            settings['seed'] = 123
+        if getattr(request, 'param', None) == 'legacy':
+            # Only the historical producer signed the omitted native default.
+            del settings['training_genes']
+            historical.setattr(rep, '_prepare_pt_panel', lambda *a: None)
+        first=app.submit_turn('s','train','Train PT',expected_generation=0,registered_input=group,
+            attachment_ids=[registered.resource_id],parameter_overrides=[
+                dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
     assert first.status=='succeeded',first.to_dict()
     state=app._application.sessions.load('s')
     revision,=state.revisions
@@ -125,6 +133,15 @@ def accepted_pt(tmp_path,monkeypatch):
 
 def test_planned_pt_continuations(accepted_pt):
     app, provider, revision, output, parent, registered, group, path, bound = accepted_pt
+    from agent.application.dialogue_evidence import _explicit_user_parameter_facts
+    sessions = app._application.sessions
+    run = app._application.run_store.load(revision.run_id).to_run_result()
+    facts, = _explicit_user_parameter_facts(sessions, sessions.load('s'), run, parent, run.plan.steps[0])
+    assert facts.value['parameters']['training_genes'] == 'explicit_user_instruction'
+    # Prediction consumes neither the unselected diagnostics nor transport table.
+    transport = Path(parent.result['manifest_path']).with_name('ot_matches.tsv.gz')
+    assert transport.is_file()
+    transport.write_bytes(b'damaged unused training output')
     provider.target=PREDICT
     for explicit in (False,True):
         for collection in (True,False):
@@ -169,18 +186,73 @@ def test_pt_result_edits(accepted_pt,monkeypatch):
                                  for k,v in changes.items()])
         print(turn,result.status,result.error,len(submitted),flush=True)
         return result
-    original=parent.resolved_arguments['pt_panel_sha256']
     edit('split',training_genes=GENES)
     assert submitted and submitted[-1]['training_genes']==GENES
-    print('changed panel pin',submitted[-1]['pt_panel_sha256']!=original)
-    assert submitted[-1]['pt_panel_sha256']!=original
     assert {'training_genes','control_label','steps'} <= editable
     assert not {'held_out_genes','supervision'} & editable
     edit('steps',steps=100)
     assert len(submitted)==2 and submitted[-1]['steps']==100
-    assert submitted[-1]['pt_panel_sha256']==original
+    assert submitted[-1]['training_genes']==list(parent.resolved_arguments['training_genes'])
     assert all('held_out_genes' not in r and 'supervision' not in r for r in submitted)
     assert edit('incompatible',resume_checkpoint='a'*64,training_genes=GENES).status=='failed'
     assert edit('control',control_label='X').status=='failed'
     assert edit('guided',held_out_genes=['X']).status=='failed'
     assert len(submitted)==2
+
+
+@pytest.mark.parametrize('accepted_pt', ['explicit', 'legacy'], indirect=True)
+def test_edit_accepted_continuation(accepted_pt, monkeypatch):
+    from agent.tools import training_progress
+    from agent.tools.models import training_checkpoint as checkpoint
+    app, _, revision, _, parent, registered, group, path, _ = accepted_pt
+    original = parent.resolved_arguments
+    attempt = training_progress.identity(revision.run_id, parent.step_id, parent.attempt_count, original['output_dir'])
+    folder = checkpoint.directory(attempt)
+    folder.mkdir(mode=0o700)
+    member = folder/'000000000001.pt'
+    member.write_bytes(b'fixture')
+    member.chmod(0o600)
+    record = dict(version=checkpoint.VERSION, attempt=checkpoint.public_pointer(dict(attempt=attempt))['attempt'],
+                  step=1, horizon=1, source_sha256=registered.source_sha256, split=False,
+                  files=dict(state=checkpoint.file_sha256(member)))
+    pin = checkpoint.digest(record)
+    receipt = folder/f'000000000001-{pin}.json'
+    receipt.write_text(json.dumps(record))
+    receipt.chmod(0o600)
+    settings = dict(method='epiagent', steps=5, resume_checkpoint=pin)
+    result = app.submit_turn('s', 'resume', 'Train PT', expected_generation=1, registered_input=group,
+        attachment_ids=[registered.resource_id], parameter_overrides=[
+            dict(tool=TRAIN, argument=k, value=v) for k,v in settings.items()])
+    assert result.status == 'succeeded', (result.error, result.clarification_choices)
+    resumed = app._application.sessions.load('s').revisions[-1]
+    step, = app._application.run_store.load(resumed.run_id).steps
+    assert step.resolved_arguments['resume_checkpoint'] == pin
+    assert ('training_genes' in step.resolved_arguments) == ('training_genes' in original)
+    handed = []
+
+    def stop(operation, payload, local):
+        handed.append(payload)
+        raise ValueError('Stop before PT')
+
+    monkeypatch.setattr(rep, 'call', stop)
+
+    def edit(name, value, turn=None):
+        return app.submit_turn('s', turn or 'edit-'+name, '', expected_generation=2, rerun_revision_id=resumed.revision_id,
+            parameter_overrides=[dict(tool=TRAIN, step_id=step.step_id, argument=name, value=value)])
+
+    for name, value in [('steps', 100), ('log_steps', 2), ('save_steps', 3)]:
+        outcome = edit(name, value)
+        assert handed, (name, outcome.error)
+        payload = handed.pop()
+        args = payload['values']
+        assert args[name] == value and args['resume_checkpoint'] == payload['checkpoint_parent']['checkpoint'] == pin
+        assert not set(rep.PT_DECLARATIONS).intersection(args)
+        assert ('training_genes' in args) == ('training_genes' in original)
+        assert rep.training_contract(TRAIN, rep.effective_options(TRAIN, args), []) == rep.training_contract(
+            TRAIN, rep.effective_options(TRAIN, original), [])
+    for name, value in [('training_genes', GENES), ('seed', 42), ('resume_checkpoint', 'a'*64)]:
+        assert edit(name, value).status == 'failed'
+        assert not handed
+    path.write_bytes(path.read_bytes() + b'changed')
+    assert edit('steps', 101, 'changed-source').status == 'failed'
+    assert not handed

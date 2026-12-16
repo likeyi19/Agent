@@ -707,10 +707,20 @@ def construct(binding, work):
     raise RepresentationError('Unsupported input object adapter: ' + adapter)
 
 
-def selected_descriptor(binding):
-    path = Path(binding['result_path'])
-    if sha(path) != binding['result_sha256']: raise ValueError('Accepted result representation changed')
-    data = json.loads(path.read_text())
+def read_result(path, expected, size):
+    path = Path(path)
+    with path.open('rb') as stream:
+        raw = stream.read(size + 1)
+    if len(raw) != size or expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('Accepted result representation changed')
+    return json.loads(raw)
+
+
+def selected_descriptor(binding, data=None):
+    if data is None:
+        path = binding['result_path']
+        pin = next(p for p in binding['files'] if p['path'] == path)
+        data = read_result(path, binding['result_sha256'], pin['size_bytes'])
     segments = binding['selection'].split('/')
     head = segments.pop(0)
     if head == 'return': value = data['return_value']
@@ -971,7 +981,7 @@ def invoke(request):
             representation_errors.append('Generated figure: ' + str(exc))
     for path in sorted(work.rglob('*')):
         if path.is_symlink(): raise RepresentationError('Native-produced symbolic links are not portable scientific outputs')
-        if path.is_file() and before_files.get(path) != sha(path):
+        if path.is_file() and (path not in before_files or before_files[path] != sha(path)):
             target = output / ('file-' + str(len(produced)) + path.suffix)
             shutil.copyfile(path, target)
             produced.append(dict(name=str(path.relative_to(work)), file=target.name))

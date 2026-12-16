@@ -14,7 +14,7 @@ from . import sequence_prediction as shared
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools.data.authority_context import owned_verification
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 
 TOOL = 'generate_regulatory_sequences'
 KIND = 'regulatory_sequence_generation'
@@ -176,7 +176,7 @@ def execute(values,execution_identity=None):
         fig.suptitle(f"{condition['condition']}: synthetic candidates; composition is not activity validation")
         fig.tight_layout();fig.savefig(stage/'composition.png',dpi=120)
         cancellation_checkpoint()
-        if file_closure(r['path'] for r in sources)!=sources:raise AuthorityError('Generator resource changed during sampling')
+        if file_pins(r['path'] for r in sources)!=sources:raise AuthorityError('Generator resource changed during sampling')
         for name in FILES:os.link(stage/name,root/name)
     return shared.publish(args,execution_identity,KIND,CONTRACT,summary,sources,FILES,dict(model=entry,runtime=native['receipt']))
 

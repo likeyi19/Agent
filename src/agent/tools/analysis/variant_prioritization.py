@@ -12,7 +12,7 @@ import shutil
 
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
 from . import dna_variants
@@ -231,7 +231,7 @@ class Analysis:
         for entry in resources.values():
             sources.update((pin['path'], pin['sha256']) for pin in entry['files'])
         before = snapshots(sources)
-        pins = file_closure(sources)
+        pins = file_pins(sources)
         if any(pin['sha256'] != sources[pin['path']] for pin in pins):
             raise ValueError('An accepted scoring artifact or selected resource changed.')
         result, provenance = _analyze(root, options, sets, annotation, census)
@@ -244,7 +244,7 @@ class Analysis:
         path = root/'manifest.json'
         sha = write(path, dict(arguments=args, execution_identity=identity, contract=self.CONTRACT,
             profile=self.PROFILE, native_completion='succeeded', sources=sources, output_files=names,
-            files=file_closure(root/name for name in names), provenance=provenance,
+            files=file_pins(root/name for name in names), provenance=provenance,
             result=dict(result, runtime_seconds=monotonic()-start)))
         if current() is not None:
             current().register_execution(self.KIND, root, identity)
@@ -259,7 +259,7 @@ class Analysis:
             raise ValueError('A figure edit must retain the accepted science parameters.')
         files = [pin for pin in previous['files'] if Path(pin['path']).name in SCIENCE]
         before = snapshots([path, *(pin['path'] for pin in files)])
-        pins = file_closure(before)
+        pins = file_pins(before)
         expected = {pin['path']: pin['sha256'] for pin in files} | {path: sha}
         if any(pin['sha256'] != expected[pin['path']] for pin in pins):
             raise ValueError('An accepted downstream science artifact changed.')
@@ -284,7 +284,7 @@ def _read_scores(label, path, sha, sources):
         pin = files[name]
         sources[pin['path']] = pin['sha256']
     before = snapshots([path, *(files[name]['path'] for name in dna_variants.REQUIRED)])
-    if any(pin['sha256'] != sources[pin['path']] for pin in file_closure(before)):
+    if any(pin['sha256'] != sources[pin['path']] for pin in file_pins(before)):
         raise ValueError('An accepted mutation scoring artifact changed.')
     with open(files['variant-evidence.json']['path'], encoding='utf-8') as source:
         evidence = json.load(source)['scored_candidates']

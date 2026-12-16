@@ -202,7 +202,7 @@ def bind(app, session_id, payload):
         result_pin = next(p for p in manifest['files'] if p['path'] == str(result_path))
         return dict(adapter='accepted', descriptor={k: descriptor[k] for k in ('type', 'encoding')}, root=str(root),
             selection=entry['output'], result_path=str(result_path), result_sha256=result_pin['sha256'],
-            files=[p for p in manifest['files'] if Path(p['path']).is_relative_to(root) or p == result_pin],
+            files=[p for p in manifest['files'] if Path(p['path']).parent == root or p == result_pin],
             source=dict(revision_id=revision.revision_id, run_id=revision.run_id, output=entry['output'],
                 manifest_sha256=digest(manifest)))
 
@@ -451,10 +451,11 @@ def history(app, session_id):
                 row['native_error'] = owner.read(failure)
         if turn.revision_id:
             from .native_delivery import _publication, accepted_artifacts
+            revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
+            output = next(o for o in revision.outputs if o.name == 'native_result')
+            publication = _publication(app, revision, turn, output)
+            manifest = publication[7]
             if run.request.inputs['package'] == 'Agent':
-                revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
-                output = next(o for o in revision.outputs if o.name == 'native_result')
-                manifest = _publication(app, revision, turn, output)[7]
                 summary = manifest['result']
                 row['preview'] = dataset_preview(summary)
                 spec = app._application.registry.get(run.request.inputs['function_name'])
@@ -462,12 +463,12 @@ def history(app, session_id):
                 row['outputs'] = [dict(key=o.name, type='AnnData', encoding='file', dataset=True)
                                   for o in revision.outputs if o.output_key in fields]
             else:
-                revision, manifest = _accepted(app, session_id, turn.revision_id)
-                output = revision.outputs[0]
+                if manifest['contract'] != owner.CONTRACT:
+                    raise ValueError('Selected result requires its own native input representation')
                 row['preview'] = manifest['result']['preview']
                 row['outputs'] = [dict(key=k, type=v['type'], encoding=v['encoding'], shape=v.get('shape'))
                     for k, v in _descriptors(manifest).items() if v.get('restorable') is not False
                     and not (v['encoding'] == 'json' and v['value'] is None)]
-            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, output)]
+            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, output, publication=publication)]
         calls.append(row)
     return dict(session_id=session_id, generation=state.generation, calls=calls)

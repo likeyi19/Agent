@@ -23,10 +23,10 @@ from agent.orchestration.scientific_inputs import ScientificDiagnostic
 
 def _direct_source_capture(path):
     """Capture bytes without allowing disappearing files to escape the turn."""
-    from agent.tools._file_identity import file_sha256
+    from agent.tools._file_identity import pins as file_entries
     source = dict(source_path=path)
     try:
-        source['source_sha256'] = file_sha256(path)
+        source['source_sha256'] = file_entries([path])[0]['sha256']
     except OSError:
         pass
     return source
@@ -48,7 +48,7 @@ def validate_direct_source(interactions, record):
                 pins.append(dict(source_path=value['component']['path'],source_sha256=value['component']['sha256']))
             pins.extend(dict(source_path=pin['path'],source_sha256=pin['sha256'])
                 for pin in value.get('qualified_resource', {}).get('files', ()))
-    from agent.tools._file_identity import file_sha256
+    from agent.tools._file_identity import pins as file_entries
     from .local_resources import ResourceAdmissionError
     # An acquisition that could not capture a consumed file never gains byte
     # authority by observing that file later, including a lane in a path list.
@@ -56,7 +56,7 @@ def validate_direct_source(interactions, record):
         raise ResourceAdmissionError('LOCAL_RESOURCE_INTEGRITY_INVALID')
     pins = list({(pin['source_path'], pin['source_sha256']): pin for pin in pins}.values())
     try:
-        unchanged = all(file_sha256(pin['source_path']) == pin['source_sha256'] for pin in pins)
+        unchanged = all(file_entries([pin['source_path']])[0]['sha256'] == pin['source_sha256'] for pin in pins)
     except OSError:
         unchanged = False
     if not unchanged:
@@ -184,7 +184,7 @@ def source_field_path(tool, argument, arguments, selected, registry=None, *, sto
 
 
 def source_field_offers(registry, interaction, preceding, tool, argument, arguments, selected, *, store=None,
-                        applicable_fields=()):
+                        applicable_fields=(), excluded=()):
     """Project real captured fields for one exact consumer's dataset port.
 
     Text declarations and UI offers share source_field_inputs. This projection
@@ -199,34 +199,33 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
     observed, overwritten = _field_object(tool, port, arguments, selected, registry, store,
                                            retained_obs=spec.planning.observation_axis == 'obs')
-    path = observed.path if observed and not observed.filters and not overwritten else None
+    if observed is None:
+        return []
+    from itertools import islice
+    axis = spec.planning.observation_axis
+    sources = []
+    if binding is not None and port.request_sources and not observed.filters and not overwritten:
+        for index, member in enumerate(binding.members):
+            if member['source_path'] != observed.path or member['source_sha256'] != observed.sha256:
+                continue
+            role = dict(tool=tool.name, port=port.name, source='source.' + str(index))
+            identity = dict(role, argument=argument, axis=axis, resource_id=member['resource_id'],
+                            source_sha256=observed.sha256)
+            fields = source_field_inputs(registry, binding, (role,),
+                interaction.snapshot.get('dialogue', {}).get('source_fields', ())).get((tool.name, argument), ())
+            sources.append((identity, fields))
+    if not sources:
+        sources.append((dict(tool=tool.name, argument=argument, port=port.name, axis=axis, **observed.identity()), ()))
     offers = []
-    for index, member in enumerate(() if binding is None or not port.request_sources else binding.members):
-        if member['source_path'] != path:
-            continue
-        role = dict(tool=tool.name, port=port.name, source='source.' + str(index))
-        fields = source_field_inputs(registry, binding, (role,),
-            interaction.snapshot.get('dialogue', {}).get('source_fields', ())).get((tool.name, argument), ())
-        for name in fields:
-            if applicable_fields and name not in applicable_fields:
-                continue
-            identity = dict(tool=tool.name, argument=argument, port=port.name,
-                axis=spec.planning.observation_axis, source=role['source'], resource_id=member['resource_id'],
-                source_sha256=member['source_sha256'])
-            offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
-                label=identity['axis'] + '.' + name, argument=argument, value=name, source_field=identity,
-                component=dict(path=member['source_path'], sha256=member['source_sha256'])))
-    if not offers and observed is not None:
-        identity = dict(tool=tool.name, argument=argument, port=port.name,
-            axis=spec.planning.observation_axis, **observed.identity())
-        for name in observed.fields(spec.planning.observation_axis):
-            if name in overwritten:
-                continue  # A future producer may replace this ancestor's observation values.
-            if applicable_fields and name not in applicable_fields:
-                continue
-            offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
-                label=identity['axis'] + '.' + name, argument=argument, value=name,
-                source_field=identity, component=dict(path=observed.path, sha256=observed.sha256)))
+    for identity, fields in sources:
+        if not fields or len(fields) == 64 and (excluded or applicable_fields):
+            fields = observed.fields(axis, include_numeric=axis == 'obs')
+        eligible = (name for name in fields if name not in excluded and name not in overwritten
+                    and (not applicable_fields or name in applicable_fields))
+        offers.extend(dict(handle='field.' + digest(dict(identity, value=name)),
+                           label=axis + '.' + name, argument=argument, value=name, source_field=identity,
+                           component=dict(path=observed.path, sha256=observed.sha256))
+                      for name in islice(eligible, 64))
     return offers
 
 
@@ -529,10 +528,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             task = (record if 'task' in record else records.origin_record(state.interactions, record))['task']
             intake_owner = task['context'].get('intake_owner')
             captured_source = task['sources']
-            field_questions = {(answer['step_id'], answer['argument']): next(
-                i for i in state.interactions if i.turn_id == answer['question_turn_id'])
-                for answer, _ in history
-                if answer['kind'] == 'resource' and 'source_field' in answer['value']}
             from .structured_parameters import bound_records
             explicit = bound_records(admitted, state.interactions, app.registry, interaction=current)
             receipts = view.preparation_receipts(
@@ -552,7 +547,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     'PRIOR_OUTPUT_INVALID', 'The original accepted input is unavailable or changed.'), None
             admitted = dict(admitted, **receipts)
             from . import pt_preparation
-            initial = {op.step_id: op.arguments for op in analysis.operations}
+            from agent.tools.analysis.cell_representation import PT_DECLARATIONS
+            initial = {op.step_id: op for op in analysis.operations}
+            supervision = {}
             replacements = pt_preparation.unrequested_subset(analysis.operations, explicit, admitted)
             observation_reuse = {}
             for row in retained_observations:
@@ -655,13 +652,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             if field is not None:
                                 observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
                                                                       app.run_store, retained_obs=True)
-                                if observed is not None and field not in overwritten and field in observed.fields(plan.observation_axis):
+                                if observed is not None and field not in overwritten and has_field(observed.path, field, axis=plan.observation_axis):
                                     arguments[name] = field
+                                    continue
                         if name not in arguments or spec.planning is None or spec.planning.observation_source is None:
                             continue
                         # The metadata owner validates lists and fields on a different requested axis.
                         if (not isinstance(arguments[name], str)
                                 or arguments.get('axis', plan.observation_axis) != plan.observation_axis):
+                            continue
+                        if 'source_field' in selected_resources.get(name, {}):
                             continue
                         source = source_field_path(tool, name, arguments, selected, app.registry)
                         if isinstance(source, (str, Path)) and not has_field(source, arguments[name], axis=spec.planning.observation_axis):
@@ -671,21 +671,24 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     for name, answer in selected_resources.items():
                         if 'source_field' not in answer:
                             continue
-                        # An exact answer retains its question's source identity.
-                        # A task recheck may offer only newly uploaded files; it
-                        # must not reidentify the selected original field from
-                        # that unrelated current attachment view. Current graph
-                        # operands and the live field/byte checks still apply.
-                        question = field_questions[(step_id, name)]
-                        offers = source_field_offers(app.registry, question, state.interactions, tool,
-                            name, arguments, selected)
-                        if _serialize(answer) not in offers:
+                        spec = tool.required_arguments.get(name) or tool.optional_arguments[name]
+                        axis = spec.planning.observation_axis
+                        port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
+                        observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
+                                                              app.run_store, retained_obs=axis == 'obs')
+                        identity = answer['source_field']
+                        if (not observed or answer['value'] in overwritten or arguments.get(name) != answer['value']
+                                or (identity['tool'], identity['argument'], identity['axis'], identity['port']) !=
+                                   (tool.name, name, axis, port.name)
+                                or answer['component'] != dict(path=observed.path, sha256=observed.sha256)
+                                or identity.get('subset_sha256') != observed.identity().get('subset_sha256')
+                                or identity.get('accepted_binding') != observed.identity().get('accepted_binding')
+                                or not has_field(observed.path, answer['value'], axis=axis)):
                             raise ValueError('Selected source field no longer matches its exact consumer, axis or source.')
-                        from agent.tools._file_identity import checked_file
-                        checked_file(answer['component']['path'], answer['component']['sha256'])
                     if tool.name == pt_preparation.PT_TRAIN and step_id not in replacements:
-                        choice = pt_preparation.reference_choice(arguments, selected,
-                            selected_resources.get('held_out_genes'), app.registry)
+                        answered = next(((a['value'], req) for a, req in history if a['step_id'] == step_id
+                                         and req.get('applicability', {}).get('pt_exclusion')), None)
+                        choice = pt_preparation.reference_choice(arguments, selected, answered, app.registry)
                         if choice:
                             producer, remaining, names = choice
                             replacements[step_id] = (producer, remaining)
@@ -707,6 +710,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
                             selected_resources, bindings_receipt, sessions, current, record)
                         arguments = tool.preparation_owner(arguments, owner_context)
+                        if tool.name == pt_preparation.PT_TRAIN and 'training_genes' in arguments:
+                            supervision[step_id] = _serialize(arguments['training_genes'])
                     from agent.orchestration.scientific_inputs import OperationPreparationContext, validate_input_properties
                     validate_input_properties(arguments,OperationPreparationContext(tool,step_id,app.registry,selected,
                         scoped,selected_resources,bindings_receipt,sessions,current,record))
@@ -723,7 +728,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings,
                                              prepare_inputs=resolve, resolve_ports=resolve_ports)
                 if analysis.disposition is not AnalysisDisposition.INVALID:
-                    before = {op.step_id: op for op in analysis.operations}
                     analysis = pt_preparation.apply_choice(analysis, replacements)
             except (ResourceAdmissionError, ScientificDiagnostic) as exc:
                 result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=exc.code, message=str(exc)),))
@@ -893,12 +897,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             # Attach exact source identities without expanding the owner's choices.
             offers = source_field_offers(app.registry, current, state.interactions, tool,
                 req['argument'], operation.arguments, selected, store=app.run_store,
-                applicable_fields=req.get('choices', ()) if req['kind'] == 'scalar' else ())
+                applicable_fields=req.get('choices', ()) if req['kind'] == 'scalar' else (),
+                excluded=req.get('applicability', {}).get('excluded_source_fields', ()))
             if not offers and plan and plan.observation_source and req['kind'] == 'scalar' and not req.get('choices'):
                 port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
                 wait_for_source(req, operation, port.members[0].field_name)
-            if excluded := req.get('applicability', {}).get('excluded_source_fields'):
-                offers = [offer for offer in offers if offer['value'] not in excluded]
             presentation = _field_presentation(tool, req['argument'], offers, app.run_store, app.registry,
                 owner_counts=req.get('applicability', {}).get('target_reference_counts'))
             if presentation is not None:
@@ -940,25 +943,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         if requirements:
             result = records.question(record, interaction, requirements, blocked=tuple(blocked.items()))
             return dict(admitted, preparation_result=result, native_resource_bindings=bindings_receipt), None, None, None
-        from .local_resources import ResourceAdmissionError
-        try:
-            validate_direct_source(state.interactions, record)
-        except ResourceAdmissionError as exc:
-            result = records.question(record, interaction, (), status='INVALID',
-                diagnostics=(dict(code=exc.code),))
-            return dict(admitted, preparation_result=result), None, ClientError(exc.code, exc.message), None
-        for op in analysis.operations:
-            if op.tool_name != pt_preparation.PT_TRAIN:
-                continue
-            if not op.arguments.get('pt_panel_sha256'):
-                result = records.question(record, interaction, (), status='INVALID',
-                    diagnostics=(dict(code='SCIENTIFIC_INPUT_PROPERTY_REQUIRED'),))
-                return dict(admitted, preparation_result=result), None, ClientError('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                    'Select a materialized PT reference and verify the supervised perturbations.'), None
-            producer, remaining = replacements.get(op.step_id, (None, ()))
-            prior = before.get(producer) if not remaining else None
-            if prior or initial[op.step_id].keys() & pt_preparation.PT_DECLARATIONS:
-                bindings_receipt.append(pt_preparation.receipt(op, initial[op.step_id], prior))
         admitted = dict(admitted, native_resource_bindings=bindings_receipt)
         plan = compile_analysis(prepared, analysis, app.registry, planner_name=app.runtime.planner.name)
         from .dialogue_execution import _check_parameter_plan, execution_submission
@@ -967,8 +951,29 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             if binding := pt_preparation.reference_binding(admitted, analysis.operations, replacements, app.registry):
                 bindings_receipt.append(binding)
             current = replace(current, preparation=record, admitted=admitted)
+            from .structured_parameters import parameter_projection
+            rows = parameter_projection(admitted, state.interactions, app.registry, interaction=current)
+            projected = []
+            superseded = {producer for producer, _ in replacements.values()}
+            for row in rows:
+                tool, name = row['tool'], row['argument']
+                if (tool == pt_preparation.PT_TRAIN and name in PT_DECLARATIONS
+                        or tool == pt_preparation.TOOL and name in ('criteria', 'selections') and superseded):
+                    matches = [key for key, op in initial.items() if op.tool_name == tool
+                               and row.get('step_id') in (None, key)
+                               and _serialize(op.arguments.get(name)) == row['value']]
+                    if len(matches) != 1:
+                        raise IntentError('planning_failed')
+                    key, = matches
+                    if key in superseded or key in supervision:
+                        continue
+                    if tool == pt_preparation.PT_TRAIN:
+                        raise IntentError('planning_failed')
+                projected.append(row)
+            projected.extend(dict(step_id=key, tool=pt_preparation.PT_TRAIN, argument='training_genes',
+                                  native_function=None, value=value) for key, value in supervision.items())
             _check_parameter_plan(app.registry, plan, admitted, state.interactions,
-                                  interaction=current)
+                                  interaction=current, rows=projected)
             submission = execution_submission(current)
             if submission and 'registered_input' in submission:
                 from .local_resources import LocalResourceAdmission
@@ -1342,7 +1347,7 @@ def resume(sessions, interaction, task_id, model):
         return invalid('PREPARATION_CONTEXT_CHANGED',
                        'The original accepted-result context changed; select the original scientific context before continuing.')
     try:
-        validate_direct_source(preceding, record)
+        verified = validate_direct_source(preceding, record)
         from .local_resources import LocalResourceAdmission
         owner = LocalResourceAdmission(sessions._application._workspace, registry=sessions._application.registry)
         if admitted.get('registered_input'):
@@ -1354,7 +1359,6 @@ def resume(sessions, interaction, task_id, model):
             if selected_submission.get('registered_input') is not None:
                 owner.validate_submission(selected_submission)
         else:
-            from agent.tools._file_identity import file_sha256
             for key, value in admitted.get('inputs', {}).items():
                 if key.endswith('_path') and isinstance(value, str):
                     pin = admitted['inputs'].get(key.removesuffix('_path') + '_sha256')
@@ -1365,7 +1369,7 @@ def resume(sessions, interaction, task_id, model):
                         acquisition = next(i.preparation for i in preceding if i.turn_id == record['candidate_origin'])
                         pin = next((p['source_sha256'] for p in acquisition.get('source_pins', ())
                                     if p['source_path'] == value), None)
-                    if pin is None or file_sha256(value) != pin:
+                    if pin is None or verified.get(value) != pin:
                         return invalid('PREPARATION_SOURCE_CHANGED',
                                        'The original input has no verifiable unchanged byte identity.')
         from .raw_handoff import declaration, source_handles
@@ -1374,11 +1378,10 @@ def resume(sessions, interaction, task_id, model):
                 members = admitted[field + '_sources']['members']
                 handles = source_handles(declaration(_serialize(admitted[field]), field))
                 owner.validate_members([members[int(handle.split('.')[1])] for handle in handles])
-        from agent.tools._file_identity import file_sha256
         for bindings in records.resource_bindings(preceding, record).values():
             for answer in bindings.values():
                 component = answer.get('component')
-                if component is not None and file_sha256(component['path']) != component['sha256']:
+                if component is not None and verified.get(component['path']) != component['sha256']:
                     return invalid('PREPARATION_RESOURCE_CHANGED', 'A selected scientific reference changed.')
     except (ValueError, OSError, KeyError):
         return invalid('PREPARATION_SOURCE_CHANGED', 'A captured scientific source or resource is unavailable or changed.')

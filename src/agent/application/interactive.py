@@ -1191,7 +1191,8 @@ class InteractiveAgentApplication:
         clarification_choice = submission.get('clarification_choice')
         sessions = self._application.sessions
         try:
-            with sessions.processing_lease(session_id, turn_id):
+            from agent.tools.data.authority_context import VerificationContext, authority_operation
+            with sessions.processing_lease(session_id, turn_id), authority_operation(VerificationContext()):
                 state = self._load(session_id)
                 if retry is not None:
                     current = self._view(state, turn_id)

@@ -12,7 +12,7 @@ from . import sequence_prediction as shared
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools.data.authority_context import owned_verification
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 
 TOOL = 'optimize_regulatory_sequences'
 KIND = 'regulatory_sequence_optimization'
@@ -219,7 +219,7 @@ def execute(values, execution_identity=None):
         ax.axhline(0,color='gray',linewidth=.8);ax.set(xlabel='Native substitution iteration',ylabel='Objective change from original',title='DeepPBMC native ISE; model scores, not experimental validation')
         ax.legend(fontsize=7);fig.tight_layout();fig.savefig(stage/'design.png',dpi=120)
         cancellation_checkpoint()
-        if file_closure(r['path'] for r in sources) != sources: raise AuthorityError('Source or model changed during optimization')
+        if file_pins(r['path'] for r in sources) != sources: raise AuthorityError('Source or model changed during optimization')
         for name in FILES: os.link(stage/name,root/name)
     return shared.publish(args,execution_identity,KIND,CONTRACT,summary,sources,FILES,
                           dict(model=entry,reference=reference,runtime=native['receipt']))

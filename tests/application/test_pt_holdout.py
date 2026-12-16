@@ -103,7 +103,7 @@ def choose(app, previous, turn, question, value, *, generation=0):
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     vocab = Vocabulary([Gene('HGNC:1','SUN',aliases=('SOL',)), Gene('HGNC:2','MOON'), Gene('HGNC:3','STAR')])
-    monkeypatch.setattr(panel, 'training_resources', lambda _:dict(hgnc=dict(path='fixture')))
+    monkeypatch.setattr(panel, 'hgnc_resource', lambda _:dict(path='fixture'))
     monkeypatch.setattr(panel, 'vocabulary', lambda *_:vocab)
     data = ad.AnnData(np.eye(6))
     data.obs['treatment'] = ['vehicle', 'SUN', 'MOON', 'STAR', 'STAR', 'vehicle']
@@ -132,18 +132,6 @@ def test_holdout(lab):
     assert 'held_out_genes' not in step.arguments
     assert all(step.arguments[k] == v for k,v in SETTINGS.items())
 
-    from dataclasses import replace
-    from agent.application.dialogue_execution import _check_parameter_plan
-    from agent.application.turn_decisions import IntentError
-    state = app._application.sessions.load('s')
-    turn = state.interactions[-1]
-    def check(plan):
-        _check_parameter_plan(app._application.registry, plan, turn.admitted, state.interactions, interaction=turn)
-    check(plans[0])
-    for change in (dict(training_genes=None), dict(training_genes=['SUN','STAR']), dict(input_path='other')):
-        altered = replace(step, arguments=dict(step.arguments, **change))
-        with pytest.raises(IntentError):
-            check(replace(plans[0], steps=(altered,)))
 
 
 @pytest.mark.parametrize('role', ['pt.hold','pt.remove'])
@@ -189,6 +177,43 @@ def test_erroneous_candidate_cannot_add_filter_to_declared_holdout(lab):
     step, = plans[0].steps
     assert step.tool_name == TRAIN and step.arguments['input_path'] == str(path)
     assert step.arguments['training_genes'] == ('MOON','STAR')
+
+
+@pytest.mark.parametrize('argument', ['training_genes', 'input_path'])
+def test_holdout_final_admission_rejects_substitution(lab, monkeypatch, argument):
+    from dataclasses import replace
+    from agent.application import scientific_preparation, dialogue_execution
+
+    app, plans, provider, path = lab
+    text = 'Withhold SUN. Fit the remaining interventions.'
+    provider.subset = True
+    provider.arguments = [dict(tool=TRAIN, argument='held_out_genes', items=['SUN'], evidence=text)]
+    other = path.with_name('other.h5ad')
+    ad.read_h5ad(path)[:5].copy().write_h5ad(other)
+    compile_plan = scientific_preparation.compile_analysis
+    check = dialogue_execution._check_parameter_plan
+    projected = []
+
+    def substitute(*args, **kwargs):
+        plan = compile_plan(*args, **kwargs)
+        step, = plan.steps
+        assert step.arguments['input_path'] == str(path)
+        assert step.arguments['training_genes'] == ('MOON', 'STAR')
+        changed = ['SUN', 'STAR'] if argument == 'training_genes' else str(other)
+        return replace(plan, steps=(replace(step, arguments={**step.arguments, argument: changed}),))
+
+    def observe(*args, **kwargs):
+        projected.extend(row['value'] for row in kwargs['rows'] if row['argument'] == 'training_genes')
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(scientific_preparation, 'compile_analysis', substitute)
+    monkeypatch.setattr(dialogue_execution, '_check_parameter_plan', observe)
+    result = app.submit_turn('s', 'initial', text, expected_generation=0, **upload(app, path),
+        parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle'))
+    assert projected == [['MOON', 'STAR']], result.error
+    assert not plans and result.status == 'failed', result.error
+    expected = 'PLANNER_OUTPUT_INVALID' if argument == 'training_genes' else 'MULTI_INPUT_SOURCE_MISMATCH'
+    assert result.error.code == expected
 
 
 def test_changed_reference_after_condition_selection(lab):
@@ -251,14 +276,17 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
 
     restored = prepare(held_out_genes=['SUN'])
     assert restored['training_genes'] == previous['training_genes'] == ['MOON','STAR']
-    assert prepare()['pt_panel_sha256'] == previous['pt_panel_sha256']
+    assert prepare()['training_genes'] == previous['training_genes']
     with pytest.raises(ScientificDiagnostic):
         prepare(held_out_genes=['MOON'])
-    previous['pt_panel_sha256'] = 'b'*64
+    previous.update(feature_mode='explicit', features=['ccre2', 'ccre1'])
+    assert prepare(features=('ccre2', 'ccre1'))['features'] == ('ccre2', 'ccre1')
     with pytest.raises(ScientificDiagnostic):
-        prepare()
-    del previous['pt_panel_sha256'], previous['training_genes']
-    assert 'training_genes' not in prepare() and prepare()['pt_panel_sha256']
+        prepare(features=('ccre1', 'ccre2'))
+    with pytest.raises(ScientificDiagnostic):
+        prepare(training_genes=('STAR', 'MOON'))
+    del previous['training_genes']
+    assert 'training_genes' not in prepare()
     with pytest.raises(ScientificDiagnostic):
         prepare(held_out_genes=['SUN'])
 
@@ -323,7 +351,6 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     args=dict(SETTINGS,input_path=str(path),condition_column='treatment',control_label='vehicle')
     previous=rep.prepare_operation(dict(args,held_out_genes=['SUN']),ctx,tool=TRAIN)
     if selection!='holdout':
-        previous.pop('pt_panel_sha256')
         previous.pop('training_genes')
         if selection=='full':
             previous['training_genes']=['SUN','STAR','MOON']
@@ -336,7 +363,7 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
 
     def legacy(options):
         controls={'output_dir','steps','save_steps','log_steps','resume_checkpoint','extra_steps',
-                  'warm_start','checkpoint_selection','checkpoint_step','pt_panel_sha256'}
+                  'warm_start','checkpoint_selection','checkpoint_step'}
         return ck.digest([TRAIN,_serialize({k:v for k,v in options.items() if k not in controls}),pins])
 
     loader=torch.utils.data.DataLoader([1,2],batch_size=2)
@@ -370,7 +397,7 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
         if not warm:
             requested['extra_steps']=50
         prepared=rep.prepare_operation(requested,ctx,tool=TRAIN)
-        assert prepared['pt_panel_sha256'] and prepared['steps']==100
+        assert prepared['steps']==100
         options=effective(prepared)
         contract=rep.training_contract(TRAIN,options,pins)
         child=state('child'+str(warm),contract,ck.parent(TRAIN,prepared),warm)

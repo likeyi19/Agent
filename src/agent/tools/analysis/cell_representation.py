@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.model_ccre_matrix import MEASUREMENTS, count_like_matrix
 from agent.tools.data.authority_context import current
@@ -121,7 +121,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 'A computed feature axis supplies explicit output identities; choose only one feature source.')
     saved = arguments.get('trained_model_path')
     from agent.schemas import PriorOutputRef, StepOutputRef
-    selected_training = publication = None
+    selected_training = publication = pin = None
     if saved is not None and tool in MODEL_SOURCE:
         if isinstance(saved, StepOutputRef):
             producer = context.selected.get(saved.step_id)
@@ -261,11 +261,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if matches:
             ids, chosen = matches, matches[0] if len(matches) == 1 else None
     training = {}
-    saved = arguments.get('trained_model_path')
-    pin = arguments.get('trained_model_sha256')
-    if isinstance(saved, PriorOutputRef):
-        accepted = context.existing(saved)
-        saved, pin = accepted.path, accepted.sha256
     model_owns_resource = False
     inherited = None
     producer = None
@@ -337,13 +332,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificInputRequired(ScientificInputRequirement('model_resource_id', 'model_resource_id', 'resource',
                 offers=offers, dependencies=('declaration:species', 'declaration:assembly', 'declaration:method'),
                 messages=('Select the installed preprocessing and model resource.',)), bindings=arguments)
-        try:
-            catalog.check(applicable[chosen])
-        except (OSError, ValueError) as exc:
-            if tool in (PT_TRAIN, PT_PREDICT):
-                raise perturbation_panel.resource_error('PT_MODEL_INVALID') from exc
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                                       'Required model or preprocessing files are unavailable or have changed.') from exc
         result['model_resource_id'] = chosen
         result['species'] = applicable[chosen]['resource']['species']
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT) and 'max_length' in arguments:
@@ -417,14 +405,16 @@ def reference_gene_choices(path, sha256, column, control, *, vocab=None):
     return _gene_choices(labels, control, vocab or perturbation_panel.vocabulary())[0]
 
 
-def _gene_choices(labels, control, vocab):
+def _gene_choices(labels, control, vocab, *, menu=True):
     from collections import Counter
     if not labels.index.is_unique:
         raise ValueError('Training requires unique cell IDs.')
-    counts = Counter(labels)
+    counts = Counter(labels) if menu else set(labels)
     if control not in counts or any(not isinstance(v, str) or not v.strip() for v in counts):
         raise ValueError('Check the control identity and missing condition labels.')
     ids, _ = perturbation_panel.identities((name for name in counts if name != control), vocab)
+    if not menu:
+        return None, {vocab.names[key]: key for key in ids.values()}
     totals = Counter()
     for label, key in ids.items():
         totals[key] += counts[label]
@@ -486,7 +476,6 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
     field = 'training_genes' if tool == PT_TRAIN else 'target_genes'
     if tool == PT_TRAIN:
-        resources = perturbation_panel.training_resources(catalog)
         column, control = arguments.get('condition_column'), arguments.get('control_label')
         from agent.application.source_observations import observation_source, observation_frame
         source = arguments.get('input_path')
@@ -502,25 +491,22 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
             if column == '' or control == '':
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a condition field and control.')
             return  # Both are required compiler operands.
-        vocab = perturbation_panel.vocabulary(resources['hgnc']['path'])
+        vocab = perturbation_panel.vocabulary(perturbation_panel.hgnc_resource(catalog)['path'])
         try:
             labels = observation_frame(observed, (column,))[column]
-            rows, hgnc = _gene_choices(labels, control, vocab)
-            if any(arguments.get(key) is not None for key in (field, *PT_DECLARATIONS)):
+            explicit = any(arguments.get(key) is not None for key in (field, *PT_DECLARATIONS))
+            rows, hgnc = _gene_choices(labels, control, vocab, menu=not explicit)
+            if explicit:
                 all_genes = arguments.pop('supervision', None) == 'all'
                 supervised = perturbation_panel.supervision(set(hgnc), vocab, positive=arguments.get(field),
                     held_out=arguments.pop('held_out_genes', None), all_genes=all_genes)
                 # Exact legacy continuations signed the native default (None).
-                # Pin the measured supervision as usual, preserving that omission.
                 if arguments.get(field) is None and not (all_genes and arguments.get('resume_checkpoint')):
                     arguments[field] = supervised
                 if exclusions := getattr(context, 'admitted', {}).get('pt_exclusions'):
                     requested = perturbation_panel.supervision(set(hgnc), vocab, held_out=exclusions)
                     if supervised != requested:
                         raise ValueError('The declared split conflicts with the selected exclusions.')
-                identity = perturbation_panel.panel_identity(labels, control, hgnc, supervised)
-                if arguments.setdefault('pt_panel_sha256', identity) != identity:
-                    raise ValueError('The PT panel differs from the selected checkpoint.')
                 return
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
@@ -613,14 +599,16 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
             messages=('Select the observation column identifying the reference batches.',)), bindings=result)
     fragments = props.get('fragment_storage')
-    if not fragments and isinstance(source, PriorOutputRef):
+    from .cell_result import NATIVE
+    if not fragments and isinstance(source, PriorOutputRef) and source.binding.tool_name in NATIVE:
         from agent.orchestration.verification_authority import _load_context
         from agent.tools.analysis.native_gene_activity import population_ancestry
         from agent.tools.analysis.peak_h5ad import scientific_properties
         existing = context.existing(source)
-        proofs = _load_context(context.sessions._application.run_store, source.binding.run_id, 'historical_verified_sources.v1')
+        proofs = _load_context(context.sessions._application.run_store, source.binding.run_id,
+                               'historical_verified_sources.v1', steps={source.binding.step_id})
         fragments = any(scientific_properties(path, ('fragment_storage',)).get('fragment_storage')
-                        for path, _ in population_ancestry(existing.path, existing.sha256, proofs))
+                        for path, _ in population_ancestry(existing.path, existing.sha256, proofs) if path != existing.path)
     if not fragments:
         observed = props.get('measurement.X')
         if observed == 'unspecified_retained_measurement':
@@ -1007,7 +995,7 @@ def predict_osp_response(input_path, output_dir, method, species, assembly, trai
 
 def train_pt_model(input_path, output_dir, method, species, assembly, steps, condition_column,
                    control_label, *, training_genes=None, held_out_genes=None, supervision=None,
-                   pt_panel_sha256=None, context_column=None, modality=None,
+                   context_column=None, modality=None,
                    feature_mode='top', top_n=50000, features=None, model_resource_id=None,
                    matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
                    learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None,
@@ -1093,7 +1081,7 @@ def effective_options(tool, args):
 def training_contract(tool, options, source_pins):
     """Sign effective native options, including the original training_genes representation."""
     from agent.tools.models.training_checkpoint import digest
-    controls = {'pt_panel_sha256', 'output_dir', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
+    controls = {'output_dir', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
                 'extra_steps', 'warm_start', 'checkpoint_selection', 'checkpoint_step'}
     return digest([tool, _serialize({k:v for k,v in options.items() if k not in controls}), source_pins])
 
@@ -1179,8 +1167,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             raise ValueError('Select the trained model publication and its exact checksum')
         path = Path(options['trained_model_path'])
         trained = OWNERS[MODEL_SOURCE[tool]].publication
-        result = trained.verify_publication(path, expected_sha256=options['trained_model_sha256'])
-        manifest, _ = trained.load(path, options['trained_model_sha256'])
+        manifest, result = trained.selected(path, options['trained_model_sha256'])
         saved = manifest['training']
         cancer_model = cancer.is_cancer(saved)
         if tool == TRAIN and not cancer_model:
@@ -1192,7 +1179,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         same_species = species_match(saved['species'], species)
         if saved['method'] != method or tool != EMBED and not same_species:
             raise ValueError('Selected model method differs from the trained checkpoint')
-        sources.update([str(path), *(r['path'] for r in manifest['files'])])
+        required = {result['model_path']}
+        if tool == QDM:
+            required.update((result['analysis_path'], str(path.parent/'training.json')))
+        if tool == PT_PREDICT:
+            required.add(str(path.parent/'decoder.tsv.gz'))
+        model_files = [row for row in manifest['files'] if row['path'] in required]
+        if len(model_files) != len(required):
+            raise ValueError('Missing required trained model member')
+        sources.update({str(path), *required})
         if same_species:
             if resource_id is None:
                 resource_id = saved['model_resource']
@@ -1227,7 +1222,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     if not resource_id:
         raise ValueError('Prepare and select the representation model resource before execution')
     entry = catalog.get(resource_id)
-    resource = catalog.check(entry)
+    resource = entry['resource']
     if entry['kind'] != 'representation_model' or resource['method'] != method or not species_match(species, resource['species']):
         raise ValueError('Prepared model resource does not match the selected method and species')
     options['species'] = species = resource['species']
@@ -1245,13 +1240,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     checkpoint = Path(result['model_path'] if saved else bindings['checkpoint']['path'])
     frequency = Path(bindings['frequency']['path'])
     vocabulary = bindings['vocabulary']
-    sources.update(r['path'] for r in entry['files'])
+    resources = [row for row in entry['files'] if not saved or row['path'] != bindings['checkpoint']['path']]
+    sources.update(row['path'] for row in resources)
     if tool == PT_TRAIN:
         pt_annotations = perturbation_panel.training_resources(catalog)
         pt_resources = {key: ref['path'] for key, ref in pt_annotations.items()}
         sources.update(pt_resources.values())
     elif tool == PT_PREDICT:
         ref = perturbation_panel.hgnc_resource(catalog, expected=saved['annotation_resources']['hgnc'])
+        resources.append(ref)
         sources.add(ref['path'])
     baseline_publication = None
     if tool in (ko.SIMULATE,ko.REFERENCE) and options.get('baseline_embedding_path'):
@@ -1269,11 +1266,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         annotations=annotation_files(catalog)
         sources.update(r['path'] for r in annotations)
     before = snapshots(sources)
-    source_pins = file_closure(sources)
+    source_pins = file_pins(sources)
     pins = {row['path']:row['sha256'] for row in source_pins}
     if tool == PT_TRAIN and any(pins[r['path']] != r['sha256'] for r in pt_annotations.values()):
         raise ValueError('The managed perturbation annotations changed during preparation')
-    if tool in (OSP_TRAIN, PT_TRAIN) and any(pins[r['path']] != r['sha256'] for r in bindings.values()):
+    if any(pins[r['path']] != r['sha256'] for r in resources):
         raise ValueError('Pretrained model or preprocessing resources changed during preparation')
     if feature_axis is not None:
         if pins[str(feature_axis)] != feature_axis_sha:
@@ -1294,11 +1291,9 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             if (pins[str(options[role+'_path'])]!=options[role+'_sha256']
                     or any(pins[r['path']]!=r['sha256'] for r in parent['files'])):
                 raise ValueError('Selected study publication changed during preparation')
-        if any(pins[r['path']]!=r['sha256'] for r in bindings.values()):
-            raise ValueError('Managed study model resources changed during preparation')
-    if tool in (QDM, OSP_PREDICT, PT_PREDICT) or saved and (tool in ko.TOOLS or cancer_model):
+    if saved or tool in (QDM, OSP_PREDICT, PT_PREDICT):
         if saved is None or (pins[str(path)] != options['trained_model_sha256']
-                or any(pins[row['path']] != row['sha256'] for row in manifest['files'])):
+                or any(pins[row['path']] != row['sha256'] for row in model_files)):
             raise ValueError('Selected model publication or member differs from the accepted training output')
     input_sha = pins.get(args.get('input_path'))
     if tool in HUMAN_ONLY and (method, species, options['assembly']) != ('epiagent', 'human', 'hg38'):
@@ -1315,7 +1310,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             in_memory_counts=tool in (*ko.TOOLS, QDM, OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT))
     if measured_source is not None and measured_source not in sources:
         before.update(snapshots([measured_source]))
-        extra = file_closure([measured_source])[0]
+        extra = file_pins([measured_source])[0]
         if extra['sha256'] != measured_sha:
             raise ValueError('Accepted fragment source changed')
         source_pins = sorted([*source_pins,extra],key=lambda pin:pin['path'])
@@ -1413,7 +1408,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                 assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(),
                 declared_measurement=options['state_b_matrix_semantics'],in_memory_counts=True)
             if other_source not in {r['path'] for r in source_pins}:
-                extra, = file_closure([other_source])
+                extra, = file_pins([other_source])
                 if extra['sha256']!=other_sha: raise ValueError('State B fragment source changed')
                 source_pins=sorted([*source_pins,extra],key=lambda r:r['path'])
             provenance['state_b_source']=dict(source_sha256=pins[second],measurement_source_sha256=other_sha,
@@ -1510,7 +1505,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                     assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
                     declared_measurement=options.get('validation_matrix_semantics'))
                 if val_source not in sources:
-                    pin, = file_closure([val_source])
+                    pin, = file_pins([val_source])
                     if pin['sha256'] != val_sha:
                         raise ValueError('Validation fragment ancestry changed')
                     source_pins = sorted([*source_pins,pin],key=lambda item:item['path'])
@@ -1602,7 +1597,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                   runtime_seconds=time.monotonic()-start)
     if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
-    manifest = dict(arguments=args, result=result, sources=source_pins, files=file_closure(root/p for p in output_files),
+    manifest = dict(arguments=args, result=result, sources=source_pins, files=file_pins(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,
         execution_identity=execution_identity, native_completion='succeeded', provenance=provenance,
         representation_evidence_version=1)

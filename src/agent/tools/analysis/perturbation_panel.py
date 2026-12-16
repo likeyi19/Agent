@@ -49,13 +49,12 @@ def hgnc_resource(catalog=None, *, expected=None):
         raise resource_error('HGNC_RESOURCE_MISSING')
     if len({pin['sha256'] for pin in refs.values()}) != 1:
         raise resource_error('HGNC_RESOURCE_AMBIGUOUS')
+    path = min(refs)
     try:
-        if (current() or VerificationContext()).files(refs) != [refs[path] for path in sorted(refs)]:
+        if (current() or VerificationContext()).files([path]) != [refs[path]]:
             raise resource_error('HGNC_RESOURCE_INVALID')
     except (OSError, AuthorityError) as exc:
         raise resource_error('HGNC_RESOURCE_INVALID') from exc
-    # Identical managed copies have exactly the same vocabulary identity.
-    path = min(refs)
     return dict(path=path, sha256=refs[path]['sha256'])
 
 
@@ -123,9 +122,3 @@ def supervision(panel, vocab, *, positive=None, held_out=None, all_genes=False):
     if not supervised:
         raise ValueError('Select at least one measured perturbation for supervision.')
     return sorted(supervised)
-
-
-def panel_identity(labels, control, hgnc, supervised):
-    """Pin ordered cell identities and labels as well as canonical graph and training membership."""
-    from agent.schemas.verification_authority import digest
-    return digest([list(labels.index), list(labels), control, hgnc, sorted(supervised)])

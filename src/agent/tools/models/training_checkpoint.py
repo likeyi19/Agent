@@ -48,10 +48,10 @@ def _read(path, attempt):
             path.parent != directory(attempt)
             or set(record['files']) not in ({'state'}, {'state','model'}, {'state','model','classifier'})):
         raise ValueError('Checkpoint receipt mismatch')
-    for member, pin in record['files'].items():
-        artifact = member_path(attempt, record, member)
-        if file_sha256(_safe(artifact)) != pin:
-            raise ValueError('Checkpoint integrity failure')
+    # The download or restore owner checks the safety and digest of each member it opens.
+    for pin in record['files'].values():
+        if not re.fullmatch('[0-9a-f]{64}', pin):
+            raise ValueError('Invalid checkpoint member digest')
     return record
 
 
@@ -63,7 +63,7 @@ def member_path(attempt, record, member):
     return Path(attempt['root']) / (member + '.pth')
 
 
-def available(attempts, selector):
+def available(attempts, selector, step=None):
     """Newest Session attempt first, then last committed step. Ignore orphan writes."""
     if selector != 'latest' and not (isinstance(selector, str) and re.fullmatch('[0-9a-f]{64}', selector)):
         raise ValueError('Select latest or an exact training checkpoint digest')
@@ -71,7 +71,8 @@ def available(attempts, selector):
         folder = directory(attempt)
         if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode & 0o077:
             continue
-        for path in sorted(folder.glob('*.json'), reverse=True):
+        pattern = '*.json' if step is None else f'{step:012}-*.json'
+        for path in sorted(folder.glob(pattern), reverse=True):
             if selector != 'latest' and not path.stem.endswith('-'+selector):
                 continue
             try:
@@ -178,6 +179,8 @@ class TrainingState:
         folder = directory(pointer['attempt'])
         path = folder / f"{pointer['step']:012}-{pointer['checkpoint']}.json"
         record = _read(path, pointer['attempt'])
+        if (self.source_sha256 is not None and record.get('source_sha256', self.source_sha256) != self.source_sha256):
+            raise ValueError('Checkpoint source changed')
         if record['signature'] != self.signature or self.attempt == pointer['attempt']:
             raise ValueError('Incompatible checkpoint identity or training configuration')
         if not self.warm_start and (steps < record['horizon'] or steps <= record['step']
@@ -186,8 +189,12 @@ class TrainingState:
         if self.warm_start and self.extra is not None:
             raise ValueError('Warm starts use a new total horizon')
         def load(key):
-            return torch.load(member_path(pointer['attempt'], record, key), map_location='cpu', weights_only=True, mmap=True)
-        data = load('state')
+            path = member_path(pointer['attempt'], record, key)
+            if file_sha256(_safe(path)) != record['files'][key]:
+                raise ValueError('Checkpoint integrity failure')
+            return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
+        weights = parts.keys() & {'model', 'classifier'}
+        data = {} if self.warm_start and record['split'] and weights <= record['files'].keys() else load('state')
         for key, part in parts.items():
             if not self.warm_start or key in ('model','classifier'):
                 part.load_state_dict(load(key) if key in record['files'] else data['parts'][key])
@@ -282,6 +289,9 @@ class CheckpointDownload:
             self.size_bytes = os.fstat(self.stream.fileno()).st_size
             if not os.path.samestat(path.stat(), os.fstat(self.stream.fileno())):
                 raise ValueError('Checkpoint changed')
+            if hashlib.file_digest(self.stream, 'sha256').hexdigest() != self.sha256:
+                raise ValueError('Checkpoint integrity failure')
+            self.stream.seek(0)
         except BaseException:
             self.close()
             raise
@@ -296,6 +306,7 @@ class CheckpointDownload:
 def prepare_parent(tool, arguments, context):
     """Resolve a typed continuation via the existing preparation question."""
     from agent.orchestration.prior_outputs import training_attempts
+    from agent.schemas.orchestration import _serialize
     from agent.orchestration.scientific_inputs import (
         ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement)
 
@@ -309,6 +320,8 @@ def prepare_parent(tool, arguments, context):
     if selector == 'latest':
         mode, selector = 'latest', None
         args.pop('resume_checkpoint')
+    if requested is not None and (type(requested) is not int or requested < 1):
+        invalid('Select a positive saved iteration.')
     if mode == 'latest' and requested is not None:
         invalid('Choose either the latest save or a specific saved iteration.')
     if mode == 'warm_start':
@@ -326,13 +339,18 @@ def prepare_parent(tool, arguments, context):
     if selector and not re.fullmatch('[a-f0-9]{64}', selector):
         invalid('Select a saved checkpoint in this session.')
     from agent.tools.analysis.cell_representation import PT_TRAIN
+    inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
+    fixed = set(inherit) - {'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step',
+                            'checkpoint_selection','log_steps','save_steps'}
     candidates = {}
     for attempt, previous in training_attempts(tool, with_arguments=True):
         if (previous.get('method') != 'epiagent' or str(source.path) != previous.get('input_path')
                 or any(k in args and previous.get(k) != args[k] for k in
                        ('method', 'species', 'assembly', 'model_resource_id') if args.get(k) is not None)):
             continue
-        for pointer, record in available([attempt], selector or 'latest'):
+        if any(_serialize(args[k]) != previous[k] for k in fixed & args.keys() & previous.keys()):
+            continue
+        for pointer, record in available([attempt], selector or 'latest', requested):
             if (record.get('source_sha256', None if tool == PT_TRAIN else source.sha256) != source.sha256
                     or requested is not None and requested != record['step']):
                 continue
@@ -341,6 +359,8 @@ def prepare_parent(tool, arguments, context):
                 break
     if not candidates:
         invalid('No valid checkpoint matches this task, source and selection.')
+    if not selector and requested is not None and len(candidates) == 1:
+        selector = args['resume_checkpoint'] = next(iter(candidates))
     if not selector:
         # Browser uploads keep the original filename in the registered label.
         filename = Path(source.path).name
@@ -362,14 +382,9 @@ def prepare_parent(tool, arguments, context):
                 latest=mode == 'latest', observed_selection=True)), bindings=args)
 
     record, previous = candidates[selector]
-    inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
-    if tool == PT_TRAIN:
-        inherit = (*inherit, 'pt_panel_sha256')
     for key, value in previous.items():
         if key in inherit and key not in {
                 'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step','checkpoint_selection'}:
-            if key in args and args[key] != value and key not in ('log_steps','save_steps'):
-                invalid('The supplied training settings conflict with the selected checkpoint.')
             args.setdefault(key, value)
     if tool == PT_TRAIN and previous.get('training_genes') is None:
         if args.get('training_genes') is not None:

@@ -541,11 +541,6 @@ def _verified_visualization_snapshot(
                 "REPORT_SOURCE_VISUALIZATION_INVALID",
                 "A verified source figure is missing or unsafe.",
             )
-        if _sha256_file(source_path) != digest:
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "A verified source figure differs from its manifest digest.",
-            )
         seen_ids.add(figure_id)
         seen_names.add(relative.name)
         figures.append(
@@ -2205,7 +2200,7 @@ def _write_bytes(path: Path, payload: bytes) -> None:
         ) from exc
 
 
-def _copy_figure(source: Path, destination: Path, expected_sha256: str) -> None:
+def _copy_figure(source: Path, destination: Path) -> None:
     try:
         with source.open("rb") as input_handle, destination.open("wb") as output_handle:
             while chunk := input_handle.read(1024 * 1024):
@@ -2216,30 +2211,6 @@ def _copy_figure(source: Path, destination: Path, expected_sha256: str) -> None:
         raise AnalysisReportError(
             "REPORT_FIGURE_MISMATCH",
             "A verified figure could not be copied safely.",
-        ) from exc
-    if _sha256_file(destination) != expected_sha256:
-        raise AnalysisReportError(
-            "REPORT_FIGURE_MISMATCH",
-            "A copied report figure differs from its verified source.",
-        )
-
-
-def _files_equal(first: Path, second: Path) -> bool:
-    try:
-        if first.stat().st_size != second.stat().st_size:
-            return False
-        with first.open("rb") as first_handle, second.open("rb") as second_handle:
-            while True:
-                left = first_handle.read(1024 * 1024)
-                right = second_handle.read(1024 * 1024)
-                if left != right:
-                    return False
-                if not left:
-                    return True
-    except OSError as exc:
-        raise AnalysisReportError(
-            "REPORT_FIGURE_MISMATCH",
-            "A report figure could not be compared with its verified source.",
         ) from exc
 
 
@@ -2313,9 +2284,7 @@ def _verify_bundle_contents(
             copied = figures_dir / PurePosixPath(figure.relative_path).name
             if not copied.is_file() or copied.is_symlink():
                 raise ValueError("Missing or unsafe copied figure.")
-            if _sha256_file(copied) != figure.png_sha256 or not _files_equal(
-                copied, figure.source_path
-            ):
+            if _sha256_file(copied) != figure.png_sha256:
                 raise AnalysisReportError(
                     "REPORT_FIGURE_MISMATCH",
                     "A copied report figure differs from its verified source.",
@@ -2483,12 +2452,24 @@ def build_analysis_report(
             "Use overwrite=True to replace it."
         )
 
-    first_evidence, first_visualization = _source_snapshots(
+    from agent.tools._file_identity import snapshots, unchanged
+    try:
+        before = snapshots([_evidence_path(evidence)])
+    except (ValueError, OSError) as exc:
+        raise AnalysisReportError("REPORT_SOURCE_EVIDENCE_INVALID", "Unavailable report evidence.") from exc
+    if visualization is not None:
+        try:
+            before.update(snapshots([_visualization_manifest_path(visualization)]))
+        except (ValueError, OSError) as exc:
+            raise AnalysisReportError("REPORT_SOURCE_VISUALIZATION_INVALID", "Unavailable visualization.") from exc
+    evidence_snapshot, visualization_snapshot = _source_snapshots(
         run_result, evidence, visualization, registry
     )
-    first_projection = _project_report(first_evidence, first_visualization)
+    if visualization_snapshot is not None:
+        before.update(snapshots(figure.source_path for figure in visualization_snapshot.figures))
+    projection = _project_report(evidence_snapshot, visualization_snapshot)
     markdown = _render_markdown(
-        first_evidence, first_visualization, first_projection
+        evidence_snapshot, visualization_snapshot, projection
     )
     report_sha256 = _sha256_bytes(markdown)
 
@@ -2498,72 +2479,20 @@ def build_analysis_report(
     published = False
     try:
         _write_bytes(staging / ANALYSIS_REPORT_FILENAME, markdown)
-        if first_visualization is not None:
+        if visualization_snapshot is not None:
             figures_dir = staging / "figures"
             figures_dir.mkdir()
-            for figure in first_visualization.figures:
+            for figure in visualization_snapshot.figures:
                 _copy_figure(
                     figure.source_path,
                     figures_dir / PurePosixPath(figure.relative_path).name,
-                    figure.png_sha256,
                 )
             _fsync_directory(figures_dir)
 
-        second_evidence, second_visualization = _source_snapshots(
-            run_result, evidence, visualization, registry
-        )
-        second_projection = _project_report(second_evidence, second_visualization)
-        second_markdown = _render_markdown(
-            second_evidence, second_visualization, second_projection
-        )
-        if (
-            first_evidence.path != second_evidence.path
-            or first_evidence.sha256 != second_evidence.sha256
-            or first_evidence.payload != second_evidence.payload
-            or (first_visualization is None) != (second_visualization is None)
-            or _canonical_json_bytes(
-                _manifest_payload(
-                    first_evidence,
-                    first_visualization,
-                    first_projection,
-                    report_sha256,
-                )
-            )
-            != _canonical_json_bytes(
-                _manifest_payload(
-                    second_evidence,
-                    second_visualization,
-                    second_projection,
-                    _sha256_bytes(second_markdown),
-                )
-            )
-            or markdown != second_markdown
-        ):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_CHANGED",
-                "A verified report source changed during report preparation.",
-            )
-        if first_visualization is not None:
-            assert second_visualization is not None
-            for first_figure, second_figure in zip(
-                first_visualization.figures,
-                second_visualization.figures,
-                strict=True,
-            ):
-                copied = staging / "figures" / PurePosixPath(first_figure.relative_path).name
-                if (
-                    first_figure != second_figure
-                    or not _files_equal(copied, second_figure.source_path)
-                ):
-                    raise AnalysisReportError(
-                        "REPORT_SOURCE_CHANGED",
-                        "A verified source figure changed during report preparation.",
-                    )
-
         manifest = _manifest_payload(
-            first_evidence,
-            first_visualization,
-            first_projection,
+            evidence_snapshot,
+            visualization_snapshot,
+            projection,
             report_sha256,
         )
         manifest_path = staging / ANALYSIS_REPORT_MANIFEST_FILENAME
@@ -2575,8 +2504,12 @@ def build_analysis_report(
             loaded_bytes,
             manifest,
             markdown,
-            first_visualization,
+            visualization_snapshot,
         )
+        try:
+            unchanged(before)
+        except (ValueError, OSError) as exc:
+            raise AnalysisReportError("REPORT_SOURCE_CHANGED", "A verified report source changed during preparation.") from exc
         _fsync_directory(staging)
         _publish_bundle(staging, destination, overwrite=overwrite)
         published = True
@@ -2587,44 +2520,44 @@ def build_analysis_report(
     final_manifest = destination / ANALYSIS_REPORT_MANIFEST_FILENAME
     final_report = destination / ANALYSIS_REPORT_FILENAME
     figure_results: list[ReportFigureResult] = []
-    if first_visualization is not None:
-        for figure in first_visualization.figures:
+    if visualization_snapshot is not None:
+        for figure in visualization_snapshot.figures:
             path = destination / "figures" / PurePosixPath(figure.relative_path).name
             figure_results.append(
                 {
                     "figure_id": figure.figure_id,
                     "figure_kind": figure.figure_kind,
                     "figure_path": str(path),
-                    "png_sha256": _sha256_file(path),
+                    "png_sha256": figure.png_sha256,
                 }
             )
     return {
         "status": "success",
         "manifest_path": str(final_manifest),
-        "manifest_sha256": _sha256_file(final_manifest),
+        "manifest_sha256": _sha256_bytes(loaded_bytes),
         "bundle_path": str(destination),
         "report_path": str(final_report),
-        "report_sha256": _sha256_file(final_report),
+        "report_sha256": report_sha256,
         "schema_version": ANALYSIS_REPORT_SCHEMA_VERSION,
         "artifact_type": ANALYSIS_REPORT_ARTIFACT_TYPE,
         "report_spec_version": REPORT_SPEC_VERSION,
-        "evidence_path": str(first_evidence.path),
-        "evidence_sha256": first_evidence.sha256,
+        "evidence_path": str(evidence_snapshot.path),
+        "evidence_sha256": evidence_snapshot.sha256,
         "visualization_manifest_path": (
             None
-            if first_visualization is None
-            else str(first_visualization.manifest_path)
+            if visualization_snapshot is None
+            else str(visualization_snapshot.manifest_path)
         ),
         "visualization_manifest_sha256": (
             None
-            if first_visualization is None
-            else first_visualization.manifest_sha256
+            if visualization_snapshot is None
+            else visualization_snapshot.manifest_sha256
         ),
-        "run_id": first_evidence.run_id,
-        "request_id": first_evidence.request_id,
-        "plan_id": first_evidence.plan_id,
-        "n_sections": len(first_projection.sections),
-        "section_ids": [section.section_id for section in first_projection.sections],
+        "run_id": evidence_snapshot.run_id,
+        "request_id": evidence_snapshot.request_id,
+        "plan_id": evidence_snapshot.plan_id,
+        "n_sections": len(projection.sections),
+        "section_ids": [section.section_id for section in projection.sections],
         "n_figures": len(figure_results),
         "figures": figure_results,
     }

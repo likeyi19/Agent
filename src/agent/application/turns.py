@@ -377,7 +377,18 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             captured['dialogue']['source_view'] = dict(
                 execution_inputs=_serialize(selected.execution_inputs), registered_input=selected.attribution())
             if selected.members:
-                captured['dialogue']['source_fields'] = source_field_choices(selected)
+                # A click on the same captured sources reuses their bounded menu.
+                # Preparation still checks the selected field on the current bytes.
+                choice = (submission or {}).get('clarification_choice')
+                previous = {}
+                if choice:
+                    previous = next((i.snapshot.get('dialogue', {}) for i in reversed(state.interactions)
+                                     if i.turn_id == choice['question_turn_id']), {})
+                if ('source_fields' in previous and
+                        _serialize(previous.get('source_view')) == _serialize(captured['dialogue']['source_view'])):
+                    captured['dialogue']['source_fields'] = _serialize(previous['source_fields'])
+                else:
+                    captured['dialogue']['source_fields'] = source_field_choices(selected)
     except SessionConflictError:
         raise
     except (ValueError, RuntimeError, OSError, KeyError):

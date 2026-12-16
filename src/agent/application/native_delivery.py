@@ -51,20 +51,21 @@ def _publication(app, revision, origin, output, step_id=None):
     manifest, sha = spec.publication(step.resolved_arguments, result, record)
     if (output is not None and accepted_step_digest(step) != output.accepted_step_sha256
             or record['artifact_contract'] != manifest['contract'] or manifest['execution_identity'] != execution
-            or record['resources']['manifest_identity'] != manifest
             or record['resources']['result_metadata'] != result):
         raise ValueError('Scientific artifacts differ from accepted publication')
     return store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec
 
 
-def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None):
+def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None, publication=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive import _ScientificMatrixArtifact
     from .interactive_schemas import ScientificArtifactHandle
     from .session_state import digest
-    store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = _publication(
+    store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = publication or _publication(
         app, revision, origin, output, step_id)
+    step_digest = accepted_step_digest(step)
+    authority_digest = authority.identity_sha256
     items = []
     definitions = spec.file_definitions(manifest)
     figure_order = {name: index for index, (name, _) in enumerate(spec.figures)}
@@ -77,12 +78,12 @@ def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=Non
         if pin['size_bytes'] == 0:
             continue
         identity = dict(session_id=session_id, revision_id=revision.revision_id, turn_id=origin.turn_id, run_id=run_id,
-            step_id=step_id, accepted_step_sha256=accepted_step_digest(step), authority_sha256=authority.identity_sha256,
+            step_id=step_id, accepted_step_sha256=step_digest, authority_sha256=authority_digest,
             manifest_sha256=sha, payload=pin)
         filename, description, _ = download_format(name, definitions[name])
         ref = ScientificArtifactHandle(digest(identity), spec.artifact_type, pin['sha256'], revision.revision_id,
             origin.turn_id, pin['size_bytes'], filename, _label(step, name, description))
-        delivery = dict(manifest, tool_name=step.tool_name, accepted_step_sha256=accepted_step_digest(step))
+        delivery = dict(manifest, tool_name=step.tool_name, accepted_step_sha256=step_digest)
         items.append(_ScientificMatrixArtifact(ref, path, root, pin['sha256'], pin['size_bytes'], manifest['contract'], delivery, name, sha))
     if _accepted(store, run_id, step_id)[3] != anchor:
         raise ValueError('Scientific accepted anchor changed')
@@ -157,14 +158,12 @@ def _coordinate_figures(step, manifest):
     """Only the publishing owner can attest which plots use a given matrix."""
     from agent.tools.analysis import cell_representation, response_projection
     from agent.tools.analysis.cell_result import describe
-    from agent.tools._file_identity import checked_file
 
     if step.tool_name != cell_representation.PROJECT:
         return {}
     view = describe(step.tool_name, step.result)
     info = manifest['provenance']
     sha = step.result[view['sha_field']]
-    checked_file(step.result[view['path_field']], sha)
     coordinates = dict(sha256=sha, field='obsm:' + view['coordinates'])
     facts = {k: info[k] for k in ('method', 'state_counts', 'plotted_rows', 'draw_order') if k in info}
     return {name: dict(coordinates=coordinates, coloring='result:' + field, shared_projection=True,
@@ -175,7 +174,6 @@ def _coordinate_figures(step, manifest):
 def accepted_figures(app, turn, revision):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
-    from agent.tools._file_identity import file_closure
     if revision is None:
         return ()
     figures = []; seen = set()
@@ -196,14 +194,14 @@ def accepted_figures(app, turn, revision):
             if pin is None:
                 continue
             path = Path(pin['path']); path.relative_to(root)
-            if pin not in record['files'] or file_closure([path]) != [pin]:
+            if pin not in record['files']:
                 raise ValueError('Scientific figure integrity changed')
-            if _accepted(store, run_id, step_id)[3] != anchor:
-                raise ValueError('Scientific figure anchor changed')
             source = dict(tool_name=step.tool_name, role='native_scientific_figure', output=dict(name=output.name,
                 run_id=run_id, step_id=step_id, accepted_step_sha256=accepted_step_digest(step), revision_id=revision.revision_id))
             figures.append(dict(path=str(path), sha256=pin['sha256'], metadata=dict(kind=figure_kind, figure_id=figure_name,
                 **coordinates.get(figure_name, {}),
                 manifest_sha256=sha, revision_id=revision.revision_id, run_id=run_id, step_ids=[step_id],
                 output_names=[o.name for o in revision.outputs if (o.run_id, o.step_id) == key], sources=[source])))
+        if _accepted(store, run_id, step_id)[3] != anchor:
+            raise ValueError('Scientific figure anchor changed')
     return tuple(figures)

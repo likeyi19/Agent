@@ -1239,7 +1239,7 @@ def _requested_implementation(registry, admitted, utterance):
     return tool.name
 
 
-def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction=None):
+def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction=None, rows=None):
     """Assert shared exact parameter projection at final scientific admission."""
     from agent.orchestration.native_parameters import parameter_matches, declaration_input, function_choices
     from .structured_parameters import (parameter_projection,preparation_parameter_values,
@@ -1255,10 +1255,9 @@ def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction
             admitted if origin.turn_id == interaction.turn_id else origin.admitted or {}, origin.utterance)
     if implementation is not None and all(step.tool_name != implementation for step in plan.steps):
         raise IntentError('planning_failed')
-    rows=parameter_projection(admitted,interactions,registry,interaction=interaction)
+    if rows is None:
+        rows=parameter_projection(admitted,interactions,registry,interaction=interaction)
     prepared=preparation_parameter_values(interaction,interactions,registry)
-    from .pt_preparation import check_declarations
-    rows = check_declarations(plan, rows, admitted)
     authorized=assert_parameter_projection(plan,rows,registry,admitted,prepared_values=prepared)
     prepared_resource_values(plan,admitted,interactions,registry,interaction=interaction)
     # Method declarations select registered operations, possibly several calls
@@ -1941,7 +1940,7 @@ def admit(sessions, interaction, decision, inputs):
         if _serialize(original.execution_inputs) != values:
             raise ResourceAdmissionError('LOCAL_RESOURCE_BINDING_INVALID')
         roles = [asdict(item) for item in roles]
-        completed = owner.bind_group(original, roles, verify_source=True)
+        completed = owner.bind_group(original, roles)
         values = _serialize(completed.execution_inputs)
         admitted.update(inputs=values, roles=roles, registered_input=completed.execution_attribution())
     elif roles:
@@ -2227,7 +2226,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 verify_registered_selection(resources or LocalResourceAdmission(app._workspace),
                                             sid, admitted.get('scientific_selection', {}), checked_sources)
                 if registered:
-                    binding = resources.validate_plan(interaction.submission, plan)
+                    binding = resources.validate_plan(interaction.submission, plan, verify_source=not grouped)
                     if binding is not None:
                         group_submission = dict(registered_input=binding.attribution(),
                                                 execution_inputs=binding.execution_inputs)

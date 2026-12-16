@@ -38,8 +38,14 @@ def file_closure(paths):
     return entries
 
 
+def pins(paths):
+    from agent.tools.data.authority_context import current
+    context = current()
+    return context.files(paths) if context is not None else file_closure(paths)
+
+
 def checked_file(path, expected):
-    if len(expected) != 64 or file_sha256(path) != expected:
+    if len(expected) != 64 or pins([path])[0]["sha256"] != expected:
         raise ValueError(f'Content identity mismatch: {path}')
     return Path(path).resolve()
 

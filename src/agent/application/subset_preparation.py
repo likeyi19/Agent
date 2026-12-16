@@ -78,14 +78,15 @@ def prepare_operation(arguments, context):
         raise ScientificDiagnostic('CELL_SUBSET_OBSERVATIONS_REQUIRED',
             'Produce the dataset first so its actual observation fields and values can be inspected.')
     import h5py
-    from agent.tools._file_identity import checked_file
+    from agent.tools._file_identity import snapshots, unchanged
     from agent.tools.analysis.categorical import fields, selected_observations
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
 
-    available = fields(existing.path, axis='obs', include_numeric=True)
-    offerable = [name for name in available if not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
+    before = snapshots([existing.path])
     filters = []
-    with h5py.File(checked_file(existing.path, existing.sha256), 'r') as handle:
+    with h5py.File(existing.path, 'r') as handle:
+        available = fields(handle, axis='obs', include_numeric=True)
+        offerable = [name for name in available if not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
         observed = {}
 
         def read(name):
@@ -141,7 +142,7 @@ def prepare_operation(arguments, context):
                     _ask(f'{mode}_{index}', 'exclude' if mode == 'out' else 'include', field=field,
                          missing=', '.join(map(str, unmatched)) or None, multiple_selection=options, select_all=False)
             filters.append(_filter(field, mode, value))
-    checked_file(existing.path, existing.sha256)
+    unchanged(before)
     return dict(arguments, filters=filters, input_sha256=existing.sha256)
 
 

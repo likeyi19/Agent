@@ -63,7 +63,7 @@ _H5AD_SOURCE_ARGUMENTS = {'input_path', 'path', 'output_dir', 'embedding_path',
 
 @dataclass(frozen=True)
 class _PublishedUpload:
-    """Final live writer snapshot handed off after exclusive publication and successful close."""
+    """Exact upload snapshot from a closed writer or a verified existing member."""
     path: Path
     snapshot: tuple
     sha256: str
@@ -456,7 +456,7 @@ def group_choices(binding, registry):
         label=m['label'], input_type=m['input_type']) for i, m in enumerate(binding.members)], roles=roles)
 
 
-def source_field_choices(binding):
+def source_field_choices(binding, *, slots=None):
     """Shallow H5AD observation and tabular field offers.
 
     Registration/consumption owns byte integrity. No values, categories or matrix
@@ -476,19 +476,21 @@ def source_field_choices(binding):
                 with os.fdopen(descriptor, 'rb') as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                         raise ValueError('Observation source is not a regular file.')
-                    names = fields(stream, include_numeric=True)
-                eligible = [name for name in names if type(name) is str and name.strip() and len(name) <= 80
-                            and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
-                row.update(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
-                axes = {}
-                for axis in ('var', 'uns'):
-                    descriptor = os.open(member['source_path'], os.O_RDONLY | os.O_NOFOLLOW)
-                    with os.fdopen(descriptor, 'rb') as stream:
-                        names = fields(stream, axis=axis)
-                    eligible = [name for name in names if type(name) is str and name.strip() and len(name) <= 80
-                                and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
-                    axes[axis] = dict(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
-                row['axes'] = axes
+                    import h5py
+                    from agent.tools.analysis.peak_h5ad import inspect
+                    with h5py.File(stream, 'r') as data:
+                        inspect(data, require_matrix=False, observation_fields=())
+                        row['axes'] = {}
+                        for axis in ('obs','var','uns'):
+                            names = fields(data, axis=axis, include_numeric=axis == 'obs')
+                            eligible = [name for name in names if type(name) is str and name.strip() and len(name) <= 80
+                                        and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
+                            target = row if axis == 'obs' else row['axes'].setdefault(axis, {})
+                            target.update(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
+                        if slots is not None:
+                            names = (['X'] if 'X' in data else []) + ['layers/' + name for name in data.get('layers', {})
+                                if not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
+                            slots.append(dict(source=row['source'], values=names))
             except (ValueError, TypeError, OSError, KeyError, UnicodeError):
                 pass
         if (member['input_type'] == 'attachment' and row['source_sha256'] is not None
@@ -503,22 +505,6 @@ def source_field_choices(binding):
             except (ValueError, TypeError, OSError, KeyError, UnicodeError):
                 pass
         rows.append(row)
-    return rows
-
-
-def source_slot_choices(binding):
-    """Shallow matrix-slot names from the same exact registered H5AD offers."""
-    import h5py
-    from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-    rows = []
-    for index, member in enumerate(binding.members):
-        if member['input_type'] != 'h5ad':
-            continue
-        descriptor = os.open(member['source_path'], os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(descriptor, 'rb') as stream, h5py.File(stream, 'r') as data:
-            names = (['X'] if 'X' in data else []) + ['layers/' + name for name in data.get('layers', {})
-                if not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
-        rows.append(dict(source='source.' + str(index), values=names))
     return rows
 
 
@@ -1502,6 +1488,8 @@ class LocalResourceAdmission:
     def _verify_records(self, records):
         # Recheck the whole collection's snapshots after hashing, so a change to
         # an earlier member while a later member is read cannot yield a binding.
+        from agent.tools.data.authority_context import current
+        context = current()
         snapshots = []
         for record in records:
             identities = [(record.source_path, record.source_sha256, record.size_bytes)]
@@ -1509,7 +1497,16 @@ class LocalResourceAdmission:
                 identities.append((record.source_index['path'], record.source_index['sha256'],
                                    record.source_index['size_bytes']))
             for expected in identities:
-                source, sha, size, snapshot = self._source(expected[0], integrity=True, include_snapshot=True)
+                if context is None:
+                    source, sha, size, snapshot = self._source(expected[0], integrity=True, include_snapshot=True)
+                else:
+                    try:
+                        source = expected[0]
+                        snapshot = self._snapshot(Path(source).stat(follow_symlinks=False))
+                        entry, = context.files([source])
+                        sha, size = entry['sha256'], entry['size_bytes']
+                    except (ValueError, OSError) as exc:
+                        raise _fail('LOCAL_RESOURCE_INTEGRITY_INVALID') from exc
                 if (source, sha, size) != expected:
                     raise _fail('LOCAL_RESOURCE_INTEGRITY_INVALID')
                 snapshots.append((Path(source), snapshot))
@@ -1541,7 +1538,10 @@ class LocalResourceAdmission:
             source_path=r.source_path, source_sha256=r.source_sha256, input_type=r.input_type, label=r.label) for r in records]
         binding = RegisteredInputGroup(members, _input_mapping(scientific_inputs),
                                        resource_choice=resource_choice, attachment_candidates=attachment_candidates)
-        self.validate_binding(binding, verify_source=verify_source)
+        if type(verify_source) is not bool or group_role_inputs(binding, (), self._group_registry()) != _serialize(binding.execution_inputs):
+            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
+        if verify_source and not attachment_candidates:
+            self._verify_records(records)
         return binding
 
     def group_choices(self, binding):
@@ -1552,7 +1552,9 @@ class LocalResourceAdmission:
         values = group_role_inputs(binding, roles, self._group_registry())
         result = RegisteredInputGroup(binding.members, values, roles, resource_choice=binding.resource_choice,
                                       attachment_candidates=binding.attachment_candidates)
-        self.validate_binding(result, verify_source=verify_source)
+        selected = {r['source'] for r in result.roles}
+        self.validate_members([member for i, member in enumerate(result.members)
+            if not result.attachment_candidates or f'source.{i}' in selected], verify_source=verify_source)
         return result
 
     def validate_binding(self, binding, *, verify_source=True):

@@ -12,7 +12,7 @@ import time
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure, unchanged, snapshots
+from agent.tools._file_identity import pins as file_pins, unchanged, snapshots
 from agent.tools._native_process import call
 from agent.tools.data import go_resources as refs
 from . import ccre_evolution as ccre, go_inputs
@@ -298,7 +298,7 @@ def _execute(args, identity):
     for entry in entries.values():
         paths.update({row['path']: row['sha256'] for row in entry['files']})
     before.update(snapshots(set(paths) - before.keys()))
-    sources = file_closure(paths)
+    sources = file_pins(paths)
     if any(paths[row['path']] not in (None, row['sha256']) for row in sources):
         raise ValueError('A selected gene source or GO reference differs from its pinned bytes.')
     if macro is not None:
@@ -365,7 +365,7 @@ def _execute(args, identity):
 def _publish(root, args, identity, parameters, provenance, sources, output):
     manifest = dict(arguments=args, parameters=parameters, provenance=provenance, sources=sources,
         execution_identity=identity, contract=CONTRACT, profile=PROFILE, native_completion='succeeded', result=output)
-    manifest['files'] = file_closure(root / name for name in publication_files(manifest))
+    manifest['files'] = file_pins(root / name for name in publication_files(manifest))
     path = root / 'manifest.json'
     return result(manifest, path, write(path, manifest))
 
@@ -384,7 +384,7 @@ def _replot(args, opts, root, identity, start):
     required = {name: pins[name] for name in FILES}
     paths = [parent['path'], *(row['path'] for row in required.values())]
     before = snapshots(paths)
-    sources = file_closure(paths)
+    sources = file_pins(paths)
     if sources != sorted([*required.values(), {**parent, 'size_bytes': Path(parent['path']).stat().st_size}],
                          key=lambda row: row['path']):
         raise ValueError('An accepted GO publication file changed.')

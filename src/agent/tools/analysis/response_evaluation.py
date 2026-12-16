@@ -279,13 +279,16 @@ def _observed_embeddings(predicted, truth, args, original, pins):
     # Follow the verified prediction publication, never a path in user-supplied uns.
     path = Path(args['input_path']).parent / 'manifest.json'
     owner = OWNERS[OSP_PREDICT].publication
-    manifest, sha = owner.load(path)
-    output = owner.verify_publication(path, expected_sha256=sha)
-    if output['analysis_path'] != args['input_path']:
+    from agent.tools._file_identity import pins as file_pins
+    sha = file_pins([path])[0]['sha256']
+    manifest, output = owner.selected(path, sha)
+    if output['analysis_path'] != args['input_path'] or output['analysis_sha256'] != pins[args['input_path']]:
         raise ValueError('Joint projection requires the accepted OSP prediction')
     parent = manifest['arguments']['trained_model_path']
     pin = manifest['arguments']['trained_model_sha256']
-    trained = OWNERS[OSP_TRAIN].publication.verify_publication(parent, expected_sha256=pin)
+    from agent.tools._file_identity import checked_file
+    _, trained = OWNERS[OSP_TRAIN].publication.selected(parent, pin)
+    checked_file(trained['model_path'], trained['model_sha256'])
     if pin != provenance['trained_manifest_sha256'] or trained['model_sha256'] != provenance['checkpoint_sha256']:
         raise ValueError('Observed embeddings require the exact trained prediction encoder')
     pins.update({str(path): sha, parent: pin, trained['model_path']: trained['model_sha256']})

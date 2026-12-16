@@ -240,7 +240,6 @@ def tool_specs():
                     scientific_parameter=True, conversational_exact_string=True)
                 optional['supervision'] = arg((str,), 'Only for explicit supervision of every measured perturbation.',
                     choices=('all',), **direct_choice)
-                optional['pt_panel_sha256'] = arg((str,), 'Prepared reference and supervision identity.')
                 optional.update(feature_mode=arg((str,), 'Select decoder cCREs on training cells.', choices=('top','all','explicit'), **direct_choice),
                     top_n=arg((int,), 'Number of training-ranked cCREs.',minimum=1,scientific_parameter=True),
                     features=arg((str,list,tuple),'Ordered explicit cCREs.',scientific_parameter=True,conversational_exact_string=True),
@@ -402,11 +401,11 @@ def tool_specs():
                 'Maximum iterations per exact POT solve (numItermax, default 2000000). Independent of training steps.',
                 minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('pt_panel_sha256','partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
+                     if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
-                *((*owner.PT_DECLARATIONS,'training_genes','pt_panel_sha256') if name == owner.PT_TRAIN else ()),
+                *((*owner.PT_DECLARATIONS,'training_genes') if name == owner.PT_TRAIN else ()),
                 *(('target_genes','query_population','control_label') if name == owner.PT_PREDICT else ()),
                 'method', 'species', 'assembly', 'model_resource_id', 'genome_resource_id', 'seam_resource_id',
                 'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',

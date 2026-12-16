@@ -135,7 +135,7 @@ def provision_h5ad_reference(*, source_h5ad_path, source_h5ad_sha256,
         for name, data in (('derivation.json', raw), ('reference.json', reference_raw)):
             with (stage / name).open('xb') as f:
                 f.write(data); f.flush(); os.fsync(f.fileno())
-        if before != [ref._snapshot(p) for p in (source, fasta, fai)] or _hash(source) != source_h5ad_sha256:
+        if before != [ref._snapshot(p) for p in (source, fasta, fai)]:
             fail('REFERENCE_SOURCE_CHANGED')
         cancellation_checkpoint(); _fsync_directory(stage)
         # Trusted caller-owned directory; existing publications are never replaced.

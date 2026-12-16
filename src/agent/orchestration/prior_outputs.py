@@ -233,11 +233,10 @@ def validate_binding(binding, *, store=None, registry=None, integrity=False):
         raise AuthorityError('Historical output anchor, publication, or authority changed.')
     if binding.verification_mode == 'accepted-file.v1':
         port = source_port(registry, binding.tool_name, binding.source_port)
-        from pathlib import Path
         try:
-            with Path(stored.result[port.members[0].field_name]).open('rb') as stream:
-                if hashlib.file_digest(stream, 'sha256').hexdigest() != binding.manifest_sha256:
-                    raise AuthorityError('Accepted file bytes changed.')
+            from agent.tools._file_identity import pins
+            if pins([stored.result[port.members[0].field_name]])[0]['sha256'] != binding.manifest_sha256:
+                raise AuthorityError('Accepted file bytes changed.')
         except OSError as exc:
             raise AuthorityError('Accepted file is unavailable.') from exc
     elif integrity:
@@ -253,7 +252,18 @@ def resolve(reference):
     if reference.output_key not in {m.field_name for m in port.members}:
         raise AuthorityError('Historical member is not part of its atomic semantic output.')
     stored = validate_binding(reference.binding, registry=registry)
-    return stored.result[reference.output_key]
+    value = stored.result[reference.output_key]
+    if reference.binding.verification_mode == 'scientific-authority.v2' and isinstance(value, str):
+        # Some ports expose only the path. Keep the accepted pin for that member,
+        # even if the consumer never receives a separate digest argument.
+        from agent.tools._file_identity import checked_file
+        record = stored.verification.artifact_authority
+        if record and value != record.get('publication_path'):
+            for pin in record['files']:
+                if pin['path'] == value:
+                    checked_file(value, pin['sha256'])
+                    break
+    return value
 
 
 def historical_ports(tool, binding, contract):
@@ -294,7 +304,7 @@ def channel_for(binding, tool_name, target_port, registry):
     return channel
 
 
-def validate_step_references(step, registry, *, integrity=True):
+def validate_step_references(step, registry):
     refs = {k: a for k, a in step.arguments.items() if isinstance(a, PriorOutputRef)}
     if not refs:
         return
@@ -314,7 +324,7 @@ def validate_step_references(step, registry, *, integrity=True):
         channel = channel_for(binding, step.tool_name, port.name, registry)
         if any(refs[m.argument_name].output_key != m.output_key for m in channel.members):
             raise AuthorityError('Historical semantic member mapping changed.')
-        validate_binding(binding, registry=registry, integrity=integrity)
+        validate_binding(binding, registry=registry)
         covered.update(names)
     if covered != set(refs):
         raise AuthorityError('Historical reference outside an authorized artifact port.')
@@ -333,22 +343,25 @@ def merge_context(target, source):
     target.validate_anchors = validate
 
 
-def import_plan_sources(plan, context, store):
+def import_plan_sources(plan, context, store, *, steps=None):
     from .verification_authority import _load_context
-    bindings = tuple(dict.fromkeys(r.binding for r in references(plan)))
-    imported = set()
+    bindings = dict.fromkeys(ref.binding for step in (() if plan is None else plan.steps)
+                             if steps is None or step.step_id in steps
+                             for ref in step.arguments.values() if isinstance(ref, PriorOutputRef))
+    grouped = {}
     for binding in bindings:
         validate_binding(binding, store=store)
-        if binding.verification_mode == 'scientific-authority.v2' and binding.run_id not in imported:
-            merge_context(context, _load_context(store, binding.run_id, 'historical_verified_sources.v1'))
-            imported.add(binding.run_id)
-    previous = context.validate_anchors
-    def validate():
-        previous()
-        for binding in bindings:
-            validate_binding(binding, store=store)
-    context.validate_anchors = validate
-    validate()
+        if binding.verification_mode == 'scientific-authority.v2':
+            grouped.setdefault(binding.run_id, set()).add(binding.step_id)
+    for run_id, selected in grouped.items():
+        _load_context(store, run_id, 'historical_verified_sources.v1', steps=selected, context=context)
+    if bindings:
+        previous = context.validate_anchors
+        def validate():
+            previous()
+            for binding in bindings:
+                validate_binding(binding, store=store)
+        context.validate_anchors = validate
 
 
 def _publication_ports(spec, result, output_key):
@@ -489,7 +502,7 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
             visited.add(key)
             return
         recorded = recorded_registry(registry, unit[0])
-        validate_step_references(unit[0], recorded, integrity=False)
+        validate_step_references(unit[0], recorded)
         reader = executor if recorded is registry else PlanExecutor(recorded)
         resolved = reader.resolve_unit(unit,
             {s.step_id: s.result for s in state.steps if s.result is not None}, _TraceRecorder())
@@ -542,9 +555,10 @@ def validate_active_outputs(locators, store, registry):
                 validate_binding(binding, store=store, registry=registry)
             nonreusable.append(locator)
             continue
-        if binding.run_id not in loaded:
-            merge_context(context, _load_context(store, binding.run_id, 'historical_verified_sources.v1'))
-            loaded.add(binding.run_id)
+        if (binding.run_id, binding.step_id) not in loaded:
+            _load_context(store, binding.run_id, 'historical_verified_sources.v1',
+                          steps={binding.step_id}, context=context)
+            loaded.add((binding.run_id, binding.step_id))
         _, authority, _, _ = _accepted(store, binding.run_id, binding.step_id)
         kind = tool_kind(binding.tool_name, registry)
         hooks = hooks_for_tool(binding.tool_name, registry)
@@ -568,7 +582,11 @@ def validate_active_outputs(locators, store, registry):
         # Coupled owners retain the active-source correspondence requirement.
         if allowed is not None and kind not in independent and (path, sha) not in allowed:
             raise AuthorityError('Active downstream output refers to a different active upstream publication.')
-        description, _ = context.describe(kind, Path(path), sha)
+        location = context.locations.get((kind, str(path)))
+        if location and location[1] == sha:
+            description = context.proofs[location[0]].description
+        else:
+            description, _ = context.describe(kind, Path(path), sha)
         for dep in description['upstream'].values():
             check(dep['kind'], dep['manifest_path'], dep['manifest_sha256'])
     for item in selected:
@@ -585,9 +603,10 @@ def validate_active_outputs(locators, store, registry):
         if binding.verification_mode == 'accepted-file.v1':
             walk_step(binding.run_id, binding.step_id)
             return
-        if binding.run_id not in loaded:
-            merge_context(context, _load_context(store, binding.run_id, 'historical_verified_sources.v1'))
-            loaded.add(binding.run_id)
+        if (binding.run_id, binding.step_id) not in loaded:
+            _load_context(store, binding.run_id, 'historical_verified_sources.v1',
+                          steps={binding.step_id}, context=context)
+            loaded.add((binding.run_id, binding.step_id))
         _, authority, _, _ = _accepted(store, binding.run_id, binding.step_id)
         check(tool_kind(binding.tool_name, registry), authority.record['publication_path'],
               authority.record['manifest_sha256'])

@@ -4,10 +4,11 @@ from .registry import ScientificDeliverySpec
 
 def delivery_spec(owner, artifact_type, *, h5ad_roles=(), figures=(), tables=(), complete_output=None, dynamic_h5ad=False):
     def publication(args, output, authority):
-        value, sha = owner.load(output['manifest_path'], output['manifest_sha256'])
+        value, sha = authority['resources']['manifest_identity'], authority['manifest_sha256']
         # The owner has admitted this exact current or historical profile.
         # Accepted authority must match the publication, not today's catalog.
-        if (authority['artifact_contract'] != value['contract'] or authority['science_profile'] != value['profile']
+        if (authority['publication_path'] != output['manifest_path'] or sha != output['manifest_sha256']
+                or authority['artifact_contract'] != value['contract'] or authority['science_profile'] != value['profile']
                 or authority['verifier'] != owner.VERIFIER or value['arguments'] != owner.arguments(args)
                 or owner.result(value, output['manifest_path'], sha) != output):
             raise ValueError('Scientific delivery differs from its exact producing request')

@@ -11,10 +11,10 @@ from scipy.io import mmwrite
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools._native_process import run, r_environment
 from .sequence_prediction import arguments as _arguments, read, write
-from .sequence_reference import metadata_declarations, check_declarations
+from .sequence_reference import metadata_declarations, check_metadata
 from . import peak_h5ad
 from .native_publication import NativePublication
 
@@ -114,7 +114,7 @@ def declarations(handle,args):
     slot = args.get('count_slot','X')
     if slot != 'X' and not slot.startswith('layers/'):
         slot = 'layers/'+slot
-    effective = metadata_declarations(handle,slot,args,read_elem(handle['var']))
+    effective = metadata_declarations(handle,slot,args)
     effective['count_slot'] = slot
     return effective
 
@@ -149,7 +149,7 @@ def prepare_input(args,stage):
         else:
             effective=declarations(handle,args)
             # Count-only functions do not require genome/coordinate declarations.
-            check_declarations(args['input_path'],effective)
+            check_metadata(handle,effective)
             element=handle[effective['count_slot']]
             matrix=sparse_dataset(element) if isinstance(element,h5py.Group) else element
             if matrix.shape!=(len(cells),len(features)):
@@ -184,7 +184,7 @@ def native(args,stage):
     if not Path(rscript).is_file():
         raise ValueError('Provision the optional installed chromVAR R runtime')
     script=Path(__file__).parent/'r/chromvar_functions_v1.R'
-    implementation=file_closure([rscript,script])
+    implementation=file_pins([rscript,script])
     request=dict(stage=str(stage),function_name=args['function_name'],kwargs=native_arguments(args),seed=args.get('seed'),group_key=args.get('group_key'))
     request_sha=write(stage/'request.json',request)
     code=run([rscript,'--vanilla',str(script),str(stage/'request.json')],stage/'native.log',environment=r_environment())
@@ -197,7 +197,7 @@ def native(args,stage):
     receipt=read(stage/'native-receipt.json')
     if receipt['completion']!='succeeded' or receipt['request_sha256']!=request_sha or receipt['function_name']!=args['function_name']:
         raise AuthorityError('Native completion differs from the exact requested invocation')
-    if file_closure([rscript,script])!=implementation:
+    if file_pins([rscript,script])!=implementation:
         raise AuthorityError('Native implementation changed during invocation')
     receipt['implementation']=implementation
     return receipt
@@ -214,7 +214,7 @@ def _execute(values, execution_identity=None):
     root=Path(args['output_dir']);root.mkdir(parents=True,exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Output directory is not empty; native retry requires a new execution')
-    source=file_closure([args['input_path']])[0]
+    source=file_pins([args['input_path']])[0]
     if args.get('input_sha256') and source['sha256']!=args['input_sha256']:
         raise AuthorityError('Selected input bytes changed')
     with tempfile.TemporaryDirectory(prefix='.chromvar-function-',dir=root) as temp:
@@ -249,11 +249,11 @@ def _execute(values, execution_identity=None):
         write(root/'metadata.json',dict(summary=summary,source=source,receipt=receipt,
             input_orientation='H5AD cells by features; native R features by cells',result_axis=axis))
         expected={r['path']:r for r in [source,*receipt['implementation']]}
-        sources=file_closure(expected)
+        sources=file_pins(expected)
         if sources!=sorted(expected.values(),key=lambda r:r['path']):
             raise AuthorityError('Source or runtime changed during invocation')
     value=dict(contract=CONTRACT,profile=PROFILE,arguments=args,execution_identity=execution_identity,
-        result=summary,files=file_closure(root/name for name in FILES),sources=sources,native_completion='succeeded')
+        result=summary,files=file_pins(root/name for name in FILES),sources=sources,native_completion='succeeded')
     path=root/'manifest.json';sha=write(path,value)
     if current() is not None:
         current().register_execution(KIND,root,execution_identity)
@@ -286,7 +286,7 @@ def prepare_operation(arguments, context):
         if observed is None:return arguments
         key=arguments.get('bias_key','bias')
         if not context.properties(arguments.get('input_path'),('var.'+key,)).get('var.'+key):
-            fields=observed.fields('var')
+            fields=observed.fields('var')[:64]
             needs=parameter_requirements(context.tool,('bias_key',))
             raise ScientificInputRequired(*(replace(req,choices=fields,messages=('Select the actual numeric per-peak bias field; no GC bias is inferred.',)) for req in needs))
     return arguments

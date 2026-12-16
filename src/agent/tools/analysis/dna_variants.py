@@ -11,7 +11,7 @@ import re
 from agent.schemas import StepOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
 from . import cancer_context as cancer, categorical, cell_representation as representation, species_model
@@ -355,7 +355,8 @@ def _prepare_population(args, context, source):
         scope = _select(args, 'population_scope', ('all', 'groups', 'combined'),
                         'Select all reference cells, separate groups, or one combined group.')
     if scope != 'all' and source:
-        field = _select(args, 'group_column', source.fields('obs'),
+        fields = source.fields('obs')
+        field = _select(args, 'group_column', fields if args.get('group_column') else fields[:64],
                         'Select the reference observation field for grouping.')
         _, values = categorical.observations(source.path, source.sha256, field)
         choices = _choices(values)
@@ -611,13 +612,13 @@ def _execute(args, identity):
     variant_pin = None
     observations = []
     if options['variant_path']:
-        variant_pin, = file_closure([options['variant_path']])
+        variant_pin, = file_pins([options['variant_path']])
         if options['variant_sha256'] not in (None, variant_pin['sha256']):
             raise ValueError('The selected variant table changed.')
         observations = _variant_assembly_observations(options['variant_path'], entries)
     if observations:
         source = str(options['input_path'])
-        source_pin, = file_closure([source])
+        source_pin, = file_pins([source])
         _reconcile_assembly(options, entries, (source, source_pin['sha256']), observations)
     resource, seam = _model_options(options, catalog, entries, training, adapted)
     records = _variants(options)
@@ -635,7 +636,7 @@ def _execute(args, identity):
     config = epizoo_sequence.config_directory()
     selected.update((str(config/name), None) for name in epizoo_sequence.CONFIG_FILES)
     before = snapshots(selected)
-    sources = file_closure(selected)
+    sources = file_pins(selected)
     pins = {row['path']: row['sha256'] for row in sources}
     if any(sha and pins[path] != sha for path, sha in selected.items()):
         raise ValueError('A bound variant, model or reference resource changed.')
@@ -657,7 +658,7 @@ def _execute(args, identity):
     prepared, scores, cells, populations, umap, details, origin = _score(
         args, options, records, pins, genome, seam, resource, training, adapted, saved)
     if origin and origin[0] not in pins:
-        pin, = file_closure([origin[0]])
+        pin, = file_pins([origin[0]])
         if pin['sha256'] != origin[1]:
             raise ValueError('Measured source differs from the accepted reference ancestry.')
         sources.append(pin)
@@ -689,7 +690,7 @@ def _execute(args, identity):
 def _publish(root, args, identity, start, provenance, sources, fields):
     names = sorted(path.name for path in root.iterdir() if path.name in DELIVERY_FILES)
     value = dict(arguments=args, execution_identity=identity, native_completion='succeeded', contract=CONTRACT,
-                 profile=PROFILE, output_files=names, files=file_closure(root/name for name in names),
+                 profile=PROFILE, output_files=names, files=file_pins(root/name for name in names),
                  sources=sorted(sources, key=lambda row: row['path']), provenance=provenance,
                  result=dict(fields, runtime_seconds=monotonic()-start))
     path = root/'manifest.json'
@@ -710,7 +711,7 @@ def _replot(root, args, options, identity, start, render):
     names = REQUIRED | ({'predictions.h5'} & set(previous['output_files']))
     files = {Path(row['path']).name: row for row in previous['files'] if Path(row['path']).name in names}
     before = snapshots([path, *(row['path'] for row in files.values())])
-    sources = file_closure(before)
+    sources = file_pins(before)
     expected = {row['path']: row['sha256'] for row in files.values()} | {path: sha}
     if any(expected[row['path']] != row['sha256'] for row in sources):
         raise ValueError('An accepted mutation evidence artifact changed.')

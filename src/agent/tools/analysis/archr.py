@@ -14,7 +14,7 @@ import pysam
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._native_process import run, r_environment
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins as file_pins
 from agent.tools.data import fragment_io as fragment_io
 from agent.tools.data.fragment_io import parse_record
 from . import peak_h5ad, sequence_reference
@@ -139,7 +139,7 @@ def accepted_snapshot(args, stage):
             target.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(name) as inp, target.open('xb') as out:
                 shutil.copyfileobj(inp, out)
-    return value, file_closure([path, archive])
+    return value, file_pins([path, archive])
 
 
 def execute(values, execution_identity=None):
@@ -154,8 +154,8 @@ def execute(values, execution_identity=None):
     executable = rscript('ArchR')
     script = Path(__file__).parent / 'r/archr_v1.R'
     package_root = executable.parent.parent / 'lib/R/library/ArchR'
-    implementation = file_closure([executable, script, package_root / 'DESCRIPTION', *sorted((package_root / 'data').glob('Rdata.*'))])
-    sources = file_closure(args[k] for k in ('input_path', 'second_path') if args.get(k))
+    implementation = file_pins([executable, script, package_root / 'DESCRIPTION', *sorted((package_root / 'data').glob('Rdata.*'))])
+    sources = file_pins(args[k] for k in ('input_path', 'second_path') if args.get(k))
     for prefix in ('input', 'second'):
         if args.get(prefix + '_sha256') and next(p['sha256'] for p in sources if p['path'] == args[prefix + '_path']) != args[prefix + '_sha256']:
             raise AuthorityError('Selected ArchR source changed')
@@ -209,14 +209,16 @@ def execute(values, execution_identity=None):
             software_versions=receipt['versions'], measurement='Native accessibility gene scores are not measured expression; selected existing matrix meaning is recorded by useMatrix', limitations=LIMITATIONS)
         for name in publication_files(dict(arguments=args)):
             if name not in ('native-object.zip', 'metadata.json', 'native-receipt.json'):
-                shutil.copyfile(stage / name, root / name)
+                if (stage / name).is_symlink() or not (stage / name).is_file():
+                    raise AuthorityError('Expected a regular ArchR output file')
+                (stage / name).rename(root / name)
         write(root / 'metadata.json', dict(summary=summary, sources=sources, receipt=receipt))
         write(root / 'native-receipt.json', receipt)
     expected = sorted({p['path']: p for p in sources + list(resources) + implementation}.values(), key=lambda p: p['path'])
-    if file_closure(p['path'] for p in expected) != expected:
+    if file_pins(p['path'] for p in expected) != expected:
         raise AuthorityError('Source, reference or implementation changed')
     value = dict(contract=CONTRACT, profile=PROFILE, arguments=args, execution_identity=execution_identity,
-        result=summary, files=file_closure(root / n for n in publication_files(dict(arguments=args))), sources=expected, native_completion='succeeded')
+        result=summary, files=file_pins(root / n for n in publication_files(dict(arguments=args))), sources=expected, native_completion='succeeded')
     path = root / 'manifest.json'; sha = write(path, value)
     if current() is not None:
         current().register_execution(KIND, root, execution_identity)

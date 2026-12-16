@@ -218,8 +218,8 @@ class OperationPreparationContext:
         observed=self.existing(value)
         if observed is not None:
             from agent.tools.analysis.peak_h5ad import scientific_properties
-            from agent.tools._file_identity import checked_file
-            checked_file(observed.path,observed.sha256)
+            from agent.tools._file_identity import snapshots, unchanged
+            before = snapshots([observed.path])
             file_properties = tuple(name for name in names if name not in ('table_format','object_type'))
             if file_properties:
                 graph_keys = {name: 'graph_slot.' + name.partition('.')[2] for name in file_properties
@@ -262,7 +262,7 @@ class OperationPreparationContext:
                 if table_format is not None:properties['table_format']=table_format
             if 'object_type' in names and observed.object_type is not None:
                 properties['object_type']=observed.object_type
-            checked_file(observed.path,observed.sha256)
+            unchanged(before)
         return properties
 
     def planned_parameter_value(self, arguments, metadata):

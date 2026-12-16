@@ -17,7 +17,7 @@ from anndata.io import read_elem, write_elem
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._cancellation import cancellation_checkpoint
-from agent.tools._file_identity import file_closure, read_json
+from agent.tools._file_identity import pins as file_pins, read_json
 from agent.tools.data.authority_context import current
 from agent.tools.data.scatac_matrix_contract import canonical
 from .native_publication import NativePublication
@@ -324,14 +324,14 @@ class HierarchicalPublication(NativePublication):
                 or any(_serialize(result[k]) != v for k,v in summary(hierarchy).items())):
             raise AuthorityError('Publication summary differs from the complete hierarchy')
         grouping = hierarchy['grouping']
+        manifest, _ = self.load(path, expected_sha256)
         if grouping.get('origin') == 'user_supplied':
-            if grouping['source'] != hierarchy['source'] or read(path, expected_sha256)['arguments'].get('group_column') != grouping['groupby']:
+            if grouping['source'] != hierarchy['source'] or manifest['arguments'].get('group_column') != grouping['groupby']:
                 raise AuthorityError('Supplied grouping differs from the original source selection')
             for row in hierarchy['branches']:
                 if row['parent'] is None and (row['grouping_binding'] is not None or
                         row['positions'] != [i for i, label in enumerate(obs[grouping['groupby']]) if label == row['cluster']]):
                     raise AuthorityError('Initial branch differs from the supplied observation grouping')
-        manifest = read(path, expected_sha256)
         if manifest['profile'] == self.profile:
             verify_identity_evidence(manifest, obs, hierarchy, annotations, subdivisions)
         verify_h5ad(result['annotated_h5ad_path'], hierarchy)
@@ -533,7 +533,7 @@ def publish(args, execution_identity, hierarchy, annotations, subdivisions, *, r
         scientific_files = manifest['files'] + [r for r in manifest['sources'] if r != implementation.get(r['path'])]
         sources.extend([native['manifest_path'], *(r['path'] for r in scientific_files)])
         expected.update({r['path']: r for r in scientific_files})
-    pin_files = current().files if current() is not None else file_closure
+    pin_files = current().files if current() is not None else file_pins
     pins = pin_files(sources)
     if any(r['path'] in expected and r != expected[r['path']] for r in pins):
         raise AuthorityError('Accepted native evidence or resource bytes changed before final publication')
@@ -564,7 +564,7 @@ def publish(args, execution_identity, hierarchy, annotations, subdivisions, *, r
         result=dict(status='success', contract_version=publication.contract, n_cells=sum(r['n_cells'] for r in hierarchy['branches'] if r['parent'] is None),
                     n_branches=len(hierarchy['branches']), maximum_levels=hierarchy['maximum_levels'], limitations=hierarchy['limitations'],
                     **summary(hierarchy)),
-        files=file_closure(root / name for name in FILES), sources=pins)
+        files=file_pins(root / name for name in FILES), sources=pins)
     sha = write(root / 'manifest.json', value)
     if current() is not None:
         current().register_execution(KIND, root, execution_identity)
@@ -637,9 +637,7 @@ def presentation_data(path, sha, *, level=None):
     from agent.tools._file_identity import checked_file
     manifest, actual = publication.load(path, sha)
     pins = {Path(p['path']).name:p for p in manifest['files']}
-    for name, pin in pins.items():
-        if name not in ('hierarchy.json', 'annotations.json'):
-            checked_file(pin['path'],pin['sha256'])
+    checked_file(pins['annotated.h5ad']['path'], pins['annotated.h5ad']['sha256'])
     hierarchy = read_evidence(pins['hierarchy.json']['path'],pins['hierarchy.json']['sha256'])
     annotations = read_evidence(pins['annotations.json']['path'],pins['annotations.json']['sha256'])
     with h5py.File(pins['annotated.h5ad']['path'], 'r') as f:

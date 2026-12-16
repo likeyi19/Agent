@@ -1492,7 +1492,7 @@ def prepare_feature_space(arguments, context):
         observed=context.existing(arguments.get('input_path'))
         needs=parameter_requirements(context.tool,missing)
         if observed is not None:
-            fields=observed.fields('var');layers=observed.slots('layers')
+            fields=observed.fields('var')[:64];layers=observed.slots('layers')
             needs=tuple(replace(req,choices=layers if req.argument=='layer_key' else fields if req.argument.startswith('feature_') else req.choices) for req in needs)
         raise ScientificInputRequired(*needs)
     return arguments
@@ -1522,7 +1522,7 @@ def prepare_pseudobulk(arguments, context):
             from agent.application.source_observations import ExistingObject
             from agent.tools._file_identity import checked_file
             checked_file(source['input_path'],source['source_h5ad_sha256'])
-            choices=ExistingObject(source['input_path'],source['source_h5ad_sha256']).fields('obs')
+            choices=ExistingObject(source['input_path'],source['source_h5ad_sha256']).fields('obs')[:64]
             checked_file(observed.path,observed.sha256)
         raise ScientificInputRequired(*(replace(req,choices=choices) for req in parameter_requirements(context.tool,missing)))
     return arguments

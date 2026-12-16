@@ -28,6 +28,30 @@ def unavailable_plots(drawing):
                for index, row in enumerate(requests)])
 
 
+def native_coordinate_plots(figures, drawing, coordinate):
+    """Match a separate plot for every requested field on the selected output."""
+    if drawing['layout'] != 'separate' or not drawing['colorings']:
+        return (), {}
+    available = {}
+    for figure in figures:
+        metadata = figure['metadata']
+        if not metadata.get('coordinates') or 'coloring' not in metadata:
+            continue
+        if any(all(source.get('output', {}).get(k) == coordinate[k]
+                   for k in ('run_id', 'step_id', 'accepted_step_sha256')) for source in metadata['sources']):
+            available[metadata['coloring']] = figure
+    matched, plots = [], []
+    for index, row in enumerate(drawing['colorings']):
+        fields = row['fields']
+        if row['labels'] != 'coordinates' or len(fields) != 1 or fields[0] not in available:
+            return (), {}
+        figure = available[fields[0]]
+        matched.append(figure)
+        plots.append(dict(index=index, fields=list(fields), status='delivered', figure_id=figure['metadata']['figure_id']))
+    return tuple(matched), dict(visualization='delivered', plots=plots, layout=drawing['layout'],
+                                coordinates={k: coordinate[k] for k in ('revision_id', 'name')})
+
+
 def match_published_plots(delivery, figures):
     for plot in delivery['plots']:
         if plot['status'] != 'pending':

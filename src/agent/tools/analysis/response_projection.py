@@ -131,6 +131,10 @@ def measured(pred, path, checksum, args, parent, pins, pt):
     return selected.obs_names, labels.iloc[rows].to_numpy(), vectors.astype('f4'), checksum
 
 
+# The drawing and delivery paths share the same field-to-artifact declaration.
+COLORINGS = {'state.png': 'state', 'condition.png': 'condition'}
+
+
 def draw(frame, xy, root, seed):
     from agent.tools.models.scientific_figures import panels, save, umap_point_size
     from matplotlib import colormaps
@@ -138,7 +142,7 @@ def draw(frame, xy, root, seed):
     if xy.shape != (len(frame), 2) or not np.isfinite(xy).all():
         raise ValueError('Missing or invalid joint coordinates')
     order = np.random.default_rng(seed).permutation(len(frame))
-    for field in ('state','condition'):
+    for filename, field in COLORINGS.items():
         fig, (ax,) = panels()
         codes, labels = pd.factorize(frame[field])
         palette = colormaps['turbo'](np.linspace(.05,.95,len(labels)))
@@ -146,7 +150,15 @@ def draw(frame, xy, root, seed):
         ax.set(xlabel='UMAP 1', ylabel='UMAP 2', title=f'Joint UMAP by {field} · {len(frame):,} cells and predictions')
         ax.legend([Line2D([], [], marker='o', linestyle='', color=c) for c in palette],
                   list(labels), loc='center left', bbox_to_anchor=(1,.5), fontsize=8, ncols=1+len(labels)//20)
-        save(fig, root, field+'.png')
+        save(fig, root, filename)
+
+
+def measured_reference(args):
+    reference = args.get('reference_path')
+    if args.get('include_measured') is not None and args['include_measured'] != bool(reference):
+        from agent.orchestration.scientific_inputs import ScientificDiagnostic
+        raise ScientificDiagnostic('EXPLICIT_INPUT_CONFLICT', 'The measured state selection and reference must agree')
+    return reference
 
 
 def execute(args, identity):
@@ -159,9 +171,7 @@ def execute(args, identity):
         raise ValueError('Select an empty projection directory')
     path = Path(args['input_path'])
     source = path.with_name('manifest.json')
-    reference = args.get('reference_path')
-    if args.get('include_measured') is not None and args['include_measured'] != bool(reference):
-        raise ValueError('The measured state selection and reference must agree')
+    reference = measured_reference(args)
     before = snapshots([path, source, *([reference] if reference else [])])
     pins = {item['path']:item['sha256'] for item in file_closure(before)}
     pred = ad.read_h5ad(path, backed='r')

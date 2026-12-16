@@ -1393,5 +1393,8 @@
   "conversation.retryProvider": "Try again",
   "error.savedReport": "Analysis finished and the results were saved, but the report could not be generated. Try recovering the saved results without rerunning the analysis.",
   "error.savedEvidenceIncomplete": "Analysis finished and the results were saved, but evidence verification is incomplete. Try recovering the saved results without rerunning the analysis.",
-  "error.savedFigures": "Analysis finished and the results were saved, but the figures could not be delivered. Try recovering the saved results without rerunning the analysis."
+  "error.savedFigures": "Analysis finished and the results were saved, but the figures could not be delivered. Try recovering the saved results without rerunning the analysis.",
+  "error.noAcceptedSource": "This operation requires a compatible accepted result. No such result is available in this conversation. Run the source analysis first.",
+  "error.planFailed": "The analysis plan could not be validated. Execution did not start. There is no pending question for this request.",
+  "preparation.predictionResult": "prediction result"
 }

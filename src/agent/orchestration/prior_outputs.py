@@ -256,33 +256,38 @@ def resolve(reference):
     return stored.result[reference.output_key]
 
 
+def historical_ports(tool, binding, contract):
+    """A declared prediction publication cannot supply its measured counterpart.
+
+    Unknown publishers retain ordinary channels. The native owner still checks
+    the measurement, provenance and actual contents of the accepted input.
+    """
+    ports = tool.semantic_planning.consumer_ports
+    names = {p.name for p in ports if p.accepts(binding.tool_name, binding.semantic_type)}
+    for reference, parent in contract.parameters.get('reference_lineage', {}).items():
+        primary = next(p for p in ports if p.name == parent)
+        producers = primary.accepted_producers or contract.selection.get('source_producers', {}).get(parent, ())
+        if binding.tool_name in producers:
+            names.discard(reference)
+    return names
+
+
 def channel_for(binding, tool_name, target_port, registry):
-    from .semantic_compiler import build_semantic_compiler_contract
-    channels = [c for c in build_semantic_compiler_contract(registry).step_output_channels
-                if (c.producer_tool_name, c.source_port, c.consumer_tool_name, c.target_port)
-                == (binding.tool_name, binding.source_port, tool_name, target_port)]
-    collection = registry.get(binding.tool_name).collection_member(binding.source_port)
-    if not channels and (collection is not None or not registry.contains(binding.tool_name)):
-        # Read-only historical producer metadata can link an accepted file to a
-        # current consumer. This does not register or revive its producer.
-        from .semantic_compiler import StepOutputChannelRule, ChannelMember
-        producer = source_port(registry, binding.tool_name, binding.source_port)
-        consumers = [port for port in registry.get(tool_name).semantic_planning.consumer_ports
-                     if port.name == target_port and binding.semantic_type in port.accepted_upstream_types]
-        fields = {member.name: member.field_name for member in producer.members}
-        if len(consumers) == 1 and all(member.name in fields for member in consumers[0].members):
-            consumer = consumers[0]
-            channels = [StepOutputChannelRule(binding.tool_name, binding.source_port, tool_name, target_port,
-                tuple(ChannelMember(fields[member.name], member.field_name) for member in consumer.members),
-                required_lineage=consumer.required_lineage)]
-    if len(channels) != 1:
+    from .semantic_compiler import StepOutputChannelRule
+    producer = source_port(registry, binding.tool_name, binding.source_port)
+    semantic = registry.get(tool_name).semantic_planning
+    consumer = next((p for p in semantic.consumer_ports if p.name == target_port), None) if semantic else None
+    if (producer.semantic_type != binding.semantic_type or consumer is None
+            or not consumer.accepts(binding.tool_name, producer.semantic_type)):
         raise AuthorityError('Historical output is incompatible with the consumer port.')
-    channel = channels[0]
+    try:
+        channel = StepOutputChannelRule.from_ports(binding.tool_name, producer, tool_name, consumer)
+    except (KeyError, ValueError) as exc:
+        raise AuthorityError('Historical output lacks a required semantic member or lineage.') from exc
     if channel.required_lineage is not None:
         # A fixed owner-qualified source role survives acceptance. An unresolved
         # branch role still cannot be invented from step order or a path.
         semantic = registry.get(binding.tool_name).semantic_planning
-        producer = source_port(registry, binding.tool_name, binding.source_port)
         sources = [p for p in semantic.consumer_ports if p.name == producer.lineage_from_port]
         if len(sources) != 1 or sources[0].required_lineage != channel.required_lineage:
             raise AuthorityError('Historical channel requires an unresolved explicit role lineage.')

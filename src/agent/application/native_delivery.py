@@ -153,6 +153,25 @@ def prepare(stream, role, *, destination=None):
         source.detach()
 
 
+def _coordinate_figures(step, manifest):
+    """Only the publishing owner can attest which plots use a given matrix."""
+    from agent.tools.analysis import cell_representation, response_projection
+    from agent.tools.analysis.cell_result import describe
+    from agent.tools._file_identity import checked_file
+
+    if step.tool_name != cell_representation.PROJECT:
+        return {}
+    view = describe(step.tool_name, step.result)
+    info = manifest['provenance']
+    sha = step.result[view['sha_field']]
+    checked_file(step.result[view['path_field']], sha)
+    coordinates = dict(sha256=sha, field='obsm:' + view['coordinates'])
+    facts = {k: info[k] for k in ('method', 'state_counts', 'plotted_rows', 'draw_order') if k in info}
+    return {name: dict(coordinates=coordinates, coloring='result:' + field, shared_projection=True,
+                       coordinate_reused=False, projection=facts)
+            for name, field in response_projection.COLORINGS.items()}
+
+
 def accepted_figures(app, turn, revision):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
@@ -171,6 +190,7 @@ def accepted_figures(app, turn, revision):
             continue
         store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = _publication(app, revision, turn, output)
         pins = {Path(pin['path']).name: pin for pin in manifest['files']}
+        coordinates = _coordinate_figures(step, manifest)
         for figure_name, figure_kind in spec.figures:
             pin = pins.get(figure_name)
             if pin is None:
@@ -183,6 +203,7 @@ def accepted_figures(app, turn, revision):
             source = dict(tool_name=step.tool_name, role='native_scientific_figure', output=dict(name=output.name,
                 run_id=run_id, step_id=step_id, accepted_step_sha256=accepted_step_digest(step), revision_id=revision.revision_id))
             figures.append(dict(path=str(path), sha256=pin['sha256'], metadata=dict(kind=figure_kind, figure_id=figure_name,
+                **coordinates.get(figure_name, {}),
                 manifest_sha256=sha, revision_id=revision.revision_id, run_id=run_id, step_ids=[step_id],
                 output_names=[o.name for o in revision.outputs if (o.run_id, o.step_id) == key], sources=[source])))
     return tuple(figures)

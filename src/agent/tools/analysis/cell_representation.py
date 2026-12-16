@@ -991,7 +991,9 @@ def train_pt_model(input_path, output_dir, method, species, assembly, steps, con
 def prepare_projection(arguments, context):
     if arguments.get('reference_path') is None:
         return arguments
+    from .response_projection import measured_reference
     from .prediction_evaluation import prepare_response_reference
+    measured_reference(arguments)
     return prepare_response_reference(arguments, context, projection=True)
 
 

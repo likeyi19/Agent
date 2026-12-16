@@ -10,6 +10,7 @@ from agent.schemas import AgentRequest, PriorOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.schemas.prior_output import PriorOutputBinding
 from agent.orchestration.active_context import ActivePlanningContext, planning_context
+from agent.orchestration.registry import PlanningSourceEligibility
 from agent.orchestration.preparation_dependencies import accepted_source_identity
 from agent.orchestration.semantic_compiler import (
     analyze_candidate, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired,
@@ -69,19 +70,19 @@ def _context(sessions, interaction, admitted):
     current = replace(interaction, admitted=admitted)
     state = replace(state, interactions=tuple(current if i.turn_id == current.turn_id else i
                                                for i in state.interactions))
-    task = planning_task(current, state, sessions._application.registry)
     objective = _execution_objective(current, state.interactions)
     if 'selected_candidate' in admitted:
         from .guidance_selection import execution_context, planning_intent
         context = execution_context(sessions, current, admitted)
         objective = planning_intent(sessions, current, admitted, context)
-        context = replace(context, task=task)
+        context = replace(context, task=planning_task(current, state, sessions._application.registry))
     else:
         context, _ = sessions.execution_context_for_interaction(sessions._interaction_session_id,
                                                               interaction.turn_id, admitted=admitted)
         context = context or ActivePlanningContext(sessions._interaction_session_id,
-            interaction.base_revision_id, interaction.base_generation, ())
-        context = replace(context, task=task, parameter_utterance=objective)
+            interaction.base_revision_id, interaction.base_generation, (),
+            task=planning_task(current, state, sessions._application.registry))
+        context = replace(context, parameter_utterance=objective)
     return state, current, context, objective
 
 
@@ -89,16 +90,13 @@ def _bind_candidate_history(analysis, registry, context):
     operations = {op.step_id: op for op in analysis.operations}
     steps = []
     for step in analysis.candidate.steps:
-        sources = [SemanticContextSource(source.target_port, binding=context.binding(source.handle))
-                   if isinstance(source, SemanticContextSource) and source.binding is None else source
-                   for source in step.sources]
-        known = {source.target_port for source in sources}
-        # The same Resolver can fill ports omitted by the planner. Keep those
-        # accepted inputs on the candidate alongside explicit context sources.
+        # Freeze the actual operands, including corrections and deliberately
+        # unresolved ports. A proposed handle is never a continuation receipt.
+        sources = [s for s in step.sources if not isinstance(s, SemanticContextSource)]
         arguments = operations[step.step_id].arguments
         for port in registry.get(step.tool_name).semantic_planning.consumer_ports:
             value = arguments.get(port.members[0].field_name)
-            if port.name not in known and isinstance(value, PriorOutputRef):
+            if isinstance(value, PriorOutputRef):
                 sources.append(SemanticContextSource(port.name, binding=value.binding))
         steps.append(replace(step, sources=tuple(sources)))
     return replace(analysis.candidate, steps=tuple(steps))
@@ -518,7 +516,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         if analysis.disposition is not AnalysisDisposition.INVALID:
             from .native_raw_handoff import coordinates
             history = records.active_answers(state.interactions, record)
-            scoped_resources = records.resource_bindings(state.interactions, record)
+            scoped_resources = answers_by_step
             source_scopes = {op.step_id: set(records.operation_sources(op.step_id, analysis.operations,
                              app.registry, lineage=True)) for op in analysis.operations}
             coordinate_fields = ('species', 'assembly', 'tissue_context')
@@ -532,13 +530,20 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             captured_source = task['sources']
             field_questions = {(answer['step_id'], answer['argument']): next(
                 i for i in state.interactions if i.turn_id == answer['question_turn_id'])
-                for answer, _ in records.active_answers(state.interactions, record)
+                for answer, _ in history
                 if answer['kind'] == 'resource' and 'source_field' in answer['value']}
             from .structured_parameters import bound_records
             explicit = bound_records(admitted, state.interactions, app.registry, interaction=current)
             receipts = view.preparation_receipts(
                 analysis.operations, explicit, records.scalar_bindings(state.interactions, record), scoped_resources)
-            if any(ref not in receipts['scientific_selection'].get(port, ())
+            # An answer belongs to one step and member, even if another
+            # operation happens to consume the same publication.
+            changed_answer = any(
+                not isinstance(value := op.arguments.get(name), PriorOutputRef)
+                or value.binding.to_dict() != answer['accepted_binding']
+                for op in analysis.operations for name, answer in scoped_resources.get(op.step_id, {}).items()
+                if 'accepted_binding' in answer)
+            if changed_answer or any(ref not in receipts['scientific_selection'].get(port, ())
                    for port, refs in earlier_selection.items() for ref in refs if set(ref) == {'accepted'}):
                 result = records.question(record, interaction, (), status='INVALID',
                     diagnostics=(dict(code='PRIOR_OUTPUT_INVALID'),))
@@ -695,13 +700,15 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=exc.code, message=str(exc)),))
                 return dict(admitted, preparation_result=result), None, (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(exc.code, str(exc))), None
         if analysis.disposition is AnalysisDisposition.INVALID:
-            result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(
-                code=analysis.error.code, fields=analysis.error.diagnostic_fields),))
+            diagnostic = dict(code=analysis.error.code, fields=analysis.error.diagnostic_fields)
+            if isinstance(analysis.error.__cause__, ScientificDiagnostic):
+                diagnostic['message'] = str(analysis.error)
+            result = records.question(record, interaction, (), status='INVALID', diagnostics=(diagnostic,))
             return dict(admitted, preparation_result=result), None, ClientError(analysis.error.code, str(analysis.error)), None
         requirements = [r.to_dict() for r in analysis.requirements]
         required_ports = {(r['step_id'],r['port']) for r in requirements}
         for (step_id, port), offers in port_offers.items():
-            if (step_id, port) in required_ports or port != 'model':
+            if (step_id, port) in required_ports:
                 continue
             op = next(row for row in analysis.operations if row.step_id == step_id)
             spec = app.registry.get(op.tool_name)
@@ -756,7 +763,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     or r['kind'] == 'scalar' and r['argument'] in ('method', 'species', 'assembly')]
         requirements = observed + requirements + [r for r in owner_requirements if r not in observed]
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
-        category_options, field_ids = {}, {}
+        category_options, requirement_ids = {}, {}
         pending = {(r['step_id'], r['argument']) for r in requirements}
         for index, req in enumerate(requirements):
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
@@ -821,6 +828,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 scope = (req['step_id'], req['port'])
                 offers = (port_offers[scope] if scope in port_offers
                           else source_offers(current, state.interactions, tool, req['port']))
+                if (not offers and plan and plan.source_eligibility == PlanningSourceEligibility.UPSTREAM_RESULT_ONLY
+                        and not req.get('waiting_on') and req['port'] not in tool.source_input_types):
+                    error = ClientError('ACCEPTED_SOURCE_REQUIRED', 'No compatible accepted source is available.')
+                    result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=error.code),))
+                    return dict(admitted, preparation_result=result), None, error, None
                 if offers and (scopes := req.get('applicability', {}).get('association_source_scopes')):
                     from agent.tools.analysis.gwas_inputs import association_source_offers
                     offers = association_source_offers(offers, operation.arguments, scopes)
@@ -828,7 +840,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     addressed = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                         req['native_function'],req['port'],req['argument'],'resource',
                         dependencies=tuple(req.get('dependencies', ())))
-                    requirements[index]=dict(req,**addressed.to_dict(),offers=offers)
+                    requirement_ids[req['requirement_id']] = addressed.requirement_id
+                    requirements[index] = dict(req, **addressed.to_dict(), offers=offers)
                 continue
             if req.get('applicability', {}).get('observed_selection'):
                 continue
@@ -849,13 +862,13 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 field_req = ScientificRequirement(analysis.candidate_id, req['step_id'], req['tool_name'],
                     req['native_function'], req['port'], req['argument'], 'resource',
                     member=req.get('member'), dependencies=tuple(req.get('dependencies', ())))
-                field_ids[req['requirement_id']] = field_req.requirement_id
+                requirement_ids[req['requirement_id']] = field_req.requirement_id
                 requirements[index] = dict(req, **field_req.to_dict(), offers=offers)
         requirements = [dict(req,
             source_dependencies=records.operation_sources(req['step_id'], analysis.operations, app.registry),
             source_steps=records.operation_dependencies(req['step_id'], analysis.operations)) for req in requirements]
         scoped_requirements = {(req['step_id'], req['argument']): req['requirement_id'] for req in requirements}
-        blocked = {check: tuple(field_ids.get(key, key) for key in keys)
+        blocked = {check: tuple(requirement_ids.get(key, key) for key in keys)
                    for check, keys in analysis.blocked_checks}
         visible_requirements = []
         for req in requirements:

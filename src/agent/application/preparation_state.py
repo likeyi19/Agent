@@ -359,6 +359,16 @@ def capture_labels(interaction, requirement, locale, revisions=()):
             continue
         if checkpoints:
             labels[option['handle']] = checkpoints[option['value']]
+        elif binding := option.get('accepted_binding'):
+            for number, revision in enumerate(revisions, 1):
+                if revision.run_id != binding['run_id']:
+                    continue
+                names = [o.name for o in revision.outputs
+                         if o.accepted_step_sha256 == binding['accepted_step_sha256']]
+                name = names[0] if len(names) == 1 else binding['source_port']
+                labels[option['handle']] = ' · '.join((f"{message(locale, 'results.item')} {number}",
+                                                       task_message(locale, binding['tool_name']), name))
+                break
         elif identity := choice_message_id(requirement, option):
             labels[option['handle']] = message(locale, identity)
         elif field := field_choice_presentation(requirement, option):

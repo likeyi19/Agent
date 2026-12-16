@@ -1165,6 +1165,9 @@ ANSWER_INSTRUCTIONS = (
     'outputs and explicit choices from retained results, defaults and inherited settings. Use saved delivery '
     'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
     'in researcher-facing language and leave internal error codes and exception details to the technical record.',
+    'Only describe a saved task as resumable when pending_task_preserved is true. Ask for a choice only '
+    'when a current requirement or clarification provides that action. Explain incompatibility and next steps '
+    'separately from interactive controls.',
     'For a recorded interaction outcome, use its current status. Refer to a previous interaction only if previous_interaction_exists is true and the history identifies the event. A positive submitted_attachment_count means files were already supplied; request another file only when recorded requirements call for it.',
     'For a clarification with on-screen choices, ask the specific question briefly. Include a recommendation and '
     'its scientific reason when the evidence supports one. The controls already show the available options, '
@@ -1458,9 +1461,9 @@ def _presentation_context(sessions, session_id, admitted, views, limitations):
     ordered.update(figures)
     delivery = admitted.get('completion_delivery', {})
     if delivery.get('visualization') == 'delivered' and not admitted.get('presentation_artifacts'):
-        satisfied = {row['figure_id'] for row in delivery.get('figure_relationships', ())
-                     if row.get('satisfies_request') and 'figure_id' in row}
-        matching = tuple(f for f in ordered.values() if f['metadata']['figure_id'] in satisfied
+        satisfied = {(row['manifest_sha256'], row['figure_id']) for row in delivery.get('figure_relationships', ())
+                     if row.get('satisfies_request')}
+        matching = tuple(f for identity, f in ordered.items() if identity in satisfied
                          and f['metadata'].get('run_id') == admitted.get('completion_run_id'))
     return tuple(ordered.values()), matching
 
@@ -1482,18 +1485,16 @@ def _figure_relationships(state, figures, matching=()):
                 item['origin'] = 'registered_source'
             sources.append(item)
         value = dict(kind=metadata['kind'], figure_id=metadata['figure_id'],
-                     manifest_sha256=metadata['manifest_sha256'], coordinate_reused=metadata.get('coordinate_reused', False),
+                     manifest_sha256=metadata['manifest_sha256'],
                      satisfies_request=(metadata['manifest_sha256'], metadata['figure_id']) in identities,
                      sources=sources, download=dict(format='PNG', status='available_with_response',
                          actual_download_status='NOT_RECORDED'))
+        for key in ('coordinates', 'coloring', 'shared_projection', 'coordinate_reused', 'projection',
+                    'qc', 'activity', 'continuous_colorings'):
+            if key in metadata:
+                value[key] = _serialize(metadata[key])
         if 'correspondence' in metadata:
             value['correspondence'] = {k:metadata['correspondence'][k] for k in ('basis', 'n_cells')}
-        if 'qc' in metadata:
-            value['qc'] = _serialize(metadata['qc'])
-        if 'activity' in metadata:
-            value['activity'] = _serialize(metadata['activity'])
-        if 'continuous_colorings' in metadata:
-            value['continuous_colorings'] = _serialize(metadata['continuous_colorings'])
         result.append(value)
     return result
 
@@ -1578,18 +1579,26 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     limitations = []
     from .dialogue_evidence import figure_inventory
     figures, native_delivery, relationships = (), (), []
-    native_figure_request = 'visualization' in requested and intent.get('visualization') is None
+    drawing = intent.get('visualization')
+    plot_delivery = {}
     try:
         figures = figure_inventory(sessions, turn, revision)
-        native_delivery = tuple(f for f in figures if native_figure_request and
-                                f['metadata']['kind'] not in ('umap_coordinates', 'umap_leiden'))
+        if 'visualization' in requested and drawing is None:
+            native_delivery = tuple(f for f in figures if f['metadata']['kind'] not in ('umap_coordinates', 'umap_leiden'))
+        elif (drawing and drawing.get('kind') == 'coordinate_plot' and drawing['coordinates'] == 'new'
+              and presentation is None and any('coloring' in f['metadata'] for f in figures)):
+            from .result_reading import _selected_output
+            from .visualization_selection import native_coordinate_plots
+            coordinate = _selected_output(sessions, state, interaction, 'visualization_coordinates')
+            native_delivery, plot_delivery = native_coordinate_plots(figures, drawing, coordinate)
         relationships = _figure_relationships(state, figures, native_delivery)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         limitations.append('Accepted figure identity is unavailable.')
     if recovering:
         artifacts = tuple(interaction.presentation.get('artifacts', ()))
         composed = sessions.presentation_figure_inventory(session_id, turn_id)
-        plot_delivery = {}
+    elif plot_delivery:
+        artifacts, composed = (), ()
     else:
         artifacts, composed, plot_delivery = _compose_presentation(sessions, session_id, presenter, model)
     if plot_delivery.get('options'):
@@ -1745,8 +1754,10 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
         facts['preparation'] = _preparation_outcome(state.interactions, interaction, preparation)
         if facts['clarification'] is not None and facts['preparation']['requirements']:
             facts['clarification']['choices'] = ()
-        facts['pending_task_preserved'] = interaction.preparation is not None
-        if interaction.preparation is not None:
+        from .preparation_state import resumable
+        facts['pending_task_preserved'] = (preparation['status'] in ('NEEDS_INPUT', 'READY')
+                                           and resumable(state, interaction))
+        if facts['pending_task_preserved']:
             from .preparation_state import origin_record
             facts['preserved_objective'] = origin_record(state.interactions, interaction.preparation)['task']['objective']
     if interaction.prerequisite is not None:

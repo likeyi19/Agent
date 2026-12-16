@@ -1396,7 +1396,10 @@
     "conversation.retryProvider": "다시 시도",
     "error.savedReport": "분석이 완료되고 결과가 저장되었지만 보고서를 생성하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
     "error.savedEvidenceIncomplete": "분석이 완료되고 결과가 저장되었지만 근거 검증이 끝나지 않았습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
-    "error.savedFigures": "분석이 완료되고 결과가 저장되었지만 그림을 표시하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요."
+    "error.savedFigures": "분석이 완료되고 결과가 저장되었지만 그림을 표시하지 못했습니다. 다시 계산하지 않고 저장된 진행 상황을 복구할 수 있는지 시도해 보세요.",
+    "error.noAcceptedSource": "이 작업에는 호환되는 승인된 결과가 필요합니다. 현재 대화에 해당 결과가 없습니다. 먼저 원본 분석을 실행하세요.",
+    "error.planFailed": "분석 계획을 검증할 수 없어 분석을 시작하지 않았습니다. 이 요청에 답변을 기다리는 질문은 없습니다.",
+    "preparation.predictionResult": "예측 결과"
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2793,6 +2796,9 @@
     "conversation.retryProvider": "d8b8392e2c542950ca64867168e4ef87d4ad606882d5898f826b51c6d553988f",
     "error.savedReport": "c4155eb0d02d16708e56c827d09c315e12d44adb879d862d247f44caa0c56950",
     "error.savedEvidenceIncomplete": "a90a67794cc8719bf3a73832aada5b44541e55e355adc7c225f7e8e21bd3343b",
-    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a"
+    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a",
+    "error.noAcceptedSource": "8dac097eaaedb7f0b83c39215f2c0a50403b588affc30f7f16e74ebf9236c29b",
+    "error.planFailed": "9dbaf303e8d13190776b4de08bcfa0e1d0df0d92f596f28b28312d2dba901dc3",
+    "preparation.predictionResult": "07676d75bdeb692c17d8cdbdce375b797f5f4e0b6e065ff6378a6f61177dbc79"
   }
 }

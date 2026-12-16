@@ -347,6 +347,17 @@ class StepOutputChannelRule:
     producer_lineage_port: str | None = None
     required_lineage: SemanticLineage | None = None
 
+    @classmethod
+    def from_ports(cls, producer_tool, producer, consumer_tool, consumer):
+        """Map the same registered members for planned and accepted publications."""
+        fields = {m.name: m.field_name for m in producer.members}
+        names = {local: upstream for kind, local, upstream in consumer.upstream_member_names
+                 if kind == producer.semantic_type}
+        return cls(producer_tool, producer.name, consumer_tool, consumer.name,
+                   tuple(ChannelMember(fields[names.get(m.name, m.name)], m.field_name)
+                         for m in consumer.members),
+                   producer.lineage_from_port, consumer.required_lineage)
+
     def __post_init__(self) -> None:
         _nonempty(self.producer_tool_name, "producer_tool_name")
         _nonempty(self.source_port, "source_port")
@@ -740,6 +751,23 @@ def _semantic_order(
     return tuple(ordered)
 
 
+def _selected_operands(tool, scientific, arguments, context):
+    """Only an unambiguous role on this operation can constrain a historical proposal."""
+    from .prior_outputs import historical_ports
+    if context is None or context.task.get('tool', tool.name) != tool.name:
+        return {}
+    active = {p.name for p in tool.semantic_planning.consumer_ports
+              if p.required or p.name in scientific.parameters.get('required_ports', ())
+              or any(m.field_name in arguments for m in p.members)}
+    selected = defaultdict(list)
+    for item in context.items:
+        if item.selected:
+            roles = historical_ports(tool, item.binding, scientific) & active
+            if len(roles) == 1:
+                selected[roles.pop()].append(item.binding)
+    return selected
+
+
 def _analyze_candidate(
     request: AgentRequest,
     candidate: SemanticPlanCandidate,
@@ -767,6 +795,7 @@ def _analyze_candidate(
     _validate_contract(registry, contract)
 
     from .active_context import current_context
+    from .prior_outputs import channel_for, historical_ports, validate_binding
     context = current_context()
     settings = () if context is None else context.task.get('parameter_overrides', ())
     canonical_candidate = candidate
@@ -833,10 +862,6 @@ def _analyze_candidate(
                 state.target_ports.add(source.target_port)
                 continue
             if isinstance(source, SemanticContextSource):
-                from .active_context import current_context
-                from .prior_outputs import channel_for
-                from agent.schemas.prior_output import PriorOutputRef
-                context = current_context()
                 try:
                     if context is None:
                         raise ValueError('No active context was offered.')
@@ -849,16 +874,6 @@ def _analyze_candidate(
                 except ValueError as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                         'Unknown or incompatible historical source.') from exc
-                from agent.schemas.verification_authority import AuthorityError
-                chosen = [item.binding for item in context.items if item.selected]
-                if chosen and binding not in chosen:
-                    for exact in chosen:
-                        try:
-                            channel_for(exact, step.tool_name, source.target_port, registry)
-                        except AuthorityError:
-                            continue
-                        _raise_compile("EXPLICIT_INPUT_CONFLICT",
-                            "Scientific source differs from the explicitly selected result.")
                 # An explicit checkpoint pair retains authority when the
                 # planned accepted reference identifies the same publication.
                 from agent.tools.analysis.cell_representation import MODEL_SOURCE
@@ -1184,46 +1199,74 @@ def _analyze_candidate(
         raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Invalid explicit parameter binding.') from exc
     for step_id, (_, arguments) in selected.items():
         states[step_id].arguments = arguments
-    if resolve_ports is not None:
-        from agent.schemas import PriorOutputRef
-        from .prior_outputs import channel_for, validate_binding
-        from .scientific_inputs import missing_contract_ports
-        for step in candidate.steps:
-            tool = registry.get(step.tool_name)
-            arguments = states[step.step_id].arguments
-            if tool.semantic_planning is None:
+    for step in candidate.steps:
+        tool = registry.get(step.tool_name)
+        state = states[step.step_id]
+        arguments = state.arguments
+        historical = {s.target_port: s for s in step.sources if isinstance(s, SemanticContextSource)}
+        if tool.semantic_planning is None or not historical and resolve_ports is None:
+            continue
+        scientific = tool.selected_scientific_contract(arguments)
+        exact = _selected_operands(tool, scientific, arguments, context)
+        required = scientific.parameters.get('required_ports', ())
+        # A supplied reference is an operand in its own right. Only displace
+        # a proposal that conflicts with its role or a researcher selection.
+        for port in tool.semantic_planning.consumer_ports:
+            source = historical.get(port.name)
+            current = arguments.get(port.members[0].field_name)
+            if source is None or not isinstance(current, PriorOutputRef):
                 continue
-            required = set(missing_contract_ports(tool, arguments))
-            for port in tool.semantic_planning.consumer_ports:
-                if any(m.field_name in arguments for m in port.members):
-                    continue
-                if not (port.request_sources and port.name in tool.source_input_types or port.accepted_upstream_types):
-                    continue
-                if possible_producer(step, port.name):
-                    continue
-                additions = resolve_ports(tool, port, arguments, step_id=step.step_id,
-                    required=port.required or any(m.field_name in required for m in port.members))
-                if not additions:
-                    continue
-                if set(additions) != {member.field_name for member in port.members}:
-                    raise ValueError('Scientific context did not supply a complete consumer port.')
-                references = [value for value in additions.values() if isinstance(value, PriorOutputRef)]
-                if references:
-                    binding = references[0].binding
-                    channel = channel_for(binding, tool.name, port.name, registry)
-                    expected = {member.argument_name: PriorOutputRef(binding, member.output_key)
-                                for member in channel.members}
-                    if additions != expected:
-                        raise ValueError('Scientific context changed an atomic accepted port.')
+            options = exact.get(port.name, ())
+            proposal = source.handle is not None and resolve_ports is not None
+            conflicting = options and (current.binding not in options or proposal and len(options) > 1)
+            if not conflicting and port.name in historical_ports(tool, current.binding, scientific):
+                continue
+            if not proposal:
+                _raise_compile('EXPLICIT_INPUT_CONFLICT', 'Historical source conflicts with its scientific role.',
+                    diagnostic_fields=dict(step_id=step.step_id, tool_name=tool.name, target_port=port.name))
+            for member in port.members:
+                arguments.pop(member.field_name)
+            state.target_ports.discard(port.name)
+            state.lineages.pop(port.name, None)
+        if resolve_ports is None:
+            continue
+        for port in tool.semantic_planning.consumer_ports:
+            if any(m.field_name in arguments for m in port.members):
+                continue
+            if not (port.request_sources and port.name in tool.source_input_types or port.accepted_upstream_types):
+                continue
+            if possible_producer(step, port.name):
+                continue
+            additions = resolve_ports(tool, port, arguments, step_id=step.step_id,
+                required=port.required or port.name in required)
+            if not additions:
+                continue
+            if set(additions) != {member.field_name for member in port.members}:
+                raise ValueError('Scientific context did not supply a complete consumer port.')
+            references = [value for value in additions.values() if isinstance(value, PriorOutputRef)]
+            if references:
+                binding = references[0].binding
+                channel = channel_for(binding, tool.name, port.name, registry)
+                expected = {member.argument_name: PriorOutputRef(binding, member.output_key)
+                            for member in channel.members}
+                if additions != expected:
+                    raise ValueError('Scientific context changed an atomic accepted port.')
+                try:
                     validate_binding(binding, registry=registry, integrity=True)
-                    lineage = channel.required_lineage
-                else:
-                    roles = {source.lineage for source in port.request_sources}
-                    lineage = next(iter(roles)) if len(roles) == 1 else None
-                arguments.update(additions)
-                states[step.step_id].target_ports.add(port.name)
-                if lineage is not None:
-                    states[step.step_id].lineages[port.name] = lineage
+                except (ValueError, OSError) as exc:
+                    raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
+                        'The accepted scientific input could not be verified.') from exc
+                if (port.name not in historical_ports(tool, binding, scientific)
+                        or port.name in exact and binding not in exact[port.name]):
+                    _raise_compile('EXPLICIT_INPUT_CONFLICT', 'Resolver substituted a selected historical operand.')
+                lineage = channel.required_lineage
+            else:
+                roles = {source.lineage for source in port.request_sources}
+                lineage = next(iter(roles)) if len(roles) == 1 else None
+            arguments.update(additions)
+            state.target_ports.add(port.name)
+            if lineage is not None:
+                state.lineages[port.name] = lineage
     blocked_lineages = []
     for step in ordered:
         state = states[step.step_id]
@@ -1605,35 +1648,11 @@ def build_semantic_compiler_contract(
         if semantic is None:
             continue
         for consumer in semantic.consumer_ports:
-            consumer_members = {
-                member.name: member.field_name for member in consumer.members
-            }
             for semantic_type in consumer.accepted_upstream_types:
-                names = {local: upstream for kind, local, upstream in consumer.upstream_member_names if kind == semantic_type}
                 for producer_tool_name, producer in producers[semantic_type]:
-                    producer_members = {
-                        member.name: member.field_name
-                        for member in producer.members
-                    }
-                    channels.append(
-                        StepOutputChannelRule(
-                            producer_tool_name=producer_tool_name,
-                            source_port=producer.name,
-                            consumer_tool_name=consumer_tool_name,
-                            target_port=consumer.name,
-                            members=tuple(
-                                ChannelMember(
-                                    producer_members[names.get(logical_name, logical_name)],
-                                    argument_name,
-                                )
-                                for logical_name, argument_name in (
-                                    consumer_members.items()
-                                )
-                            ),
-                            producer_lineage_port=producer.lineage_from_port,
-                            required_lineage=consumer.required_lineage,
-                        )
-                    )
+                    if consumer.accepts(producer_tool_name, semantic_type):
+                        channels.append(StepOutputChannelRule.from_ports(
+                            producer_tool_name, producer, consumer_tool_name, consumer))
 
     contract = PlanningCompilerContract(tuple(request_bindings), tuple(channels))
     _validate_contract(registry, contract)

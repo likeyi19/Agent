@@ -394,6 +394,12 @@ class SemanticConsumerPortSpec:
     accepted_upstream_types: tuple[str, ...] = ()
     required_lineage: SemanticLineage | None = None
     upstream_member_names: tuple[tuple[str, str, str], ...] = ()
+    accepted_producers: tuple[str, ...] = ()
+
+    def accepts(self, producer, semantic_type):
+        """A shared storage type may require a particular publication owner."""
+        return semantic_type in self.accepted_upstream_types and (
+            not self.accepted_producers or producer in self.accepted_producers)
 
     def __post_init__(self) -> None:
         _planning_text(self.name, "consumer port name", 128)
@@ -1190,6 +1196,8 @@ def _validate_semantic_registry(specs: tuple[ToolSpec, ...]) -> None:
                 if not candidates:
                     continue
                 for producer_spec, producer in candidates:
+                    if not consumer.accepts(producer_spec.name, semantic_type):
+                        continue
                     if (
                         consumer.required_lineage is not None
                         and producer.lineage_from_port is None

@@ -705,6 +705,8 @@ class AnalysisSessions:
             if not outputs:
                 raise IntentError('unavailable_context')
             task = dict(task, input_results=list(selected))
+            if value.get('tool'):
+                task['tool'] = value['tool']
         reuse = bool(selected) or value.get('context') == 'current'
         context, locators = self.planning_context_for_interaction(session_id, turn_id,
             reuse=reuse, selected_outputs=outputs, admitted=value)
@@ -751,9 +753,10 @@ class AnalysisSessions:
                 or base is None or base.get('revision_id') != revision.revision_id
                 or base.get('outputs') != [asdict(output) for output in revision.outputs]):
             raise SessionError('Planning context differs from its captured Session revision.')
-        if selected_outputs is not None and (type(selected_outputs) is not tuple
-                or not selected_outputs or len(set(selected_outputs)) != len(selected_outputs)
-                or any(not any(output in r.outputs for r in state.revisions) for output in selected_outputs)):
+        # Distinct captured groups may retain the same accepted output.
+        # The ordered inventory below already coalesces equal locators.
+        if selected_outputs and any(not any(output in r.outputs for r in state.revisions)
+                                    for output in selected_outputs):
             raise SessionError('Scientific inputs differ from captured accepted outputs.')
         bindings, sources, reusable, labels, selected_bindings = {}, {}, {}, {}, set()
         focused = ()

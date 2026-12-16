@@ -1396,7 +1396,10 @@
     "conversation.retryProvider": "再試一次",
     "error.savedReport": "分析已完成，結果已儲存，但無法產生報告。可嘗試還原已儲存的進度，無需重新計算。",
     "error.savedEvidenceIncomplete": "分析已完成，結果已儲存，但證據驗證尚未完成。可嘗試還原已儲存的進度，無需重新計算。",
-    "error.savedFigures": "分析已完成，結果已儲存，但無法提供圖表。可嘗試還原已儲存的進度，無需重新計算。"
+    "error.savedFigures": "分析已完成，結果已儲存，但無法提供圖表。可嘗試還原已儲存的進度，無需重新計算。",
+    "error.noAcceptedSource": "此操作需要相容的已接受結果。目前對話中沒有此類結果，請先完成上游分析。",
+    "error.planFailed": "分析計畫未通過驗證，分析未啟動。此請求沒有待回答的問題。",
+    "preparation.predictionResult": "預測結果"
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2793,6 +2796,9 @@
     "conversation.retryProvider": "d8b8392e2c542950ca64867168e4ef87d4ad606882d5898f826b51c6d553988f",
     "error.savedReport": "c4155eb0d02d16708e56c827d09c315e12d44adb879d862d247f44caa0c56950",
     "error.savedEvidenceIncomplete": "a90a67794cc8719bf3a73832aada5b44541e55e355adc7c225f7e8e21bd3343b",
-    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a"
+    "error.savedFigures": "255e1caec8cf016e40879a15ae1dbfd4317a7ff4fcf19653369383529f8fda6a",
+    "error.noAcceptedSource": "8dac097eaaedb7f0b83c39215f2c0a50403b588affc30f7f16e74ebf9236c29b",
+    "error.planFailed": "9dbaf303e8d13190776b4de08bcfa0e1d0df0d92f596f28b28312d2dba901dc3",
+    "preparation.predictionResult": "07676d75bdeb692c17d8cdbdce375b797f5f4e0b6e065ff6378a6f61177dbc79"
   }
 }

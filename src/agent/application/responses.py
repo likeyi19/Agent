@@ -153,6 +153,19 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
                 if explanation.error is None and explanation.text:
                     return explanation
             return question
+    if interaction is not None and outcome.error is not None:
+        result = (interaction.admitted or {}).get('preparation_result', {})
+        if result.get('status') == 'INVALID' and not result.get('requirements'):
+            from agent.locales import message, resolve_locale
+            locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
+            code = outcome.error.code
+            key = {'EXPLICIT_INPUT_CONFLICT': 'error.multiInputSourceMismatch',
+                   'ACCEPTED_SOURCE_REQUIRED': 'error.noAcceptedSource',
+                   'PRIOR_OUTPUT_INVALID': 'error.savedEvidence'}.get(code)
+            if key is None and any('fields' in row and 'message' not in row for row in result['diagnostics']):
+                key = 'error.planFailed'
+            if key:
+                return replace(outcome, text=message(locale, key), language=locale)
     if interaction is not None and (interaction.submission or {}).get('resume_task_id'):
         return replace(outcome, text='')
     if interaction is not None and any((interaction.submission or {}).get(k) for k in (

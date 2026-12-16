@@ -144,3 +144,29 @@ def test_exact_scope_selection_is_visible_without_answer_tokens():
     facts=_preparation_outcome([origin,turn],turn,records.observation(turn))
     assert facts['resolved_inputs'][0]['value']=='right'
     assert 'question_version' not in json.dumps(facts) and 'requirement_id' not in json.dumps(facts)
+
+
+def test_invalid_plan_without_action_never_promises_a_continuation():
+    from agent.application.interactive_schemas import ClientError
+    from agent.application.responses import summarize
+    from agent.locales import message
+
+    for code, label in [('EXPLICIT_INPUT_CONFLICT', 'error.multiInputSourceMismatch'),
+                        ('ACCEPTED_SOURCE_REQUIRED', 'error.noAcceptedSource'),
+                        ('PRIOR_OUTPUT_INVALID', 'error.savedEvidence'),
+                        ('UNKNOWN_TARGET_PORT', 'error.planFailed')]:
+        item = Interaction('task', 'Plot the two populations.', None, 0, {})
+        record = records.start('s', item, item.utterance)
+        invalid = records.question(record, item, (), status='INVALID',
+                                   diagnostics=(dict(code=code, fields={}),))
+        item = replace(item, preparation=record, admitted=dict(preparation_result=invalid))
+        sessions = SimpleNamespace(load=lambda _:SimpleNamespace(interactions=(item,), turns=()))
+        outcome = TurnOutcome('execute', 'failed', error=ClientError(code, 'invalid source'))
+        model = OutcomeModel('Please choose a result.')
+        rendered = summarize(sessions, 's', 'task', outcome, model=model)
+        assert not model.calls and rendered.text == message(rendered.language, label)
+        assert rendered.error == outcome.error and rendered.clarification is None
+        explain_outcome(sessions, 's', item, outcome, model)
+        facts = model.calls[0]['evidence']['outcome']
+        assert not facts['pending_task_preserved'] and 'preserved_objective' not in facts
+        assert not facts['preparation']['requirements']

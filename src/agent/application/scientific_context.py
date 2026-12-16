@@ -425,6 +425,7 @@ class ScientificContext:
                     answer = resource_answers.get(op.step_id, {}).get(member.field_name, {})
                     chosen = answer.get('component', {}).get('member') if answer.get('source_input') else None
                     exact_selection = (key(ref) in exact_results or (chosen is not None and ref == registration(chosen))
+                        or ('accepted_binding' in answer and ref.get('accepted') == answer['accepted_binding'])
                         or (ref.get('resource_id') in new_ids and any(role['tool'] == op.tool_name
                             and role['port'] == port.name for role in role_selection)))
                     if exact_selection and (port.name != 'dataset' or effects.get('dataset_focus') != 'preserve'):
@@ -485,7 +486,7 @@ class ScientificContext:
 
     def choices(self, tool, port, arguments, *, needs=False):
         """Resolve only real Registry roles, preserving origin and scientific kind."""
-        from agent.orchestration.prior_outputs import channel_for
+        from agent.orchestration.prior_outputs import channel_for, historical_ports
         registry = self.sessions._application.registry
         continued = self.admitted.get('context') == 'current' or bool(self.admitted.get('input_results'))
         received = self.interaction.submission or {}
@@ -497,6 +498,8 @@ class ScientificContext:
         candidates = []
         explicit_bindings = set()
         for item in self.items:
+            if port.name not in historical_ports(tool, item.binding, contract):
+                continue
             try:
                 channel = channel_for(item.binding, tool.name, port.name, registry)
             except AuthorityError:
@@ -508,8 +511,8 @@ class ScientificContext:
             offer = dict(handle='accepted.' + key(reference), label=getattr(item,'label', None)
                          or item.binding.tool_name + ' · ' + item.binding.step_id,
                          accepted_binding=item.binding.to_dict())
-            role = role_for(item.binding, registry, self.sessions._application.run_store)
-            priority = int(port.name == 'dataset' and role in {'grouping','representation'})
+            priority = int(port.name == 'dataset' and
+                role_for(item.binding, registry, self.sessions._application.run_store) in {'grouping','representation'})
             candidates.append((reference, values, offer, priority))
         if port.name in tool.source_input_types and port.request_sources:
             for index, member in enumerate(self.members):
@@ -542,17 +545,21 @@ class ScientificContext:
                 compatible = [option for option in compatible if key(option[0]) in keys]
                 if 'candidates' in row and not explicit_bindings:
                     return tuple(compatible)
-        explicit = [row for row in compatible if row[0].get('resource_id') in new_ids
-                    or key(row[0]) in explicit_bindings]
+        # Declared upload roles already supply request inputs. Merely adding
+        # a file does not identify it as the measured parent of a publication.
+        explicit = [row for row in compatible if key(row[0]) in explicit_bindings
+                    or not reference_from and row[0].get('resource_id') in new_ids]
         if reference_from:
             primary = next(p for p in tool.semantic_planning.consumer_ports if p.name == reference_from)
             consumed = arguments.get(primary.members[0].field_name)
-            if consumed is not None:
-                compatible = [row for row in compatible if consumed not in row[1].values()]
-                explicit = [row for row in explicit if consumed not in row[1].values()]
+            if consumed is None:
+                return ()  # The parent may supply the reference once its identity is known.
+            compatible = [row for row in compatible if consumed not in row[1].values()]
+            explicit = [row for row in explicit if consumed not in row[1].values()]
             if explicit:
                 return tuple((ref, values, offer, 1) for ref, values, offer, _ in explicit)
-            if isinstance(consumed, PriorOutputRef):
+            producers = contract.selection.get('source_producers', {}).get(reference_from, ())
+            if isinstance(consumed, PriorOutputRef) and (not producers or consumed.binding.tool_name in producers):
                 from .result_reading import accepted_parent_source
                 from .source_observations import existing_object
                 app = self.sessions._application

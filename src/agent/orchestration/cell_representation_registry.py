@@ -450,17 +450,23 @@ def tool_specs():
     return (*specs, evaluation_spec())
 
 
+_RESPONSE_PRODUCERS = (owner.PT_PREDICT, owner.OSP_PREDICT)
+
+
 def projection_spec(operation):
     pub = operation.publication
     required = dict(output_dir=arg((str,Path), 'Managed projection directory.'),
-        input_path=arg((str,Path), 'Accepted PT or OSP prediction.', source=Source.UPSTREAM_RESULT_ONLY))
+        input_path=arg((str,Path), 'Accepted PT or OSP prediction.', source=Source.UPSTREAM_RESULT_ONLY,
+                       operand_message='preparation.predictionResult'))
     evaluation = evaluation_spec()
     optional = {key:evaluation.optional_arguments[key] for key in
                 ('reference_path','reference_label','stimulated_label','reference_assembly','reference_matrix_semantics')}
     optional['include_measured'] = arg((bool,), 'Include an additional measured outcome population.',
         scientific_parameter=True)
     optional['seed'] = arg((int,), 'Joint UMAP seed. Inherits the prediction seed.', minimum=0, scientific_parameter=True)
-    ports = [Consumer('predictions',(member('dataset','input_path'),),True,accepted_upstream_types=('native_matrix_h5ad.v1',)),
+    ports = [Consumer('predictions',(member('dataset','input_path'),),True,
+                      accepted_upstream_types=('native_matrix_h5ad.v1',),
+                      accepted_producers=_RESPONSE_PRODUCERS),
              next(p for p in evaluation.semantic_planning.consumer_ports if p.name == 'reference')]
     ports.extend(scalar(k, required=k in required) for k in ('output_dir',*optional) if k!='reference_path')
     output = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
@@ -472,8 +478,8 @@ def projection_spec(operation):
         source_encodings={'reference':('h5ad',)}, source_input_types={'reference':('h5ad',)},
         scientific_contract=lambda args:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}},
             outputs={'dataset':{'format':'h5ad','x':False,'obsm.X_umap':True}},
-            effects={'dataset_focus':'preserve'}, parameters={'required_ports': ('reference',),
-                'reference_lineage':{'reference':'predictions'}} if args.get('include_measured') else {}),
+            effects={'dataset_focus':'preserve'}, parameters={'reference_lineage':{'reference':'predictions'},
+                'required_ports': ('reference',) if args.get('include_measured') or args.get('reference_path') else ()}),
         scientific_delivery=delivery_spec(operation,'scientific_native_result',figures=operation.FIGURES,h5ad_roles=('states.h5ad',)),
         result_contract=ResultContract(operation.TOOL,operation.RESULT_FIELDS,planning_fields={k:_planning_result(
             'Shared response coordinates.',artifact=Artifact.CELL_EMBEDDING if k=='analysis_path' else None,bindable=True) for k in ('analysis_path','analysis_sha256','manifest_path','manifest_sha256')}),
@@ -530,14 +536,6 @@ def cross_species_spec(operation):
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
 
-def _prediction_reference(args):
-    from agent.schemas import PriorOutputRef
-    source = args.get('input_path')
-    return args.get('evaluation') == 'imputation' or (
-        args.get('evaluation') == 'perturbation_response' and isinstance(source, PriorOutputRef)
-        and source.binding.tool_name in (owner.OSP_PREDICT, owner.PT_PREDICT))
-
-
 def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
     from agent.tools.analysis.annotation_evaluation import MODES
@@ -548,6 +546,7 @@ def evaluation_spec():
     inputs = {}
     for port, key in [('predictions','input_path'),('reference','reference_path')]:
         inputs[key] = arg((str,Path),'Selected '+port+' H5AD or, for classification, a cell-ID label table.',
+                          waiting_on=('input_path',) if port == 'reference' else (),
                           source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
         ports.append(Consumer(port,(member('dataset',key),),port == 'predictions',
             request_sources=(request(key,rm('dataset',key)),),
@@ -618,9 +617,10 @@ def evaluation_spec():
             if args.get('evaluation') == 'label_correspondence'
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
                                     effects={'dataset_focus': 'preserve'} if args.get('evaluation') == 'imputation' else {},
+                                    selection={'source_producers': {'predictions': (owner.IMPUTE,)
+                                        if args.get('evaluation') == 'imputation' else _RESPONSE_PRODUCERS}},
                                     parameters={'required_ports': ('reference',),
-                                        **({'reference_lineage': {'reference': 'predictions'}}
-                                           if _prediction_reference(args) else {})}),
+                                                'reference_lineage': {'reference': 'predictions'}}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},
         source_input_types={'predictions': ('h5ad','attachment'), 'reference': ('h5ad','attachment'), 'coordinates': ('h5ad',)},
         scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES,

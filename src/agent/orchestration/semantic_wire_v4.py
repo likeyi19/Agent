@@ -233,7 +233,7 @@ def build_semantic_wire_v4_schema(
                     'source_port': {'type':'string','enum':producer_ports}}))
             if active is not None:
                 handles = tuple(item.handle for item in active.items
-                    if item.binding.semantic_type in port.accepted_upstream_types)
+                    if port.accepts(item.binding.tool_name, item.binding.semantic_type))
                 if handles:
                     variants.append(_closed_object_schema({
                         'kind': {'type':'string','enum':('context',)},

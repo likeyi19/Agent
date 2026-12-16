@@ -1612,6 +1612,9 @@ def figure_metadata(record, *, manifest_sha256, run_id=None, revision=None, publ
         public['publisher'] = {k:publisher[k] for k in ('kind', 'session_id', 'turn_id')}
     if record.get('presentation', {}).get('delivery') in ('accepted_cell_overlay', 'accepted_marker_activity_umap'):
         public['coordinate_reused'] = True
+        coordinate = next((s for s in sources if s.get('role') == 'coordinates'), None)
+        if coordinate and 'sha256' in coordinate and 'field' in coordinate:
+            public['coordinates'] = {k:coordinate[k] for k in ('sha256', 'field', 'coordinate_method') if k in coordinate}
         public['correspondence'] = {k:record['presentation']['correspondence'][k]
             for k in ('basis', 'n_cells', 'cell_order_sha256')}
     presentation = record.get('presentation', {})

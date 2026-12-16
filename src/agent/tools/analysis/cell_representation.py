@@ -31,6 +31,7 @@ QDM = 'map_query_data'
 OSP_TRAIN = 'train_osp_model'
 OSP_PREDICT = 'predict_osp_response'
 PT_TRAIN = 'train_pt_model'
+PT_DECLARATIONS = ('held_out_genes', 'supervision')
 PT_PREDICT = 'predict_pt_response'
 PROJECT = 'project_response_umap'
 OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, ko.REFERENCE, ko.EVALUATE)
@@ -411,27 +412,24 @@ def selected_genes(value):
 
 
 def reference_gene_choices(path, sha256, column, control, *, vocab=None):
+    from agent.application.source_observations import ExistingObject, observation_frame
+    labels = observation_frame(ExistingObject(str(path), sha256), (column,))[column]
+    return _gene_choices(labels, control, vocab or perturbation_panel.vocabulary())[0]
+
+
+def _gene_choices(labels, control, vocab):
     from collections import Counter
-    import h5py
-    from anndata.io import read_elem
-    from agent.tools._file_identity import checked_file
-    if not column or '/' in column or column in ('.', '..'):
-        raise ValueError('Select an observation column by name.')
-    checked_file(path, sha256)
-    with h5py.File(path) as handle:
-        if column not in handle['obs']:
-            raise ValueError('Select an existing perturbation column.')
-        counts = Counter(read_elem(handle['obs'][column]))
-    checked_file(path, sha256)
+    if not labels.index.is_unique:
+        raise ValueError('Training requires unique cell IDs.')
+    counts = Counter(labels)
     if control not in counts or any(not isinstance(v, str) or not v.strip() for v in counts):
         raise ValueError('Check the control identity and missing condition labels.')
-    vocab = vocab or perturbation_panel.vocabulary()
     ids, _ = perturbation_panel.identities((name for name in counts if name != control), vocab)
     totals = Counter()
     for label, key in ids.items():
         totals[key] += counts[label]
     return [dict(value=vocab.names[key], label=f'{vocab.names[key]} · {key} ({totals[key]})')
-            for key in sorted(totals, key=vocab.names.get)]
+            for key in sorted(totals, key=vocab.names.get)], {vocab.names[key]: key for key in totals}
 
 
 def training_collections(training):
@@ -490,12 +488,40 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
     if tool == PT_TRAIN:
         resources = perturbation_panel.training_resources(catalog)
         column, control = arguments.get('condition_column'), arguments.get('control_label')
-        observed = context.existing(arguments['input_path'])
-        if not observed or not column or not control:
-            return
+        from agent.application.source_observations import observation_source, observation_frame
+        source = arguments.get('input_path')
+        if source is None:
+            return  # The compiler still requires the reference.
+        observed = context.existing(source)
+        if observed is None:
+            observed = observation_source(source, context.selected, context.registry)
+        if not observed:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'Produce and select the filtered Reference first so its perturbations can be verified.')
+        if not column or not control:
+            if column == '' or control == '':
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a condition field and control.')
+            return  # Both are required compiler operands.
         vocab = perturbation_panel.vocabulary(resources['hgnc']['path'])
         try:
-            rows = reference_gene_choices(observed.path, observed.sha256, column, control, vocab=vocab)
+            labels = observation_frame(observed, (column,))[column]
+            rows, hgnc = _gene_choices(labels, control, vocab)
+            if any(arguments.get(key) is not None for key in (field, *PT_DECLARATIONS)):
+                all_genes = arguments.pop('supervision', None) == 'all'
+                supervised = perturbation_panel.supervision(set(hgnc), vocab, positive=arguments.get(field),
+                    held_out=arguments.pop('held_out_genes', None), all_genes=all_genes)
+                # Exact legacy continuations signed the native default (None).
+                # Pin the measured supervision as usual, preserving that omission.
+                if arguments.get(field) is None and not (all_genes and arguments.get('resume_checkpoint')):
+                    arguments[field] = supervised
+                if exclusions := getattr(context, 'admitted', {}).get('pt_exclusions'):
+                    requested = perturbation_panel.supervision(set(hgnc), vocab, held_out=exclusions)
+                    if supervised != requested:
+                        raise ValueError('The declared split conflicts with the selected exclusions.')
+                identity = perturbation_panel.panel_identity(labels, control, hgnc, supervised)
+                if arguments.setdefault('pt_panel_sha256', identity) != identity:
+                    raise ValueError('The PT panel differs from the selected checkpoint.')
+                return
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
     elif training:
@@ -846,6 +872,8 @@ def execute(tool, values, execution_identity=None, *, prior=None, checkpoint_par
     if tool == PREDICT and 'rare_threshold' in values:
         _validate_rare_threshold(values['rare_threshold'])
     args = _serialize(values)
+    if tool == PT_TRAIN and any(args.pop(key, None) is not None for key in PT_DECLARATIONS):
+        raise ValueError('Supervision declarations require scientific preparation.')
     if prior is None and tool in (OSP_TRAIN, PT_TRAIN):
         from agent.orchestration.prior_outputs import prior_stages
         prior = list(prior_stages(tool))
@@ -978,7 +1006,8 @@ def predict_osp_response(input_path, output_dir, method, species, assembly, trai
 
 
 def train_pt_model(input_path, output_dir, method, species, assembly, steps, condition_column,
-                   control_label, *, training_genes=None, context_column=None, modality=None,
+                   control_label, *, training_genes=None, held_out_genes=None, supervision=None,
+                   pt_panel_sha256=None, context_column=None, modality=None,
                    feature_mode='top', top_n=50000, features=None, model_resource_id=None,
                    matrix_semantics=None, batch_size=2, max_length=8192, device='cuda', seed=0,
                    learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None,
@@ -1051,6 +1080,24 @@ def native_device(value):
     return value
 
 
+def effective_options(tool, args):
+    """Apply native defaults without signing or forwarding preparation-only fields."""
+    bound = inspect.signature(globals()[tool]).bind(**args)
+    bound.apply_defaults()
+    if tool == PT_TRAIN:
+        for key in PT_DECLARATIONS:
+            bound.arguments.pop(key)
+    return bound.arguments
+
+
+def training_contract(tool, options, source_pins):
+    """Sign effective native options, including the original training_genes representation."""
+    from agent.tools.models.training_checkpoint import digest
+    controls = {'pt_panel_sha256', 'output_dir', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
+                'extra_steps', 'warm_start', 'checkpoint_selection', 'checkpoint_step'}
+    return digest([tool, _serialize({k:v for k,v in options.items() if k not in controls}), source_pins])
+
+
 def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=None):
     from . import ccre_evolution
     if tool == PROJECT:
@@ -1083,10 +1130,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     training = tool in TRAINERS
     from agent.tools.training_progress import phase, observe_trainer
     if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('preparing_data')
-    function = globals()[tool]
-    effective = inspect.signature(function).bind(**args)
-    effective.apply_defaults()
-    options = effective.arguments
+    options = effective_options(tool, args)
     if 'ot_max_iterations' in options:
         budget = options['ot_max_iterations']
         if type(budget) is not int or budget < 1:
@@ -1340,12 +1384,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     n_cells = data.n_obs if data is not None else 0
     if training and method == 'epiagent':
         from agent.tools.training_progress import current as attempt
-        from agent.tools.models.training_checkpoint import digest as training_digest, public_pointer
+        from agent.tools.models.training_checkpoint import public_pointer
         if not attempt() and checkpoint_parent:
             raise ValueError('Checkpoint restore requires a managed training attempt')
         if attempt():
-            controls = {'output_dir','steps','save_steps','log_steps','resume_checkpoint','extra_steps','warm_start','checkpoint_selection','checkpoint_step'}
-            contract = training_digest([tool, _serialize({k:v for k,v in options.items() if k not in controls}), source_pins])
+            contract = training_contract(tool, options, source_pins)
             options['_checkpoint'] = dict(attempt=attempt(), contract=contract, parent=checkpoint_parent, source_sha256=input_sha,
                                           warm_start=options['warm_start'], extra_steps=options['extra_steps'])
             provenance['checkpoint_parent'] = public_pointer(checkpoint_parent)

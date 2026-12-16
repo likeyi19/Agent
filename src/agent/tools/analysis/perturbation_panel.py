@@ -94,3 +94,38 @@ def experimental_metadata(obs, context):
     fields = ('cell_type', 'cell_line', 'batch', 'tissue', 'perturbation_type', 'perturbation_modality', 'modality')
     return {field: sorted(set(obs[field].dropna().astype(str)))
             for field in dict.fromkeys((*fields, context)) if field in obs}
+
+
+def supervision(panel, vocab, *, positive=None, held_out=None, all_genes=False):
+    """Resolve declarations independently against one measured, control-free panel."""
+    from .cell_representation import selected_genes
+
+    def selection(value):
+        labels = selected_genes(value)
+        genes = selected_symbols(labels, vocab)
+        if len(genes) != len(labels):
+            raise ValueError('Multiple selected labels identify the same perturbation.')
+        missing = set(genes) - panel
+        if missing:
+            raise ValueError('Unavailable reference perturbations: ' + ', '.join(sorted(missing)))
+        return set(genes)
+
+    supervised = selection(positive) if positive is not None else None
+    if held_out is not None:
+        complement = panel - selection(held_out)
+        if supervised is not None and supervised != complement:
+            raise ValueError('Supervised and held-out genes must partition the measured panel exactly.')
+        supervised = complement
+    if all_genes and supervised is not None and supervised != panel:
+        raise ValueError('All-gene supervision conflicts with the selected split.')
+    if supervised is None:
+        supervised = panel
+    if not supervised:
+        raise ValueError('Select at least one measured perturbation for supervision.')
+    return sorted(supervised)
+
+
+def panel_identity(labels, control, hgnc, supervised):
+    """Pin ordered cell identities and labels as well as canonical graph and training membership."""
+    from agent.schemas.verification_authority import digest
+    return digest([list(labels.index), list(labels), control, hgnc, sorted(supervised)])

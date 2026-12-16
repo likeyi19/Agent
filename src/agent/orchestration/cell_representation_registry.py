@@ -47,6 +47,8 @@ def _matrix_contract(name, args):
                                   outputs={'model': {'architecture':'EpiZooX', 'model_state':'initialized'}})
     if name == owner.TRAIN and args.get('model_type') != owner.cancer.MODEL_TYPE and not args.get('trained_model_path'):
         return ScientificContract(inputs=inputs, parameters={'required_ports': ('method', 'species', 'assembly', 'steps')})
+    if name == owner.PT_TRAIN:
+        return ScientificContract(inputs=inputs, selection={'preparation_parameters': owner.PT_DECLARATIONS})
     if name == species_models.POSTTRAIN or name in owner.TRAINERS and name != owner.RDI:
         return ScientificContract(inputs=inputs)
     dataset = {'format':'h5ad'}
@@ -228,10 +230,17 @@ def tool_specs():
                 scientific_parameter=True, conversational_exact_string=True, observation_source='dataset')
             operand = 'training_genes' if training else 'target_genes'
             (optional if training else required)[operand] = arg((str,list,tuple),
-                'Selected supervised genes; omit to train on all observed perturbations.' if training else
+                'Positive list of supervised perturbations. Other measured genes stay in the graph for prediction.' if training else
                 'Selected panel genes for independent single-gene predictions. Supply names as a list or comma-separated string.',
-                scientific_parameter=True, conversational_exact_string=True)
+                scientific_parameter=True, conversational_exact_string=True,
+                waiting_on=('condition_column', 'control_label') if training else ())
             if training:
+                optional['held_out_genes'] = arg((str,list,tuple),
+                    'Genes to retain in the graph but exclude from supervision. Supply the named holdouts directly.',
+                    scientific_parameter=True, conversational_exact_string=True)
+                optional['supervision'] = arg((str,), 'Only for explicit supervision of every measured perturbation.',
+                    choices=('all',), **direct_choice)
+                optional['pt_panel_sha256'] = arg((str,), 'Prepared reference and supervision identity.')
                 optional.update(feature_mode=arg((str,), 'Select decoder cCREs on training cells.', choices=('top','all','explicit'), **direct_choice),
                     top_n=arg((int,), 'Number of training-ranked cCREs.',minimum=1,scientific_parameter=True),
                     features=arg((str,list,tuple),'Ordered explicit cCREs.',scientific_parameter=True,conversational_exact_string=True),
@@ -393,10 +402,11 @@ def tool_specs():
                 'Maximum iterations per exact POT solve (numItermax, default 2000000). Independent of training steps.',
                 minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations')
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
+                     if k not in ('pt_panel_sha256','partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
+                *((*owner.PT_DECLARATIONS,'training_genes','pt_panel_sha256') if name == owner.PT_TRAIN else ()),
                 *(('target_genes','query_population','control_label') if name == owner.PT_PREDICT else ()),
                 'method', 'species', 'assembly', 'model_resource_id', 'genome_resource_id', 'seam_resource_id',
                 'chain_resource_id', 'matrix_semantics', 'additional_matrix_semantics',
@@ -430,7 +440,7 @@ def tool_specs():
                  ko.REFERENCE:'Build a reusable continuous synthetic reference from two researcher-defined populations in measured human scATAC data.',
                  ko.SHIFT:'Score accepted knockout scenarios against a selected continuous reference and quantify paired shifts toward state A or B.',
                  ko.EVALUATE:'Compare an accepted knockout with measured perturbation populations by exact Euclidean Wasserstein distance.',
-                 owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Select supervised genes; all other measured genes are held out entirely.',
+                 owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Use the selected Reference directly for supervision splits. held_out_genes remain graph targets. Only compose subset_cells for separately requested physical row filtering.',
                  owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
                  owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
                  owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Only resting cells enter inference. For requested evaluation compose evaluate_cell_predictions with perturbation_response and the measured mixed Query or another selected reference.',

@@ -392,3 +392,90 @@ def test_record_discovery_lists_all_registered_sources_and_respects_root_scope(u
                      for i in range(129))
     assert {record['resource_id'] for record in uploads.choices()} == {
         record.resource_id for record in uploaded}
+
+
+@pytest.mark.parametrize('change', ['replace', 'rewrite', 'link'])
+def test_fresh_upload_requires_exclusive_unchanged_writer(uploads, monkeypatch, change):
+    register = uploads.resources.register
+
+    def changed(key, source, **options):
+        path = Path(source)
+        if change == 'replace':
+            substitute = path.with_suffix('.other')
+            substitute.write_bytes(b'wrong')
+            substitute.replace(path)
+        elif change == 'rewrite':
+            path.write_bytes(b'wrong')
+        else:
+            os.link(path, path.with_suffix('.alias'))
+        return register(key, source, **options)
+
+    monkeypatch.setattr(uploads.resources, 'register', changed)
+    with pytest.raises(ResourceAdmissionError, match='.') as error:
+        receive(uploads, b'right')
+    assert error.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+    assert not uploads.choices() and not list(uploads.staging.iterdir())
+
+
+def test_fresh_upload_never_reopens_payload_but_retry_and_external_registration_do(uploads, monkeypatch):
+    payload = b'content' * 300000
+    opened = []
+    original = os.open
+
+    def observe(path, flags, *args, **kwargs):
+        if Path(path).suffix == '.h5ad' and not flags & os.O_WRONLY:
+            opened.append(Path(path))
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', observe)
+    record = receive(uploads, payload, session_id='session', expected_size=len(payload))
+    assert record.source_sha256 == hashlib.sha256(payload).hexdigest()
+    assert record.size_bytes == len(payload)
+    assert uploads.session_attachments('session', available_only=True)[0]['size_bytes'] == len(payload)
+    assert not opened
+    assert receive(uploads, payload, session_id='session') == record
+    assert Path(record.source_path) in opened
+    opened.clear()
+    external = uploads.root/'outside.h5ad'
+    external.write_bytes(payload)
+    registered = uploads.resources.register('external', external, label='External', attribution='independent',
+        expected_source_sha256=record.source_sha256, expected_size_bytes=len(payload))
+    assert registered.source_sha256 == record.source_sha256 and opened == [external]
+
+
+def test_close_failure_prevents_registration_and_allows_verified_retry(uploads, monkeypatch):
+    original = uploads._stage
+    closes = []
+
+    class FailingClose:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def close(self):
+            self.stream.close()
+            closes.append(self.stream.closed)
+            raise OSError(errno.EIO, 'private storage error')
+
+    def stage(token):
+        stream, path = original(token)
+        return FailingClose(stream), path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(uploads, '_stage', stage)
+        with pytest.raises(UploadError) as error:
+            receive(uploads, b'payload')
+    assert error.value.code == 'UPLOAD_STORAGE_INVALID'
+    assert closes == [True] and not uploads.choices() and not list(uploads.staging.iterdir())
+    published, = uploads.completed.iterdir()
+    inode = published.stat().st_ino
+    assert uploads._slots.acquire(blocking=False)
+    assert uploads._slots.acquire(blocking=False)
+    uploads._slots.release()
+    uploads._slots.release()
+    with pytest.raises(UploadError) as conflict:
+        receive(uploads, b'changed')
+    assert conflict.value.code == 'UPLOAD_CONFLICT'
+    assert Path(receive(uploads, b'payload').source_path).stat().st_ino == inode

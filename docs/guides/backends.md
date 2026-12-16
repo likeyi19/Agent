@@ -385,6 +385,21 @@ that result to keep the coordinates fixed.
 
 `train_pt_model` takes a human hg38 Reference, a perturbation column, a control label and an iteration budget. Select the supervised genes and optionally a matching context column and experimental modality. The model vocabulary contains the resolved genes with measured perturbation cells in the Reference. Unchecked genes stay in the graph. Their cells are excluded from zero-shot matching, continuous decoder feature selection and gradient fitting.
 
+In AI Research, specify `training_genes` to name the supervised set or
+`held_out_genes` to name its complement. Preparation resolves both against
+the measured non-control panel using HGNC identities. If both are given, they
+must partition the panel exactly. Explicit `supervision=all` selects every
+measured perturbation. Otherwise the checklist lets you select the training
+set. New selections reach the worker as a single positive list. Resuming an
+older checkpoint preserves its signed list or its implicit all-gene default.
+The worker verifies the prepared panel against the reference before fitting.
+Physical row filtering changes which
+perturbations can enter the graph. If asked to distinguish the two operations,
+choose removal only when those cells should leave the reference entirely.
+Independent population filters apply to either choice. To change an accepted
+split, edit the supervised genes or use a guided request to name holdouts.
+Changing the graph or split requires a new training run.
+
 Training uses the managed original EpiAgent checkpoint and its canonical vocabulary and frequency files. The GO mapping is the pinned GEARS Dataverse 6153417 conversion in `resources/references/ontologies/go/gears-dataverse-6153417/gene-to-go.json.gz`, with approved human names resolved using the managed HGNC reference. Training publishes a checkpoint, ordered decoder axis, per-gene OT matches and configuration. The default decoder covers the 50,000 highest summed training TF-IDF features. `feature_mode` also accepts `all` and `explicit`. Use `top_n` with `top` for a different training-ranked width.
 
 When provisioning PT, include the original gzipped mapping alongside the HGNC

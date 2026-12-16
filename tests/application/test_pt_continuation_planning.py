@@ -1,5 +1,6 @@
 """Offline language decisions, real candidate planning, Session source binding and preparation."""
 import json
+import pytest
 from pathlib import Path
 import anndata as ad
 import numpy as np
@@ -57,7 +58,8 @@ class PTReplay(Replay):
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 
-def test_planned_pt_continuations(tmp_path,monkeypatch):
+@pytest.fixture
+def accepted_pt(tmp_path,monkeypatch):
     provider=PTReplay()
     catalog=ScientificResourceLibrary(tmp_path/'library')
     paths={key:tmp_path/key for key in ('checkpoint','vocabulary','frequency')}
@@ -118,6 +120,11 @@ def test_planned_pt_continuations(tmp_path,monkeypatch):
     revision,=state.revisions
     output,=revision.outputs
     parent=app._application.run_store.load(revision.run_id).steps[0]
+    return app, provider, revision, output, parent, registered, group, path, bound
+
+
+def test_planned_pt_continuations(accepted_pt):
+    app, provider, revision, output, parent, registered, group, path, bound = accepted_pt
     provider.target=PREDICT
     for explicit in (False,True):
         for collection in (True,False):
@@ -141,3 +148,39 @@ def test_planned_pt_continuations(tmp_path,monkeypatch):
                 targets=args['target_genes'], group=args['condition_column'], control=args['control_label'],
                 population=args['query_population']),flush=True)
     assert len([c for c in provider.calls if 'semantic_prompt_version' in c])==5
+
+
+def test_pt_result_edits(accepted_pt,monkeypatch):
+    from agent.application.structured_parameters import result_parameters
+
+    app, provider, revision, _, parent, _, _, _, _ = accepted_pt
+    steps = result_parameters(app._application.sessions,'s',revision.revision_id)['steps']
+    editable = {r['argument'] for r in steps[0]['parameters'] if r['editable']}
+    print('editable', sorted(editable))
+    submitted = []
+    def stop(operation,payload,local):
+        assert payload['tool'] == TRAIN
+        submitted.append(payload['values'])
+        raise ValueError('Stop before PT')
+    monkeypatch.setattr(rep,'call',stop)
+    def edit(turn, **changes):
+        result=app.submit_turn('s',turn,'',expected_generation=1,rerun_revision_id=revision.revision_id,
+            parameter_overrides=[dict(tool=TRAIN,step_id=parent.step_id,argument=k,value=v)
+                                 for k,v in changes.items()])
+        print(turn,result.status,result.error,len(submitted),flush=True)
+        return result
+    original=parent.resolved_arguments['pt_panel_sha256']
+    edit('split',training_genes=GENES)
+    assert submitted and submitted[-1]['training_genes']==GENES
+    print('changed panel pin',submitted[-1]['pt_panel_sha256']!=original)
+    assert submitted[-1]['pt_panel_sha256']!=original
+    assert {'training_genes','control_label','steps'} <= editable
+    assert not {'held_out_genes','supervision'} & editable
+    edit('steps',steps=100)
+    assert len(submitted)==2 and submitted[-1]['steps']==100
+    assert submitted[-1]['pt_panel_sha256']==original
+    assert all('held_out_genes' not in r and 'supervision' not in r for r in submitted)
+    assert edit('incompatible',resume_checkpoint='a'*64,training_genes=GENES).status=='failed'
+    assert edit('control',control_label='X').status=='failed'
+    assert edit('guided',held_out_genes=['X']).status=='failed'
+    assert len(submitted)==2

@@ -1231,7 +1231,7 @@ def report_fact_fields(tool_name, raw_facts):
         fields += tuple(key for key in ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping',
                                         'cancer_label_counts', 'parent_model_sha256') if key in raw_facts)
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
-        fields += tuple(key for key in ('supervised', 'held_out', 'training_rows', 'conditioned_rows',
+        fields += tuple(key for key in ('graph_gene_count', 'supervised', 'held_out', 'training_cells', 'training_rows', 'conditioned_rows',
             'supervised_neighbors', 'target_genes', 'query_controls', 'predicted_cells', 'decoder_features',
             'training_contexts', 'query_contexts', 'measurement') if key in raw_facts and key not in fields)
     if tool_name == 'annotate_scATAC_cell_types' and 'native_methods' in raw_facts:

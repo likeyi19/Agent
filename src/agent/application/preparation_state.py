@@ -283,6 +283,8 @@ def choice_message_id(requirement, option):
     argument = requirement['argument']
     handle = option.get('choice_identity')
     value = option.get('value')
+    if requirement.get('applicability', {}).get('pt_exclusion'):
+        return {'pt.hold': 'preparation.ptHold', 'pt.remove': 'preparation.ptRemove'}.get(handle)
     if argument == 'species':
         return {'human': 'preparation.human', 'mouse': 'preparation.mouse'}.get(value) if isinstance(value, str) else None
     if option.get('action') == 'upload_source':
@@ -505,6 +507,8 @@ def question_text(requirement, language=None):
     name = requirement['argument']
     label = operand_label(requirement, language)
     applicability = requirement.get('applicability', {})
+    if names := applicability.get('pt_exclusion'):
+        return message(language, 'preparation.ptExclusion', genes=', '.join(names))
     if applicability.get('checkpoint_choices'):
         return message(language, 'preparation.restartWeights' if applicability.get('warm_start') else
                        'preparation.restoreLatest' if applicability.get('latest') else 'preparation.restoreTraining')

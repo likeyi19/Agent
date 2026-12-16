@@ -1257,6 +1257,8 @@ def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction
         raise IntentError('planning_failed')
     rows=parameter_projection(admitted,interactions,registry,interaction=interaction)
     prepared=preparation_parameter_values(interaction,interactions,registry)
+    from .pt_preparation import check_declarations
+    rows = check_declarations(plan, rows, admitted)
     authorized=assert_parameter_projection(plan,rows,registry,admitted,prepared_values=prepared)
     prepared_resource_values(plan,admitted,interactions,registry,interaction=interaction)
     # Method declarations select registered operations, possibly several calls
@@ -1756,6 +1758,10 @@ def execution_submission(interaction):
             submission.pop('registered_input', None)
         else:
             submission['registered_input'] = _serialize(admitted['registered_input'])
+            for binding in admitted.get('native_resource_bindings', ()):
+                if 'pt_reference_roles' in binding:
+                    submission['registered_input']['roles'] = _serialize(binding['pt_reference_roles'])
+                    submission['execution_inputs'] = _serialize(binding['execution_inputs'])
     return submission
 
 
@@ -2011,7 +2017,9 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
     else:
         context, context_locators = sessions.execution_context_for_interaction(sid, interaction.turn_id,
             admitted=admitted)
-    request = AgentRequest(admitted['request_id'], intent, admitted['inputs'])
+    inputs = (interaction.submission['execution_inputs'] if interaction.submission and any(
+        'pt_reference_roles' in r for r in admitted.get('native_resource_bindings', ())) else admitted['inputs'])
+    request = AgentRequest(admitted['request_id'], intent, inputs)
     registered = interaction.submission is not None and 'registered_input' in interaction.submission
     resources = LocalResourceAdmission(app._workspace, registry=app.registry) if registered else None
     resource_failure = None

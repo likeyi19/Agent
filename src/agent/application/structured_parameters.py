@@ -701,10 +701,13 @@ def result_parameters(sessions, session_id, revision_id):
         strategy = (('target_count' if target_search else 'fixed' if target_parameter in arguments.get('kwargs', {})
                      and selection.get('origin') != 'retained_fitted' else
                      arguments.get('parameter_selection', 'native_defaults')) if target_parameter else None)
+        from agent.tools.analysis.cell_representation import PT_DECLARATIONS, PT_TRAIN
         fields = []
         for kwarg, rows in ((False, spec['parameters']), (True, spec.get('kwargs', ()))):
             for field in rows:
                 name = field['argument']
+                if step.tool_name == PT_TRAIN and name in PT_DECLARATIONS:
+                    continue  # Result edits operate on the recorded positive list.
                 values = (native_kwargs if kwarg
                           else {**arguments,
                                 **{k:v for k,v in recorded.items() if k == name and k != 'parameter_selection'},
@@ -796,7 +799,8 @@ def prepare_result_edit(sessions, interaction):
     from .dialogue_execution import _bind_arguments
     sid = sessions._interaction_session_id
     rid = interaction.submission['rerun_revision_id']
-    _, revision, run = accepted_analysis(sessions, sid, rid)
+    state, revision, run = accepted_analysis(sessions, sid, rid)
+    from agent.tools.analysis.cell_representation import PT_DECLARATIONS, PT_TRAIN
     if rid != interaction.base_revision_id:
         raise ParameterEditUnavailable('Continue from the selected result before running its changes.')
     rows = _serialize(interaction.submission.get('parameter_overrides', ()))
@@ -810,6 +814,8 @@ def prepare_result_edit(sessions, interaction):
         if step is None:
             raise ParameterEditUnavailable('The selected operation is not an accepted step of this analysis.')
         names = set(row['value']) if row['argument'] == 'kwargs' else {row['argument']}
+        if row['tool'] == PT_TRAIN and names.intersection(PT_DECLARATIONS):
+            raise ParameterEditUnavailable('Edit the supervised genes or start a guided PT request to specify holdouts.')
         if names - {p['argument'] for p in step['parameters'] if p['editable'] and p['kwarg'] == (row['argument'] == 'kwargs')}:
             raise ParameterEditUnavailable('The selected value is not an adjustable scientific parameter.')
     values = _bind_arguments(registry, '', {}, declarations(rows, registry))
@@ -1055,6 +1061,10 @@ def prepare_result_edit(sessions, interaction):
         if (isinstance(source, dict) or hasattr(source, 'get')) and source.get('sha256') and 'input_sha256' in registry.get(step.tool_name).optional_arguments:
             if not isinstance(args.get('input_path'), (StepOutputRef, PriorOutputRef)):
                 args['input_sha256'] = source['sha256']
+        if step.tool_name == PT_TRAIN:
+            from .pt_preparation import prepare_edit
+            edits = {row['argument'] for row in ordinary if row['step_id'] == step.step_id}
+            args = prepare_edit(sessions, interaction, state, stored[step.step_id], args, edits)
         steps.append(replace(step, arguments=args, depends_on=tuple(d for d in step.depends_on if d in affected)))
     plan = replace(plan, plan_id=request_id + ':accepted-edit', request_id=request_id, steps=tuple(steps))
     outputs = [dict(name=o.name, step_id=o.step_id, output_key=o.output_key)

@@ -17,7 +17,7 @@ import tempfile
 from threading import BoundedSemaphore
 
 from agent.locales import PUBLIC_ERROR_IDS, message
-from .local_resources import LocalResourceAdmission, LocalResourceCollectionRecord, ResourceAdmissionError
+from .local_resources import LocalResourceAdmission, LocalResourceCollectionRecord, ResourceAdmissionError, _PublishedUpload
 from .session_state import canonical
 from .workspace import ApplicationWorkspaceError
 
@@ -86,6 +86,13 @@ class H5ADUploadAdmission:
     Source names are generated from the bounded upload identity, never filenames.
     A published source lacking registration after a crash stays undiscoverable;
     replaying identical bytes finishes the same existing registration operation.
+
+    Only a fresh single-file publication trusts the writer's streaming hash
+    instead of independently rereading the payload at registration. This relies
+    on the private staging and completed directories and the final snapshot
+    taken on the live writer before successful close. Existing paths, retries,
+    paired uploads, external registration and later consumption keep their
+    independent file checks.
     """
 
     def __init__(self, resources, root, *, max_bytes=DEFAULT_UPLOAD_BYTES, max_concurrent=2):
@@ -401,14 +408,18 @@ class H5ADUploadAdmission:
                     if (component['digest'].hexdigest(), component['size']) != identity:
                         raise UploadError('UPLOAD_CONFLICT')
             self._check_directories()
+            fresh = not paired and accepted is None and components[0]['stream'] is not None
+            registration_source = destination
             for component in components:
                 stream, temporary = component['stream'], component['temporary']
                 if stream is not None:
                     stream.flush()
                     os.fsync(stream.fileno())
-                    stream.close()
-                    component['stream'] = None
-                    if not temporary.is_file() or temporary.is_symlink():
+                    if not fresh:
+                        component['stream'] = None
+                        stream.close()
+                    staged = temporary.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(staged.st_mode):
                         raise UploadError('UPLOAD_STORAGE_INVALID')
                 else:
                     _, sha, size = self.resources._source(component['path'], integrity=True)
@@ -432,24 +443,37 @@ class H5ADUploadAdmission:
                 self._sync_directory(self.completed)
                 self._sync_directory(self.staging)
             source = components[0]
+            if fresh:
+                writer = source['stream']
+                live = os.fstat(writer.fileno())
+                # Link/unlink change ctime. Bind the staged inode to the writer
+                # and hand off its complete post-publication snapshot.
+                if (not os.path.samestat(staged, live) or live.st_nlink != 1
+                        or live.st_size != source['size'] or staged.st_mtime_ns != live.st_mtime_ns
+                        or staged.st_mode != live.st_mode):
+                    raise ResourceAdmissionError('LOCAL_RESOURCE_INTEGRITY_INVALID')
+                source['stream'] = None  # Never retry a failed close in cleanup.
+                writer.close()
+                registration_source = _PublishedUpload(destination, self.resources._snapshot(live),
+                                                       source['digest'].hexdigest())
             index_arguments = {}
             if paired:
                 index = components[1]
                 index_arguments = {'source_index_path': index['path'],
                     'expected_source_index_sha256': index['digest'].hexdigest(),
                     'expected_source_index_size_bytes': index['size']}
+            if not fresh:
+                index_arguments.update(expected_source_sha256=source['digest'].hexdigest(),
+                                       expected_size_bytes=source['size'])
             try:
-                record = self.resources.register(registration_key, destination,
+                record = self.resources.register(registration_key, registration_source,
                     input_type=input_type, label=filename,
                     attribution=attribution, session_id=session_id,
-                    expected_source_sha256=source['digest'].hexdigest(),
-                    expected_size_bytes=source['size'], fastq_member=fastq_member, **index_arguments)
+                    fastq_member=fastq_member, **index_arguments)
             except ResourceAdmissionError as exc:
                 if exc.code == 'LOCAL_RESOURCE_CONFLICT':
                     raise UploadError('UPLOAD_CONFLICT') from exc
                 raise
-            if record.source_sha256 != source['digest'].hexdigest() or record.size_bytes != source['size']:
-                raise ResourceAdmissionError('LOCAL_RESOURCE_INTEGRITY_INVALID')
             if paired and (record.source_index is None or
                     (record.source_index['sha256'], record.source_index['size_bytes']) !=
                     (index['digest'].hexdigest(), index['size'])):

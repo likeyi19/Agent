@@ -60,6 +60,18 @@ _H5AD_SOURCE_ARGUMENTS = {'input_path', 'path', 'output_dir', 'embedding_path',
                           'cell_ids_path', 'analysis_path', 'source_path', 'source_sha256',
                           'matrix_manifest_path', 'matrix_manifest_sha256'}
 
+
+@dataclass(frozen=True)
+class _PublishedUpload:
+    """Final live writer snapshot handed off after exclusive publication and successful close."""
+    path: Path
+    snapshot: tuple
+    sha256: str
+
+    def __fspath__(self):
+        return str(self.path)
+
+
 class ResourceConfigurationError(ValueError):
     """Invalid operator configuration; never returned as client diagnostics."""
 
@@ -889,6 +901,11 @@ class LocalResourceAdmission:
     def _source(self, source_path, *, approval=False, integrity=False, include_snapshot=False):
         code = 'LOCAL_RESOURCE_INTEGRITY_INVALID' if integrity else 'LOCAL_RESOURCE_ACCESS_INVALID'
         try:
+            upload = source_path if type(source_path) is _PublishedUpload else None
+            if upload is not None:
+                if not (approval and include_snapshot):
+                    raise ValueError('Upload handoff is valid only at registration.')
+                source_path = upload.path
             if not isinstance(source_path, (str, Path)) or '://' in str(source_path):
                 raise ValueError('Invalid local source.')
             path = Path(source_path).expanduser().absolute()
@@ -899,6 +916,12 @@ class LocalResourceAdmission:
             before = path.stat(follow_symlinks=False)
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError('Nonregular source.')
+            if upload is not None:
+                # Only the Web writer owns this capability. Caller expectations
+                # never authorize skipping independent verification.
+                if before.st_nlink != 1 or self._snapshot(before) != upload.snapshot:
+                    raise _fail('LOCAL_RESOURCE_INTEGRITY_INVALID')
+                return str(path), upload.sha256, before.st_size, upload.snapshot
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
             sha = hashlib.sha256()
             with os.fdopen(descriptor, 'rb') as stream:

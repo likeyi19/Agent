@@ -19,16 +19,39 @@ def checksum_field(port):
     return members[0] if len(members)==1 else None
 
 
-def category_choices(observed, axis, field, types):
-    """Read only the bound field, retaining observed JSON scalar types and order."""
+def observation_source(value, selected, registry, *, store=None):
+    """Project only resolved subset predicates, without granting future file identity."""
+    from dataclasses import replace
+    from agent.tools.analysis.cell_subsetting import TOOL, combine_filters
+    if isinstance(value, StepOutputRef) and value.output_key == 'matrix_path':
+        tool, args = selected.get(value.step_id, (None, {}))
+        if tool == TOOL and args.get('filters'):
+            source = existing_object(args['input_path'], selected, registry, store=store)
+            if source and source.sha256 == args.get('input_sha256'):
+                return replace(source, filters=tuple(combine_filters(args['filters'])))
+    return existing_object(value, selected, registry, store=store)
+
+
+def observation_frame(observed, fields, *, axis='obs'):
+    """Use the same bounded columns and row indices as AnnData subsetting."""
     import h5py
     from agent.tools.analysis.categorical import selected_observations
+    from agent.tools.analysis.cell_subsetting import positions
+    filters = observed.filters if axis == 'obs' else ()
+    with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
+        frame = selected_observations(handle, (*fields, *(f['field'] for f in filters)), axis=axis)
+    checked_file(observed.path, observed.sha256)
+    if filters:
+        frame = frame.iloc[positions(frame, filters)]
+    return frame
+
+
+def category_choices(observed, axis, field, types):
+    """Read only the bound field, retaining observed JSON scalar types and order."""
     from agent.tools.analysis.cell_subsetting import observed_values
     from .dialogue_evidence import _unsafe_fact_value
 
-    with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
-        series = selected_observations(handle, (field,), axis=axis)[field]
-    checked_file(observed.path, observed.sha256)
+    series = observation_frame(observed, (field,), axis=axis)[field]
     return [value for value, _ in observed_values(series)
             if type(value) in types and not _unsafe_fact_value(value)]
 
@@ -57,6 +80,7 @@ class ExistingObject:
     object_type: str | None = None
     graph_inputs: tuple = ()
     publication_parameters: Mapping = field(default_factory=dict)
+    filters: tuple = ()
 
     def matches_sha256(self, value, registry):
         """Compare a literal digest or its exact accepted atomic-port member."""
@@ -100,6 +124,9 @@ class ExistingObject:
         return names
 
     def identity(self):
+        if self.filters:
+            return dict(source_sha256=self.sha256, subset_sha256=digest(self.filters),
+                        **({'accepted_binding': self.accepted_binding.to_dict()} if self.accepted_binding else {}))
         if self.accepted_binding is not None:
             return dict(accepted_binding=self.accepted_binding.to_dict(), source_sha256=self.sha256)
         return dict(source_path=self.path, source_sha256=self.sha256)

@@ -1217,6 +1217,9 @@ def _prepare_evidence(
                                  requested_iterations=training.get('requested_iterations', arguments.get('steps')))
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
                     if step.tool_name == representation.PT_TRAIN:
+                        facts['graph_gene_count'] = len(training['graph']['genes'])
+                        if 'training_cells' in training:
+                            facts['training_cells'] = training['training_cells']
                         facts.update({k:training[k] for k in ('supervised','held_out','training_rows','conditioned_rows','decoder_features','supervised_neighbors')})
                     if step.tool_name == representation.OSP_TRAIN:
                         facts.update(matching=training['matching'], reference_cell_types=training['reference_cell_types'],

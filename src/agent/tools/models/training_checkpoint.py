@@ -325,6 +325,7 @@ def prepare_parent(tool, arguments, context):
         invalid('Select the original training input to choose a checkpoint.')
     if selector and not re.fullmatch('[a-f0-9]{64}', selector):
         invalid('Select a saved checkpoint in this session.')
+    from agent.tools.analysis.cell_representation import PT_TRAIN
     candidates = {}
     for attempt, previous in training_attempts(tool, with_arguments=True):
         if (previous.get('method') != 'epiagent' or str(source.path) != previous.get('input_path')
@@ -332,7 +333,7 @@ def prepare_parent(tool, arguments, context):
                        ('method', 'species', 'assembly', 'model_resource_id') if args.get(k) is not None)):
             continue
         for pointer, record in available([attempt], selector or 'latest'):
-            if (record.get('source_sha256', source.sha256) != source.sha256
+            if (record.get('source_sha256', None if tool == PT_TRAIN else source.sha256) != source.sha256
                     or requested is not None and requested != record['step']):
                 continue
             candidates[pointer['checkpoint']] = (record, previous)
@@ -362,12 +363,19 @@ def prepare_parent(tool, arguments, context):
 
     record, previous = candidates[selector]
     inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
+    if tool == PT_TRAIN:
+        inherit = (*inherit, 'pt_panel_sha256')
     for key, value in previous.items():
         if key in inherit and key not in {
                 'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step','checkpoint_selection'}:
             if key in args and args[key] != value and key not in ('log_steps','save_steps'):
                 invalid('The supplied training settings conflict with the selected checkpoint.')
             args.setdefault(key, value)
+    if tool == PT_TRAIN and previous.get('training_genes') is None:
+        if args.get('training_genes') is not None:
+            invalid('This checkpoint used implicit all-gene supervision. Omit the positive list to continue it.')
+        args.pop('training_genes', None)
+        args['supervision'] = 'all'
     completed, horizon = record['step'], record['horizon']
     if not warm:
         extra = args.get('extra_steps')

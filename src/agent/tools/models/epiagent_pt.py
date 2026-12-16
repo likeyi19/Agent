@@ -13,7 +13,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import selected_genes
-from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, selected_symbols, vocabulary
+from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, panel_identity, supervision, vocabulary
 from agent.tools.analysis.sequence_prediction import write
 from agent.tools.training_progress import observe_trainer, phase, observe_batch_writes
 from . import epiagent
@@ -69,11 +69,8 @@ def load_model(checkpoint, graph, width, device, *, from_backbone):
     return model.to(device)
 
 
-def train(data, checkpoint, frequency, root, options, provenance, bindings, resources, *, prior=None, sources=()):
-    from .epiagent_stages import TrainingInputs
-    from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
-    from epiagent.train import fine_tune_epiagent_for_UFE
-    from epiagent.utils import match_control_cells
+def training_population(data, options, resources):
+    """Build the graph from the entire reference before selecting supervised rows."""
     column, control = options['condition_column'], options['control_label']
     labels = data.obs[column]
     if (not data.obs_names.is_unique or not all(isinstance(v,str) and v.strip() for v in labels)
@@ -84,16 +81,12 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         raise ValueError('Supply measured perturbations in the Reference')
     vocab = vocabulary(resources['hgnc'])
     names, graph = observed_graph(observed, resources, vocab)
-    counts = {name: int((labels == name).sum()) for name in observed}
-    supervised = (sorted(selected_symbols(selected_genes(options['training_genes']), vocab))
-                  if options['training_genes'] is not None else graph['genes'])
-    if not set(supervised) <= set(graph['genes']):
-        raise ValueError('Training selections must be observed Reference perturbations')
-    held_out = sorted(set(graph['genes']) - set(supervised))
+    supervised = supervision(set(graph['genes']), vocab, positive=options['training_genes'])
+    pin = options.get('pt_panel_sha256')
+    if pin and panel_identity(labels, control, graph['hgnc'], supervised) != pin:
+        raise ValueError('The PT reference, graph or supervision changed after preparation.')
     context = options['context_column']
     eligible = labels.map(names).isin(supervised)
-    reference_metadata = experimental_metadata(data.obs, context)
-    observed_modalities = reference_metadata.get('perturbation_type', [])
     if context:
         strata = data.obs[context]
         if strata[eligible].isna().any():
@@ -101,6 +94,21 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         eligible |= labels.eq(control) & strata.isin(strata[eligible])
     else:
         eligible |= labels.eq(control)
+    return names, graph, supervised, eligible
+
+
+def train(data, checkpoint, frequency, root, options, provenance, bindings, resources, *, prior=None, sources=()):
+    from .epiagent_stages import TrainingInputs
+    from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
+    from epiagent.train import fine_tune_epiagent_for_UFE
+    from epiagent.utils import match_control_cells
+    column, control = options['condition_column'], options['control_label']
+    names, graph, supervised, eligible = training_population(data, options, resources)
+    counts = {name: int((data.obs[column] == name).sum()) for name in names}
+    held_out = sorted(set(graph['genes']) - set(supervised))
+    context = options['context_column']
+    reference_metadata = experimental_metadata(data.obs, context)
+    observed_modalities = reference_metadata.get('perturbation_type', [])
     data = data[eligible].copy()
     device = options['device']
     stages = TrainingInputs(root, prior, provenance, sources)

@@ -6,7 +6,7 @@ selected operations. This coordinator never runs a Runtime to ask a question.
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
-from agent.schemas import AgentRequest, PriorOutputRef
+from agent.schemas import AgentRequest, PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.schemas.prior_output import PriorOutputBinding
 from agent.orchestration.active_context import ActivePlanningContext, planning_context
@@ -139,8 +139,7 @@ def scoped_source_admission(admitted, intake_owner, captured_source, paths):
 
 
 def _field_object(tool, port, arguments, selected, registry, store, *, retained_obs=False):
-    from agent.schemas import StepOutputRef
-    from .source_observations import existing_object
+    from .source_observations import existing_object, observation_source
     source = arguments.get(port.members[0].field_name)
     # Joint embedding extraction preserves the source observation table in order.
     # Project its fields for selection without granting the input file embedding identity.
@@ -148,7 +147,7 @@ def _field_object(tool, port, arguments, selected, registry, store, *, retained_
         producer, values = selected.get(source.step_id,(None,{}))
         if producer == 'extract_cell_embeddings' and source.output_key == 'analysis_path':
             source = values.get('input_path')
-    observed = existing_object(source, selected, registry, store=store)
+    observed = observation_source(source, selected, registry, store=store)
     overwritten = set()
     if retained_obs and observed is None:
         from agent.tools.analysis.cell_result import grouping_key
@@ -198,7 +197,9 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
         return []
     binding = captured_input_group(interaction, preceding)
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == spec.planning.observation_source)
-    path = source_field_path(tool, argument, arguments, selected, registry, store=store)
+    observed, overwritten = _field_object(tool, port, arguments, selected, registry, store,
+                                           retained_obs=spec.planning.observation_axis == 'obs')
+    path = observed.path if observed and not observed.filters and not overwritten else None
     offers = []
     for index, member in enumerate(() if binding is None or not port.request_sources else binding.members):
         if member['source_path'] != path:
@@ -215,20 +216,17 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
             offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
                 label=identity['axis'] + '.' + name, argument=argument, value=name, source_field=identity,
                 component=dict(path=member['source_path'], sha256=member['source_sha256'])))
-    if not offers:
-        observed, overwritten = _field_object(tool, port, arguments, selected, registry, store,
-                                               retained_obs=spec.planning.observation_axis == 'obs')
-        if observed is not None:
-            identity = dict(tool=tool.name, argument=argument, port=port.name,
-                axis=spec.planning.observation_axis, **observed.identity())
-            for name in observed.fields(spec.planning.observation_axis):
-                if name in overwritten:
-                    continue  # A future producer may replace this ancestor's observation values.
-                if applicable_fields and name not in applicable_fields:
-                    continue
-                offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
-                    label=identity['axis'] + '.' + name, argument=argument, value=name,
-                    source_field=identity, component=dict(path=observed.path, sha256=observed.sha256)))
+    if not offers and observed is not None:
+        identity = dict(tool=tool.name, argument=argument, port=port.name,
+            axis=spec.planning.observation_axis, **observed.identity())
+        for name in observed.fields(spec.planning.observation_axis):
+            if name in overwritten:
+                continue  # A future producer may replace this ancestor's observation values.
+            if applicable_fields and name not in applicable_fields:
+                continue
+            offers.append(dict(handle='field.' + digest(dict(identity, value=name)),
+                label=identity['axis'] + '.' + name, argument=argument, value=name,
+                source_field=identity, component=dict(path=observed.path, sha256=observed.sha256)))
     return offers
 
 
@@ -257,6 +255,9 @@ def _field_presentation(tool, argument, offers, store, registry, *, owner_counts
     source = offers[0]['source_field']
     pin = offers[0]['component']
     fields = [option['value'] for option in offers]
+    if 'subset_sha256' in source and not owner_counts:
+        # Do not display counts for the unfiltered ancestor.
+        return result
     result['counts'] = (observed_category_counts(pin['path'], pin['sha256'], fields)
                         if not owner_counts else {field: owner_counts[field]['observed_categories']
                                                   for field in fields if field in owner_counts})
@@ -550,6 +551,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 return dict(admitted, preparation_result=result), None, ClientError(
                     'PRIOR_OUTPUT_INVALID', 'The original accepted input is unavailable or changed.'), None
             admitted = dict(admitted, **receipts)
+            from . import pt_preparation
+            initial = {op.step_id: op.arguments for op in analysis.operations}
+            replacements = pt_preparation.unrequested_subset(analysis.operations, explicit, admitted)
             observation_reuse = {}
             for row in retained_observations:
                 matches = [op.step_id for op in analysis.operations if op.tool_name == row['tool']]
@@ -557,6 +561,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     observation_reuse.setdefault(matches[0], []).append(row)
             def resolve(tool, arguments, selected, *, step_id):
                 original = dict(arguments)
+                if any(step_id == producer for producer, _ in replacements.values()):
+                    return original
                 arguments.update(admitted.get('uploaded_reference_bindings', {}).get(step_id, {}))
                 scoped = dict(admitted)
                 selected_resources = scoped_resources.get(step_id, {})
@@ -606,6 +612,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 try:
                     from pathlib import Path
                     from agent.tools.analysis.categorical import has_field
+                    if step_id in replacements:
+                        arguments['input_path'] = selected[replacements[step_id][0]][1]['input_path']
+                    elif tool.name == pt_preparation.PT_TRAIN:
+                        if isinstance(primary, StepOutputRef) and any(
+                                r['step_id'] == primary.step_id for r in owner_requirements):
+                            return original  # Resolve the upstream population question first.
                     for row in observation_reuse.get(step_id, ()):
                         name, choice = row['observation_argument'], row['observation']
                         if name in arguments:
@@ -671,6 +683,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             raise ValueError('Selected source field no longer matches its exact consumer, axis or source.')
                         from agent.tools._file_identity import checked_file
                         checked_file(answer['component']['path'], answer['component']['sha256'])
+                    if tool.name == pt_preparation.PT_TRAIN and step_id not in replacements:
+                        choice = pt_preparation.reference_choice(arguments, selected,
+                            selected_resources.get('held_out_genes'), app.registry)
+                        if choice:
+                            producer, remaining, names = choice
+                            replacements[step_id] = (producer, remaining)
+                            if 'held_out_genes' in arguments:
+                                scoped['pt_exclusions'] = names
+                            else:
+                                arguments['held_out_genes'] = names
                     for answer, requirement in history:
                         category = requirement.get('applicability', {}).get('category_source')
                         if category and answer['step_id'] == step_id:
@@ -690,12 +712,19 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         scoped,selected_resources,bindings_receipt,sessions,current,record))
                 except ScientificInputRequired as exc:
                     owner_requirements.extend(_owner_requirements(analysis.candidate_id, step_id, tool, original, exc, operations=analysis.operations, registry=app.registry))
-                    return original if exc.bindings is None else exc.bindings
+                    arguments = original if exc.bindings is None else exc.bindings
+                if step_id in replacements:
+                    # The compiler still checks the captured channel. Apply the
+                    # authorized source substitution to its analyzed graph below.
+                    arguments['input_path'] = original['input_path']
                 return arguments
             bindings = records.scalar_bindings(state.interactions, record)
             try:
                 analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings,
                                              prepare_inputs=resolve, resolve_ports=resolve_ports)
+                if analysis.disposition is not AnalysisDisposition.INVALID:
+                    before = {op.step_id: op for op in analysis.operations}
+                    analysis = pt_preparation.apply_choice(analysis, replacements)
             except (ResourceAdmissionError, ScientificDiagnostic) as exc:
                 result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=exc.code, message=str(exc)),))
                 return dict(admitted, preparation_result=result), None, (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(exc.code, str(exc))), None
@@ -765,6 +794,16 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         selected = {op.step_id:(op.tool_name, dict(op.arguments)) for op in analysis.operations}
         category_options, requirement_ids = {}, {}
         pending = {(r['step_id'], r['argument']) for r in requirements}
+        unresolved_observations = set()
+
+        def wait_for_source(req, operation, operand):
+            source = operation.arguments.get(operand)
+            dependencies = [(req['step_id'], operand)]
+            if isinstance(source, StepOutputRef):
+                dependencies.extend(key for key in pending if key[0] == source.step_id)
+                unresolved_observations.add((req['step_id'], req['argument']))
+            req['waiting_on'] = (*req.get('waiting_on', ()), *dependencies)
+
         for index, req in enumerate(requirements):
             operation = next((op for op in analysis.operations if op.step_id == req['step_id']), None)
             if operation is None:
@@ -799,7 +838,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 observed, source, operand = _category_source(
                     tool, plan.category_field, operation.arguments, selected, app.registry, app.run_store)
                 if not source:
-                    req['waiting_on'] = (*req.get('waiting_on', ()), (req['step_id'], operand))
+                    wait_for_source(req, operation, operand)
                 else:
                     from .source_observations import category_choices
                     key = (source['identity'], source['axis'], source['field'], spec.accepted_types)
@@ -810,6 +849,12 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     if req.get('choices'):
                         allowed = {(type(v), v) for v in req['choices']}
                         values = [v for v in values if (type(v), v) in allowed]
+                    if not values:
+                        error = ClientError('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                            'The selected field has no compatible observed categories. Choose a different field.')
+                        result = records.question(record, interaction, (), status='INVALID',
+                            diagnostics=(dict(code=error.code, message=error.message),))
+                        return dict(admitted, preparation_result=result), None, error, None
                     req['choices'] = values
                     req['applicability'] = dict(req.get('applicability', {}), category_source=source)
                 continue
@@ -849,6 +894,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             offers = source_field_offers(app.registry, current, state.interactions, tool,
                 req['argument'], operation.arguments, selected, store=app.run_store,
                 applicable_fields=req.get('choices', ()) if req['kind'] == 'scalar' else ())
+            if not offers and plan and plan.observation_source and req['kind'] == 'scalar' and not req.get('choices'):
+                port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
+                wait_for_source(req, operation, port.members[0].field_name)
             if excluded := req.get('applicability', {}).get('excluded_source_fields'):
                 offers = [offer for offer in offers if offer['value'] not in excluded]
             presentation = _field_presentation(tool, req['argument'], offers, app.run_store, app.registry,
@@ -878,9 +926,17 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 check = req['step_id'] + ':complete_arguments'
                 blocked[check] = tuple(dict.fromkeys(
                     [key for key in blocked.get(check, ()) if key != req['requirement_id']] + list(upstream)))
-            else:
+            elif (req['step_id'], req['argument']) not in unresolved_observations:
                 visible_requirements.append(req)
+        if unresolved_observations and not visible_requirements:
+            error = ClientError('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'Produce and select the source dataset first, with observable fields and categories for this operation.')
+            result = records.question(record, interaction, (), status='INVALID',
+                diagnostics=(dict(code=error.code, message=error.message),))
+            return dict(admitted, preparation_result=result), None, error, None
         requirements = visible_requirements
+        if any(r.get('applicability', {}).get('pt_exclusion') for r in requirements):
+            requirements = [r for r in requirements if r.get('applicability', {}).get('pt_exclusion')]
         if requirements:
             result = records.question(record, interaction, requirements, blocked=tuple(blocked.items()))
             return dict(admitted, preparation_result=result, native_resource_bindings=bindings_receipt), None, None, None
@@ -891,11 +947,26 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             result = records.question(record, interaction, (), status='INVALID',
                 diagnostics=(dict(code=exc.code),))
             return dict(admitted, preparation_result=result), None, ClientError(exc.code, exc.message), None
+        for op in analysis.operations:
+            if op.tool_name != pt_preparation.PT_TRAIN:
+                continue
+            if not op.arguments.get('pt_panel_sha256'):
+                result = records.question(record, interaction, (), status='INVALID',
+                    diagnostics=(dict(code='SCIENTIFIC_INPUT_PROPERTY_REQUIRED'),))
+                return dict(admitted, preparation_result=result), None, ClientError('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                    'Select a materialized PT reference and verify the supervised perturbations.'), None
+            producer, remaining = replacements.get(op.step_id, (None, ()))
+            prior = before.get(producer) if not remaining else None
+            if prior or initial[op.step_id].keys() & pt_preparation.PT_DECLARATIONS:
+                bindings_receipt.append(pt_preparation.receipt(op, initial[op.step_id], prior))
+        admitted = dict(admitted, native_resource_bindings=bindings_receipt)
         plan = compile_analysis(prepared, analysis, app.registry, planner_name=app.runtime.planner.name)
         from .dialogue_execution import _check_parameter_plan, execution_submission
         from .turn_decisions import IntentError
-        current = replace(current, preparation=record, admitted=admitted)
         try:
+            if binding := pt_preparation.reference_binding(admitted, analysis.operations, replacements, app.registry):
+                bindings_receipt.append(binding)
+            current = replace(current, preparation=record, admitted=admitted)
             _check_parameter_plan(app.registry, plan, admitted, state.interactions,
                                   interaction=current)
             submission = execution_submission(current)

@@ -1165,6 +1165,9 @@ ANSWER_INSTRUCTIONS = (
     'outputs and explicit choices from retained results, defaults and inherited settings. Use saved delivery '
     'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
     'in researcher-facing language and leave internal error codes and exception details to the technical record.',
+    'For PT training, report graph size, supervised and held-out membership and training cells from accepted '
+    'results. Only genes in held_out are verified holdouts. An empty list means none were held out, even '
+    'when the objective requested a split. Training rows can include repeated cells.',
     'Only describe a saved task as resumable when pending_task_preserved is true. Ask for a choice only '
     'when a current requirement or clarification provides that action. Explain incompatibility and next steps '
     'separately from interactive controls.',

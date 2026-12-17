@@ -2857,14 +2857,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "Aufrufdetails nicht verfügbar.",
     "native.callId": "Aufruf-ID",
     "native.cellsFeatures": "Zellen × Merkmale",
-    "native.chooseAFunction": "Funktion auswählen…",
-    "native.chooseAPackage": "Paket auswählen…",
+    "native.choose": "Auswählen…",
     "native.chooseAnAcceptedOutput": "Akzeptierte Ausgabe auswählen…",
     "native.chooseAnUploadedFile": "Hochgeladene Datei auswählen…",
     "native.chooseFile": "Datei für {name} auswählen",
     "native.classes": "Klassen",
     "native.completed": "Abgeschlossen",
-    "native.completedWithoutADataResult": "Ohne Datenergebnis abgeschlossen.",
     "native.configuration": "Konfiguration",
     "native.constructor": "Konstruktoroptionen für GOEnrichmentStudyNS",
     "native.constructorHint": "Optionales Konstruktor-JSON (namespaces, propagate_counts, alpha, methods)",
@@ -2875,36 +2873,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset-Standardwerte · human_num_ccres={human}, mouse_num_ccres={mouse}. Änderbare Werte verwenden die Dimensionen des vortrainierten Modells.",
     "native.default": "Standard",
     "native.disabledByNativeOptions": "Durch native Optionen deaktiviert",
-    "native.documentation": "Native Dokumentation",
+    "native.documentation": "Dokumentation",
     "native.downloadUnavailable": "Download nicht verfügbar.",
     "native.downloads": "Downloads",
-    "native.empty": "Noch keine gespeicherten Aufrufe",
     "native.emptyCollection": "Leere Sammlung.",
-    "native.emptyHelp": "Rückgabewerte, geänderte Eingaben und Dateien erscheinen hier.",
     "native.emptyString": "Angegeben · leere Zeichenfolge",
     "native.epizooTrainer": "EpiZoo-Trainer",
     "native.exactColumnName": "Genauer Spaltenname",
-    "native.executionDiagnostic": "Native Ausführung: {execution}. {diagnostic}",
-    "native.explicitNull": "Angegeben · explizites null",
     "native.featuresCellsTranspose": "Merkmale × Zellen (transponiert)",
     "native.figurePreviewOnly": "Das gespeicherte Bild erhält die Abbildung. Python-Objekte Figure und Axes lassen sich nicht wiederherstellen.",
     "native.finalizing": "Wird abgeschlossen",
     "native.finishSavedResult": "Gespeichertes Ergebnis abschließen",
     "native.function": "Funktion",
-    "native.functionCall": "Funktionsaufruf",
     "native.goAnnotation": "GO-Annotation",
     "native.goOntology": "GO-Ontologie",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R-Matrix",
     "native.handle": "Ressourcenkennung",
-    "native.heading": "Gespeicherte Ausgaben",
     "native.incompleteNativeComponents": "Unvollständige native Komponenten",
     "native.index": "Index",
     "native.indexedReferenceGenome": "Indiziertes Referenzgenom",
     "native.inputs": "Eingaben",
     "native.integerRange": "{name}: Geben Sie eine ganze Zahl ein, die dieser Browser exakt darstellen kann",
     "native.jsonValueListOrObject": "JSON-Wert, Liste oder Objekt",
-    "native.latest": "Neueste",
     "native.length": "Länge",
     "native.libraryCheckpointStateDictionary": "Zustandswörterbuch eines Prüfpunkts aus der Bibliothek",
     "native.libraryGoStudy": "GOEnrichmentStudyNS aus Bibliotheksreferenzen",
@@ -2932,8 +2923,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy-Arraydatei",
     "native.omitted": "Ausgelassen",
     "native.package": "Paket",
-    "native.parameterValue": "Parameterwert",
-    "native.parameters": "Parameter",
+    "native.parameters": "Optionale Parameter",
     "native.partialScientificResult": "Wissenschaftliches Teilergebnis",
     "native.pinnedDnabert2Tokenizer": "Festgelegter DNABERT2-Tokenizer",
     "native.pinnedSeamConfiguration": "Festgelegte SEAM-Konfiguration",
@@ -2941,7 +2931,6 @@ const UI_CATALOG = {
     "native.populationIds": "Genkennungen der Population",
     "native.previewRows": "Vorschauzeilen",
     "native.previewUnavailable": "Vorschau nicht verfügbar.",
-    "native.producedFiles": "Erzeugte Dateien",
     "native.rType": "R-Typ",
     "native.rdsRestoration": "Die installierte R-Laufzeit hat das Speichern und Lesen mit saveRDS/readRDS geprüft. Die Portabilität wurde nicht getestet.",
     "native.readingFunctionMetadata": "Funktionsmetadaten werden gelesen…",
@@ -2950,11 +2939,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "Erfasste Argumente",
     "native.recovering": "Wiederherstellung läuft…",
     "native.reference": "Referenzgenom",
-    "native.required": "Erforderlich",
     "native.returnValue": "Rückgabewert",
-    "native.run": "Funktion ausführen",
+    "native.run": "Ausführung",
     "native.runIdentity": "Ausführung",
-    "native.savedCalls": "Gespeicherte Aufrufe",
+    "native.savedCalls": "Verlauf",
     "native.seamCheckpointFromLibrary": "SEAM-Prüfpunkt aus der Bibliothek",
     "native.selectGenome": "Indiziertes Referenzgenom auswählen",
     "native.selectGoAnnotation": "GO-Annotation auswählen",
@@ -2968,7 +2956,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "Dünnbesetzte Matrix",
     "native.submitted": "Übermittelt",
     "native.submittingFunction": "Funktionsaufruf wird übermittelt…",
-    "native.supplied": "Angegeben",
     "native.tsvTabSeparated": "TSV (tabulatorgetrennt)",
     "native.uploadedCheckpointStateDictionary": "Hochgeladenes Zustandswörterbuch eines Prüfpunkts",
     "native.uploading": "Wird hochgeladen…",
@@ -4280,14 +4267,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "Call details unavailable.",
     "native.callId": "Call ID",
     "native.cellsFeatures": "Cells × features",
-    "native.chooseAFunction": "Choose a function…",
-    "native.chooseAPackage": "Choose a package…",
+    "native.choose": "Select…",
     "native.chooseAnAcceptedOutput": "Choose an accepted output…",
     "native.chooseAnUploadedFile": "Choose an uploaded file…",
     "native.chooseFile": "Choose a file for {name}",
     "native.classes": "Classes",
     "native.completed": "Completed",
-    "native.completedWithoutADataResult": "Completed without a data result.",
     "native.configuration": "Configuration",
     "native.constructor": "GOEnrichmentStudyNS constructor options",
     "native.constructorHint": "Optional constructor JSON (namespaces, propagate_counts, alpha, methods)",
@@ -4298,36 +4283,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset defaults · human_num_ccres={human}, mouse_num_ccres={mouse}. Editable values use the pretrained model dimensions.",
     "native.default": "Default",
     "native.disabledByNativeOptions": "Disabled by native options",
-    "native.documentation": "Native documentation",
+    "native.documentation": "Documentation",
     "native.downloadUnavailable": "Download unavailable.",
     "native.downloads": "Downloads",
-    "native.empty": "No saved calls yet",
     "native.emptyCollection": "Empty collection.",
-    "native.emptyHelp": "Returned values, modified inputs and files will appear here.",
     "native.emptyString": "Supplied · empty string",
     "native.epizooTrainer": "EpiZoo trainer",
     "native.exactColumnName": "Exact column name",
-    "native.executionDiagnostic": "Native execution: {execution}. {diagnostic}",
-    "native.explicitNull": "Supplied · explicit null",
     "native.featuresCellsTranspose": "Features × cells (transpose)",
     "native.figurePreviewOnly": "The saved image preserves the figure. Python Figure and Axes objects cannot be restored.",
     "native.finalizing": "Finalizing",
     "native.finishSavedResult": "Finish saved result",
     "native.function": "Function",
-    "native.functionCall": "Function call",
     "native.goAnnotation": "GO annotation",
     "native.goOntology": "GO ontology",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R matrix",
     "native.handle": "Handle",
-    "native.heading": "Saved outputs",
     "native.incompleteNativeComponents": "Incomplete native components",
     "native.index": "Index",
     "native.indexedReferenceGenome": "Indexed reference genome",
     "native.inputs": "Inputs",
     "native.integerRange": "{name}: enter an integer representable exactly by this browser",
     "native.jsonValueListOrObject": "JSON value, list or object",
-    "native.latest": "Latest",
     "native.length": "Length",
     "native.libraryCheckpointStateDictionary": "Library checkpoint state dictionary",
     "native.libraryGoStudy": "GOEnrichmentStudyNS from library references",
@@ -4355,8 +4333,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy array file",
     "native.omitted": "Omitted",
     "native.package": "Package",
-    "native.parameterValue": "Parameter value",
-    "native.parameters": "Parameters",
+    "native.parameters": "Optional parameters",
     "native.partialScientificResult": "Partial scientific result",
     "native.pinnedDnabert2Tokenizer": "Pinned DNABERT2 tokenizer",
     "native.pinnedSeamConfiguration": "Pinned SEAM configuration",
@@ -4364,7 +4341,6 @@ const UI_CATALOG = {
     "native.populationIds": "Population gene IDs",
     "native.previewRows": "Preview rows",
     "native.previewUnavailable": "Preview unavailable.",
-    "native.producedFiles": "Produced files",
     "native.rType": "R type",
     "native.rdsRestoration": "The installed R runtime verified a saveRDS/readRDS round trip. Portability was not tested.",
     "native.readingFunctionMetadata": "Reading function metadata…",
@@ -4373,11 +4349,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "Recorded arguments",
     "native.recovering": "Recovering…",
     "native.reference": "Reference genome",
-    "native.required": "Required",
     "native.returnValue": "Return value",
-    "native.run": "Run function",
+    "native.run": "Run",
     "native.runIdentity": "Run",
-    "native.savedCalls": "Saved calls",
+    "native.savedCalls": "History",
     "native.seamCheckpointFromLibrary": "SEAM checkpoint from library",
     "native.selectGenome": "Choose the indexed reference genome",
     "native.selectGoAnnotation": "Select GO annotation",
@@ -4391,7 +4366,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "Sparse matrix",
     "native.submitted": "Submitted",
     "native.submittingFunction": "Submitting function…",
-    "native.supplied": "Supplied",
     "native.tsvTabSeparated": "TSV (tab separated)",
     "native.uploadedCheckpointStateDictionary": "Uploaded checkpoint state dictionary",
     "native.uploading": "Uploading…",
@@ -5703,14 +5677,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "Detalles de la llamada no disponibles.",
     "native.callId": "ID de llamada",
     "native.cellsFeatures": "Células × características",
-    "native.chooseAFunction": "Elija una función…",
-    "native.chooseAPackage": "Elija un paquete…",
+    "native.choose": "Seleccionar…",
     "native.chooseAnAcceptedOutput": "Elija una salida aceptada…",
     "native.chooseAnUploadedFile": "Elija un archivo cargado…",
     "native.chooseFile": "Elegir un archivo para {name}",
     "native.classes": "Clases",
     "native.completed": "Completado",
-    "native.completedWithoutADataResult": "Completado sin un resultado de datos.",
     "native.configuration": "Configuración",
     "native.constructor": "Opciones del constructor GOEnrichmentStudyNS",
     "native.constructorHint": "JSON opcional del constructor (namespaces, propagate_counts, alpha, methods)",
@@ -5721,36 +5693,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "Valores predeterminados de CellDataset · human_num_ccres={human}, mouse_num_ccres={mouse}. Los valores editables usan las dimensiones del modelo preentrenado.",
     "native.default": "Predeterminado",
     "native.disabledByNativeOptions": "Desactivado por las opciones nativas",
-    "native.documentation": "Documentación nativa",
+    "native.documentation": "Documentación",
     "native.downloadUnavailable": "Descarga no disponible.",
     "native.downloads": "Descargas",
-    "native.empty": "Aún no hay llamadas guardadas",
     "native.emptyCollection": "Colección vacía.",
-    "native.emptyHelp": "Aquí aparecerán los valores devueltos, las entradas modificadas y los archivos.",
     "native.emptyString": "Proporcionado · cadena vacía",
     "native.epizooTrainer": "Entrenador de EpiZoo",
     "native.exactColumnName": "Nombre exacto de la columna",
-    "native.executionDiagnostic": "Ejecución nativa: {execution}. {diagnostic}",
-    "native.explicitNull": "Proporcionado · null explícito",
     "native.featuresCellsTranspose": "Características × células (transponer)",
     "native.figurePreviewOnly": "La imagen guardada conserva la figura. Los objetos Figure y Axes de Python no se pueden restaurar.",
     "native.finalizing": "Finalizando",
     "native.finishSavedResult": "Finalizar el resultado guardado",
     "native.function": "Función",
-    "native.functionCall": "Llamada a función",
     "native.goAnnotation": "Anotación GO",
     "native.goOntology": "Ontología GO",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → matriz de R",
     "native.handle": "Identificador",
-    "native.heading": "Salidas guardadas",
     "native.incompleteNativeComponents": "Componentes nativos incompletos",
     "native.index": "Índice",
     "native.indexedReferenceGenome": "Genoma de referencia indexado",
     "native.inputs": "Entradas",
     "native.integerRange": "{name}: introduzca un entero que este navegador pueda representar con exactitud",
     "native.jsonValueListOrObject": "Valor, lista u objeto JSON",
-    "native.latest": "Más reciente",
     "native.length": "Longitud",
     "native.libraryCheckpointStateDictionary": "Diccionario de estado del punto de control de la biblioteca",
     "native.libraryGoStudy": "GOEnrichmentStudyNS a partir de referencias de la biblioteca",
@@ -5778,8 +5743,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "Archivo de matriz NumPy",
     "native.omitted": "Omitido",
     "native.package": "Paquete",
-    "native.parameterValue": "Valor del parámetro",
-    "native.parameters": "Parámetros",
+    "native.parameters": "Parámetros opcionales",
     "native.partialScientificResult": "Resultado científico parcial",
     "native.pinnedDnabert2Tokenizer": "Tokenizador DNABERT2 de versión fijada",
     "native.pinnedSeamConfiguration": "Configuración de SEAM fijada",
@@ -5787,7 +5751,6 @@ const UI_CATALOG = {
     "native.populationIds": "Identificadores de genes de la población",
     "native.previewRows": "Filas de vista previa",
     "native.previewUnavailable": "Vista previa no disponible.",
-    "native.producedFiles": "Archivos generados",
     "native.rType": "Tipo de R",
     "native.rdsRestoration": "El entorno instalado de R verificó el guardado y la lectura con saveRDS/readRDS. No se probó la portabilidad.",
     "native.readingFunctionMetadata": "Leyendo metadatos de la función…",
@@ -5796,11 +5759,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "Argumentos registrados",
     "native.recovering": "Recuperando…",
     "native.reference": "Genoma de referencia",
-    "native.required": "Obligatorio",
     "native.returnValue": "Valor devuelto",
-    "native.run": "Ejecutar función",
+    "native.run": "Ejecución",
     "native.runIdentity": "Ejecución",
-    "native.savedCalls": "Llamadas guardadas",
+    "native.savedCalls": "Historial",
     "native.seamCheckpointFromLibrary": "Punto de control SEAM de la biblioteca",
     "native.selectGenome": "Elegir el genoma de referencia indexado",
     "native.selectGoAnnotation": "Seleccionar anotación GO",
@@ -5814,7 +5776,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "Matriz dispersa",
     "native.submitted": "Enviado",
     "native.submittingFunction": "Enviando la función…",
-    "native.supplied": "Proporcionado",
     "native.tsvTabSeparated": "TSV (separado por tabulaciones)",
     "native.uploadedCheckpointStateDictionary": "Diccionario de estado del punto de control cargado",
     "native.uploading": "Cargando archivo…",
@@ -7126,14 +7087,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "Détails de l’appel indisponibles.",
     "native.callId": "ID de l’appel",
     "native.cellsFeatures": "Cellules × éléments",
-    "native.chooseAFunction": "Choisir une fonction…",
-    "native.chooseAPackage": "Choisir un paquet…",
+    "native.choose": "Sélectionner…",
     "native.chooseAnAcceptedOutput": "Choisir une sortie acceptée…",
     "native.chooseAnUploadedFile": "Choisir un fichier téléversé…",
     "native.chooseFile": "Choisir un fichier pour {name}",
     "native.classes": "Classes",
     "native.completed": "Terminé",
-    "native.completedWithoutADataResult": "Exécution terminée sans résultat de données.",
     "native.configuration": "Configuration",
     "native.constructor": "Options du constructeur GOEnrichmentStudyNS",
     "native.constructorHint": "Objet JSON facultatif du constructeur (namespaces, propagate_counts, alpha, methods)",
@@ -7144,36 +7103,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "Valeurs par défaut de CellDataset · human_num_ccres={human}, mouse_num_ccres={mouse}. Les valeurs modifiables utilisent les dimensions du modèle préentraîné.",
     "native.default": "Par défaut",
     "native.disabledByNativeOptions": "Désactivé par les options natives",
-    "native.documentation": "Documentation native",
+    "native.documentation": "Documentation",
     "native.downloadUnavailable": "Téléchargement indisponible.",
     "native.downloads": "Téléchargements",
-    "native.empty": "Aucun appel enregistré pour le moment",
     "native.emptyCollection": "Collection vide.",
-    "native.emptyHelp": "Les valeurs renvoyées, les entrées modifiées et les fichiers apparaîtront ici.",
     "native.emptyString": "Fourni · chaîne vide",
     "native.epizooTrainer": "Module d’entraînement EpiZoo",
     "native.exactColumnName": "Nom exact de la colonne",
-    "native.executionDiagnostic": "Exécution native : {execution}. {diagnostic}",
-    "native.explicitNull": "Fourni · null explicite",
     "native.featuresCellsTranspose": "Éléments × cellules (transposition)",
     "native.figurePreviewOnly": "L’image enregistrée conserve la figure. Les objets Python Figure et Axes ne peuvent pas être restaurés.",
     "native.finalizing": "Finalisation",
     "native.finishSavedResult": "Finaliser le résultat enregistré",
     "native.function": "Fonction",
-    "native.functionCall": "Appel de fonction",
     "native.goAnnotation": "Annotation GO",
     "native.goOntology": "Ontologie GO",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → matrice R",
     "native.handle": "Identifiant de ressource",
-    "native.heading": "Sorties enregistrées",
     "native.incompleteNativeComponents": "Composants natifs incomplets",
     "native.index": "Index",
     "native.indexedReferenceGenome": "Génome de référence indexé",
     "native.inputs": "Entrées",
     "native.integerRange": "{name} : saisissez un entier que ce navigateur peut représenter exactement",
     "native.jsonValueListOrObject": "Valeur, liste ou objet JSON",
-    "native.latest": "Dernier",
     "native.length": "Longueur",
     "native.libraryCheckpointStateDictionary": "Dictionnaire d’état du point de contrôle de la bibliothèque",
     "native.libraryGoStudy": "GOEnrichmentStudyNS à partir des références de la bibliothèque",
@@ -7201,8 +7153,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "Fichier de tableau NumPy",
     "native.omitted": "Omis",
     "native.package": "Paquet",
-    "native.parameterValue": "Valeur du paramètre",
-    "native.parameters": "Paramètres",
+    "native.parameters": "Paramètres facultatifs",
     "native.partialScientificResult": "Résultat scientifique partiel",
     "native.pinnedDnabert2Tokenizer": "Segmenteur DNABERT2 à version fixée",
     "native.pinnedSeamConfiguration": "Configuration SEAM à version fixée",
@@ -7210,7 +7161,6 @@ const UI_CATALOG = {
     "native.populationIds": "Identifiants des gènes de la population",
     "native.previewRows": "Lignes d’aperçu",
     "native.previewUnavailable": "Aperçu indisponible.",
-    "native.producedFiles": "Fichiers produits",
     "native.rType": "Type R",
     "native.rdsRestoration": "L’environnement R installé a vérifié l’écriture et la lecture avec saveRDS/readRDS. La portabilité n’a pas été testée.",
     "native.readingFunctionMetadata": "Lecture des métadonnées de la fonction…",
@@ -7219,11 +7169,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "Arguments enregistrés",
     "native.recovering": "Récupération…",
     "native.reference": "Génome de référence",
-    "native.required": "Requis",
     "native.returnValue": "Valeur de retour",
-    "native.run": "Exécuter la fonction",
+    "native.run": "Exécution",
     "native.runIdentity": "Exécution",
-    "native.savedCalls": "Appels enregistrés",
+    "native.savedCalls": "Historique",
     "native.seamCheckpointFromLibrary": "Point de contrôle SEAM de la bibliothèque",
     "native.selectGenome": "Choisir le génome de référence indexé",
     "native.selectGoAnnotation": "Sélectionner l’annotation GO",
@@ -7237,7 +7186,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "Matrice creuse",
     "native.submitted": "Envoyé",
     "native.submittingFunction": "Envoi de l’appel de fonction…",
-    "native.supplied": "Fourni",
     "native.tsvTabSeparated": "TSV (séparateur : tabulation)",
     "native.uploadedCheckpointStateDictionary": "Dictionnaire d’état du point de contrôle téléversé",
     "native.uploading": "Téléversement…",
@@ -8549,14 +8497,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "呼び出しの詳細を利用できません。",
     "native.callId": "呼び出し ID",
     "native.cellsFeatures": "細胞 × 特徴量",
-    "native.chooseAFunction": "関数を選択…",
-    "native.chooseAPackage": "パッケージを選択…",
+    "native.choose": "選択…",
     "native.chooseAnAcceptedOutput": "受理された出力を選択…",
     "native.chooseAnUploadedFile": "アップロード済みのファイルを選択…",
     "native.chooseFile": "{name} に使用するファイルを選択",
     "native.classes": "クラス",
     "native.completed": "完了",
-    "native.completedWithoutADataResult": "データ結果を返さずに完了しました。",
     "native.configuration": "設定",
     "native.constructor": "GOEnrichmentStudyNS コンストラクターのオプション",
     "native.constructorHint": "任意のコンストラクター JSON（namespaces, propagate_counts, alpha, methods）",
@@ -8567,36 +8513,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset の既定値 · human_num_ccres={human}、mouse_num_ccres={mouse}。編集可能な値には事前学習済みモデルの次元を使用します。",
     "native.default": "既定値",
     "native.disabledByNativeOptions": "ネイティブオプションにより無効",
-    "native.documentation": "ネイティブドキュメント",
+    "native.documentation": "ドキュメント",
     "native.downloadUnavailable": "ダウンロードを利用できません。",
     "native.downloads": "ダウンロード",
-    "native.empty": "保存された呼び出しはまだありません",
     "native.emptyCollection": "空のコレクションです。",
-    "native.emptyHelp": "ここに戻り値、変更された入力、ファイルが表示されます。",
     "native.emptyString": "指定済み · 空文字列",
     "native.epizooTrainer": "EpiZoo トレーナー",
     "native.exactColumnName": "正確な列名",
-    "native.executionDiagnostic": "ネイティブ実行：{execution}。{diagnostic}",
-    "native.explicitNull": "指定済み · 明示的な null",
     "native.featuresCellsTranspose": "特徴量 × 細胞（転置）",
     "native.figurePreviewOnly": "保存画像には図が保持されます。Python の Figure と Axes オブジェクトは復元できません。",
     "native.finalizing": "完了処理中",
     "native.finishSavedResult": "保存された結果の処理を完了",
     "native.function": "関数",
-    "native.functionCall": "関数呼び出し",
     "native.goAnnotation": "GO アノテーション",
     "native.goOntology": "GO オントロジー",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R 行列",
     "native.handle": "ハンドル",
-    "native.heading": "保存された出力",
     "native.incompleteNativeComponents": "未完了のネイティブコンポーネント",
     "native.index": "インデックス",
     "native.indexedReferenceGenome": "インデックス付き参照ゲノム",
     "native.inputs": "入力",
     "native.integerRange": "{name}：このブラウザーで正確に表現できる整数を入力してください",
     "native.jsonValueListOrObject": "JSON 値、リスト、またはオブジェクト",
-    "native.latest": "最新",
     "native.length": "長さ",
     "native.libraryCheckpointStateDictionary": "ライブラリのチェックポイントの状態辞書",
     "native.libraryGoStudy": "ライブラリの参照データを使用する GOEnrichmentStudyNS",
@@ -8624,8 +8563,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy 配列ファイル",
     "native.omitted": "省略",
     "native.package": "パッケージ",
-    "native.parameterValue": "パラメーター値",
-    "native.parameters": "パラメーター",
+    "native.parameters": "オプション引数",
     "native.partialScientificResult": "部分的な解析結果",
     "native.pinnedDnabert2Tokenizer": "バージョン固定の DNABERT2 トークナイザー",
     "native.pinnedSeamConfiguration": "固定された SEAM 設定",
@@ -8633,7 +8571,6 @@ const UI_CATALOG = {
     "native.populationIds": "集団の遺伝子 ID",
     "native.previewRows": "行のプレビュー",
     "native.previewUnavailable": "プレビューを利用できません。",
-    "native.producedFiles": "生成されたファイル",
     "native.rType": "R の型",
     "native.rdsRestoration": "インストール済みの R で saveRDS/readRDS の往復を確認しました。移植性はテストしていません。",
     "native.readingFunctionMetadata": "関数メタデータを読み込んでいます…",
@@ -8642,11 +8579,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "記録された引数",
     "native.recovering": "復旧中…",
     "native.reference": "参照ゲノム",
-    "native.required": "必須",
     "native.returnValue": "戻り値",
-    "native.run": "関数を実行",
+    "native.run": "実行",
     "native.runIdentity": "実行",
-    "native.savedCalls": "保存された呼び出し",
+    "native.savedCalls": "履歴",
     "native.seamCheckpointFromLibrary": "ライブラリの SEAM チェックポイント",
     "native.selectGenome": "インデックス付き参照ゲノムを選択",
     "native.selectGoAnnotation": "GO アノテーションを選択",
@@ -8660,7 +8596,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "疎行列",
     "native.submitted": "送信済み",
     "native.submittingFunction": "関数呼び出しを送信しています…",
-    "native.supplied": "指定済み",
     "native.tsvTabSeparated": "TSV（タブ区切り）",
     "native.uploadedCheckpointStateDictionary": "アップロードされたチェックポイントの状態辞書",
     "native.uploading": "アップロードしています…",
@@ -9972,14 +9907,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "호출 세부 정보를 사용할 수 없습니다.",
     "native.callId": "호출 ID",
     "native.cellsFeatures": "세포 × 특성",
-    "native.chooseAFunction": "함수 선택…",
-    "native.chooseAPackage": "패키지 선택…",
+    "native.choose": "선택…",
     "native.chooseAnAcceptedOutput": "승인된 출력 선택…",
     "native.chooseAnUploadedFile": "업로드된 파일 선택…",
     "native.chooseFile": "{name}에 사용할 파일 선택",
     "native.classes": "클래스",
     "native.completed": "완료됨",
-    "native.completedWithoutADataResult": "반환된 데이터 결과 없이 완료되었습니다.",
     "native.configuration": "설정",
     "native.constructor": "GOEnrichmentStudyNS 생성자 옵션",
     "native.constructorHint": "선택적 생성자 JSON (namespaces, propagate_counts, alpha, methods)",
@@ -9990,36 +9923,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset 기본값 · human_num_ccres={human}, mouse_num_ccres={mouse}. 편집 가능한 값은 사전 학습 모델의 차원을 사용합니다.",
     "native.default": "기본값",
     "native.disabledByNativeOptions": "네이티브 옵션에 의해 비활성화됨",
-    "native.documentation": "네이티브 문서",
+    "native.documentation": "문서",
     "native.downloadUnavailable": "다운로드할 수 없습니다.",
     "native.downloads": "다운로드",
-    "native.empty": "저장된 호출이 아직 없습니다",
     "native.emptyCollection": "빈 컬렉션입니다.",
-    "native.emptyHelp": "반환값, 변경된 입력 및 파일이 여기에 표시됩니다.",
     "native.emptyString": "지정됨 · 빈 문자열",
     "native.epizooTrainer": "EpiZoo 트레이너",
     "native.exactColumnName": "정확한 열 이름",
-    "native.executionDiagnostic": "네이티브 실행: {execution}. {diagnostic}",
-    "native.explicitNull": "지정됨 · 명시적 null",
     "native.featuresCellsTranspose": "특성 × 세포(전치)",
     "native.figurePreviewOnly": "저장 이미지에 그림이 보존됩니다. Python Figure 및 Axes 객체는 복원할 수 없습니다.",
     "native.finalizing": "마무리 중",
     "native.finishSavedResult": "저장된 결과 처리 마무리",
     "native.function": "함수",
-    "native.functionCall": "함수 호출",
     "native.goAnnotation": "GO 주석",
     "native.goOntology": "GO 온톨로지",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R 행렬",
     "native.handle": "핸들",
-    "native.heading": "저장된 출력",
     "native.incompleteNativeComponents": "완료되지 않은 네이티브 구성 요소",
     "native.index": "인덱스",
     "native.indexedReferenceGenome": "인덱싱된 참조 유전체",
     "native.inputs": "입력",
     "native.integerRange": "{name}: 이 브라우저가 정확히 표현할 수 있는 정수를 입력하세요",
     "native.jsonValueListOrObject": "JSON 값, 목록 또는 객체",
-    "native.latest": "최신",
     "native.length": "길이",
     "native.libraryCheckpointStateDictionary": "라이브러리 체크포인트 상태 딕셔너리",
     "native.libraryGoStudy": "라이브러리 참조 데이터로 생성한 GOEnrichmentStudyNS",
@@ -10047,8 +9973,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy 배열 파일",
     "native.omitted": "생략됨",
     "native.package": "패키지",
-    "native.parameterValue": "매개변수 값",
-    "native.parameters": "매개변수",
+    "native.parameters": "선택 매개변수",
     "native.partialScientificResult": "부분 분석 결과",
     "native.pinnedDnabert2Tokenizer": "버전이 고정된 DNABERT2 토크나이저",
     "native.pinnedSeamConfiguration": "고정된 SEAM 설정",
@@ -10056,7 +9981,6 @@ const UI_CATALOG = {
     "native.populationIds": "집단 유전자 ID",
     "native.previewRows": "행 미리 보기",
     "native.previewUnavailable": "미리 보기를 사용할 수 없습니다.",
-    "native.producedFiles": "생성된 파일",
     "native.rType": "R 유형",
     "native.rdsRestoration": "설치된 R에서 saveRDS/readRDS 왕복을 확인했습니다. 이식성은 테스트하지 않았습니다.",
     "native.readingFunctionMetadata": "함수 메타데이터 읽는 중…",
@@ -10065,11 +9989,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "기록된 인수",
     "native.recovering": "복구 중…",
     "native.reference": "참조 유전체",
-    "native.required": "필수",
     "native.returnValue": "반환값",
-    "native.run": "함수 실행",
+    "native.run": "실행",
     "native.runIdentity": "실행",
-    "native.savedCalls": "저장된 호출",
+    "native.savedCalls": "기록",
     "native.seamCheckpointFromLibrary": "라이브러리의 SEAM 체크포인트",
     "native.selectGenome": "인덱싱된 참조 유전체 선택",
     "native.selectGoAnnotation": "GO 주석 선택",
@@ -10083,7 +10006,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "희소 행렬",
     "native.submitted": "제출됨",
     "native.submittingFunction": "함수 호출 제출 중…",
-    "native.supplied": "지정됨",
     "native.tsvTabSeparated": "TSV (탭 구분)",
     "native.uploadedCheckpointStateDictionary": "업로드한 체크포인트 상태 딕셔너리",
     "native.uploading": "업로드 중…",
@@ -11395,14 +11317,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "无法读取调用详情。",
     "native.callId": "调用 ID",
     "native.cellsFeatures": "细胞 × 特征",
-    "native.chooseAFunction": "选择函数…",
-    "native.chooseAPackage": "选择软件包…",
+    "native.choose": "请选择…",
     "native.chooseAnAcceptedOutput": "选择已验收的输出…",
     "native.chooseAnUploadedFile": "选择已上传的文件…",
     "native.chooseFile": "为 {name} 选择文件",
     "native.classes": "类",
     "native.completed": "已完成",
-    "native.completedWithoutADataResult": "调用已完成，无数据返回。",
     "native.configuration": "配置",
     "native.constructor": "GOEnrichmentStudyNS 构造选项",
     "native.constructorHint": "可选的构造参数 JSON（namespaces、propagate_counts、alpha、methods）",
@@ -11413,36 +11333,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset 默认值 · human_num_ccres={human}，mouse_num_ccres={mouse}。可编辑值采用预训练模型的维度。",
     "native.default": "默认值",
     "native.disabledByNativeOptions": "原生选项已禁用",
-    "native.documentation": "原生文档",
+    "native.documentation": "文档",
     "native.downloadUnavailable": "无法下载。",
     "native.downloads": "下载",
-    "native.empty": "暂无已保存的调用",
     "native.emptyCollection": "空集合。",
-    "native.emptyHelp": "返回值、已修改的输入和生成的文件将显示在这里。",
     "native.emptyString": "已提供 · 空字符串",
     "native.epizooTrainer": "EpiZoo 训练器",
     "native.exactColumnName": "确切列名",
-    "native.executionDiagnostic": "原生执行：{execution}。{diagnostic}",
-    "native.explicitNull": "已提供 · 显式 null",
     "native.featuresCellsTranspose": "特征 × 细胞（转置）",
     "native.figurePreviewOnly": "保存的图像保留绘图内容。无法还原 Python Figure 和 Axes 对象。",
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已保存的结果",
     "native.function": "函数",
-    "native.functionCall": "函数调用",
     "native.goAnnotation": "GO 注释",
     "native.goOntology": "GO 本体",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R 矩阵",
     "native.handle": "句柄",
-    "native.heading": "已保存的输出",
     "native.incompleteNativeComponents": "未完成的原生组件",
     "native.index": "索引",
     "native.indexedReferenceGenome": "已建立索引的参考基因组",
     "native.inputs": "输入",
     "native.integerRange": "{name}：请输入此浏览器能够精确表示的整数",
     "native.jsonValueListOrObject": "JSON 值、列表或对象",
-    "native.latest": "最新",
     "native.length": "长度",
     "native.libraryCheckpointStateDictionary": "资源库检查点的状态字典",
     "native.libraryGoStudy": "从资源库参考构建 GOEnrichmentStudyNS",
@@ -11470,8 +11383,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy 数组文件",
     "native.omitted": "未提供",
     "native.package": "软件包",
-    "native.parameterValue": "参数值",
-    "native.parameters": "参数",
+    "native.parameters": "可选参数",
     "native.partialScientificResult": "部分科学结果",
     "native.pinnedDnabert2Tokenizer": "已固定版本的 DNABERT2 分词器",
     "native.pinnedSeamConfiguration": "已固定版本的 SEAM 配置",
@@ -11479,7 +11391,6 @@ const UI_CATALOG = {
     "native.populationIds": "群体基因 ID",
     "native.previewRows": "预览行数",
     "native.previewUnavailable": "无法预览。",
-    "native.producedFiles": "生成的文件",
     "native.rType": "R 类型",
     "native.rdsRestoration": "已在安装的 R 运行时验证 saveRDS/readRDS 往返读取。未验证可移植性。",
     "native.readingFunctionMetadata": "正在读取函数元数据…",
@@ -11488,11 +11399,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "已记录的参数",
     "native.recovering": "正在恢复…",
     "native.reference": "参考基因组",
-    "native.required": "必填",
     "native.returnValue": "返回值",
-    "native.run": "运行函数",
+    "native.run": "运行",
     "native.runIdentity": "运行",
-    "native.savedCalls": "已保存的调用",
+    "native.savedCalls": "历史记录",
     "native.seamCheckpointFromLibrary": "资源库中的 SEAM 检查点",
     "native.selectGenome": "请选择已建立索引的参考基因组",
     "native.selectGoAnnotation": "选择 GO 注释",
@@ -11506,7 +11416,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "稀疏矩阵",
     "native.submitted": "已提交",
     "native.submittingFunction": "正在提交函数调用…",
-    "native.supplied": "已提供",
     "native.tsvTabSeparated": "TSV（制表符分隔）",
     "native.uploadedCheckpointStateDictionary": "已上传检查点的状态字典",
     "native.uploading": "正在上传…",
@@ -12818,14 +12727,12 @@ const UI_CATALOG = {
     "native.callDetailsUnavailable": "無法取得呼叫詳細資料。",
     "native.callId": "呼叫 ID",
     "native.cellsFeatures": "細胞 × 特徵",
-    "native.chooseAFunction": "選擇函式…",
-    "native.chooseAPackage": "選擇套件…",
+    "native.choose": "請選擇…",
     "native.chooseAnAcceptedOutput": "選擇已接納的輸出…",
     "native.chooseAnUploadedFile": "選擇已上傳的檔案…",
     "native.chooseFile": "為 {name} 選擇檔案",
     "native.classes": "類別",
     "native.completed": "已完成",
-    "native.completedWithoutADataResult": "已完成，未產生資料結果。",
     "native.configuration": "設定",
     "native.constructor": "GOEnrichmentStudyNS 建構式選項",
     "native.constructorHint": "建構式的選用 JSON（namespaces、propagate_counts、alpha、methods）",
@@ -12836,36 +12743,29 @@ const UI_CATALOG = {
     "native.datasetDimensions": "CellDataset 預設值 · human_num_ccres={human}，mouse_num_ccres={mouse}。可編輯值採用預訓練模型的維度。",
     "native.default": "預設值",
     "native.disabledByNativeOptions": "已由原生選項停用",
-    "native.documentation": "原生文件",
+    "native.documentation": "文件",
     "native.downloadUnavailable": "無法下載。",
     "native.downloads": "下載",
-    "native.empty": "尚無已儲存的呼叫",
     "native.emptyCollection": "集合為空。",
-    "native.emptyHelp": "傳回值、已修改的輸入及檔案會顯示在這裡。",
     "native.emptyString": "已提供 · 空字串",
     "native.epizooTrainer": "EpiZoo 訓練器",
     "native.exactColumnName": "確切的欄名",
-    "native.executionDiagnostic": "原生執行：{execution}。{diagnostic}",
-    "native.explicitNull": "已提供 · 明確指定 null",
     "native.featuresCellsTranspose": "特徵 × 細胞（轉置）",
     "native.figurePreviewOnly": "儲存的影像保留繪圖內容。無法還原 Python Figure 和 Axes 物件。",
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已儲存的結果",
     "native.function": "函式",
-    "native.functionCall": "函式呼叫",
     "native.goAnnotation": "GO 註釋",
     "native.goOntology": "GO 本體",
     "native.h5adAnndata": "H5AD → AnnData",
     "native.h5adRMatrix": "H5AD → R 矩陣",
     "native.handle": "控點",
-    "native.heading": "已儲存的輸出",
     "native.incompleteNativeComponents": "不完整的原生元件",
     "native.index": "索引",
     "native.indexedReferenceGenome": "已建立索引的參考基因組",
     "native.inputs": "輸入",
     "native.integerRange": "{name}：請輸入此瀏覽器能精確表示的整數",
     "native.jsonValueListOrObject": "JSON 值、清單或物件",
-    "native.latest": "最新",
     "native.length": "長度",
     "native.libraryCheckpointStateDictionary": "資料庫檢查點的狀態字典",
     "native.libraryGoStudy": "以資料庫參考資料建立 GOEnrichmentStudyNS",
@@ -12893,8 +12793,7 @@ const UI_CATALOG = {
     "native.numpyArrayFile": "NumPy 陣列檔",
     "native.omitted": "已省略",
     "native.package": "套件",
-    "native.parameterValue": "參數值",
-    "native.parameters": "參數",
+    "native.parameters": "選用參數",
     "native.partialScientificResult": "部分科學結果",
     "native.pinnedDnabert2Tokenizer": "固定版本的 DNABERT2 詞元化工具",
     "native.pinnedSeamConfiguration": "固定的 SEAM 設定",
@@ -12902,7 +12801,6 @@ const UI_CATALOG = {
     "native.populationIds": "母體基因識別碼",
     "native.previewRows": "預覽資料列",
     "native.previewUnavailable": "無法預覽。",
-    "native.producedFiles": "產生的檔案",
     "native.rType": "R 型別",
     "native.rdsRestoration": "已在安裝的 R 執行環境驗證 saveRDS/readRDS 往返讀取。未驗證可攜性。",
     "native.readingFunctionMetadata": "正在讀取函式中繼資料…",
@@ -12911,11 +12809,10 @@ const UI_CATALOG = {
     "native.recordedArguments": "已記錄的引數",
     "native.recovering": "正在復原…",
     "native.reference": "參考基因組",
-    "native.required": "必填",
     "native.returnValue": "傳回值",
-    "native.run": "執行函式",
+    "native.run": "執行",
     "native.runIdentity": "執行",
-    "native.savedCalls": "已儲存的呼叫",
+    "native.savedCalls": "歷史記錄",
     "native.seamCheckpointFromLibrary": "資料庫中的 SEAM 檢查點",
     "native.selectGenome": "選擇已建立索引的參考基因組",
     "native.selectGoAnnotation": "選擇 GO 註釋",
@@ -12929,7 +12826,6 @@ const UI_CATALOG = {
     "native.sparseMatrix": "稀疏矩陣",
     "native.submitted": "已送出",
     "native.submittingFunction": "正在送出函式…",
-    "native.supplied": "已提供",
     "native.tsvTabSeparated": "TSV（以定位字元分隔）",
     "native.uploadedCheckpointStateDictionary": "已上傳的檢查點狀態字典",
     "native.uploading": "正在上傳…",
@@ -16349,10 +16245,24 @@ function installSelectionMenus() {
       item.disabled = optionDisabled(option);
       return item;
     }));
+    const searchable = select.closest(".native-signature") && select.options.length > 8;
+    const search = searchable && document.createElement("input");
+    if (search) {
+      search.type = "search";
+      bindPlaceholder(search, "selection.search", nativeLanguage());
+      bindMessageLabel(search, "selection.search", nativeLanguage());
+      search.addEventListener("input", () => {
+        const query = search.value.trim().toLowerCase();
+        for (const item of menu.querySelectorAll("button")) item.hidden = !item.value.toLowerCase().includes(query);
+        menu.scrollTop = 0;
+      });
+      menu.prepend(search);
+    }
     menu.showPopover();
     trigger.setAttribute("aria-expanded", "true");
     position();
-    const choices = Array.from(menu.children).filter(item => !item.disabled);
+    if (search && !key) { search.focus({preventScroll:true}); menu.scrollTop = 0; return; }
+    const choices = Array.from(menu.querySelectorAll("button")).filter(item => !item.disabled);
     const focus = key === "ArrowDown" ? choices[0] : key === "ArrowUp" ? choices.at(-1)
       : choices.find(item => item.getAttribute("aria-checked") === "true") || choices[0];
     focus?.focus({preventScroll: true});
@@ -16442,7 +16352,14 @@ function installSelectionMenus() {
   });
   menu.addEventListener("keydown", event => {
     if (event.key === "Tab") close(true);
-    else navigateToolbarMenu(event, close);
+    else if (event.target.type === "search" && !event.isComposing) {
+      if (event.key === "Enter") {
+        const matches = Array.from(menu.querySelectorAll("button:not([hidden]):not(:disabled)"));
+        const exact = matches.find(item => item.value.toLowerCase() === event.target.value.trim().toLowerCase());
+        (exact || matches[0])?.click();
+      }
+      else if (["Escape", "ArrowDown", "ArrowUp"].includes(event.key)) navigateToolbarMenu(event, close, "button:not([hidden])");
+    } else if (event.target.type !== "search") navigateToolbarMenu(event, close, '[role="menuitemradio"]:not([hidden])');
   });
   document.addEventListener("pointerdown", event => {
     if (active && !menu.contains(event.target) && !active.trigger.contains(event.target)) close(false);
@@ -18564,9 +18481,10 @@ async function nativeOpen() {
       const inspected = JSON.parse(sessionStorage.getItem('agent.native.inspected'));
       if (inspected?.session === session.session_id) nativeView.selectedCall = inspected.call;
     } catch (_) {}
-    nativeRenderResults();
     const running = session.calls.find(c => ['submitted','planning','validated','running','finalizing'].includes(c.status));
-    if (running) { nativeView.active = running.call_id; nativePoll(); }
+    nativeView.active = running?.call_id || null;
+    nativeRenderResults();
+    if (running) nativePoll();
   }
   nativeAvailability();
   if (element('native-package').disabled) {
@@ -18627,6 +18545,7 @@ function nativeResetFields() {
   nativeView.fields = []; nativeView.ready = false;
   nativeError(null); nativeAvailability();
   element('native-inputs').replaceChildren(); element('native-fields').replaceChildren();
+  element('native-parameters').open = false;
   element('native-parameters').hidden = element('native-input-heading').hidden = true;
   element('native-description').textContent = '';
   return ++nativeView.metadataEpoch;
@@ -18635,7 +18554,7 @@ element('native-package').addEventListener('change', async () => {
   const epoch = nativeResetFields();
   const functions = element('native-function');
   functions.disabled = true;
-  functions.replaceChildren(nativeMessageOption('', 'native.chooseAFunction'));
+  functions.replaceChildren(nativeMessageOption('', 'native.choose'));
   try {
     const packageName = element('native-package').value;
     if (!packageName) return;
@@ -18644,7 +18563,7 @@ element('native-package').addEventListener('change', async () => {
     if (epoch !== nativeView.metadataEpoch) return;
     functions.append(...data.functions.map(f => nativeOption(f.name, f.name)));
     functions.disabled = !data.functions.length;
-    element('native-description').replaceChildren(data.functions.length ? [packageName, data.version].filter(Boolean).join(' ') : nativeMessage('span', 'native.noFunctionsAvailable'));
+    element('native-description').replaceChildren(data.functions.length ? '' : nativeMessage('span', 'native.noFunctionsAvailable'));
   } catch (error) {
     if (epoch === nativeView.metadataEpoch) { nativeError(error); element('native-description').textContent = ''; }
   }
@@ -18689,27 +18608,33 @@ function nativeField(spec) {
   const row = nativeText('div', '', 'native-argument');
   const enabled = document.createElement('input'); enabled.type = 'checkbox'; enabled.checked = spec.required;
   const identity = nativeText('div', '');
-  const label = nativeText('label', ''); label.append(enabled, nativeText('code', spec.name)); identity.append(label);
-  const meta = nativeText('p', '', 'native-argument-meta');
-  const defaultLabel = nativeText('span', '');
-  bindLocaleText(defaultLabel, nativeLanguage(), locale => spec.required ? uiMessage(locale, 'native.required')
-    : uiMessage(locale, 'native.default') + ' · ' + (spec.default_known ? JSON.stringify(spec.default) : uiMessage(locale, 'native.nativeDefault')));
-  meta.append(defaultLabel);
-  meta.append(nativeText('small', spec.annotation || spec.kind));
-  if (spec.description) {
-    const description = nativeText('span', spec.description); description.lang = '';
-    meta.append(description);
+  const label = nativeText('label', '');
+  const name = nativeText('code', '');
+  for (const part of spec.name.split('_')) {
+    if (name.hasChildNodes()) name.append('_', document.createElement('wbr'));
+    name.append(part);
   }
-  identity.append(meta);
+  label.append(enabled, name);
+  identity.append(label);
+  const help = nativeText('details', '', 'native-help');
+  const summary = nativeText('summary', '?');
+  bindMessageLabel(summary, 'native.argumentInputType', nativeLanguage(), {name:spec.name});
+  help.append(summary, nativeText('code', spec.annotation || spec.kind));
+  if (spec.description) help.append(nativeText('p', spec.description));
+  identity.append(help);
   const controls = document.createElement('fieldset'); controls.className = 'native-controls';
   controls.setAttribute('aria-label', spec.name);
   const supply = nativeText('p', '', 'native-argument-state');
+  const fallback = nativeText('p', '', 'native-default');
+  if (!spec.required) bindLocaleText(fallback, nativeLanguage(), locale => spec.default_known
+    ? uiMessage(locale, 'native.default') + ' · ' + JSON.stringify(spec.default)
+    : uiMessage(locale, 'native.nativeDefault'));
   const error = nativeText('p', '', 'native-field-error'); error.hidden = true; error.setAttribute('role', 'alert');
   error.id = 'native-field-error-' + spec.name;
-  const editorGroup = nativeText('div', ''); editorGroup.append(controls, supply, error);
+  const editorGroup = nativeText('div', ''); editorGroup.append(fallback, controls, supply, error);
   row.append(identity, editorGroup);
   const mode = document.createElement('select'); nativeArgumentLabel(mode, "native.argumentInputType", spec.name);
-  for (const [value, name] of [['value', 'native.parameterValue'], ['null', 'native.nullOption'], ['anndata', 'native.h5adAnndata'], ['r_matrix', 'native.h5adRMatrix'], ['dataframe', 'native.csvTsvDataframe'], ['column', 'native.csvTsvColumnList'], ['matrix', 'native.csvTsvMatrix'], ['array', 'native.numericArray'], ['sparse', 'native.sparseMatrix'], ['numpy', 'native.numpyArrayFile'], ['file', 'native.nativeFileInput'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','native.uploadedCheckpointStateDictionary'], ['library_state_dict','native.libraryCheckpointStateDictionary']] : []), ['accepted', 'native.acceptedResult'], ['output', 'native.managedOutputFilename']]) mode.append(nativeMessageOption(value, name));
+  for (const [value, name] of [['value', 'native.value'], ['null', 'native.nullOption'], ['anndata', 'native.h5adAnndata'], ['r_matrix', 'native.h5adRMatrix'], ['dataframe', 'native.csvTsvDataframe'], ['column', 'native.csvTsvColumnList'], ['matrix', 'native.csvTsvMatrix'], ['array', 'native.numericArray'], ['sparse', 'native.sparseMatrix'], ['numpy', 'native.numpyArrayFile'], ['file', 'native.nativeFileInput'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','native.uploadedCheckpointStateDictionary'], ['library_state_dict','native.libraryCheckpointStateDictionary']] : []), ['accepted', 'native.acceptedResult'], ['output', 'native.managedOutputFilename']]) mode.append(nativeMessageOption(value, name));
   if (element('native-package').value === 'Agent') {
     const allowed = spec.input_kind === 'file' ? ['file', 'accepted'] : ['value'];
     for (const option of [...mode.options]) if (!allowed.includes(option.value)) option.remove();
@@ -18737,6 +18662,7 @@ function nativeField(spec) {
   if (objectInput) mode.value = 'anndata';
   if (spec.input_kind === 'file') mode.value = 'file';
   if (!spec.required && spec.default_known && spec.default === null) mode.value = 'null';
+  mode.hidden = mode.options.length === 1 && mode.value === 'value';
   const value = document.createElement(spec.kind === 'list' || spec.kind === 'value' ? 'textarea' : 'input');
   nativeArgumentLabel(value, "native.argumentValue", spec.name);
   if (value.tagName === 'INPUT') value.type = spec.kind === 'integer' || spec.kind === 'number' ? 'number' : 'text';
@@ -18750,7 +18676,10 @@ function nativeField(spec) {
   for (const item of spec.choices || []) choice.append(nativeOption(JSON.stringify(item), String(item)));
   if (spec.default_known) choice.value = JSON.stringify(spec.default);
   const source = document.createElement('select'); nativeArgumentLabel(source, "native.argumentSource", spec.name);
-  const upload = document.createElement('input'); upload.type = 'file'; nativeArgumentLabel(upload, "native.argumentUpload", spec.name);
+  const upload = document.createElement('input'); upload.type = 'file'; upload.hidden = true; nativeArgumentLabel(upload, "native.argumentUpload", spec.name);
+  const browse = nativeMessage('button', 'attachment.upload', 'secondary native-wide');
+  browse.type = 'button'; nativeArgumentLabel(browse, 'native.argumentUpload', spec.name);
+  browse.addEventListener('click', () => upload.click());
   const separator = document.createElement('select'); nativeArgumentLabel(separator, "native.argumentTableFormat", spec.name);
   separator.append(nativeMessageOption(',', 'native.csvCommaSeparated'), nativeMessageOption('\t', 'native.tsvTabSeparated'));
   const column = document.createElement('input');
@@ -18791,6 +18720,8 @@ function nativeField(spec) {
   bindMessageLabel(goOptions, 'native.constructor', nativeLanguage());
   bindPlaceholder(goOptions, 'native.constructorHint', nativeLanguage());
   goOptions.hidden = !goStudy;
+  const recipe = nativeText('details', '', 'native-recipe native-wide');
+  recipe.append(nativeText('summary', 'JSON'));
   const update = () => {
     const constructing = mode.value === 'construction';
     modelChoice.hidden = mode.value !== 'library_state_dict' && (!constructing || !modelInput);
@@ -18854,7 +18785,12 @@ function nativeField(spec) {
     }
     const file = ['anndata','r_matrix','dataframe','column','matrix','sparse','numpy','file','state_dict'].includes(mode.value);
     const loaderFile = constructing && !modelInput && !sequenceConfig && !sequenceModel;
-    source.hidden = upload.hidden = !file && !loaderFile;
+    browse.hidden = !file && !loaderFile;
+    source.hidden = browse.hidden || !nativeView.resources.length;
+    recipe.hidden = !constructing;
+    if (constructing) recipe.append(value);
+    else if (recipe.contains(value)) controls.insertBefore(value, boolean);
+    value.rows = constructing ? 10 : 2;
     separator.hidden = !['dataframe','column','matrix'].includes(mode.value); column.hidden = mode.value !== 'column';
     orientation.hidden = mode.value !== 'r_matrix';
     sparseFormat.hidden = mode.value !== 'sparse'; accepted.hidden = mode.value !== 'accepted';
@@ -18862,17 +18798,19 @@ function nativeField(spec) {
     boolean.hidden = mode.value !== 'value' || spec.kind !== 'boolean' || Boolean(spec.choices?.length);
     choice.hidden = mode.value !== 'value' || !spec.choices?.length;
     if (!choice.hidden) value.hidden = true;
+    mode.classList.toggle('native-wide', (value.hidden || value.tagName === 'TEXTAREA') && boolean.hidden && choice.hidden);
+    for (const editor of [choice, boolean, value]) editor.classList.toggle('native-wide', mode.hidden);
     updateSupply();
   };
   function updateSupply() {
+    browse.disabled = upload.disabled;
     controls.disabled = !enabled.checked;
     row.dataset.supply = !enabled.checked ? 'omitted' : mode.value === 'null' ? 'null' : 'supplied';
-    let label = 'native.supplied';
-    if (!enabled.checked) label = 'native.omitted';
-    else if (upload.disabled) label = 'native.uploading';
-    else if (mode.value === 'null') label = 'native.explicitNull';
-    else if (mode.value === 'value' && spec.kind === 'string' && !spec.choices?.length && !value.value) label = 'native.emptyString';
-    bindMessage(supply, label, nativeLanguage());
+    controls.hidden = !enabled.checked;
+    fallback.hidden = enabled.checked;
+    const empty = mode.value === 'value' && spec.kind === 'string' && !spec.choices?.length && !value.value;
+    supply.hidden = !enabled.checked || !upload.disabled && !empty;
+    if (!supply.hidden) bindMessage(supply, upload.disabled ? 'native.uploading' : 'native.emptyString', nativeLanguage());
   }
   function selectLoaderFile() {
     if (mode.value !== 'construction' || modelInput || !source.value) return;
@@ -18885,14 +18823,15 @@ function nativeField(spec) {
     } catch (error) { showError(value, publicErrorMessage(error, nativeLanguage())); }
   }
   const showError = (editor, message) => {
-    error.hidden = false; error.textContent = spec.name + ' · ' + message;
+    if (recipe.contains(editor)) recipe.open = true;
+    error.hidden = false; error.textContent = message;
     editor.setAttribute('aria-invalid', 'true'); editor.setAttribute('aria-describedby', error.id);
   };
   enabled.addEventListener('change', updateSupply);
   const clearError = event => {
     if (error.hidden) return;
     const invalid = controls.querySelector('[aria-invalid]');
-    if (event.target !== invalid && event.target !== mode && event.target !== enabled) return;
+    if (event.target !== invalid && event.target !== upload && event.target !== mode && event.target !== enabled) return;
     invalid?.removeAttribute('aria-invalid'); invalid?.removeAttribute('aria-describedby');
     error.hidden = true; error.textContent = '';
   };
@@ -18912,13 +18851,13 @@ function nativeField(spec) {
       const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || nativeLabel("attachment.uploadFailed"));
       if (sessionId !== nativeView.session.session_id) return;
       nativeView.resources.push(data); nativeRefreshSources(); source.value = data.resource_id; selectLoaderFile();
-    } catch (error) { if (row.isConnected && sessionId === nativeView.session.session_id) showError(upload, publicErrorMessage(error, nativeLanguage())); }
-    finally { upload.disabled = false; updateSupply(); nativeAvailability(); }
+    } catch (error) { if (row.isConnected && sessionId === nativeView.session.session_id) showError(browse, publicErrorMessage(error, nativeLanguage())); }
+    finally { upload.value = ''; upload.disabled = false; updateSupply(); nativeAvailability(); }
   });
-  for (const control of [source, upload, modelChoice, genomeChoice, accepted, goOntology, goAnnotation, goOptions]) control.classList.add('native-wide');
-  controls.append(goOntology, goAnnotation, goOptions, genomeChoice, mode, value, boolean, choice, source, upload, separator, column, sparseFormat, orientation, accepted, modelChoice);
+  for (const control of [source, modelChoice, genomeChoice, accepted, goOntology, goAnnotation, goOptions]) control.classList.add('native-wide');
+  controls.append(goOntology, goAnnotation, goOptions, genomeChoice, mode, value, boolean, choice, source, upload, browse, separator, column, sparseFormat, orientation, accepted, modelChoice, recipe);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, row, enabled, mode, value, upload, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
+  return {spec, row, enabled, mode, value, upload, browse, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
 function nativeArgumentVisibility() {
   const operands = new Map(nativeView.fields.map(field => [field.spec.name, field]));
@@ -18941,6 +18880,7 @@ function nativeRefreshSources() {
     const previous = row.source.value;
     row.source.replaceChildren(nativeMessageOption('', 'native.chooseAnUploadedFile'), ...nativeView.resources.map(r => nativeOption(r.resource_id, r.label)));
     row.source.value = previous;
+    row.source.hidden = row.browse.hidden || !nativeView.resources.length;
     const selected = row.accepted.value;
     const packageName = element('native-package').value;
     const language = element('native-package').selectedOptions[0]?.dataset.language;
@@ -19001,7 +18941,7 @@ element('native-form').addEventListener('submit', async event => {
         ? {...JSON.parse(row.value.value || '{}'),adapter:'model',model_resource_id:row.modelChoice.value} : JSON.parse(row.value.value);
       else if (mode === 'accepted') body.inputs[key] = {adapter:mode, ...JSON.parse(row.accepted.value)};
       else {
-        editor = row.source;
+        editor = row.source.hidden ? row.browse : row.source;
         if (!row.source.value) throw new Error(uiMessage(nativeLanguage(), "native.chooseFile", {name: key}));
         body.inputs[key] = {adapter:mode, resource_id:row.source.value};
         if (['dataframe','matrix','column'].includes(mode)) body.inputs[key].separator = row.separator.value;
@@ -19014,15 +18954,18 @@ element('native-form').addEventListener('submit', async event => {
     nativeView.submitting = true; nativeAvailability();
     element('native-status').replaceChildren(nativeMessage('span', 'native.submittingFunction'));
     await api(`/native/sessions/${nativeView.session.session_id}/calls`, 'POST', body);
-    nativeView.active = body.call_id; nativeRememberCall(body.call_id);
+    nativeView.active = body.call_id;
+    nativeView.submittedAt = performance.now();
+    nativeRememberCall(body.call_id);
+    nativePane('outputs');
+    element('native-outputs').scrollTop = 0;
     element('native-cancel').hidden = false;
     element('native-status').replaceChildren(nativeMessage('span', 'native.submitted'));
     nativePoll();
   } catch (error) {
     if (field) {
       nativePane('config');
-      const group = editor.closest('details');
-      if (group) group.open = true;
+      for (let group = editor.closest('details'); group; group = group.parentElement.closest('details')) group.open = true;
       field.showError(editor, error.message);
       focusControl(editor);
     } else { nativeError(error); element('native-status').textContent = ''; }
@@ -19033,33 +18976,39 @@ async function nativePoll() {
   try {
     const session = await api(`/native/sessions/${sessionId}`);
     if (sessionId !== nativeView.session.session_id || callId !== nativeView.active) return;
-    nativeView.session = session; nativeRenderResults();
+    nativeView.session = session;
+    element('native-progress-error').textContent = '';
     const call = session.calls.find(r => r.call_id === callId);
     const status = element('native-status');
-    if (status.dataset.call !== callId || !status.firstElementChild) {
-      status.dataset.call = callId;
-      status.replaceChildren(nativeText('span', ''));
-    }
-    bindLocaleText(status.firstElementChild, nativeLanguage(), locale => nativeCallStatus(call?.status || 'submitted', locale));
-    const panel = status.querySelector('.execution-progress');
-    if (call?.training_progress) {
-      const view = panel || status.appendChild(executionProgressPanel());
-      view.updateProgress(scientificProgress(call.training_progress, nativeLanguage(), call.function, callId), nativeLanguage());
-    } else {
-      panel?.remove();
-    }
     if (call && ['succeeded','failed','cancelled','interrupted','awaiting_acceptance'].includes(call.status)) {
-      nativeView.active = null; element('native-cancel').hidden = true; nativeAvailability(); nativeRefreshSources(); return;
+      nativeView.active = null; nativeView.submittedAt = null;
+      element('native-cancel').hidden = true;
+      status.replaceChildren();
+      nativeRenderResults(); nativeAvailability(); nativeRefreshSources();
+      return;
     }
-    nativeView.timer = setTimeout(nativePoll, POLL_INTERVAL_MS);
-  } catch (error) { nativeError(error); }
+    if (call) nativeRenderResults();
+    element('native-cancel').hidden = false;
+    const panel = status.querySelector('.execution-progress') || executionProgressPanel();
+    if (!panel.isConnected) status.replaceChildren(panel);
+    const language = nativeLanguage();
+    const name = call?.function || nativeCallStatus(call?.status || 'submitted', language);
+    const detail = call?.training_progress
+      ? scientificProgress(call.training_progress, language, name, callId)
+      : {key:callId, name, phase: call?.function ? nativeCallStatus(call.status, language) : null,
+         elapsed: nativeView.submittedAt == null ? null : Math.floor((performance.now() - nativeView.submittedAt) / 1000)};
+    panel.updateProgress(detail, language);
+  } catch (error) {
+    element('native-progress-error').textContent = publicErrorMessage(error, nativeLanguage());
+  }
+  if (nativeView.active === callId) nativeView.timer = setTimeout(nativePoll, POLL_INTERVAL_MS);
 }
 element('native-cancel').addEventListener('click', async () => {
   const button = element('native-cancel');
   if (button.disabled || !nativeView.active) return;
   button.disabled = true;
   try { await api(`/native/sessions/${nativeView.session.session_id}/calls/${nativeView.active}/cancel`, 'POST', {}); }
-  catch (error) { nativeError(error); }
+  catch (error) { element('native-progress-error').textContent = publicErrorMessage(error, nativeLanguage()); }
   finally { button.disabled = false; }
 });
 function nativeCallStatus(status, language = nativeLanguage()) {
@@ -19081,20 +19030,27 @@ element('native-history').addEventListener('change', event => {
 function nativeRenderResults() {
   const container = element('native-call-results');
   const {session_id, calls} = nativeView.session;
-  bindLocaleText(element('native-session-id'), nativeLanguage(), locale => uiMessage(locale, 'native.session') + ' · ' + session_id);
   container.setAttribute('aria-busy', 'false');
   const history = element('native-history');
-  element('native-history-controls').hidden = !calls.length;
+  element('native-history-controls').hidden = calls.length < 2;
   if (!calls.length) {
     const empty = nativeText('div', '', 'native-empty');
-    empty.append(nativeMessage('h3', 'native.empty'), nativeMessage('p', 'native.emptyHelp', 'muted small'));
+    empty.append(nativeMessage('p', 'results.emptyPicker', 'muted'));
     history.replaceChildren(); container.replaceChildren(empty); return;
   }
   const call = calls.find(item => item.call_id === nativeView.selectedCall) || calls.at(-1);
   nativeView.selectedCall = call.call_id;
-  const options = [...calls].reverse().map((item, i) => bindLocaleText(nativeOption(item.call_id, ''), nativeLanguage(),
-    locale => [i === 0 ? uiMessage(locale, 'native.latest') : '', item.function, item.call_id, nativeCallStatus(item.status, locale)].filter(Boolean).join(' · ')));
-  history.replaceChildren(...options); history.value = call.call_id;
+  if (history.options.length !== calls.length || history.options[0]?.value !== calls.at(-1).call_id || !nativeView.active) {
+    const options = [...calls].reverse().map((item, i) => bindLocaleText(nativeOption(item.call_id, ''), nativeLanguage(), locale => {
+      const active = item.call_id === nativeView.active;
+      const name = active ? uiMessage(locale, 'results.current') : item.function;
+      const status = active || item.status === 'succeeded' ? '' : nativeCallStatus(item.status, locale);
+      return (calls.length - i) + '. ' + [name, status].filter(Boolean).join(' · ');
+    }));
+    history.replaceChildren(...options);
+  }
+  history.value = call.call_id;
+  if (call.call_id === nativeView.active) { container.replaceChildren(); return; }
   const previous = container.firstElementChild;
   // Accepted Revisions are immutable. A poll for another call must leave this reader mounted.
   if (call.revision_id && previous?.dataset.revision === call.revision_id && previous.dataset.call === call.call_id) return;
@@ -19102,9 +19058,11 @@ function nativeRenderResults() {
   section.dataset.call = call.call_id;
   if (call.revision_id) section.dataset.revision = call.revision_id;
   const status = call.preview?.native_status;
-  section.append(bindLocaleText(nativeText('p', '', call.status === 'failed' ? 'turn-error' : 'muted small'),
-    nativeLanguage(), locale => nativeCallStatus(call.status, locale)),
-    call.function ? nativeText('h3', call.function) : nativeMessage('h3', 'native.functionCall'));
+  if (history.options.length === 1) {
+    if (call.function) section.append(nativeText('h3', call.function));
+    if (call.status !== 'succeeded') section.append(bindLocaleText(nativeText('p', '', 'muted small'),
+      nativeLanguage(), locale => nativeCallStatus(call.status, locale)));
+  }
   if (status?.status === 'partial') section.append(nativeMessage('p', 'native.partialScientificResult'));
   if (status?.component_failures?.length) {
     section.append(nativeText('p', nativeLabel('native.incompleteNativeComponents') + ' · ' + status.component_failures.join(', '), 'turn-error'));
@@ -19123,9 +19081,6 @@ function nativeRenderResults() {
         const session = await api(`/native/sessions/${session_id}/calls/${call.call_id}/recover`, 'POST', {});
         if (session_id === nativeView.session.session_id && session.generation >= nativeView.session.generation) {
           nativeView.session = session; nativeRenderResults(); nativeRefreshSources();
-          const recovered = session.calls.find(item => item.call_id === call.call_id);
-          if (!nativeView.active && recovered && element('native-status').dataset.call === call.call_id)
-            element('native-status').replaceChildren(bindLocaleText(nativeText('span', ''), nativeLanguage(), locale => nativeCallStatus(recovered.status, locale)));
         }
       } catch (error) { if (recover.isConnected) recover.after(nativeText('p', publicErrorMessage(error, nativeLanguage()), 'turn-error')); }
       finally {
@@ -19136,12 +19091,11 @@ function nativeRenderResults() {
     });
     section.append(recover);
   }
-  if (call.native_error) section.append(nativeText('p', uiMessage(nativeLanguage(), "native.executionDiagnostic", {execution: call.native_error.native_execution, diagnostic: call.native_error.message}), 'turn-error'));
-  if (call.error) section.append(nativeText('p', publicErrorMessage(call.error, nativeLanguage()), 'turn-error'));
-  if (!call.native_error) for (const message of new Set((call.errors || []).map(e => publicErrorMessage(e, nativeLanguage()))))
-    section.append(nativeText('p', message, call.status === 'cancelled' ? 'muted small' : 'turn-error'));
+  const errors = call.native_error?.message ? [[call.native_error.type, call.native_error.message].filter(Boolean).join(' · ')] :
+    [call.error, ...(call.status === 'cancelled' ? [] : call.errors || [])].filter(Boolean).map(error => publicErrorMessage(error, nativeLanguage()));
+  for (const message of new Set(errors)) section.append(nativeText('p', message, call.status === 'cancelled' ? 'muted small' : 'turn-error'));
   const downloads = new Map((call.downloads || []).map(d => [d.filename, d]));
-  const shownImages = new Set(), shownFiles = new Set();
+  const shownImages = new Set();
   const image = (container, file) => {
     if (shownImages.has(file) || !/\.(png|jpg|jpeg|webp)$/i.test(file)) return;
     shownImages.add(file);
@@ -19170,33 +19124,35 @@ function nativeRenderResults() {
         locale => trainingReading(call.preview.training_summary.train, locale)));
     }
     const values = [[null, call.preview.return_value], ...Object.entries(call.preview.modified_inputs || {})];
+    const rendered = new Map();
     for (const [name, value] of values) {
-      const heading = name === null ? nativeMessage('h4', 'native.returnValue')
-        : bindLocaleText(nativeText('h4', ''), nativeLanguage(),
+      const heading = name === null ? nativeMessage('span', 'native.returnValue')
+        : bindLocaleText(nativeText('span', ''), nativeLanguage(),
           locale => uiMessage(locale, 'native.modifiedInput') + ' · ' + name);
-      section.append(heading);
+      if (value?.file && rendered.has(value.file)) {
+        const original = rendered.get(value.file);
+        original.append(' · ', heading);
+        continue;
+      }
+      const title = nativeText('h4', '');
+      title.append(heading); section.append(title);
+      if (value?.file) rendered.set(value.file, title);
       if (value) {
         try { nativeRenderValue(section, value, image); }
         catch { section.append(nativeMessage('p', 'native.previewUnavailable', 'turn-error')); }
       } else section.append(nativeMessage('p', 'native.previewUnavailable', 'muted small'));
     }
-    if (call.preview.produced_files?.length) {
-      section.append(nativeMessage('h4', 'native.producedFiles'));
-      for (const file of call.preview.produced_files) {
-        const download = downloads.get(file.file);
-        if (download && !shownFiles.has(file.file)) nativeRenderDownload(section, call, download, file.name);
-        if (!download) section.append(nativeText('p', file.file + ' · ' + nativeLabel('native.downloadUnavailable')));
-        shownFiles.add(file.file); image(section, file.file);
-      }
-    }
-    if (call.status === 'succeeded' && status?.status !== 'partial' && call.preview.return_value?.encoding === 'json' && call.preview.return_value.value === null && !Object.keys(call.preview.modified_inputs || {}).length && !call.preview.produced_files?.length) section.append(nativeMessage('p', 'native.completedWithoutADataResult'));
+    for (const file of call.preview.produced_files || []) image(section, file.file);
   }
   if (!call.preview && call.status === 'succeeded') section.append(nativeMessage('p', 'native.previewUnavailable', 'muted small'));
-  const remaining = (call.downloads || []).filter(d => !shownFiles.has(d.filename));
-  if (remaining.length) {
+  const produced = new Map((call.preview?.produced_files || []).map(file => [file.file, file.name]));
+  if (downloads.size || produced.size) {
     const files = nativeText('details', ''); files.open = true;
     files.append(nativeMessage('summary', 'native.downloads'));
-    for (const download of remaining) nativeRenderDownload(files, call, download, download.label);
+    for (const download of downloads.values()) nativeRenderDownload(files, call, download, produced.get(download.filename) || download.label);
+    for (const file of produced.keys()) {
+      if (!downloads.has(file)) files.append(nativeText('p', file + ' · ' + nativeLabel('native.downloadUnavailable')));
+    }
     section.append(files);
   }
   nativeProvenance(section, call, session_id);
@@ -19226,12 +19182,13 @@ element('artifact-viewer').addEventListener('close', event => {
 });
 function nativeRenderDownload(container, call, download, label) {
   const line = nativeText('div', '', 'native-download');
-  const detail = nativeText('div', ''); detail.append(nativeText('code', download.filename));
+  const name = label?.replace(/^Native output: /, '') || download.filename;
+  const detail = nativeText('div', ''); detail.append(nativeText('code', name));
   if (download.size_bytes != null) detail.append(nativeText('div', formatBytes(download.size_bytes), 'muted small'));
   const link = nativeMessage('a', 'results.download');
   link.href = nativeDownloadUrl(call, download); link.download = download.filename;
-  link.title = label || download.filename;
-  link.setAttribute('aria-label', nativeLabel('results.download') + ' · ' + download.filename);
+  link.title = download.filename;
+  link.setAttribute('aria-label', nativeLabel('results.download') + ' · ' + name);
   guardDownload(link, nativeLanguage());
   line.append(detail, link); container.append(line);
 }
@@ -19246,7 +19203,9 @@ function nativeFacts(container, entries) {
 function nativeProvenance(section, call, sessionId) {
   const details = nativeText('details', '');
   details.append(nativeMessage('summary', 'native.callDetails'));
-  nativeFacts(details, [['native.callId', call.call_id], ['conversation.revision', call.revision_id]]);
+  if (call.status === 'cancelled' && call.errors?.length) details.append(nativeText('pre', JSON.stringify(call.errors, null, 2)));
+  if (call.native_error) details.append(nativeText('pre', JSON.stringify(call.native_error, null, 2)));
+  nativeFacts(details, [['native.session', sessionId], ['native.callId', call.call_id], ['conversation.revision', call.revision_id]]);
   section.append(details);
   if (!call.revision_id) return;
   const content = nativeText('div', ''); details.append(content);
@@ -19280,8 +19239,8 @@ function nativeProvenance(section, call, sessionId) {
   });
 }
 function nativeRenderValue(container, value, image) {
-  const identity = [value.type, value.shape?.join(' × '), value.dtype, value.file].filter(Boolean).join(' · ');
-  container.append(nativeText('code', identity));
+  const identity = [value.type?.split('.').pop(), value.shape?.join(' × '), value.dtype].filter(Boolean).join(' · ');
+  if (value.encoding !== 'json' && identity) container.append(nativeText('code', identity));
   if (value.encoding === 'matplotlib') {
     image(container, value.file);
     if (value.limitation) container.append(nativeMessage('p', 'native.figurePreviewOnly', 'muted small'));
@@ -19301,7 +19260,7 @@ function nativeRenderValue(container, value, image) {
     region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', identity);
     const caption = table.createCaption();
     bindLocaleText(caption, nativeLanguage(),
-      locale => (value.file || value.type) + ' · ' + uiMessage(locale, 'native.previewRows') + ' '
+      locale => uiMessage(locale, 'native.previewRows') + ' '
         + new Intl.NumberFormat(displayLocale(locale)).format(rows.length));
     const header = table.createTHead().insertRow();
     const numeric = columns.map((_, i) => rows.some(row => typeof (Array.isArray(row) ? row[i] : row) === 'number') &&

@@ -8,9 +8,13 @@ an Interpreter, LLM Planner, provider, model reviewer or language generator.
 
 Choose **Native Functions**, then a package and an installed public function.
 Provide the required inputs, enable only parameters you want to supply, and select
-**Run function**. Defaults shown in the form describe the installed implementation;
-unchecked arguments are omitted. Explicit null is different from omission. Native
+**Run**. Defaults shown in the form describe the installed implementation.
+Unchecked arguments are omitted. Explicit null is different from omission. Native
 errors are retained without substituting methods, changing parameters or retrying.
+
+**Results** shows the active call and its cancellation control. Open **History**
+to inspect a previous result while a call runs. Use **Downloads** for files and
+**Call details** for identifiers and recorded arguments.
 
 The Web operator configuration may omit `model_profiles` and `default_profile_id`.
 Native execution then works without an OpenAI key or any other provider credential.

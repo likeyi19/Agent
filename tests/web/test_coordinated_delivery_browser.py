@@ -304,13 +304,15 @@ def test_firefox_native_call_presents_without_a_provider(tmp_path, monkeypatch, 
         open_research_session(firefox, base)
         firefox.click('#mode-native')
 
-        def choose(id, value):
-            return browser_script(firefox, """const select = document.getElementById(arguments[0]);
-              if (!Array.from(select.options).some(option => option.value === arguments[1])) return false;
-              select.value = arguments[1]; select.dispatchEvent(new Event('change')); return true;""", id, value)
-
-        eventually(lambda: choose('native-package', 'numpy'))
-        eventually(lambda: choose('native-function', 'random.hypergeometric'))
+        firefox.click('#native-package + .selection-trigger')
+        firefox.type('#selection-menu input[type=search]', 'ump')
+        assert browser_script(firefox, """
+          return [...document.querySelectorAll('#selection-menu button:not([hidden])')]
+            .map(item => item.value);
+        """) == ['numpy']
+        firefox.click('#selection-menu button[value="numpy"]')
+        firefox.click('#native-function + .selection-trigger')
+        firefox.click('#selection-menu button[value="random.hypergeometric"]')
         for name, value in [('ngood', '5'), ('nbad', '0'), ('nsample', '2')]:
             selector = f'#native-inputs fieldset[aria-label="{name}"] :is(input, textarea):not([hidden])'
             eventually(lambda: firefox.element(selector))
@@ -325,5 +327,11 @@ def test_firefox_native_call_presents_without_a_provider(tmp_path, monkeypatch, 
             saved, = json.load(response)['calls']
         assert saved['call_id'] == row['call'] and saved['status'] == 'succeeded', saved
         assert saved['preview']['return_value']['value'] == 2
+        assert browser_script(firefox, """
+          const pane = document.querySelector('#native-outputs');
+          return pane.querySelector('#native-cancel').hidden && !pane.querySelector('#native-status').textContent
+            && pane.querySelector('#native-history-controls').hidden
+            && !pane.innerText.includes(arguments[0]) && pane.querySelector('details:not([open])').textContent.includes(arguments[0]);
+        """, saved['call_id'])
         assert not app.reopen_session('session').turns
         firefox.screenshot(tmp_path / 'native-delivery.png')

@@ -84,34 +84,34 @@
     <section id="native-workspace" data-pane="config" hidden aria-labelledby="mode-native">
       <nav class="native-navigation" aria-label="Native workspace view" data-presentation-label="native.nativeWorkspaceView">
         <button id="native-show-config" type="button" aria-controls="native-form" aria-pressed="true" data-presentation-text="native.configuration">Configuration</button>
-        <button id="native-show-outputs" type="button" aria-controls="native-outputs" aria-pressed="false" data-presentation-text="native.heading">Saved outputs</button>
+        <button id="native-show-outputs" type="button" aria-controls="native-outputs" aria-pressed="false" data-presentation-text="results.title">Results</button>
       </nav>
       <div class="native-layout">
         <form id="native-form" class="panel" aria-labelledby="native-config-heading" novalidate>
           <header class="native-pane-heading"><h2 id="native-config-heading" data-presentation-text="native.configuration">Configuration</h2></header>
           <div class="native-inner">
-            <h3 class="native-title" data-presentation-text="native.functionCall">Function call</h3>
             <div class="native-signature">
               <div><label for="native-package" data-presentation-text="native.package">Package</label>
-                <select id="native-package" data-selection-menu="field" disabled><option value="" data-presentation-text="native.chooseAPackage">Choose a package…</option></select></div>
+                <select id="native-package" data-selection-menu="field" disabled><option value="" data-presentation-text="native.choose">Select…</option></select></div>
               <div><label for="native-function" data-presentation-text="native.function">Function</label>
-                <select id="native-function" data-selection-menu="field" disabled><option value="" data-presentation-text="native.chooseAFunction">Choose a function…</option></select></div>
+                <select id="native-function" data-selection-menu="field" disabled><option value="" data-presentation-text="native.choose">Select…</option></select></div>
             </div>
             <div id="native-description" class="muted small" aria-live="polite"></div>
             <section aria-labelledby="native-input-heading"><h4 id="native-input-heading" data-presentation-text="native.inputs" hidden>Inputs</h4><div id="native-inputs"></div></section>
-            <details id="native-parameters" hidden><summary data-presentation-text="native.parameters">Parameters</summary><div id="native-fields"></div></details>
+            <details id="native-parameters" hidden><summary data-presentation-text="native.parameters">Optional parameters</summary><div id="native-fields"></div></details>
             <p id="native-error" role="alert" class="turn-error"></p>
-            <div class="native-actions"><button id="native-run" type="submit" disabled data-presentation-text="native.run">Run function</button>
-              <button id="native-cancel" type="button" class="secondary" hidden data-presentation-text="action.cancel">Cancel</button></div>
-            <div id="native-status" role="status" aria-live="polite"></div>
+            <div class="native-actions"><button id="native-run" type="submit" disabled data-presentation-text="native.run">Run</button></div>
           </div>
         </form>
         <section id="native-outputs" class="panel native-results" aria-labelledby="native-output-heading" tabindex="0">
-          <header class="native-pane-heading"><h2 id="native-output-heading" data-presentation-text="native.heading">Saved outputs</h2>
-            <button id="native-new" type="button" disabled class="secondary" data-presentation-text="native.newWorkspace">New workspace</button></header>
+          <header class="native-pane-heading"><h2 id="native-output-heading" data-presentation-text="results.title">Results</h2>
+            <button id="native-cancel" type="button" class="secondary" hidden data-presentation-text="action.cancel">Cancel</button>
+            <button id="native-new" type="button" disabled class="secondary" data-presentation-text="native.newWorkspace">New workspace</button>
+          </header>
           <div class="native-inner">
-            <p id="native-session-id" class="muted small"></p>
-            <div id="native-history-controls" class="selection-navigation-group" hidden><label for="native-history" data-presentation-text="native.savedCalls">Saved calls</label><select id="native-history" data-selection-menu="navigation"></select></div>
+            <div id="native-status" role="status" aria-live="polite"></div>
+            <p id="native-progress-error" role="alert" class="turn-error"></p>
+            <div id="native-history-controls" class="selection-navigation-group" hidden><label for="native-history" data-presentation-text="native.savedCalls">History</label><select id="native-history" data-selection-menu="navigation"></select></div>
             <div id="native-call-results" aria-busy="true"></div>
           </div>
         </section>

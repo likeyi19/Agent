@@ -17,7 +17,7 @@ The [native motif invocation guide](guides/native-motif-invocation.md) covers th
 bounded `motifmatchr::matchMotifs()` pilot, grounded native arguments from prose or JSON, and its acceptance limits.
 
 Start with the [operating and development guide](guides/operating-and-development.md),
-the repository [README](../README.md), and the detailed [engineering contract](../AGENTS.md).
+the repository [README](../README.md), and the [repository instructions](../AGENTS.md).
 The [scientific storage guide](guides/scientific-storage.md) covers the current
 consolidated deployment and fresh UAT environment.
 The [Alibaba Qwen provider guide](guides/alibaba-qwen-provider.md) covers ordinary

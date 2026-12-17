@@ -216,8 +216,8 @@ Milestones 1–9 and Post-M9 Planner Interface Hardening are complete, including
 static target-port/Groq compatibility, feature-space semantic-v4 parity, and
 the migration to v4 as the default LLM planning wire.
 Guarded real-data differential-accessibility acceptance remains outstanding.
-[AGENTS.md](AGENTS.md) contains the detailed engineering rules, scientific
-contracts, milestone history, acceptance results, and deferred work.
+See [AGENTS.md](AGENTS.md) for repository instructions and the
+[documentation index](docs/README.md) for guides and historical records.
 
 Raw BAM and FASTQ processing uses the registered native SnapATAC2 and Chromap
 interfaces. Processed H5AD exploration uses `inspect_scATAC` and appropriate native
@@ -482,8 +482,8 @@ FASTQ M11.8 closeout.
 
 CRAM/SAM support, automatic statistical cell calling and raw-derived EpiZoo
 inference remain unimplemented. See the
-[M11.3a contract](docs/history/m11.3a-fragment-boundary.md) and detailed
-[M11.2 contract](AGENTS.md#milestone-112--fastq-to-canonical-fragments-and-joint-closeout).
+[M11.3a contract](docs/history/m11.3a-fragment-boundary.md) and the historical
+[M11.2 integration record](docs/history/m11.2d-integration.md).
 
 ## Architecture
 
@@ -793,7 +793,8 @@ Verification coverage is specific to each tool/artifact. Standalone embedding
 verification checks result metadata and artifact existence/non-emptiness; it
 does not reload or hash the embedding and ordered-ID contents. Later tools add
 their defined content checks. Fresh verification does not establish universal
-content integrity; [AGENTS.md](AGENTS.md) records the exact boundaries.
+content integrity. See the [step verifier](src/agent/orchestration/verifier.py)
+for the checks applied to each result.
 
 `FileRunStore` persists versioned canonical JSON with SHA-256 integrity, plan
 fingerprints, optimistic revisions, atomic fsynced replacement, a short state
@@ -944,8 +945,8 @@ PYTHONPATH=src python -m agent cancel --workspace /path/to/workspace --run-id RU
 Neither operation needs planning/provider configuration. The Python service,
 `ResearchAgentApplication(workspace_root, ...)`, exposes the same `run(request)`,
 `resume(run_id)`, and `cancel(run_id)` operations with typed configuration and
-compact `ArtifactReference` results. Full signatures and CLI exit codes are in
-[AGENTS.md](AGENTS.md).
+compact `ArtifactReference` results. See the [service](src/agent/application/service.py)
+for signatures and the [CLI](src/agent/application/cli.py) for exit codes.
 
 Managed workspaces contain `run_state/` and `runs/<full-sha256-of-run-id>/`, with
 `composition.lock`, `scientific/`, `evidence/`, `visualizations/`, and `report/`.
@@ -1215,8 +1216,8 @@ observed provider limitation, not a default-switch regression. V3 remains
 explicit compatibility mode with offline acceptance.
 
 These are recorded acceptance results, not a single current full-suite total.
-Earlier static target-port/Groq acceptance counts and live checks remain in
-[AGENTS.md](AGENTS.md) as historical records.
+Earlier static target-port and Groq acceptance results are preserved in
+the Git history of `AGENTS.md`.
 
 The mechanical serialization burden, static target-port generation, and Groq
 discriminator issues have been addressed. Genuine hosted-model source/source-port
@@ -1232,8 +1233,8 @@ regulatory interpretation, genomic/peak-to-gene annotation, motifs/pathways,
 volcano/MA plots, perturbation, and mutation analysis remain deferred. So do
 reporting-stage cancellation, transferred-label UMAP, richer figures/exports,
 LLM scientific interpretation, retrieval/RAG, and multi-agent architecture.
-The detailed acceptance gates, environment warnings,
-and nonblocking engineering follow-ups are preserved in [AGENTS.md](AGENTS.md).
+The Git history of `AGENTS.md` preserves the acceptance criteria, environment
+warnings and follow-ups from that review.
 
 Species adaptation now composes exact neutral matrix adoption with the qualified
 EpiZoo backend through AgentApplication. See the [M14.3 input specification,

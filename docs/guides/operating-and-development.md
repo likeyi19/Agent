@@ -1,8 +1,8 @@
 # Operating and development guide
 
 The root [README](../../README.md) owns usage examples and current boundaries.
-[AGENTS.md](../../AGENTS.md) owns engineering rules, scientific contracts and
-accepted limitations. The [documentation index](../README.md) separates current
+[AGENTS.md](../../AGENTS.md) summarizes repository instructions and
+engineering principles. The [documentation index](../README.md) separates current
 owner records from historical acceptance evidence.
 
 Activate the existing Conda environment with `conda activate agent`, or launch
@@ -207,8 +207,8 @@ For development, choose tests relevant to the changed boundary and use small
 fixtures before native scientific execution. Keep temporary workspaces outside
 the repository. When checking filesystem cleanup, use Python `-B` (or
 `PYTHONDONTWRITEBYTECODE=1`) and pytest `-p no:cacheprovider` to avoid regenerating
-the removed caches. Scientific and provider qualification gates retain their
-existing explicit requirements; consult [AGENTS.md](../../AGENTS.md).
+the removed caches. For scientific and provider checks, distinguish simulated results from
+real data, native execution and live provider calls.
 
 The [scientific storage guide](scientific-storage.md) describes the consolidated
 external resources, configured environment and fresh ordinary UAT deployment.

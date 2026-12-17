@@ -366,34 +366,47 @@ def test_firefox_unconfirmed_submission_has_recovery(tmp_path, monkeypatch, fire
             assert not browser_script(firefox, "return !!document.querySelector('[data-local-submission]')")
 
 
-def test_firefox_dynamic_native_menu_preserves_selection_and_supply(tmp_path, firefox):
+def test_firefox_dynamic_native_menu_preserves_selection_and_supply(tmp_path, firefox, monkeypatch):
+    monkeypatch.setenv('AGENT_NATIVE_EXECUTION_BACKEND', 'managed')
+    monkeypatch.setenv('AGENT_NATIVE_MEMORY_BYTES', str(2 * 1024**3))
     from test_preparation_owner_contracts import Model, setup
     app, _ = setup(tmp_path, Model())
     with serve(app) as port:
         open_research_session(firefox, f'http://127.0.0.1:{port}')
         firefox.click('#mode-native')
         firefox.click('#native-package + .selection-trigger')
-        firefox.click('#selection-menu button[value="Agent"]')
+        assert browser_script(firefox, """
+            const menu = document.querySelector('#selection-menu');
+            const search = menu.querySelector('input[type=search]');
+            const list = search.nextElementSibling;
+            const top = search.getBoundingClientRect().top;
+            list.scrollTop = 100;
+            return list.scrollTop > 0 && search.getBoundingClientRect().top === top
+                && !menu.querySelector('button[value=""], button[value="Agent"]');
+        """)
+        firefox.type('#selection-menu input[type=search]', 'numpy')
+        firefox.click('#selection-menu button[value="numpy"]')
         firefox.click('#native-function + .selection-trigger')
-        firefox.click('#selection-menu button[value="split_cells"]')
+        assert not browser_script(firefox, "return !!document.querySelector('#selection-menu button[value=\"\"]')")
+        firefox.click('#selection-menu button[value="random.hypergeometric"]')
         firefox.click('#native-parameters summary')
         field = '#native-fields .native-argument:first-child'
         select = field + ' select:not([hidden]):has(option:nth-child(3))'
         trigger = select + ' + .selection-trigger'
         assert browser_script(firefox, """
             const input = document.querySelector(arguments[0]);
-            input.options[1].disabled = true;
+            input.options[2].disabled = true;
             window.events = [];
             for (const name of ['input', 'change']) input.addEventListener(name, () => events.push(name));
-            return input.nextElementSibling.matches(':disabled') && input.value === JSON.stringify('random');
+            return input.nextElementSibling.matches(':disabled') && input.value === 'null';
         """, select)
         firefox.click(field + ' input[type=checkbox]')
         firefox.click(trigger)
-        assert browser_script(firefox, "return document.querySelector('#selection-menu button:nth-child(2)').disabled")
+        assert browser_script(firefox, "return document.querySelector('#selection-menu button:nth-child(3)').disabled")
         firefox.request('POST', firefox.path + '/actions', dict(actions=[dict(type='key', id='keys',
             actions=[dict(type=action, value=key) for key in ('\ue015', '\ue007') for action in ('keyDown', 'keyUp')])]))
         assert browser_script(firefox, """
             const button = document.querySelector(arguments[0]);
             return [button.getAttribute('aria-expanded'), document.activeElement === button,
-                    JSON.parse(button.previousElementSibling.value), window.events];
-        """, trigger) == ['false', True, 'groupwise', ['input', 'change']]
+                    button.previousElementSibling.value, window.events];
+        """, trigger) == ['false', True, 'r_matrix', ['input', 'change']]

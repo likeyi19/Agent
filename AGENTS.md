@@ -19,8 +19,8 @@ The Lab implementation extends `inspect_scATAC` and
 statistics, categorical evidence and optional figures. `split_cells` uses
 native sklearn allocation and the shared AnnData row-slicing owner. Each
 published subset has an exact, independently selectable dataset identity in
-Scientific Inventory and Current Focus. Native Functions uses the same
-registered operations through the structured zero-Provider route.
+Scientific Inventory and Current Focus. AI Research owns these dataset
+workflows. Native Functions retains historical dataset previews and downloads.
 
 The researcher accepted DE-1 and DS-2 in Lab Web, including shared multilingual
 parameter grounding and JSON declaration member patterns. The

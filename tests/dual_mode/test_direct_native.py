@@ -352,44 +352,24 @@ def test_fortran_array_preview_keeps_native_order_and_full_data(tmp_path):
     np.testing.assert_array_equal(restored, value)
 
 
-def test_structured_partition_registers_independent_reusable_outputs(app):
-    path = app.resources._workspace.root / 'uploads' / 'partition.h5ad'
-    matrix = ad.AnnData(np.arange(48).reshape(12, 4),
-        obs=pd.DataFrame({'group': pd.Categorical(['A', 'B', 'C'] * 4)},
-                         index=[f'c{i}' for i in range(12)]))
-    matrix.write_h5ad(path)
-    record = app.resources.register('partition', path, input_type='attachment', label=path.name,
-                                    attribution='test', session_id='native')
+def test_native_http_only_offers_installed_packages(tmp_path):
+    from fastapi.testclient import TestClient
+    from agent.web.app import create_app
 
-    def submit(function, name, source, **parameters):
-        state = app._application.sessions.load('native')
-        payload = dict(call_id=name, expected_generation=state.generation, package='Agent',
-            function=function, inputs={'input_path': source}, parameters=parameters, outputs={})
-        execute(app, 'native', payload, bind(app, 'native', payload))
-        return history(app, 'native')['calls'][-1]
-
-    result = submit('split_cells', 'partition', dict(adapter='file', resource_id=record.resource_id),
-                    counts=[5, 4, 'remainder'], names=['Large', 'Medium', 'Small'])
-    assert result['status'] == 'succeeded'
-    assert [item['key'] for item in result['outputs']] == ['Large', 'Medium', 'Small']
-    downloads = [file for file in result['downloads'] if file['filename'].endswith('.h5ad')]
-    assert len(downloads) == 3
-    for file in downloads:
-        artifact = app.prepare_scientific_artifact('native', result['revision_id'], file['handle'])
-        try:
-            assert artifact.filename == file['filename']
-            assert artifact.source_sha256 == file['sha256']
-        finally:
-            artifact.close()
-    state = app._application.sessions.load('native')
-    assert [item['accepted']['source_port'] for item in state.scientific_focus['dataset']] == [
-        'dataset_1', 'dataset_2', 'dataset_3']
-    followup = submit('summarize_cell_observations', 'read-small',
-                      dict(adapter='accepted', revision_id=result['revision_id'], output='Small'),
-                      analysis='counts', fields='group')
-    assert followup['status'] == 'succeeded'
-    assert followup['preview']['return_value']['value']['n_cells'] == 3
-    assert app._application.sessions.load('native').scientific_focus == state.scientific_focus
+    application = build_interactive_application(WebConfiguration(tmp_path, (), None))
+    with TestClient(create_app(application)) as client:
+        base = '/api/v1/native'
+        packages = client.get(base + '/packages').json()['packages']
+        assert 'Agent' not in {package['name'] for package in packages}
+        assert client.get(base + '/functions', params={'package': 'Agent'}).status_code == 422
+        session = client.post(base + '/sessions', json={}).json()
+        path = base + '/sessions/' + session['session_id']
+        for function in ('split_cells', 'summarize_cell_observations'):
+            request = dict(package='Agent', function=function)
+            assert client.get(base + '/functions', params=request).status_code == 422
+            response = client.post(path + '/calls', json=dict(request, call_id=function, expected_generation=0))
+            assert response.status_code == 422
+        assert client.get(path).json() == session
 
 
 @pytest.mark.parametrize('logging', [False, True])

@@ -7,6 +7,8 @@ is a structured package/function runner. It never creates a conversation or call
 an Interpreter, LLM Planner, provider, model reviewer or language generator.
 
 Choose **Native Functions**, then a package and an installed public function.
+Search longer menus by name. Use **New workspace** in the toolbar to start
+a separate workspace.
 Provide the required inputs, enable only parameters you want to supply, and select
 **Run**. Defaults shown in the form describe the installed implementation.
 Unchecked arguments are omitted. Explicit null is different from omission. Native
@@ -146,15 +148,6 @@ The implementation and bounded verification record is the
 The focused [output-completion report](../../../agent-data/acceptance/native-functions-output-2026-11-11/REPORT.md)
 records genuine native examples, object restoration, delivery checks and limits.
 Scientific methods and earlier conditional acceptance conclusions are unchanged.
-
-### AnnData dataset operations
-
-Choose **Agent** for `split_cells` and `summarize_cell_observations`. These
-structured calls use the shared AnnData, sklearn and pandas scientific owners
-with the existing accepted result and download paths. A partition subset can
-be selected as the input of a subsequent dataset operation in the same Native
-Functions Session. See the [dataset guide](dataset-exploration-and-partitioning.md)
-for inputs, subset size semantics and output files.
 
 ### EpiAgent OSP objects
 

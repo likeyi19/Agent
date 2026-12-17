@@ -72,12 +72,11 @@ For multiway splits, each sklearn call allocates the next integer size from
 the remaining population. Native applicability applies at each step.
 
 `names` optionally supplies ordered subset names. In AI Research, request
-each name in allocation order. In Native Functions, provide a structured
-value such as `{"name_1":"Pilot cohort","name_2":"验证组"}` or an array of names.
+each name in allocation order.
 Use one distinct printable name per subset. Omit the argument to use
 `Subset 1`, `Subset 2`, and so on. Random methods default to seed 42.
-For explicit group assignment, supply `groups` as a mapping from subset names
-to lists of observed values. Each observed group must be assigned once.
+For explicit group assignment, specify the observed values for each subset.
+Each observed group must be assigned once.
 Explicit assignments use the group-wise method and need no size or seed.
 For a complement, use the indexed form of `groups`, for example
 `{"group_1_1":"red","group_1_2":"blue","remainder_2":"all other shades"}`.
@@ -101,7 +100,4 @@ that member. The originating partition retains the complete collection.
 
 In AI Research, select a named result or refer to its position in the accepted
 partition. When several datasets are compatible with a new request, the
-existing selection interaction offers their exact identities. In Native
-Functions, select **Agent** and `split_cells` or
-`summarize_cell_observations`. The form supplies explicit inputs and settings
-to the same registered operations, with zero Provider calls.
+existing selection interaction offers their exact identities.

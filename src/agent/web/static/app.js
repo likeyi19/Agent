@@ -2885,6 +2885,7 @@ const UI_CATALOG = {
     "native.finalizing": "Wird abgeschlossen",
     "native.finishSavedResult": "Gespeichertes Ergebnis abschließen",
     "native.function": "Funktion",
+    "native.getStarted": "Wählen Sie ein Paket und eine Funktion aus, um zu beginnen.",
     "native.goAnnotation": "GO-Annotation",
     "native.goOntology": "GO-Ontologie",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -4295,6 +4296,7 @@ const UI_CATALOG = {
     "native.finalizing": "Finalizing",
     "native.finishSavedResult": "Finish saved result",
     "native.function": "Function",
+    "native.getStarted": "Select a package and function to get started.",
     "native.goAnnotation": "GO annotation",
     "native.goOntology": "GO ontology",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -5705,6 +5707,7 @@ const UI_CATALOG = {
     "native.finalizing": "Finalizando",
     "native.finishSavedResult": "Finalizar el resultado guardado",
     "native.function": "Función",
+    "native.getStarted": "Selecciona un paquete y una función para empezar.",
     "native.goAnnotation": "Anotación GO",
     "native.goOntology": "Ontología GO",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -7115,6 +7118,7 @@ const UI_CATALOG = {
     "native.finalizing": "Finalisation",
     "native.finishSavedResult": "Finaliser le résultat enregistré",
     "native.function": "Fonction",
+    "native.getStarted": "Sélectionnez un paquet et une fonction pour commencer.",
     "native.goAnnotation": "Annotation GO",
     "native.goOntology": "Ontologie GO",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -8525,6 +8529,7 @@ const UI_CATALOG = {
     "native.finalizing": "完了処理中",
     "native.finishSavedResult": "保存された結果の処理を完了",
     "native.function": "関数",
+    "native.getStarted": "パッケージと関数を選択して開始します。",
     "native.goAnnotation": "GO アノテーション",
     "native.goOntology": "GO オントロジー",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -9935,6 +9940,7 @@ const UI_CATALOG = {
     "native.finalizing": "마무리 중",
     "native.finishSavedResult": "저장된 결과 처리 마무리",
     "native.function": "함수",
+    "native.getStarted": "시작하려면 패키지와 함수를 선택하세요.",
     "native.goAnnotation": "GO 주석",
     "native.goOntology": "GO 온톨로지",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -11345,6 +11351,7 @@ const UI_CATALOG = {
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已保存的结果",
     "native.function": "函数",
+    "native.getStarted": "选择软件包和函数即可开始。",
     "native.goAnnotation": "GO 注释",
     "native.goOntology": "GO 本体",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -12755,6 +12762,7 @@ const UI_CATALOG = {
     "native.finalizing": "正在完成",
     "native.finishSavedResult": "完成已儲存的結果",
     "native.function": "函式",
+    "native.getStarted": "選取套件和函式即可開始。",
     "native.goAnnotation": "GO 註釋",
     "native.goOntology": "GO 本體",
     "native.h5adAnndata": "H5AD → AnnData",
@@ -16248,20 +16256,22 @@ function installSelectionMenus() {
     const searchable = select.closest(".native-signature") && select.options.length > 8;
     const search = searchable && document.createElement("input");
     if (search) {
+      const options = document.createElement("div");
+      options.append(...menu.children);
       search.type = "search";
       bindPlaceholder(search, "selection.search", nativeLanguage());
       bindMessageLabel(search, "selection.search", nativeLanguage());
       search.addEventListener("input", () => {
         const query = search.value.trim().toLowerCase();
-        for (const item of menu.querySelectorAll("button")) item.hidden = !item.value.toLowerCase().includes(query);
-        menu.scrollTop = 0;
+        for (const item of options.children) item.hidden = !item.value.toLowerCase().includes(query);
+        options.scrollTop = 0;
       });
-      menu.prepend(search);
+      menu.append(search, options);
     }
     menu.showPopover();
     trigger.setAttribute("aria-expanded", "true");
     position();
-    if (search && !key) { search.focus({preventScroll:true}); menu.scrollTop = 0; return; }
+    if (search && !key) { search.focus({preventScroll:true}); return; }
     const choices = Array.from(menu.querySelectorAll("button")).filter(item => !item.disabled);
     const focus = key === "ArrowDown" ? choices[0] : key === "ArrowUp" ? choices.at(-1)
       : choices.find(item => item.getAttribute("aria-checked") === "true") || choices[0];
@@ -18554,7 +18564,7 @@ element('native-package').addEventListener('change', async () => {
   const epoch = nativeResetFields();
   const functions = element('native-function');
   functions.disabled = true;
-  functions.replaceChildren(nativeMessageOption('', 'native.choose'));
+  functions.replaceChildren(functions.options[0]);
   try {
     const packageName = element('native-package').value;
     if (!packageName) return;
@@ -18592,7 +18602,6 @@ element('native-function').addEventListener('change', async () => {
       if (['VAR_KEYWORD', 'VAR_POSITIONAL'].includes(spec.parameter_kind)) continue;
       nativeView.fields.push(nativeField(spec));
     }
-    nativeArgumentVisibility();
     element('native-parameters').hidden = !element('native-fields').childElementCount;
     element('native-input-heading').hidden = !element('native-inputs').childElementCount;
     nativeRefreshSources(); nativeView.ready = true; nativeAvailability();
@@ -18635,10 +18644,6 @@ function nativeField(spec) {
   row.append(identity, editorGroup);
   const mode = document.createElement('select'); nativeArgumentLabel(mode, "native.argumentInputType", spec.name);
   for (const [value, name] of [['value', 'native.value'], ['null', 'native.nullOption'], ['anndata', 'native.h5adAnndata'], ['r_matrix', 'native.h5adRMatrix'], ['dataframe', 'native.csvTsvDataframe'], ['column', 'native.csvTsvColumnList'], ['matrix', 'native.csvTsvMatrix'], ['array', 'native.numericArray'], ['sparse', 'native.sparseMatrix'], ['numpy', 'native.numpyArrayFile'], ['file', 'native.nativeFileInput'], ...(element('native-package').value === 'epizoo' && spec.name === 'state_dict' ? [['state_dict','native.uploadedCheckpointStateDictionary'], ['library_state_dict','native.libraryCheckpointStateDictionary']] : []), ['accepted', 'native.acceptedResult'], ['output', 'native.managedOutputFilename']]) mode.append(nativeMessageOption(value, name));
-  if (element('native-package').value === 'Agent') {
-    const allowed = spec.input_kind === 'file' ? ['file', 'accepted'] : ['value'];
-    for (const option of [...mode.options]) if (!allowed.includes(option.value)) option.remove();
-  }
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   const construction = {model:'native.modelFromLibrary',seam_model:'native.seamCheckpointFromLibrary',dataloader:'native.nativeDataloader',train_dataloader:'native.nativeDataloader',self:'native.epizooTrainer'};
   const modelInput = ['model', 'seam_model'].includes(spec.name);
@@ -18662,7 +18667,6 @@ function nativeField(spec) {
   if (objectInput) mode.value = 'anndata';
   if (spec.input_kind === 'file') mode.value = 'file';
   if (!spec.required && spec.default_known && spec.default === null) mode.value = 'null';
-  mode.hidden = mode.options.length === 1 && mode.value === 'value';
   const value = document.createElement(spec.kind === 'list' || spec.kind === 'value' ? 'textarea' : 'input');
   nativeArgumentLabel(value, "native.argumentValue", spec.name);
   if (value.tagName === 'INPUT') value.type = spec.kind === 'integer' || spec.kind === 'number' ? 'number' : 'text';
@@ -18799,7 +18803,6 @@ function nativeField(spec) {
     choice.hidden = mode.value !== 'value' || !spec.choices?.length;
     if (!choice.hidden) value.hidden = true;
     mode.classList.toggle('native-wide', (value.hidden || value.tagName === 'TEXTAREA') && boolean.hidden && choice.hidden);
-    for (const editor of [choice, boolean, value]) editor.classList.toggle('native-wide', mode.hidden);
     updateSupply();
   };
   function updateSupply() {
@@ -18857,35 +18860,18 @@ function nativeField(spec) {
   for (const control of [source, modelChoice, genomeChoice, accepted, goOntology, goAnnotation, goOptions]) control.classList.add('native-wide');
   controls.append(goOntology, goAnnotation, goOptions, genomeChoice, mode, value, boolean, choice, source, upload, browse, separator, column, sparseFormat, orientation, accepted, modelChoice, recipe);
   (spec.required ? element('native-inputs') : element('native-fields')).append(row); update();
-  return {spec, row, enabled, mode, value, upload, browse, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
+  return {spec, enabled, mode, value, upload, browse, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, accepted, modelChoice};
 }
-function nativeArgumentVisibility() {
-  const operands = new Map(nativeView.fields.map(field => [field.spec.name, field]));
-  const valueFor = name => {
-    const field = operands.get(name);
-    return field?.enabled.checked ? nativeValue(field) : field?.spec.default;
-  };
-  for (const field of nativeView.fields) {
-    const conditions = Object.entries(field.spec.show_when || {});
-    field.row.hidden = conditions.some(([name, values]) => !values.includes(valueFor(name)));
-  }
-  for (const field of nativeView.fields) {
-    const operand = operands.get(field.spec.hide_when_supplied);
-    if (operand && !operand.row.hidden && operand.enabled.checked) field.row.hidden = true;
-  }
-}
-element('native-form').addEventListener('change', nativeArgumentVisibility);
 function nativeRefreshSources() {
+  const language = element('native-package').selectedOptions[0]?.dataset.language;
   for (const row of nativeView.fields) {
     const previous = row.source.value;
     row.source.replaceChildren(nativeMessageOption('', 'native.chooseAnUploadedFile'), ...nativeView.resources.map(r => nativeOption(r.resource_id, r.label)));
     row.source.value = previous;
     row.source.hidden = row.browse.hidden || !nativeView.resources.length;
     const selected = row.accepted.value;
-    const packageName = element('native-package').value;
-    const language = element('native-package').selectedOptions[0]?.dataset.language;
     const choices = (nativeView.session?.calls || []).flatMap((call, i) => (call.outputs || [])
-      .filter(output => packageName === 'Agent' ? output.dataset : !output.dataset && (output.encoding !== 'r' || language === 'R')).map(output => {
+      .filter(output => output.encoding !== 'r' || language === 'R').map(output => {
         const option = nativeOption(JSON.stringify({revision_id:call.revision_id, output:output.key}), '');
         return bindLocaleText(option, nativeLanguage(), locale => {
           const key = output.key.startsWith('modified:') ? uiMessage(locale, "native.modifiedArgument", {name: output.key.slice(9)})
@@ -18913,7 +18899,7 @@ element('native-form').addEventListener('submit', async event => {
   const body = {call_id:crypto.randomUUID(), expected_generation:nativeView.session.generation, package:element('native-package').value, function:element('native-function').value, inputs:{}, parameters:{}, outputs:{}};
   try {
     for (const row of nativeView.fields) {
-      if (!row.enabled.checked || row.row.hidden) continue;
+      if (!row.enabled.checked) continue;
       field = row;
       const key = row.spec.name, mode = row.mode.value;
       editor = row.value;
@@ -18952,6 +18938,7 @@ element('native-form').addEventListener('submit', async event => {
     }
     field = null;
     nativeView.submitting = true; nativeAvailability();
+    element('native-empty').hidden = true;
     element('native-status').replaceChildren(nativeMessage('span', 'native.submittingFunction'));
     await api(`/native/sessions/${nativeView.session.session_id}/calls`, 'POST', body);
     nativeView.active = body.call_id;
@@ -18968,7 +18955,7 @@ element('native-form').addEventListener('submit', async event => {
       for (let group = editor.closest('details'); group; group = group.parentElement.closest('details')) group.open = true;
       field.showError(editor, error.message);
       focusControl(editor);
-    } else { nativeError(error); element('native-status').textContent = ''; }
+    } else { nativeError(error); element('native-status').textContent = ''; nativeRenderResults(); }
   } finally { nativeView.submitting = false; nativeAvailability(); }
 });
 async function nativePoll() {
@@ -19033,10 +19020,9 @@ function nativeRenderResults() {
   container.setAttribute('aria-busy', 'false');
   const history = element('native-history');
   element('native-history-controls').hidden = calls.length < 2;
+  element('native-empty').hidden = Boolean(calls.length);
   if (!calls.length) {
-    const empty = nativeText('div', '', 'native-empty');
-    empty.append(nativeMessage('p', 'results.emptyPicker', 'muted'));
-    history.replaceChildren(); container.replaceChildren(empty); return;
+    history.replaceChildren(); container.replaceChildren(); return;
   }
   const call = calls.find(item => item.call_id === nativeView.selectedCall) || calls.at(-1);
   nativeView.selectedCall = call.call_id;

@@ -1409,7 +1409,8 @@
     "progress.total": "総損失",
     "progress.validation": "検証",
     "progress.validationLoss": "検証損失",
-    "native.choose": "選択…"
+    "native.choose": "選択…",
+    "native.getStarted": "パッケージと関数を選択して開始します。"
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2819,6 +2820,7 @@
     "progress.total": "c959364cdaf8bc5b582d09dee762a4358c3a27a9d7fca341de79751ea4d23544",
     "progress.validation": "68e1ca575295bb5604fea711b5d2eff44006ce4bd985481083a76b71fce0daef",
     "progress.validationLoss": "18b0b611f6d61abffd04c738bc77b89d0b003a111c669c219445cef96d513646",
-    "native.choose": "731fe041ce28da1ba4db11261c0800621008583d171ed41a7ca2177053fe1424"
+    "native.choose": "731fe041ce28da1ba4db11261c0800621008583d171ed41a7ca2177053fe1424",
+    "native.getStarted": "763eda5c2951ace6aad52f31f40f7b5ba063d8d9e9db431ddc15099a5094cd47"
   }
 }

@@ -1406,5 +1406,6 @@
   "progress.backboneRate": "Backbone learning rate",
   "progress.classifierRate": "Classifier learning rate",
   "progress.bestValidation": "Best validation loss so far",
-  "native.choose": "Select…"
+  "native.choose": "Select…",
+  "native.getStarted": "Select a package and function to get started."
 }

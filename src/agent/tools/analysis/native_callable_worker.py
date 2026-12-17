@@ -836,6 +836,39 @@ def preserve_goea(records, output):
     return dict(type='builtins.list', encoding='goea_records', file=path.name, length=len(records),
                 preview=examples, restorable=False)
 
+def check_training_labels(previous, bindings, inputs):
+    """Match the prior label order against the objects already built for this warm start."""
+    model = previous['model']
+    classes = getattr(inputs['model'], '_agent_classes', None)
+    if model == bindings['model']:
+        saved_classes = classes
+    else:
+        saved_classes = (selected_descriptor(model) if model['adapter'] == 'accepted' else model).get('classes')
+    loader = previous['train_dataloader']
+    current = bindings['train_dataloader']
+    old_labels = loader['options'].get('classes', saved_classes)
+    new_labels = current['options'].get('classes', classes)
+    if saved_classes != classes or old_labels != new_labels:
+        raise ValueError('Checkpoint ordered classifier labels differ')
+
+    labels = getattr(inputs['train_dataloader'].dataset, 'perturbation_labels', None)
+    if labels is None or loader == current:
+        return
+    source = loader.get('source', {})
+    if source.get('descriptor', {}).get('encoding') == 'osp_dataset':
+        if source == current.get('source'):
+            return
+        path = str(Path(source['root']) / selected_descriptor(source)['file'])
+        pin = next(row for row in source['files'] if row['path'] == path)
+        old = read_result(path, pin['sha256'], pin['size_bytes'])['perturbation_labels']
+    else:
+        from epiagent.dataset import CellDatasetForOSP
+        default = inspect.signature(CellDatasetForOSP).parameters['perturbation_labels'].default
+        old = (loader['options'].get('dataset_kwargs') or {}).get('perturbation_labels', default)
+    if old != labels:
+        raise ValueError('Checkpoint ordered perturbation labels differ')
+
+
 def invoke(request):
     package, name = request['package'], request['function']
     function = functions(package)[name]
@@ -902,15 +935,17 @@ def invoke(request):
     before_figures = set(open_figures())
     os.chdir(work)
     ot_call = attempt is not None and training_progress.native_ot(package, name)
-    if attempt is not None and not ot_call:
+    training = attempt is not None and not ot_call
+    if training:
         with training_progress.scope(attempt):
-            training_progress.observe_trainer(inputs['self'] if package=='epizoo' else inputs['model'])
+            training_progress.observe_trainer(inputs['self'] if package == 'epizoo' else inputs['model'],
+                                              record=parameters.get('is_logging', True))
             if 'checkpoint_parent' in request:
-                from agent.tools.models.training_checkpoint import TrainingState, digest
-                config = {k:v for k,v in parameters.items() if k not in
-                          ('resume_checkpoint','warm_start','extra_steps','num_steps','log_steps','save_steps')}
-                inputs['model']._agent_resume = TrainingState(attempt,
-                    digest([name, request['inputs'], config, implementation]), request['checkpoint_parent'],
+                from agent.tools.models.training_checkpoint import TrainingState
+                parent = request['checkpoint_parent']
+                if parent and 'inputs' in parent:
+                    check_training_labels(parent['inputs'], request['inputs'], inputs)
+                inputs['model']._agent_resume = TrainingState(attempt, name, parent,
                     warm_start=parameters.get('warm_start',False), extra_steps=parameters.get('extra_steps'), split=False)
     if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
         model_objects().check_cancer_loader(inputs['model'], inputs['dataloader'])
@@ -925,7 +960,7 @@ def invoke(request):
             result = function(*bound.args, **bound.kwargs, _observe=training_progress.observe_ot)
     else:
         result = function(*bound.args, **bound.kwargs)
-    if attempt is not None and not ot_call:
+    if training:
         with training_progress.scope(attempt):
             training_progress.phase('saving_checkpoint')
     if package == 'epiagent' and name == 'model.EpiAgent_OSP':
@@ -985,12 +1020,23 @@ def invoke(request):
             target = output / ('file-' + str(len(produced)) + path.suffix)
             shutil.copyfile(path, target)
             produced.append(dict(name=str(path.relative_to(work)), file=target.name))
+    summary = None
+    if training:
+        from agent.tools.training_history import FILES, publish
+        with training_progress.scope(attempt):
+            observations = getattr(result, 'training_observations', None) or {}
+            if trainer is not None:
+                observations = dict(observations, executed_iterations=trainer.global_step)
+            summary = publish(output, observations)
+        produced.extend(dict(name=file, file=file) for file in FILES if (output / file).exists())
     data = dict(return_value=returned, modified_inputs=mutations, produced_files=produced)
     if representation_errors:
         (root / 'unpublished.json').write_text(json.dumps(data, allow_nan=False))
         raise RepresentationError('; '.join(representation_errors))
     (root / 'result.json').write_text(json.dumps(data, allow_nan=False))
     view = dict(return_value=preview(returned, output), modified_inputs={k: preview(v, output) for k, v in mutations.items()}, produced_files=produced)
+    if summary is not None:
+        view['training_summary'] = summary
     (root / 'preview.json').write_text(json.dumps(view, allow_nan=False))
     receipt['result_representation'] = 'succeeded'
     (root / 'execution.json').write_text(json.dumps(receipt))

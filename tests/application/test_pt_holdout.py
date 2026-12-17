@@ -268,7 +268,7 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
     args = dict(**SETTINGS, input_path=str(path), condition_column='treatment',control_label='vehicle')
     previous = rep.prepare_operation(dict(args,held_out_genes=['SOL']),ctx,tool=TRAIN)
     checkpoint = 'a'*64
-    monkeypatch.setattr(prior_outputs, 'training_attempts', lambda *a,**kw:[({},previous)])
+    monkeypatch.setattr(prior_outputs, 'training_attempts', lambda *a,**kw:[({},previous,{})])
     monkeypatch.setattr(training_checkpoint, 'available', lambda *a:[
         (dict(checkpoint=checkpoint), dict(step=10,horizon=60,source_sha256=ctx.existing(str(path)).sha256))])
     def prepare(**values):
@@ -279,6 +279,13 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
     assert prepare()['training_genes'] == previous['training_genes']
     with pytest.raises(ScientificDiagnostic):
         prepare(held_out_genes=['MOON'])
+    warm = dict(warm_start=True, steps=20, batch_size=4, learning_rate=.001, warmup_steps=3)
+    restarted = prepare(**warm, held_out_genes=['SUN'])
+    assert restarted['training_genes'] == previous['training_genes']
+    assert all(restarted[key] == value for key, value in warm.items())
+    for conflict in (dict(training_genes=['SUN','STAR']), dict(held_out_genes=['MOON']), dict(supervision='all')):
+        with pytest.raises(ScientificDiagnostic):
+            prepare(**warm, **conflict)
     previous.update(feature_mode='explicit', features=['ccre2', 'ccre1'])
     assert prepare(features=('ccre2', 'ccre1'))['features'] == ('ccre2', 'ccre1')
     with pytest.raises(ScientificDiagnostic):
@@ -287,6 +294,9 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
         prepare(training_genes=('STAR', 'MOON'))
     del previous['training_genes']
     assert 'training_genes' not in prepare()
+    assert 'training_genes' not in prepare(**warm)
+    with pytest.raises(ScientificDiagnostic):
+        prepare(**warm, training_genes=['MOON','STAR'])
     with pytest.raises(ScientificDiagnostic):
         prepare(held_out_genes=['SUN'])
 
@@ -340,7 +350,6 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     from types import SimpleNamespace
     from agent.orchestration import prior_outputs
     from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificDiagnostic
-    from agent.schemas.orchestration import _serialize
     from agent.tools.models import training_checkpoint as ck
     from agent.tools._file_identity import file_sha256
 
@@ -361,11 +370,6 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     def effective(values):
         return rep.effective_options(TRAIN, dict(values, output_dir='unused'))
 
-    def legacy(options):
-        controls={'output_dir','steps','save_steps','log_steps','resume_checkpoint','extra_steps',
-                  'warm_start','checkpoint_selection','checkpoint_step'}
-        return ck.digest([TRAIN,_serialize({k:v for k,v in options.items() if k not in controls}),pins])
-
     loader=torch.utils.data.DataLoader([1,2],batch_size=2)
     deps=dict(graph=['SUN','MOON','STAR'],supervised=previous.get('training_genes', ['MOON','STAR','SUN']))
     def state(name,contract,parent=None,warm=False,dependencies=deps):
@@ -374,19 +378,19 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
             parent=parent,warm_start=warm,source_sha256=pin)),**dependencies)
         return stub._agent_resume
 
-    old=state('parent',legacy(effective(previous)))
+    old=state('parent',rep.training_contract(TRAIN,effective(previous),pins))
     old.begin(loader,60,50,{}, {})
     dummy=old.folder/'000000000050.pt'
     dummy.write_bytes(b'never loaded')
     dummy.chmod(0o600)
     record=dict(version=ck.VERSION,attempt=dict(run='parent'),step=50,horizon=60,split=False,
-        signature=old.signature,source_sha256=pin,files=dict(state=file_sha256(dummy)))
+        continuation=old.continuation,source_sha256=pin,files=dict(state=file_sha256(dummy)))
     selector=ck.digest(record)
     receipt=old.folder/('000000000050-'+selector+'.json')
     receipt.write_text(json.dumps(record))
     receipt.chmod(0o600)
     monkeypatch.setattr(prior_outputs,'training_attempts',lambda *a,**kw:
-        [(old.attempt,previous)] if kw.get('with_arguments') else [old.attempt])
+        [(old.attempt,previous,{})] if kw.get('with_arguments') else [old.attempt])
     class GatePassed(Exception):
         pass
     def no_load(*a,**kw):
@@ -401,11 +405,9 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
         options=effective(prepared)
         contract=rep.training_contract(TRAIN,options,pins)
         child=state('child'+str(warm),contract,ck.parent(TRAIN,prepared),warm)
-        print(selection,'warm',warm,'50 to',prepared['steps'],'training_genes',options['training_genes'],
-              'same contract',contract==legacy(effective(previous)),flush=True)
         with pytest.raises(GatePassed):
             child.begin(loader,prepared['steps'],50,{}, {})
-        assert child.signature==old.signature
+        assert child.continuation==old.continuation
         with pytest.raises(ScientificDiagnostic):
             rep.prepare_operation(dict(requested,held_out_genes=['STAR']),ctx,tool=TRAIN)
     changed=state('changed',contract,child.parent,dependencies=dict(deps,graph=['MOON','STAR']))

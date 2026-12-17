@@ -392,7 +392,8 @@ def test_structured_partition_registers_independent_reusable_outputs(app):
     assert app._application.sessions.load('native').scientific_focus == state.scientific_focus
 
 
-def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch):
+@pytest.mark.parametrize('logging', [False, True])
+def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
     """Native binding, worker and publication. Substitute only tiny object construction and process isolation."""
     from epiagent.model import EpiAgent
     from epiagent.dataset import CellDatasetForUFE, collate_fn_for_UFE
@@ -433,7 +434,7 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch):
     for generation in (0,1):
         payload=dict(call_id='native-'+str(generation),expected_generation=generation,
             package='epiagent',function=name,inputs=inputs,outputs={},
-            parameters=dict(num_steps=2+generation,save_steps=1,is_logging=False,optimizer_fused=False,
+            parameters=dict(num_steps=2+generation,save_steps=1,is_logging=logging,log_steps=1,optimizer_fused=False,
                 device='cpu',warmup_steps=1,**(dict(resume_checkpoint=parent,extra_steps=1) if generation else {})))
         execute(app,'native',payload,bind(app,'native',payload))
         state=app._application.sessions.load('native')
@@ -441,6 +442,11 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch):
         assert state.generation==generation+1,run.to_dict()
         pointer,record=next(session_checkpoints(app._application,'native'))
         assert record['step']==2+generation and not record['split']
+        preview = history(app, 'native')['calls'][-1]['preview']
+        files = {item['file'] for item in preview['produced_files']}
+        assert {'training_history.tsv', 'training_summary.json'} <= files
+        assert ('training.png' in files) == logging
+        assert preview['training_summary']['records'] == (2+generation if logging else 0)
         if generation:
             assert record['parent']['checkpoint']==parent
         parent=pointer['checkpoint']

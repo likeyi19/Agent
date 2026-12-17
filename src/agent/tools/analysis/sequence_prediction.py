@@ -436,6 +436,9 @@ def load(path, sha=None):
     if value['profile'] != definition['profile'] or Path(path) != Path(value['arguments']['output_dir']) / 'manifest.json':
         raise AuthorityError('Sequence publication identity differs')
     expected = set(definition['names'] + sequence_figure_names(value['kind'], value['result']))
+    if 'training_summary' not in value['provenance']:
+        # Previously accepted training runs carry just the native epoch log.
+        expected.difference_update(('training_history.tsv', 'training_summary.json'))
     if {f['path'] for f in value['files']} != {str(Path(path).parent / n) for n in expected} or len(value['files']) != len(expected):
         raise AuthorityError('Sequence publication membership differs')
     return value, sha if sha is not None else file_pins([path])[0]['sha256']

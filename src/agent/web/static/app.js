@@ -1762,6 +1762,7 @@ function readableLabel(value, language) {
   const scientificLabels = {umap_leiden: "results.umapClusters", umap_coordinates: "results.umapCoordinates",
     umap_categorical: "results.umapCategoricalField", umap_continuous: "results.umapContinuousField",
     partition_composition: "results.partitionComposition",
+    training: "progress.curve", epizoo_sequence_training: "progress.curve",
     "pt-means": "figure.ptMeans", "pt-changes": "figure.ptChanges", "pt-direction": "figure.ptDirection",
     "pt-pcc": "figure.ptPcc", "pt-direction-boxplots": "figure.ptBoxplots", "response-overview": "figure.responseOverview",
     "pt-signal": "figure.ospSignal", "pt-change": "figure.ptChanges",
@@ -3184,23 +3185,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "Validierungsmatrix",
     "preparation.visualizeStates": "eine gemeinsame UMAP für gemessene und vorhergesagte Zellzustände erstellen",
     "preparation.zeroBasedHalfOpen": "Nullbasiert, halboffen",
+    "progress.alignment": "CCA-Verlust",
     "progress.alsoRunning": "Läuft ebenfalls: ",
+    "progress.backboneRate": "Lernrate des Basismodells",
+    "progress.bestValidation": "Bester bisheriger Validierungsverlust",
     "progress.branch": "Zweig: ",
     "progress.childSteps": "Abgeschlossene Teilschritte: {completed_children}",
+    "progress.classification": "Klassifikationsverlust",
+    "progress.classifierRate": "Lernrate des Klassifikators",
     "progress.completedEmbeddings": "Zero-Shot-Einbettungen abgeschlossen",
     "progress.completedMatching": "OT-Zuordnung abgeschlossen",
     "progress.conditionalResponse": "Bedingte Antworten vorhersagen",
+    "progress.curve": "Trainingskurve",
     "progress.elapsed": "Vergangene Zeit: {elapsed_seconds} s",
     "progress.embeddingInference": "Extraktion von Zelleinbettungen",
+    "progress.epoch": "Mittlerer Verlust seit Beginn der Epoche {epoch}",
+    "progress.epochNumber": "Epoche {epoch}",
     "progress.evaluatingReference": "Referenz wird ausgewertet",
     "progress.failed": "Fehlgeschlagen",
     "progress.figuresDelivered": "Abbildungen bereitgestellt",
     "progress.inferenceCells": "{completed}/{total} Zellen",
     "progress.interruptedNoAutomaticRetry": "Unterbrochen. Keine automatische Wiederholung.",
+    "progress.iterationRate": "Lernrate für diesen Schritt",
     "progress.iterations": "Iterationen: {completed}/{total}",
     "progress.jointStates": "Zellzustände gemeinsam projizieren",
     "progress.level": "Ebene {level}",
     "progress.loadingModel": "Modell wird geladen",
+    "progress.mean": "Mittlerer Verlust über {count} Schritte",
+    "progress.metric": "Messgröße",
     "progress.modelInference": "Modellinferenz",
     "progress.mostRecentNativeOperation": "Zuletzt abgeschlossen: ",
     "progress.nativeOperationRunning": "Laufende native Operation: ",
@@ -3213,6 +3225,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "Vorhersagen zusammenfassen",
     "progress.preparingData": "Daten werden vorbereitet",
     "progress.preparingOptimalTransport": "Abgeschlossene Gruppen für optimalen Transport",
+    "progress.rate": "Lernrate",
     "progress.ready": "Bereit",
     "progress.recordedOutcome": "Erfasster Ausgang: ",
     "progress.responseMetrics": "Populationsantworten auswerten",
@@ -3221,20 +3234,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "OT-Zuordnungen wiederverwendet",
     "progress.running": "Läuft",
     "progress.runningOperation": "Läuft: ",
+    "progress.sampled": "Auswahl von Messwerten",
     "progress.savingCheckpoint": "Prüfpunkt wird gespeichert",
     "progress.savingResult": "Ergebnis wird gespeichert",
+    "progress.scheduled": "Lernrate nach Anpassung",
+    "progress.signal": "Verlust bei der Signalrekonstruktion",
     "progress.signalReconstruction": "Rekonstruktion des Zugänglichkeitssignals",
     "progress.skipped": "Übersprungen",
     "progress.skippedUpdates": "Übersprungen: {skipped}",
+    "progress.step": "Schritt {step}",
     "progress.stepDetails": "Ausführungsschritte",
     "progress.stepProgress": "Schrittfortschritt",
     "progress.stepsCompleted": "Abgeschlossene Schritte",
     "progress.stimulatedEmbeddings": "Gemessene stimulierte Zellen einbetten",
     "progress.submittingRequest": "Anfrage wird übermittelt…",
     "progress.succeeded": "Erfolgreich",
+    "progress.total": "Gesamtverlust",
     "progress.training": "Training",
     "progress.trainingFinalizing": "Iterationen abgeschlossen · Training wird abgeschlossen",
     "progress.trainingIterations": "Trainingsiterationen",
+    "progress.validation": "Validierung",
+    "progress.validationLoss": "Validierungsverlust",
     "progress.verifyingPublication": "Veröffentlichung wird geprüft",
     "reasoning.high": "Hoch",
     "reasoning.low": "Niedrig",
@@ -4588,23 +4608,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "validation matrix",
     "preparation.visualizeStates": "generate a joint UMAP of measured and predicted cell states",
     "preparation.zeroBasedHalfOpen": "Zero-based, half-open",
+    "progress.alignment": "CCA loss",
     "progress.alsoRunning": "Also running: ",
+    "progress.backboneRate": "Backbone learning rate",
+    "progress.bestValidation": "Best validation loss so far",
     "progress.branch": "Branch: ",
     "progress.childSteps": "{completed_children} child steps completed",
+    "progress.classification": "Classification loss",
+    "progress.classifierRate": "Classifier learning rate",
     "progress.completedEmbeddings": "Zero-shot embeddings complete",
     "progress.completedMatching": "OT matching complete",
     "progress.conditionalResponse": "Predicting conditional responses",
+    "progress.curve": "Training curve",
     "progress.elapsed": "{elapsed_seconds} s elapsed",
     "progress.embeddingInference": "Cell embedding extraction",
+    "progress.epoch": "Mean loss so far in epoch {epoch}",
+    "progress.epochNumber": "Epoch {epoch}",
     "progress.evaluatingReference": "Evaluating reference",
     "progress.failed": "Failed",
     "progress.figuresDelivered": "Figures delivered",
     "progress.inferenceCells": "{completed}/{total} cells",
     "progress.interruptedNoAutomaticRetry": "Interrupted. No automatic retry.",
+    "progress.iterationRate": "Learning rate for this step",
     "progress.iterations": "{completed}/{total} iterations",
     "progress.jointStates": "Projecting cell states jointly",
     "progress.level": "Level {level}",
     "progress.loadingModel": "Loading model",
+    "progress.mean": "Mean loss over {count} steps",
+    "progress.metric": "Metric",
     "progress.modelInference": "Model inference",
     "progress.mostRecentNativeOperation": "Last completed: ",
     "progress.nativeOperationRunning": "Native operation running: ",
@@ -4617,6 +4648,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "Summarizing predictions",
     "progress.preparingData": "Preparing data",
     "progress.preparingOptimalTransport": "Optimal transport groups completed",
+    "progress.rate": "Learning rate",
     "progress.ready": "Ready",
     "progress.recordedOutcome": "Recorded outcome: ",
     "progress.responseMetrics": "Evaluating population responses",
@@ -4625,20 +4657,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "Reused OT matches",
     "progress.running": "Running",
     "progress.runningOperation": "Running: ",
+    "progress.sampled": "Sampled observations",
     "progress.savingCheckpoint": "Saving checkpoint",
     "progress.savingResult": "Saving result",
+    "progress.scheduled": "Learning rate after scheduling",
+    "progress.signal": "Signal reconstruction loss",
     "progress.signalReconstruction": "Accessibility signal reconstruction",
     "progress.skipped": "Skipped",
     "progress.skippedUpdates": "{skipped} skipped",
+    "progress.step": "Step {step}",
     "progress.stepDetails": "Execution steps",
     "progress.stepProgress": "Step progress",
     "progress.stepsCompleted": "Steps completed",
     "progress.stimulatedEmbeddings": "Encoding observed stimulated cells",
     "progress.submittingRequest": "Submitting request…",
     "progress.succeeded": "Succeeded",
+    "progress.total": "Total loss",
     "progress.training": "Training",
     "progress.trainingFinalizing": "Iterations complete · finalizing training",
     "progress.trainingIterations": "Training iterations",
+    "progress.validation": "Validation",
+    "progress.validationLoss": "Validation loss",
     "progress.verifyingPublication": "Verifying publication",
     "reasoning.high": "High",
     "reasoning.low": "Low",
@@ -5992,23 +6031,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "matriz de validación",
     "preparation.visualizeStates": "generar un UMAP conjunto de estados celulares medidos y predichos",
     "preparation.zeroBasedHalfOpen": "Base cero, intervalo semiabierto",
+    "progress.alignment": "Pérdida de CCA",
     "progress.alsoRunning": "También en ejecución: ",
+    "progress.backboneRate": "Tasa de aprendizaje del modelo base",
+    "progress.bestValidation": "Mejor pérdida de validación hasta ahora",
     "progress.branch": "Rama: ",
     "progress.childSteps": "Subpasos completados: {completed_children}",
+    "progress.classification": "Pérdida de clasificación",
+    "progress.classifierRate": "Tasa de aprendizaje del clasificador",
     "progress.completedEmbeddings": "Representaciones de cero ejemplos completadas",
     "progress.completedMatching": "Emparejamiento OT completado",
     "progress.conditionalResponse": "Prediciendo respuestas condicionales",
+    "progress.curve": "Curva de entrenamiento",
     "progress.elapsed": "Tiempo transcurrido: {elapsed_seconds} s",
     "progress.embeddingInference": "Extracción de representaciones celulares",
+    "progress.epoch": "Pérdida media desde el inicio de la época {epoch}",
+    "progress.epochNumber": "Época {epoch}",
     "progress.evaluatingReference": "Evaluando la referencia",
     "progress.failed": "Fallido",
     "progress.figuresDelivered": "Figuras entregadas",
     "progress.inferenceCells": "{completed}/{total} células",
     "progress.interruptedNoAutomaticRetry": "Interrumpido. No se reintentará automáticamente.",
+    "progress.iterationRate": "Tasa de aprendizaje del paso",
     "progress.iterations": "Iteraciones: {completed}/{total}",
     "progress.jointStates": "Proyectando estados celulares en conjunto",
     "progress.level": "Nivel {level}",
     "progress.loadingModel": "Cargando el modelo",
+    "progress.mean": "Pérdida media en {count} pasos",
+    "progress.metric": "Métrica",
     "progress.modelInference": "Inferencia del modelo",
     "progress.mostRecentNativeOperation": "Última operación completada: ",
     "progress.nativeOperationRunning": "Operación nativa en curso: ",
@@ -6021,6 +6071,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "Resumiendo las predicciones",
     "progress.preparingData": "Preparando los datos",
     "progress.preparingOptimalTransport": "Grupos de transporte óptimo completados",
+    "progress.rate": "Tasa de aprendizaje",
     "progress.ready": "Listo",
     "progress.recordedOutcome": "Resultado registrado: ",
     "progress.responseMetrics": "Evaluando respuestas poblacionales",
@@ -6029,20 +6080,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "Emparejamientos OT reutilizados",
     "progress.running": "En ejecución",
     "progress.runningOperation": "En ejecución: ",
+    "progress.sampled": "Muestra de observaciones",
     "progress.savingCheckpoint": "Guardando el punto de control",
     "progress.savingResult": "Guardando el resultado",
+    "progress.scheduled": "Tasa de aprendizaje tras el ajuste",
+    "progress.signal": "Pérdida de reconstrucción de señal",
     "progress.signalReconstruction": "Reconstrucción de la señal de accesibilidad",
     "progress.skipped": "Omitido en la ejecución",
     "progress.skippedUpdates": "Omisiones: {skipped}",
+    "progress.step": "Paso {step}",
     "progress.stepDetails": "Pasos de ejecución",
     "progress.stepProgress": "Progreso del paso",
     "progress.stepsCompleted": "Pasos completados",
     "progress.stimulatedEmbeddings": "Codificando células estimuladas observadas",
     "progress.submittingRequest": "Enviando la solicitud…",
     "progress.succeeded": "Correcto",
+    "progress.total": "Pérdida total",
     "progress.training": "Entrenando",
     "progress.trainingFinalizing": "Iteraciones completas · finalizando el entrenamiento",
     "progress.trainingIterations": "Iteraciones de entrenamiento",
+    "progress.validation": "Validación",
+    "progress.validationLoss": "Pérdida de validación",
     "progress.verifyingPublication": "Verificando la publicación",
     "reasoning.high": "Alto",
     "reasoning.low": "Bajo",
@@ -7396,23 +7454,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "matrice de validation",
     "preparation.visualizeStates": "générer une UMAP commune des états cellulaires mesurés et prédits",
     "preparation.zeroBasedHalfOpen": "Indexation à partir de 0, intervalle semi-ouvert",
+    "progress.alignment": "Perte CCA",
     "progress.alsoRunning": "Également en cours : ",
+    "progress.backboneRate": "Taux d’apprentissage du modèle de base",
+    "progress.bestValidation": "Meilleure perte de validation à ce stade",
     "progress.branch": "Branche : ",
     "progress.childSteps": "Sous-étapes terminées : {completed_children}",
+    "progress.classification": "Perte de classification",
+    "progress.classifierRate": "Taux d’apprentissage du classifieur",
     "progress.completedEmbeddings": "Plongements zéro-shot terminés",
     "progress.completedMatching": "Appariement OT terminé",
     "progress.conditionalResponse": "Prédiction des réponses conditionnelles",
+    "progress.curve": "Courbe d’entraînement",
     "progress.elapsed": "Temps écoulé : {elapsed_seconds} s",
     "progress.embeddingInference": "Extraction des représentations cellulaires",
+    "progress.epoch": "Perte moyenne depuis le début de l’époque {epoch}",
+    "progress.epochNumber": "Époque {epoch}",
     "progress.evaluatingReference": "Évaluation de la référence",
     "progress.failed": "Échec",
     "progress.figuresDelivered": "Figures livrées",
     "progress.inferenceCells": "{completed}/{total} cellules",
     "progress.interruptedNoAutomaticRetry": "Interruption. Aucun nouvel essai automatique.",
+    "progress.iterationRate": "Taux d’apprentissage de ce pas",
     "progress.iterations": "Itérations : {completed}/{total}",
     "progress.jointStates": "Projection conjointe des états cellulaires",
     "progress.level": "Niveau {level}",
     "progress.loadingModel": "Chargement du modèle",
+    "progress.mean": "Perte moyenne sur {count} étapes",
+    "progress.metric": "Indicateur",
     "progress.modelInference": "Inférence du modèle",
     "progress.mostRecentNativeOperation": "Dernière étape terminée : ",
     "progress.nativeOperationRunning": "Opération native en cours : ",
@@ -7425,6 +7494,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "Synthèse des prédictions",
     "progress.preparingData": "Préparation des données",
     "progress.preparingOptimalTransport": "Groupes de transport optimal terminés",
+    "progress.rate": "Taux d’apprentissage",
     "progress.ready": "Prêt",
     "progress.recordedOutcome": "Issue enregistrée : ",
     "progress.responseMetrics": "Évaluation des réponses des populations",
@@ -7433,20 +7503,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "Appariements OT réutilisés",
     "progress.running": "En cours",
     "progress.runningOperation": "En cours : ",
+    "progress.sampled": "Échantillon de mesures",
     "progress.savingCheckpoint": "Enregistrement du point de contrôle",
     "progress.savingResult": "Enregistrement du résultat",
+    "progress.scheduled": "Taux d’apprentissage après ajustement",
+    "progress.signal": "Perte de reconstruction du signal",
     "progress.signalReconstruction": "Reconstruction du signal d’accessibilité",
     "progress.skipped": "Ignoré",
     "progress.skippedUpdates": "Éléments ignorés : {skipped}",
+    "progress.step": "Étape {step}",
     "progress.stepDetails": "Étapes d’exécution",
     "progress.stepProgress": "Progression de l’étape",
     "progress.stepsCompleted": "Étapes terminées",
     "progress.stimulatedEmbeddings": "Codification des cellules stimulées observées",
     "progress.submittingRequest": "Envoi de la demande…",
     "progress.succeeded": "Réussite",
+    "progress.total": "Perte totale",
     "progress.training": "Entraînement",
     "progress.trainingFinalizing": "Itérations terminées · finalisation de l’entraînement",
     "progress.trainingIterations": "Itérations d’entraînement",
+    "progress.validation": "Validation",
+    "progress.validationLoss": "Perte de validation",
     "progress.verifyingPublication": "Vérification de la publication",
     "reasoning.high": "Élevé",
     "reasoning.low": "Faible",
@@ -8800,23 +8877,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "検証行列",
     "preparation.visualizeStates": "実測・予測細胞状態の統合 UMAP を作成",
     "preparation.zeroBasedHalfOpen": "0始まりの半開区間",
+    "progress.alignment": "CCA 損失",
     "progress.alsoRunning": "同時に実行中：",
+    "progress.backboneRate": "基盤モデルの学習率",
+    "progress.bestValidation": "これまでの最良の検証損失",
     "progress.branch": "分岐：",
     "progress.childSteps": "完了したサブステップ: {completed_children}",
+    "progress.classification": "分類損失",
+    "progress.classifierRate": "分類器の学習率",
     "progress.completedEmbeddings": "ゼロショット埋め込みが完了",
     "progress.completedMatching": "OT マッチングが完了",
     "progress.conditionalResponse": "条件付き応答を予測中",
+    "progress.curve": "学習曲線",
     "progress.elapsed": "経過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞埋め込みの抽出",
+    "progress.epoch": "エポック {epoch} 開始からの平均損失",
+    "progress.epochNumber": "エポック {epoch}",
     "progress.evaluatingReference": "参照データを評価中",
     "progress.failed": "失敗",
     "progress.figuresDelivered": "図を提供済み",
     "progress.inferenceCells": "{completed}/{total} 細胞",
     "progress.interruptedNoAutomaticRetry": "中断されました。自動再試行は行いません。",
+    "progress.iterationRate": "このステップの学習率",
     "progress.iterations": "反復：{completed}/{total} 回",
     "progress.jointStates": "細胞状態を同時投影中",
     "progress.level": "階層 {level}",
     "progress.loadingModel": "モデルを読み込み中",
+    "progress.mean": "{count} ステップの平均損失",
+    "progress.metric": "指標",
     "progress.modelInference": "モデル推論",
     "progress.mostRecentNativeOperation": "前回完了: ",
     "progress.nativeOperationRunning": "実行中のネイティブ操作：",
@@ -8829,6 +8917,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "予測結果を集計中",
     "progress.preparingData": "データを準備中",
     "progress.preparingOptimalTransport": "最適輸送の完了グループ数",
+    "progress.rate": "学習率",
     "progress.ready": "準備完了",
     "progress.recordedOutcome": "記録された結果：",
     "progress.responseMetrics": "集団応答を評価中",
@@ -8837,20 +8926,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "OT マッチングを再利用",
     "progress.running": "実行中",
     "progress.runningOperation": "実行中：",
+    "progress.sampled": "測定値を間引いて表示",
     "progress.savingCheckpoint": "チェックポイントを保存中",
     "progress.savingResult": "結果を保存中",
+    "progress.scheduled": "スケジューラ更新後の学習率",
+    "progress.signal": "信号再構成損失",
     "progress.signalReconstruction": "アクセシビリティシグナルの再構成",
     "progress.skipped": "スキップ済み",
     "progress.skippedUpdates": "スキップ：{skipped} 回",
+    "progress.step": "ステップ {step}",
     "progress.stepDetails": "実行ステップ",
     "progress.stepProgress": "ステップの進捗",
     "progress.stepsCompleted": "完了したステップ",
     "progress.stimulatedEmbeddings": "実測刺激細胞を埋め込み中",
     "progress.submittingRequest": "要求を送信しています…",
     "progress.succeeded": "成功",
+    "progress.total": "総損失",
     "progress.training": "学習中",
     "progress.trainingFinalizing": "反復完了 · 学習の完了処理中",
     "progress.trainingIterations": "学習の反復回数",
+    "progress.validation": "検証",
+    "progress.validationLoss": "検証損失",
     "progress.verifyingPublication": "公開結果を検証中",
     "reasoning.high": "高",
     "reasoning.low": "低",
@@ -10204,23 +10300,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "검증 행렬",
     "preparation.visualizeStates": "실측 및 예측 세포 상태의 통합 UMAP을 생성",
     "preparation.zeroBasedHalfOpen": "0부터 시작하는 반열린 구간",
+    "progress.alignment": "CCA 손실",
     "progress.alsoRunning": "함께 실행 중: ",
+    "progress.backboneRate": "기반 모델 학습률",
+    "progress.bestValidation": "현재까지 최저 검증 손실",
     "progress.branch": "분기: ",
     "progress.childSteps": "완료한 하위 단계: {completed_children}",
+    "progress.classification": "분류 손실",
+    "progress.classifierRate": "분류기 학습률",
     "progress.completedEmbeddings": "제로샷 임베딩 완료",
     "progress.completedMatching": "OT 매칭 완료",
     "progress.conditionalResponse": "조건부 반응 예측",
+    "progress.curve": "학습 곡선",
     "progress.elapsed": "경과 시간: {elapsed_seconds}초",
     "progress.embeddingInference": "세포 임베딩 추출",
+    "progress.epoch": "에포크 {epoch} 시작 이후 평균 손실",
+    "progress.epochNumber": "에포크 {epoch}",
     "progress.evaluatingReference": "참조 데이터 평가 중",
     "progress.failed": "실패",
     "progress.figuresDelivered": "그림 제공 완료",
     "progress.inferenceCells": "{completed}/{total}개 세포",
     "progress.interruptedNoAutomaticRetry": "중단되었습니다. 자동으로 다시 시도하지 않습니다.",
+    "progress.iterationRate": "이 단계의 학습률",
     "progress.iterations": "반복: {completed}/{total}회",
     "progress.jointStates": "세포 상태 공동 투영",
     "progress.level": "수준 {level}",
     "progress.loadingModel": "모델 불러오는 중",
+    "progress.mean": "{count}단계 평균 손실",
+    "progress.metric": "지표",
     "progress.modelInference": "모델 추론",
     "progress.mostRecentNativeOperation": "최근 완료: ",
     "progress.nativeOperationRunning": "실행 중인 네이티브 작업: ",
@@ -10233,6 +10340,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "예측 결과 집계 중",
     "progress.preparingData": "데이터 준비 중",
     "progress.preparingOptimalTransport": "최적 수송 완료 그룹 수",
+    "progress.rate": "학습률",
     "progress.ready": "준비됨",
     "progress.recordedOutcome": "기록된 결과: ",
     "progress.responseMetrics": "집단 반응 평가",
@@ -10241,20 +10349,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "OT 매칭 재사용",
     "progress.running": "실행 중",
     "progress.runningOperation": "실행 중: ",
+    "progress.sampled": "일부 측정값 표시",
     "progress.savingCheckpoint": "체크포인트 저장 중",
     "progress.savingResult": "결과 저장 중",
+    "progress.scheduled": "스케줄러 적용 후 학습률",
+    "progress.signal": "신호 재구성 손실",
     "progress.signalReconstruction": "접근성 신호 재구성",
     "progress.skipped": "건너뜀",
     "progress.skippedUpdates": "건너뜀: {skipped}회",
+    "progress.step": "{step}단계",
     "progress.stepDetails": "실행 단계",
     "progress.stepProgress": "단계 진행 상태",
     "progress.stepsCompleted": "완료된 단계",
     "progress.stimulatedEmbeddings": "실측 자극 세포 임베딩 추출",
     "progress.submittingRequest": "요청 제출 중…",
     "progress.succeeded": "성공",
+    "progress.total": "총 손실",
     "progress.training": "학습 중",
     "progress.trainingFinalizing": "반복 완료 · 학습 마무리 중",
     "progress.trainingIterations": "학습 반복 횟수",
+    "progress.validation": "검증",
+    "progress.validationLoss": "검증 손실",
     "progress.verifyingPublication": "게시 결과 검증 중",
     "reasoning.high": "높음",
     "reasoning.low": "낮음",
@@ -11608,23 +11723,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "验证矩阵",
     "preparation.visualizeStates": "生成实测与预测细胞状态的联合 UMAP",
     "preparation.zeroBasedHalfOpen": "零基半开区间",
+    "progress.alignment": "CCA 损失",
     "progress.alsoRunning": "同时运行：",
+    "progress.backboneRate": "主干学习率",
+    "progress.bestValidation": "此前最佳验证损失",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成 {completed_children} 个子步骤",
+    "progress.classification": "分类损失",
+    "progress.classifierRate": "分类器学习率",
     "progress.completedEmbeddings": "已完成零样本嵌入",
     "progress.completedMatching": "已完成 OT 匹配",
     "progress.conditionalResponse": "预测条件响应",
+    "progress.curve": "训练曲线",
     "progress.elapsed": "已用 {elapsed_seconds} 秒",
     "progress.embeddingInference": "细胞嵌入提取",
+    "progress.epoch": "第 {epoch} 轮至今平均损失",
+    "progress.epochNumber": "第 {epoch} 轮",
     "progress.evaluatingReference": "评估参考数据",
     "progress.failed": "失败",
     "progress.figuresDelivered": "已交付图件",
     "progress.inferenceCells": "{completed}/{total} 个细胞",
     "progress.interruptedNoAutomaticRetry": "已中断。不会自动重试。",
+    "progress.iterationRate": "本步学习率",
     "progress.iterations": "迭代 {completed}/{total}",
     "progress.jointStates": "联合投影细胞状态",
     "progress.level": "第 {level} 层",
     "progress.loadingModel": "加载模型",
+    "progress.mean": "最近 {count} 步平均损失",
+    "progress.metric": "指标",
     "progress.modelInference": "模型推理",
     "progress.mostRecentNativeOperation": "最近完成：",
     "progress.nativeOperationRunning": "正在运行的原生操作：",
@@ -11637,6 +11763,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "正在汇总预测结果",
     "progress.preparingData": "准备数据",
     "progress.preparingOptimalTransport": "最优传输已完成组数",
+    "progress.rate": "学习率",
     "progress.ready": "就绪",
     "progress.recordedOutcome": "记录结果：",
     "progress.responseMetrics": "计算群体响应指标",
@@ -11645,20 +11772,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "已复用 OT 匹配",
     "progress.running": "正在运行",
     "progress.runningOperation": "正在运行：",
+    "progress.sampled": "抽样显示观测值",
     "progress.savingCheckpoint": "保存检查点",
     "progress.savingResult": "正在保存结果",
+    "progress.scheduled": "调度后学习率",
+    "progress.signal": "信号重建损失",
     "progress.signalReconstruction": "可及性信号重建",
     "progress.skipped": "已跳过",
     "progress.skippedUpdates": "跳过 {skipped} 次",
+    "progress.step": "第 {step} 步",
     "progress.stepDetails": "执行步骤",
     "progress.stepProgress": "步骤进度",
     "progress.stepsCompleted": "分析步骤已完成",
     "progress.stimulatedEmbeddings": "提取实测刺激细胞表征",
     "progress.submittingRequest": "正在提交请求…",
     "progress.succeeded": "已完成",
+    "progress.total": "总损失",
     "progress.training": "训练",
     "progress.trainingFinalizing": "训练收尾中…",
     "progress.trainingIterations": "训练迭代",
+    "progress.validation": "验证",
+    "progress.validationLoss": "验证损失",
     "progress.verifyingPublication": "验证发布",
     "reasoning.high": "高",
     "reasoning.low": "低",
@@ -13012,23 +13146,34 @@ const UI_CATALOG = {
     "preparation.validationMatrix": "驗證矩陣",
     "preparation.visualizeStates": "產生實測與預測細胞狀態的聯合 UMAP",
     "preparation.zeroBasedHalfOpen": "從 0 起算的半開區間",
+    "progress.alignment": "CCA 損失",
     "progress.alsoRunning": "同時執行中：",
+    "progress.backboneRate": "主幹學習率",
+    "progress.bestValidation": "此前最佳驗證損失",
     "progress.branch": "分支：",
     "progress.childSteps": "已完成 {completed_children} 個子步驟",
+    "progress.classification": "分類損失",
+    "progress.classifierRate": "分類器學習率",
     "progress.completedEmbeddings": "已完成零樣本嵌入",
     "progress.completedMatching": "已完成 OT 配對",
     "progress.conditionalResponse": "預測條件反應",
+    "progress.curve": "訓練曲線",
     "progress.elapsed": "經過時間：{elapsed_seconds} 秒",
     "progress.embeddingInference": "細胞嵌入擷取",
+    "progress.epoch": "第 {epoch} 輪至今平均損失",
+    "progress.epochNumber": "第 {epoch} 輪",
     "progress.evaluatingReference": "正在評估參考資料",
     "progress.failed": "失敗",
     "progress.figuresDelivered": "已交付圖件",
     "progress.inferenceCells": "{completed}/{total} 個細胞",
     "progress.interruptedNoAutomaticRetry": "已中斷，不會自動重試。",
+    "progress.iterationRate": "這一步的學習率",
     "progress.iterations": "迭代次數：{completed}/{total}",
     "progress.jointStates": "聯合投影細胞狀態",
     "progress.level": "層級 {level}",
     "progress.loadingModel": "正在載入模型",
+    "progress.mean": "最近 {count} 步平均損失",
+    "progress.metric": "指標",
     "progress.modelInference": "模型推論",
     "progress.mostRecentNativeOperation": "最近完成：",
     "progress.nativeOperationRunning": "執行中的原生操作：",
@@ -13041,6 +13186,7 @@ const UI_CATALOG = {
     "progress.predictionSummary": "正在彙總預測結果",
     "progress.preparingData": "正在準備資料",
     "progress.preparingOptimalTransport": "最佳傳輸已完成組數",
+    "progress.rate": "學習率",
     "progress.ready": "就緒",
     "progress.recordedOutcome": "已記錄的結果：",
     "progress.responseMetrics": "計算群體反應指標",
@@ -13049,20 +13195,27 @@ const UI_CATALOG = {
     "progress.reusedMatching": "已重用 OT 配對",
     "progress.running": "執行中",
     "progress.runningOperation": "執行中：",
+    "progress.sampled": "抽樣顯示觀測值",
     "progress.savingCheckpoint": "正在儲存檢查點",
     "progress.savingResult": "正在儲存結果",
+    "progress.scheduled": "排程後學習率",
+    "progress.signal": "訊號重建損失",
     "progress.signalReconstruction": "可及性訊號重建",
     "progress.skipped": "已略過",
     "progress.skippedUpdates": "略過次數：{skipped}",
+    "progress.step": "第 {step} 步",
     "progress.stepDetails": "執行步驟",
     "progress.stepProgress": "步驟進度",
     "progress.stepsCompleted": "已完成的步驟",
     "progress.stimulatedEmbeddings": "擷取實測刺激細胞表徵",
     "progress.submittingRequest": "正在送出要求…",
     "progress.succeeded": "成功",
+    "progress.total": "總損失",
     "progress.training": "訓練中",
     "progress.trainingFinalizing": "迭代已完成 · 正在完成訓練",
     "progress.trainingIterations": "訓練迭代次數",
+    "progress.validation": "驗證",
+    "progress.validationLoss": "驗證損失",
     "progress.verifyingPublication": "正在驗證發布結果",
     "reasoning.high": "高",
     "reasoning.low": "低",
@@ -14595,6 +14748,198 @@ function measuredProgress(completed, total, language) {
   return {fraction, quantity: `${completed}/${total}`, percent};
 }
 
+function trainingNumber(value, precision = 5) {
+  if (!Number.isFinite(value)) return "—";
+  return value && (Math.abs(value) < .001 || Math.abs(value) >= 1e5)
+    ? value.toExponential(precision - 2) : String(Number(value.toPrecision(precision)));
+}
+
+function trainingReading(row, language, latest) {
+  const step = uiMessage(language, "progress.step", row);
+  const loss = row.split === "val" ? uiMessage(language, "progress.validation")
+    : row.aggregation === "epoch_to_date" ? uiMessage(language, "progress.epoch", row)
+    : row.window_steps > 1 ? uiMessage(language, "progress.mean", {count: row.window_steps})
+    : uiMessage(language, "progress.total");
+  const rate = uiMessage(language, row.lr_timing === "iteration" ? "progress.iterationRate" : "progress.scheduled");
+  const timing = latest && latest.step !== row.step && uiMessage(language, "progress.step", latest);
+  return [row.phase, step, loss, !latest && trainingNumber(row.loss), timing,
+    rate, !latest && trainingNumber(row.learning_rate)].filter(Boolean).join(" · ");
+}
+
+function trainingPlot() {
+  const plot = document.createElement("div");
+  plot.className = "training-plot";
+  plot.tabIndex = 0;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(svg.namespaceURI, "polyline");
+  line.setAttribute("vector-effect", "non-scaling-stroke");
+  svg.append(line);
+  const marker = document.createElement("span");
+  marker.className = "training-marker";
+  const tip = document.createElement("output");
+  const ticks = document.createElement("div");
+  ticks.setAttribute("aria-hidden", "true");
+  plot.append(ticks, svg, marker, tip);
+  let points = [], index, field, language;
+  function inspect(i) {
+    index = i;
+    const {x, y, row} = points[i ?? points.length - 1];
+    marker.style.left = x + "%";
+    marker.style.top = y + "%";
+    tip.hidden = i == null;
+    if (!tip.hidden) {
+      tip.style.left = x > 50 ? "0" : "auto";
+      tip.style.right = x > 50 ? "auto" : "0";
+      tip.textContent = [row.phase, uiMessage(language, "progress.step", row),
+        uiMessage(language, "progress.epochNumber", row)].filter(Boolean).join(" · ") + "\n" + row[field];
+    }
+  }
+  plot.addEventListener("pointermove", event => {
+    const box = plot.getBoundingClientRect();
+    const x = (event.clientX - box.left) / box.width * 100;
+    inspect(points.reduce((best, point, i) =>
+      Math.abs(point.x - x) < Math.abs(points[best].x - x) ? i : best, 0));
+  });
+  plot.addEventListener("pointerleave", () => inspect(null));
+  plot.addEventListener("blur", () => inspect(null));
+  plot.addEventListener("keydown", event => {
+    if (event.key === "Escape") return inspect(null);
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    const next = (index ?? points.length - 1) + (event.key === "ArrowLeft" ? -1 : 1);
+    inspect(Math.max(0, Math.min(next, points.length - 1)));
+  });
+  plot.draw = (history, selection, label, locale) => {
+    const [split, key] = selection.split(".");
+    const rows = history.filter(row => row.split === split && Number.isFinite(row[key]));
+    const values = rows.map(row => row[key]);
+    const position = row => row.chart_step ?? row.step;
+    const first = position(rows[0]), last = position(rows.at(-1));
+    const min = Math.min(...values), max = Math.max(...values);
+    const pad = (max - min || Math.abs(max) || 1) * .08;
+    const low = min >= 0 ? Math.max(0, min - pad) : min - pad, high = max + pad;
+    const hovered = points[index] && position(points[index].row);
+    field = key;
+    language = locale;
+    plot.setAttribute("aria-label", label + " · " + uiMessage(language, "progress.step", rows.at(-1)) + " · " + values.at(-1));
+    points = rows.map(row => ({row, x: first === last ? 50 : 100 * (position(row) - first) / (last - first),
+      y: 100 * (high - row[key]) / (high - low)}));
+    line.setAttribute("points", points.map(p => p.x + "," + p.y).join(" "));
+    ticks.replaceChildren();
+    const scale = Math.max(Math.abs(high), Math.abs(low));
+    const decimals = Math.max(0, 1 - Math.floor(Math.log10(high - low)));
+    const precision = Math.max(1, Math.min(5, Math.ceil(Math.log10(scale / (high - low))) + 2));
+    const divisions = min === max ? 4 : 3;
+    for (let i = 0; i <= divisions; ++i) {
+      const tick = document.createElement("span");
+      tick.className = "training-y";
+      tick.style.top = (100 * i / divisions) + "%";
+      const value = high - (high - low) * i / divisions;
+      tick.textContent = scale < .001 || scale >= 1e5 || decimals > 6
+        ? trainingNumber(value, precision + 1) : Number(value.toFixed(decimals)).toString();
+      ticks.append(tick);
+    }
+    const intervals = Math.min(points.length - 1, 3);
+    let previous = -Infinity;
+    for (let i = 0; i <= intervals; ++i) {
+      const {x, row} = points[intervals ? Math.round(i * (points.length - 1) / intervals) : 0];
+      if (i && i < intervals && (x - previous < 20 || x > 80)) continue;
+      previous = x;
+      const step = position(row);
+      const tick = document.createElement("span");
+      tick.className = "training-x";
+      tick.style.left = x + "%";
+      tick.textContent = i === 0 ? uiMessage(language, "progress.step", {step}) : step;
+      ticks.append(tick);
+    }
+    const next = points.findIndex(p => position(p.row) === hovered);
+    inspect(next < 0 ? null : next);
+  };
+  return plot;
+}
+
+function trainingCurve() {
+  const area = document.createElement("div");
+  area.className = "training-view";
+  const readings = document.createElement("dl");
+  readings.className = "training-readings";
+  readings.tabIndex = 0;
+  const note = document.createElement("span");
+  note.className = "training-note";
+  const loss = document.createElement("dd"), rate = document.createElement("dd");
+  const lossLabel = document.createElement("dt"), rateLabel = document.createElement("dt");
+  readings.append(lossLabel, loss, rateLabel, rate);
+  const details = document.createElement("details");
+  details.className = "training-curve";
+  const title = document.createElement("summary");
+  const metric = document.createElement("select");
+  metric.dataset.selectionMenu = "navigation";
+  const plot = trainingPlot();
+  details.append(title, metric, plot);
+  area.append(readings, note, details);
+  let history, language, version, attempt;
+  function draw() {
+    if (details.open && metric.value) plot.draw(history, metric.value, metric.selectedOptions[0].label, language);
+  }
+  details.addEventListener("toggle", draw);
+  metric.addEventListener("change", draw);
+  area.update = (detail, locale) => {
+    const latest = detail.history.at(-1);
+    const next = [detail.attempt, displayLocale(locale), latest.phase, latest.step, latest.split].join("/");
+    if (version === next) return;
+    if (attempt !== detail.attempt) {
+      details.open = false;
+      metric.replaceChildren();
+    }
+    version = next;
+    attempt = detail.attempt;
+    language = locale;
+    history = detail.history;
+    const train = history.findLast(row => row.split === "train") || latest;
+    lossLabel.textContent = uiMessage(language, train.split === "val" ? "progress.validationLoss" : "progress.total");
+    rateLabel.textContent = uiMessage(language, "progress.rate");
+    loss.textContent = trainingNumber(train.loss);
+    rate.textContent = trainingNumber(latest.learning_rate);
+    note.textContent = trainingReading(train, language, latest)
+      + (detail.sampled ? " · " + uiMessage(language, "progress.sampled") : "");
+    readings.setAttribute("aria-label", note.textContent);
+    title.textContent = uiMessage(language, "progress.curve");
+    metric.setAttribute("aria-label", uiMessage(language, "progress.metric"));
+    const labels = {loss: "progress.total", sr_loss: "progress.signal", cca_loss: "progress.alignment",
+      classification_loss: "progress.classification", learning_rate: "progress.rate",
+      classifier_learning_rate: "progress.classifierRate", backbone_learning_rate: "progress.backboneRate",
+      acc: "summary.field.accuracy", kappa: "summary.field.cohenKappa", macro_f1: "summary.field.macroF1",
+      best_val_loss: "progress.bestValidation"};
+    const options = new Map();
+    for (const row of history) {
+      for (const [field, value] of Object.entries(row)) {
+        if (["step", "epoch", "window_steps", "chart_step"].includes(field) || !Number.isFinite(value)) continue;
+        if (row.split === "val" && field === "learning_rate" && train.split === "train") continue;
+        if (field === "best_val_loss" && row.split === "train") continue;
+        const key = row.split + "." + field;
+        if (options.has(key)) continue;
+        const label = labels[field] ? uiMessage(language, labels[field]) : field.replaceAll("_", " ").toUpperCase();
+        options.set(key, row.split === "train" || field === "best_val_loss" ? label : field === "loss" ? uiMessage(language, "progress.validationLoss")
+          : uiMessage(language, "progress.validation") + " · " + label);
+      }
+    }
+    const selection = metric.value && metric.dataset.hasTrain === "true" ? metric.value : "train.loss";
+    metric.dataset.hasTrain = String(options.has("train.loss"));
+    const choices = Array.from(options, ([key, label]) => new Option(label, key));
+    if (choices.some((option, i) => option.label !== metric.options[i]?.label || option.value !== metric.options[i]?.value)
+        || choices.length !== metric.options.length) {
+      metric.replaceChildren(...choices);
+      if (options.has(selection)) metric.value = selection;
+    }
+    plot.hidden = !choices.length;
+    draw();
+  };
+  return area;
+}
+
 function executionProgressPanel() {
   const panel = document.createElement("div"); panel.className = "execution-progress";
   const row = document.createElement("div"); row.className = "execution-progress-row";
@@ -14618,7 +14963,7 @@ function executionProgressPanel() {
   phase.hidden = true;
   panel.append(row, phase, measure);
 
-  let anchor = null, timer = null, shown = null;
+  let anchor = null, timer = null, shown = null, curve = null;
   function showElapsed(now) {
     const elapsed = (now - anchor.startedAt) / 1000;
     const seconds = Math.max(anchor.displayed, Math.floor(elapsed));
@@ -14658,6 +15003,13 @@ function executionProgressPanel() {
       timer = null;
       duration.title = "";
       updateProgressText(duration, "");
+    }
+    if (detail?.history?.length) {
+      curve ??= panel.appendChild(trainingCurve());
+      curve.update(detail, language);
+    } else if (curve) {
+      curve.remove();
+      curve = null;
     }
     if (!detail) return;
     updateProgressText(label, detail.name);
@@ -14711,7 +15063,8 @@ function scientificProgress(progress, language, operation, key) {
   return {
     phase: phase ? uiMessage(language, phase) : null,
     elapsed: inference ? progress.inference_elapsed_seconds ?? progress.elapsed_seconds : progress.elapsed_seconds,
-    key: JSON.stringify([key, progress.phase]),
+    key: JSON.stringify([key, progress.phase]), attempt: key, history: progress.history, sampled: progress.history_sampled,
+    name: typeof operation === "string" ? operation : undefined,
     completed: working ? progress.completed : null,
     total: working ? progress.total : null
   };
@@ -18812,6 +19165,10 @@ function nativeRenderResults() {
     img.src = url; figure.append(img, caption); container.append(figure);
   };
   if (call.preview) {
+    if (call.preview.training_summary?.train) {
+      section.append(bindLocaleText(nativeText('p', ''), nativeLanguage(),
+        locale => trainingReading(call.preview.training_summary.train, locale)));
+    }
     const values = [[null, call.preview.return_value], ...Object.entries(call.preview.modified_inputs || {})];
     for (const [name, value] of values) {
       const heading = name === null ? nativeMessage('h4', 'native.returnValue')

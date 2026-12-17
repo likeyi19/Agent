@@ -11,6 +11,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from agent.tools.models.training_checkpoint import TrainingState, discover, directory
+from agent.tools.training_history import TrainingHistory, attempt_path
 
 
 TASKS = ('UFE','SCA','DI','RDI','OSP','PT')
@@ -28,9 +29,9 @@ class Rows(Dataset):
         if self.task == 'SCA':
             return x, i%2
         if self.task in ('OSP','RDI'):
-            row = x, x, i%2, x, x
+            row = x, x, i%2, x, i%2
         else:
-            row = x, x, x, x
+            row = x, x, x, i%2
         return (*row, i%2) if self.task in ('OSP','PT') else row
 
 
@@ -41,7 +42,7 @@ class Network(torch.nn.Linear):
         if 'target' in kwargs:
             return y, y.square().mean()
         return dict(transformer_outputs=y[:,None,:], sr_loss=y.square().mean(),
-                    cca_loss=y.abs().mean(), predicted_cca_accessibility=None)
+                    cca_loss=y.abs().mean(), predicted_cca_accessibility=y[:, 0].detach().tolist())
 
 
 class Head(torch.nn.Linear):
@@ -54,7 +55,7 @@ def attempt(path):
     return dict(root=str(path), run=path.name, step='train', attempt=1)
 
 
-def run(path, task, branch):
+def run(path, task, branch, *, logging=False):
     from epiagent import train
     from torch.optim.optimizer import register_optimizer_step_post_hook
     random.seed(23)
@@ -68,6 +69,7 @@ def run(path, task, branch):
     parent = discover([attempt(path/'partial')], 'latest') if branch == 'resume' else None
     state = TrainingState(attempt(root), task, parent)
     model._agent_resume = state
+    model._history_observer = TrainingHistory(root, attempt(root))
     if branch == 'partial':
         save = state.complete
         def stop(step, counters):
@@ -85,7 +87,7 @@ def run(path, task, branch):
     observer = register_optimizer_step_post_hook(updates)
     try:
         getattr(train,'fine_tune_epiagent_for_'+name)(*args, loader, device='cpu', save_dir=root,
-            num_steps=8, warmup_steps=4, save_steps=3, is_logging=False, **kwargs)
+            num_steps=8, warmup_steps=4, save_steps=3, log_steps=2, is_logging=logging, **kwargs)
     except InterruptedError:
         assert branch == 'partial'
     else:
@@ -117,6 +119,24 @@ def test_fresh_process(tmp_path):
         def trace(branch):
             return json.loads((root/branch/'trace.json').read_text())
         assert trace('full') == trace('partial') + trace('resume')
+        history = attempt_path(attempt(root/'full')).read_bytes()
+        assert attempt_path(attempt(root/'resume')).read_bytes() == history
+        partial = attempt_path(attempt(root/'partial')).read_bytes()
+        assert history.startswith(partial) and len(partial.splitlines()) == 2
+        import csv
+        rows = list(csv.DictReader(history.decode().splitlines(), delimiter='\t'))
+        assert [int(row['step']) for row in rows] == [2, 4, 6, 8]
+        if task not in ('PT', 'OSP'):
+            assert all(row['acc' if task == 'SCA' else 'auroc'] for row in rows)
+        assert [int(row['epoch']) for row in rows] == [1, 1, 2, 2]
+        rates = [item['lrs'][0] for item in trace('full') if 'lrs' in item]
+        assert [float(row['learning_rate']) for row in rows] == (rates[3::4] if task == 'RDI' else rates[1::2])
+        for row in rows:
+            expected = (float(row['classification_loss']) if task == 'SCA' else
+                        float(row['sr_loss']) + float(row['cca_loss']))
+            if task in ('RDI','OSP'):
+                expected += (-.1 if task == 'RDI' else .01) * float(row['classification_loss'])
+            assert float(row['loss']) == pytest.approx(expected)
         assert sum('lrs' in item for item in trace('full')) == (16 if task=='RDI' else 8)
         for output in ('model.pth','optimizer.pt', *(['classifier.pth'] if task in ('RDI','OSP') else [])):
             equal(*(torch.load(root/part/output, weights_only=True, map_location='cpu') for part in ('full','resume')))
@@ -141,7 +161,7 @@ if __name__ == '__main__':
     for task in TASKS:
         root = Path(sys.argv[1])/task
         root.mkdir(exist_ok=True)
-        run(root,task,sys.argv[2])
+        run(root, task, sys.argv[2], logging=task not in ('PT', 'OSP'))
 
 
 def test_atomic_and_restore_boundaries(tmp_path):
@@ -160,6 +180,12 @@ def test_atomic_and_restore_boundaries(tmp_path):
         state = TrainingState(attempt(root), contract, parent, **kwargs)
         state.begin(loader, horizon, 2, dict(model=model), {})
         return state, model
+    labels, _ = start('labels', axes='A,B')
+    next(labels.batches())
+    labels.complete(3, dict(skips=0))
+    with pytest.raises(ValueError, match='output labels'):
+        start('reordered', parent=discover([labels.attempt], 'latest'), warm_start=True, axes='B,A')
+
     original, model = start('first')
     next(original.batches())
     original.complete(3, dict(skips=1))
@@ -171,12 +197,20 @@ def test_atomic_and_restore_boundaries(tmp_path):
                                    dict(horizon=5,extra_steps=1),dict(warm_start=True,extra_steps=1)]):
         with pytest.raises(ValueError):
             start(f'mismatch-{index}',parent=pin,**options)
-    state, branch = start('warm', parent=pin, warm_start=True)
+    state, branch = start('warm', parent=pin, warm_start=True, contract='different', source_sha256='new')
     equal(model.state_dict(), branch.state_dict())
     assert state.step == 0
-    state, branch = start('resume', parent=pin, horizon=6, extra_steps=3)
+    assert receipt['provenance']['native']['train']
+    # Runtime provenance can differ without changing the batch stream or training contract.
+    from unittest.mock import patch
+    with patch('agent.tools.models.epiagent_stages._native_sources', return_value={'train': 'updated'}):
+        state, branch = start('resume', parent=pin, horizon=6, extra_steps=3)
+    assert state.provenance['native'] != receipt['provenance']['native']
     equal(model.state_dict(), branch.state_dict())
     assert state.step == 3
+    incompatible = TrainingState(attempt(tmp_path/'incompatible'), 'different', pin, warm_start=True)
+    with pytest.raises(RuntimeError, match='size mismatch'):
+        incompatible.begin(loader, 3, 2, dict(model=Network(7, 2)), {})
     root = tmp_path/'first'
     (root/'optimizer.pt').write_bytes(b'corrupt')
     _, branch = start('weights-only', parent=pin, warm_start=True)
@@ -295,7 +329,7 @@ def test_preparation_distinguishes_parents_and_rechecks_digest(tmp_path,monkeypa
         state.begin(loader,8,3,dict(model=Network(4,2)),{})
         next(state.batches())
         state.complete(3,dict(skips=0))
-        attempts.append((state.attempt,dict(method='epiagent',input_path=source.path,seed=number)))
+        attempts.append((state.attempt,dict(method='epiagent',input_path=source.path,seed=number),{}))
     def stored(tool,with_arguments):
         assert tool==TRAIN and with_arguments
         return attempts
@@ -318,6 +352,9 @@ def test_preparation_distinguishes_parents_and_rechecks_digest(tmp_path,monkeypa
     with pytest.raises(ScientificInputRequired) as restart:
         prepare_parent(TRAIN,dict(args,resume_checkpoint=right,warm_start=True),context)
     assert restart.value.requirements[0].argument=='steps'
+    restart = prepare_parent(TRAIN, dict(args, resume_checkpoint=right, warm_start=True, steps=2,
+                                         seed=999, learning_rate=.25), context)
+    assert restart['seed'] == 999 and restart['learning_rate'] == .25
     unique = prepare_parent(TRAIN, dict(args, seed=1), context)
     assert unique['resume_checkpoint'] == right
     (directory(attempts[1][0])/'000000000003.pt').write_bytes(b'corrupt')
@@ -327,3 +364,128 @@ def test_preparation_distinguishes_parents_and_rechecks_digest(tmp_path,monkeypa
     with pytest.raises(ValueError, match='integrity'):
         restore.begin(loader, 8, 3, dict(model=Network(4, 2)), {})
     assert prepare_parent(TRAIN,dict(args,resume_checkpoint=left),context)['seed']==0
+
+
+def test_prior_effective_settings_and_batch_stream(tmp_path, monkeypatch):
+    from agent.tools.analysis import cell_representation as rep
+    from agent.tools.analysis.native_callable import same_training_inputs
+
+    args = dict(input_path='a', output_dir=str(tmp_path), method='epiagent', species='human',
+                assembly='hg38', steps=8)
+    for tool, scheduler in [(rep.TRAIN, 'LambdaLR'), (rep.DI, 'NoamLR'), (rep.PT_TRAIN, 'LambdaLR')]:
+        previous = dict(args, condition_column='treatment', control_label='ctrl') if tool == rep.PT_TRAIN else args
+        parent = dict(arguments=previous, manifest_sha256=None)
+        def check(**updates):
+            current = rep.effective_options(tool, dict(previous, **updates))
+            rep.training_contract(tool, current, [], parent, 'sha')
+        check(batch_size=2, scheduler=scheduler, learning_rate=5e-5, warmup_steps=10000,
+              steps=12, device='cpu', log_steps=2)
+        for key, value in dict(batch_size=4, learning_rate=.1, warmup_steps=10, max_length=3,
+                               scheduler='LambdaLR' if scheduler == 'NoamLR' else 'NoamLR',
+                               seed=99, input_path='b').items():
+            with pytest.raises(ValueError, match=key):
+                check(**{key:value})
+
+    # Published effective values and source pins are evidence even when the
+    # original invocation omitted the native parameter.
+    manifest = dict(sources=['original'], training=dict(training_config=dict(learning_rate=.003)))
+    monkeypatch.setattr(rep.OWNERS[rep.TRAIN], 'load', lambda path, pin:(manifest, pin))
+    parent = dict(arguments=args, manifest_sha256='pin')
+    settings = rep.effective_options(rep.TRAIN, args)
+    with pytest.raises(ValueError, match='input files'):
+        rep.training_contract(rep.TRAIN, settings, ['changed'], parent)
+    with pytest.raises(ValueError, match='learning_rate'):
+        rep.training_contract(rep.TRAIN, settings, ['original'], parent)
+    rep.training_contract(rep.TRAIN, dict(settings, learning_rate=.003), ['original'], parent)
+
+    name = 'train.fine_tune_epiagent_for_UFE'
+    inputs = dict(model=dict(adapter='model', device='cuda'), train_dataloader=dict(
+        adapter='cell_loader', sha256='a', options=dict(dataset='CellDatasetForUFE')))
+    saved = dict(inputs=inputs, parameters={})
+    def native(**options):
+        current = dict(model=dict(adapter='model', device='cpu'), train_dataloader=dict(
+            inputs['train_dataloader'], options=dict(dataset='CellDatasetForUFE', **options)))
+        return same_training_inputs(name, saved, current, dict(device='cpu', learning_rate=5e-5))
+    assert native(batch_size=1, shuffle=False, drop_last=False, dataset_kwargs={'max_length':8192})
+    for changes in [dict(shuffle=True), dict(batch_size=2), dict(drop_last=True),
+                    dict(dataset_kwargs={'max_length':32})]:
+        assert not native(**changes)
+    assert not same_training_inputs(name, saved, inputs, dict(warmup_steps=1))
+
+
+def test_warm_start_ordered_labels_and_decoder(tmp_path, monkeypatch):
+    from agent.tools.analysis import cell_representation as rep
+    from agent.tools.analysis.native_callable_worker import check_training_labels
+    from types import SimpleNamespace
+    from agent.tools.models import training_checkpoint as ck
+    from agent.tools.models.epiagent_pt import _axes
+    from agent.tools._file_identity import file_closure
+    import pandas as pd
+
+    def bindings(labels):
+        return dict(model=dict(adapter='model', classes=labels),
+                    train_dataloader=dict(adapter='cell_loader', options={'classes':labels}))
+    saved = bindings(['B','T'])
+    objects = dict(model=SimpleNamespace(_agent_classes=['T','B']), train_dataloader=SimpleNamespace(dataset=None))
+    with pytest.raises(ValueError, match='ordered classifier'):
+        check_training_labels(saved, bindings(['T','B']), objects)
+    objects['model']._agent_classes = ['B','T']
+    current = bindings(['B','T'])
+    current['train_dataloader']['sha256'] = 'other-input'
+    check_training_labels(saved, current, objects)
+    objects['train_dataloader'].dataset = SimpleNamespace(perturbation_labels=['stimulated','resting'])
+    with pytest.raises(ValueError, match='ordered perturbation'):
+        check_training_labels(saved, current, objects)
+
+    origin = tmp_path/'original'
+    origin.mkdir()
+    table = origin/'decoder.tsv.gz'
+    pd.DataFrame(dict(canonical_index=[2,1], ccre=['c','b'])).to_csv(table, sep='\t', index=False)
+    graph = dict(genes=['A','B'])
+    manifest = dict(training=dict(graph=graph, classes=['B','T'], batches=['x','y']), files=file_closure([table]))
+    loader = DataLoader(Rows('UFE'), batch_size=2)
+    state = TrainingState(attempt(origin), 'original', source_sha256='old')
+    state.begin(loader, 3, 2, dict(model=Network(4, 2)), {})
+    next(state.batches())
+    state.complete(3, dict(skips=0))
+    # The ec0c328 receipt has no ordered axes or standalone scientific contract.
+    record = json.loads((origin/'resume.json').read_text())
+    record.pop('checkpoint')
+    record.pop('axes')
+    record.pop('provenance')
+    record['signature'] = record.pop('continuation')
+    key = ck.digest(record)
+    ck.atomic(state.folder/f'{3:012}-{key}.json', lambda f:f.write(json.dumps(record).encode()))
+    pointer = discover([state.attempt], key)
+    exact = TrainingState(attempt(tmp_path/'stream'), 'original', pointer, source_sha256='old')
+    with pytest.raises(ValueError, match='batch position'):
+        exact.begin(DataLoader(Rows('UFE'), batch_size=6), 4, 1, dict(model=Network(4,2)), {})
+    for tool, expected, wrong in [
+        (rep.CLASSIFIER, ['B','T'], [['T','B']]),
+        (rep.RDI, ['x','y'], [['y','x']]),
+        (rep.PT_TRAIN, _axes(graph, [2,1]), [_axes(dict(genes=['B','A']), [2,1]), _axes(graph, [1,2])]),
+    ]:
+        old = dict(input_path='a', output_dir=str(origin), method='epiagent', species='human', assembly='hg38', steps=3)
+        if tool == rep.PT_TRAIN:
+            old.update(condition_column='condition', control_label='control')
+        parent = dict(pointer, arguments=old, manifest_sha256=None, source_sha256='old')
+        current = rep.effective_options(tool, dict(old, warm_start=True, batch_size=9, learning_rate=.1))
+        rep.training_contract(tool, current, [], parent, 'old')
+        current['input_path'] = 'b'
+        with pytest.raises(ValueError, match='Cannot establish ordered'):
+            rep.training_contract(tool, current, [], parent, 'new')
+        parent['manifest_sha256'] = 'pin'
+        monkeypatch.setattr(rep.OWNERS[tool], 'load', lambda path, pin:(manifest,pin))
+        rep.training_contract(tool, current, [], parent, 'new')
+        def restore(axes, name):
+            model = Network(4, 2)
+            ck.attach(model, dict(_checkpoint=dict(attempt=attempt(tmp_path/(tool+name)),
+                contract='new', parent=parent, source_sha256='new', warm_start=True)), axes=axes)
+            model._agent_resume.begin(loader, 2, 1, dict(model=model), {})
+        restore(expected, 'ok')
+        for i, axes in enumerate(wrong):
+            with pytest.raises(ValueError, match='ordered perturbation genes' if tool == rep.PT_TRAIN else 'ordered classifier labels'):
+                restore(axes, str(i))
+    table.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='decoder feature table changed'):
+        rep.training_contract(tool, current, [], parent, 'new')

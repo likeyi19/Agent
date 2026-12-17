@@ -90,7 +90,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
         lambda _: load_model(checkpoint, ARCHITECTURE, device, from_backbone=True))
     tfidf.obsm['cell_embeddings_zero_shot'] = zero
     from agent.tools.training_progress import observe_trainer
-    observe_trainer(model)
+    observe_trainer(model, root)
     budget = options.get('ot_max_iterations', 2_000_000)
     grouping = column if mode == 'cell_type' else None
     saved = stages.matching(budget, mode=mode, condition_column=condition,
@@ -127,7 +127,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
     from .training_checkpoint import attach
     if options.get('save_steps') is not None:
         config['save_steps'] = options['save_steps']
-    attach(model, options, pairs=rows[fields[:4]].astype(str).values.tolist())
+    attach(model, options, axes=labels, pairs=rows[fields[:4]].astype(str).values.tolist())
     fine_tune_epiagent_for_OSP(model, head, loader, device=device, save_dir=str(root), **config)
     import inspect
     config.setdefault('save_steps', inspect.signature(fine_tune_epiagent_for_OSP).parameters['save_steps'].default)

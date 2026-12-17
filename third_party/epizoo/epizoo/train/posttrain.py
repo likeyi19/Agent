@@ -122,14 +122,16 @@ class EpiZooXPostTrainer:
 
                 step_out = self.train_step(batch)
                 self.global_step += 1
-                if observer is not None:
-                    observer(self.global_step, self.cfg.max_steps, self.optimizer_updates)
-
                 self._update_running(running, step_out)
 
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_step(running)
                     running = self._empty_running()
+                elif self.global_step == self.cfg.max_steps and hasattr(self, "_history_observer"):
+                    self._log_step(running, partial=True)
+
+                if observer is not None:
+                    observer(self.global_step, self.cfg.max_steps, self.optimizer_updates)
 
                 if self.global_step % self.cfg.save_steps == 0:
                     self.save_checkpoint()
@@ -334,7 +336,7 @@ class EpiZooXPostTrainer:
             running["cca_labels"].extend(step_out["cca_labels"][:remain])
             running["cca_logits"].extend(step_out["cca_logits"][:remain])
 
-    def _log_step(self, running: Dict):
+    def _log_step(self, running: Dict, partial=False):
         steps = max(1, running["steps"])
         lr = self.scheduler.get_last_lr()[0]
 
@@ -342,10 +344,19 @@ class EpiZooXPostTrainer:
         sr_loss = running["sr_loss"] / steps
         cca_loss = running["cca_loss"] / steps
 
-        cca_metrics = compute_cca_metrics(
+        cca_metrics = {} if partial else compute_cca_metrics(
             labels=running["cca_labels"],
             logits=running["cca_logits"],
         )
+
+        if hasattr(self, "_history_observer"):
+            self._history_observer(self.global_step, (self.global_step - 1) // len(self.train_loader) + 1,
+                                   loss, lr, window_steps=steps, sr_loss=sr_loss,
+                                   cca_loss=cca_loss if self.cfg.mode == "sr_cca" else None,
+                                   cca_pos_acc=cca_metrics.get("pos_acc"), cca_neg_acc=cca_metrics.get("neg_acc"),
+                                   auroc=cca_metrics.get("auroc"), auprc=cca_metrics.get("auprc"))
+        if partial:
+            return
 
         print(
             f"Step {self.global_step} | "

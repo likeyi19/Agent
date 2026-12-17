@@ -140,14 +140,14 @@ class EpiZooFinetuneTrainer:
 
                 step_out = self.train_step(batch)
                 self.global_step += 1
-                if observer is not None:
-                    observer(self.global_step,self.cfg.max_steps,getattr(self,'optimizer_updates',None))
-
                 self._update_running(running, step_out)
 
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_step(running)
                     running = self._empty_running()
+
+                if observer is not None and self.global_step < self.cfg.max_steps:
+                    observer(self.global_step, self.cfg.max_steps, getattr(self, "optimizer_updates", None))
 
                 if self.global_step % self.cfg.save_steps == 0:
                     self.save_checkpoint()
@@ -157,6 +157,8 @@ class EpiZooFinetuneTrainer:
 
         if running["steps"]:
             self._log_step(running)
+        if observer is not None:
+            observer(self.global_step, self.cfg.max_steps, getattr(self, "optimizer_updates", None))
         print("Fine-tuning finished.")
         return self.model
 
@@ -423,6 +425,13 @@ class EpiZooFinetuneTrainer:
             labels=running["cca_labels"],
             logits=running["cca_logits"],
         )
+
+        if hasattr(self, "_history_observer"):
+            self._history_observer(self.global_step, (self.global_step - 1) // len(self.train_loader) + 1,
+                                   loss, lr, window_steps=steps, sr_loss=sr_loss,
+                                   cca_loss=cca_loss if self.cfg.mode == "sr_cca" else None,
+                                   cca_pos_acc=cca_metrics["pos_acc"], cca_neg_acc=cca_metrics["neg_acc"],
+                                   auroc=cca_metrics["auroc"], auprc=cca_metrics["auprc"])
 
         print(
             f"Step {self.global_step} | "

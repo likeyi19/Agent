@@ -1,5 +1,7 @@
 """Bind a measured human perturbation panel to native EpiAgent training and inference."""
 import gzip
+from hashlib import sha256
+from io import BytesIO
 import json
 import tempfile
 from contextlib import nullcontext
@@ -94,6 +96,21 @@ def training_population(data, options, resources):
     return names, graph, supervised, eligible
 
 
+def _axes(graph, axis):
+    return graph['genes'], sha256(np.asarray(axis, dtype='<i8').tobytes()).hexdigest()
+
+
+def saved_axes(root, training, files):
+    """Inspect only the pinned decoder table, from the same bytes used for verification."""
+    path = root / 'decoder.tsv.gz'
+    pin = next(row for row in files if row['path'] == str(path))
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != pin['sha256']:
+        raise ValueError('Checkpoint decoder feature table changed')
+    axis = pd.read_csv(BytesIO(raw), compression='gzip', sep='\t', usecols=['canonical_index'])
+    return _axes(training['graph'], axis.canonical_index)
+
+
 def train(data, checkpoint, frequency, root, options, provenance, bindings, resources, *, prior=None, sources=()):
     from .epiagent_stages import TrainingInputs
     from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
@@ -121,7 +138,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
 
     model, tfidf, sentences, zero = stages.prepare(data, frequency, options, bindings, 'EpiAgent_PT',
         build, graph=graph)
-    observe_trainer(model)
+    observe_trainer(model, root)
     labels = data.obs[column]
     contexts = data.obs[context].to_numpy() if context else np.full(data.n_obs, 'all')
     cell_ids = data.obs_names.to_numpy()
@@ -164,9 +181,8 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     from .training_checkpoint import attach
     if options.get('save_steps') is not None:
         native_options['save_steps'] = options['save_steps']
-    from hashlib import sha256
     attach(model, options, graph=graph, supervised=supervised, pairs=examples,
-           axis=sha256(np.asarray(axis, dtype='<i8').tobytes()).hexdigest())
+           axes=_axes(graph, axis))
     fine_tune_epiagent_for_UFE(model, loader, device=device, save_dir=str(root), **native_options)
     phase('saving_checkpoint')
     if not hasattr(model, '_agent_resume'):

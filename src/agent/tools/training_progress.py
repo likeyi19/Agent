@@ -126,21 +126,31 @@ def _due(done, total, now, last):
     return done in (0, 1, total) or now - last >= 1.5
 
 
-def observe_trainer(owner):
+def observe_trainer(owner, root=None, *, record=True, history=None):
+    from .training_history import TrainingHistory
     value = current()
+    if root is not None or value is not None:
+        history = history or TrainingHistory(root, value)
+        if record:
+            owner._history_observer = history
     if value is None:
         return
     last = 0.
+    displayed = False
 
     def iteration(done, total, updates):
-        nonlocal last
+        nonlocal last, displayed
         now = time.monotonic()
-        if not _due(done, total, now, last):
+        if not _due(done, total, now, last) and (displayed or not history.curves):
             return
         observation = dict(phase='iterations_complete' if done == total else 'training',
                            completed=done, total=total)
         if updates is not None:
             observation.update(updates=updates, skipped=done - updates)
+        if history.curves:
+            observation['history'] = history.live()
+            observation['history_sampled'] = any(c.stride > 1 for c in history.curves.values())
+            displayed = True
         _write(value, observation)
         last = now
 
@@ -212,6 +222,9 @@ def view(run, step):
         elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(step.started_at)
         inference = step.tool_name in _INFERENCE or obs['phase'] in _INFERENCE_PHASES
         result = dict(phase=obs['phase'], elapsed_seconds=max(0, int(elapsed.total_seconds())))
+        if obs.get('history'):
+            result['history'] = obs['history']
+            result['history_sampled'] = obs.get('history_sampled', False)
         done, total = obs.get('completed'), obs.get('total')
         if type(done) is int and type(total) is int and total > 0 and 0 <= done <= total:
             result.update(completed=done, total=total)

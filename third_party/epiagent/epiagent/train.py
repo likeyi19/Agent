@@ -114,8 +114,10 @@ def fine_tune_epiagent_for_UFE(
     steps_in_epoch = len(train_dataloader)
     model.train()
 
-    # Initialize loss tracking variables
-    if is_logging:
+    history = getattr(model, '_history_observer', None)
+    collect = is_logging or history is not None
+    window_steps = 0
+    if collect:
         total_cca_loss = 0.0
         total_sr_loss = 0.0
         step_cca_loss = 0.0
@@ -133,6 +135,9 @@ def fine_tune_epiagent_for_UFE(
             dict(model=model, optimizer=optimizer, scheduler=lr_scheduler, scaler=scaler),
             dict(task='UFE', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
                  optimizer_fused=optimizer_fused))
+        if counters.get('window'):
+            (window_steps, step_cca_loss, step_sr_loss,
+             cell_ccre_accessibility_list, predicted_ccre_accessibility_list) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
         if global_step and observer is not None:
@@ -181,17 +186,22 @@ def fine_tune_epiagent_for_UFE(
             lr_scheduler.step()
 
             global_step += 1
-            if observer is not None:
-                observer(global_step, num_steps, global_step-skipped_updates)
+            due = collect and global_step % log_steps == 0
+            report = due or (history is not None and global_step == num_steps)
+            if collect:
+                window_steps += 1
+                cca_value = cca_loss.item() if is_logging else cca_loss.detach()
+                step_cca_loss = step_cca_loss + cca_value
+                sr_value = sr_loss.item() if is_logging else sr_loss.detach()
+                step_sr_loss = step_sr_loss + sr_value
+                if report:
+                    avg_cca_loss = float(step_cca_loss) / window_steps
+                    avg_sr_loss = float(step_sr_loss) / window_steps
+                    avg_total_loss = avg_cca_loss + avg_sr_loss
 
-            # Update loss tracking variables if logging is enabled
             if is_logging:
-                # Accumulate losses
-                total_cca_loss += cca_loss.item()
-                total_sr_loss += sr_loss.item()
-                step_cca_loss += cca_loss.item()
-                step_sr_loss += sr_loss.item()
-
+                total_cca_loss += cca_value
+                total_sr_loss += sr_value
                 # Collect accessibility labels and predictions (limit to 10,000 for efficiency)
                 if len(cell_ccre_accessibility_list) < 10000:
                     cell_ccre_accessibility_list.extend(
@@ -200,12 +210,7 @@ def fine_tune_epiagent_for_UFE(
                     predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
 
                 # Log training details every `log_steps` steps
-                if (global_step % log_steps) == 0:
-
-                    avg_cca_loss = step_cca_loss / log_steps
-                    avg_sr_loss = step_sr_loss / log_steps
-                    avg_total_loss = avg_cca_loss + avg_sr_loss
-
+                if due:
                     logging.info(
                         f"Epoch [{epoch + 1}/{num_epochs}], Step [{step + 1}/{steps_in_epoch}], "
                         f"Total Loss: {avg_total_loss:.4f}, CCA Loss: {avg_cca_loss:.4f}, "
@@ -251,15 +256,28 @@ def fine_tune_epiagent_for_UFE(
                         f"AUROC: {auroc:.4f}, AUPRC: {auprc:.4f}"
                     )
 
-                    # Reset step losses and lists
-                    step_cca_loss = 0.0
-                    step_sr_loss = 0.0
+                    # Reset metric samples
                     cell_ccre_accessibility_list = []
                     predicted_ccre_accessibility_list = []
 
+            if report:
+                if history is not None:
+                    measured = is_logging and due
+                    history(global_step, epoch + 1, avg_total_loss, iteration_lrs[0],
+                        cca_loss=avg_cca_loss, sr_loss=avg_sr_loss,
+                        cca_pos_acc=ps_acc if measured else None, cca_neg_acc=ns_acc if measured else None,
+                        auroc=auroc if measured else None, auprc=auprc if measured else None,
+                        window_steps=window_steps, lr_timing='iteration')
+                window_steps = 0
+                step_cca_loss = step_sr_loss = 0.0
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
+
             # Save the model checkpoint every `save_steps` steps
             if state is not None:
-                state.complete(global_step, dict(skips=skipped_updates))
+                window = (window_steps, step_cca_loss, step_sr_loss,
+                          cell_ccre_accessibility_list, predicted_ccre_accessibility_list) if window_steps else None
+                state.complete(global_step, dict(window=window, skips=skipped_updates))
             elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
@@ -373,9 +391,10 @@ def fine_tune_epiagent_for_SCA(
     total_steps = num_steps
     model.train()
 
-    # Initialize loss tracking variables
-    if is_logging:
-        total_classification_loss = 0.0
+    history = getattr(model, '_history_observer', None)
+    collect = is_logging or history is not None
+    window_steps = 0
+    if collect:
         step_classification_loss = 0.0
         cell_type_labels_list = []
         predicted_cell_type_list = []
@@ -389,6 +408,9 @@ def fine_tune_epiagent_for_SCA(
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler),
             dict(task='SCA', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
                  optimizer_fused=optimizer_fused))
+        if counters.get('window'):
+            (window_steps, step_classification_loss,
+             cell_type_labels_list, predicted_cell_type_list) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
         if global_step and observer is not None:
@@ -417,21 +439,22 @@ def fine_tune_epiagent_for_SCA(
             # Backpropagation with mixed precision
             scaler.scale(classification_loss).backward()
             previous_scale = scaler.get_scale()
+            iteration_lr = optimizer.param_groups[0]['lr']
             scaler.step(optimizer)
             scaler.update()
             skipped_updates += int(scaler.get_scale() < previous_scale)
             scheduler.step()
 
             global_step += 1
-            if observer is not None:
-                observer(global_step, num_steps, global_step-skipped_updates)
-
-            # Update loss tracking variables if logging is enabled
-            if is_logging:
-                # Accumulate losses
-                total_classification_loss += classification_loss.item()
+            due = collect and global_step % log_steps == 0
+            report = due or (history is not None and global_step == num_steps)
+            if collect:
+                window_steps += 1
                 step_classification_loss += classification_loss.item()
+                if report:
+                    avg_classification_loss = float(step_classification_loss) / window_steps
 
+            if is_logging:
                 # Collect true labels and predicted labels
                 cell_type_labels_list.extend(cell_type_labels.cpu().numpy().tolist())
                 # Obtain predicted class indices
@@ -439,9 +462,7 @@ def fine_tune_epiagent_for_SCA(
                 predicted_cell_type_list.extend(predicted_classes.cpu().numpy().tolist())
 
                 # Log training details every `log_steps` steps
-                if (global_step % log_steps) == 0:
-                    avg_classification_loss = step_classification_loss / log_steps
-
+                if due:
                     # Calculate performance metrics
                     classification_acc, classification_kappa, classification_macro_f1 = _calculate_classification_metrics(
                         cell_type_labels_list,
@@ -456,14 +477,28 @@ def fine_tune_epiagent_for_SCA(
                         f"Macro F1: {classification_macro_f1:.4f}"
                     )
 
-                    # Reset step losses and lists
-                    step_classification_loss = 0.0
+                    # Reset metric samples
                     cell_type_labels_list = []
                     predicted_cell_type_list = []
 
+            if report:
+                if history is not None:
+                    measured = is_logging and due
+                    history(global_step, (global_step - 1) // len(train_dataloader) + 1, avg_classification_loss, iteration_lr,
+                        classification_loss=avg_classification_loss,
+                        acc=classification_acc if measured else None, kappa=classification_kappa if measured else None,
+                        macro_f1=classification_macro_f1 if measured else None,
+                        window_steps=window_steps, lr_timing='iteration')
+                window_steps = 0
+                step_classification_loss = 0.0
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
+
             # Save the model checkpoint every `save_steps` steps
             if state is not None:
-                state.complete(global_step, dict(skips=skipped_updates))
+                window = (window_steps, step_classification_loss,
+                          cell_type_labels_list, predicted_cell_type_list) if window_steps else None
+                state.complete(global_step, dict(window=window, skips=skipped_updates))
             elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
@@ -599,8 +634,10 @@ def fine_tune_epiagent_for_OSP(
     model.train()
     classifier_model.train()
 
-    # Initialize loss tracking variables for logging.
-    if is_logging:
+    history = getattr(model, '_history_observer', None)
+    collect = is_logging or history is not None
+    window_steps = 0
+    if collect:
         total_cca_loss = 0.0
         total_sr_loss = 0.0
         total_class_loss = 0.0
@@ -629,6 +666,10 @@ def fine_tune_epiagent_for_OSP(
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model),
             dict(task='OSP', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
                  optimizer_fused=optimizer_fused))
+        if counters.get('window'):
+            (window_steps, step_cca_loss, step_sr_loss, step_class_loss,
+             cell_ccre_accessibility_list, predicted_ccre_accessibility_list,
+             classification_true_labels, classification_predicted_labels) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
         losses = counters.get('losses', [])
@@ -682,6 +723,7 @@ def fine_tune_epiagent_for_OSP(
             # Backpropagation using mixed precision.
             scaler.scale(loss).backward()
             previous_scale = scaler.get_scale()
+            iteration_lr = optimizer.param_groups[0]['lr']
             scaler.step(optimizer)
             scaler.update()
             skipped_updates += int(scaler.get_scale() < previous_scale)
@@ -689,18 +731,26 @@ def fine_tune_epiagent_for_OSP(
             losses.append(dict(cca=cca_loss.item(), sr=sr_loss.item(), classification=loss_classification.item(), total=loss.item()))
 
             global_step += 1
-            if observer is not None:
-                observer(global_step, num_steps, global_step-skipped_updates)
+            due = collect and global_step % log_steps == 0
+            report = due or (history is not None and global_step == num_steps)
+            if collect:
+                window_steps += 1
+                cca_value = losses[-1]['cca']
+                step_cca_loss += cca_value
+                sr_value = losses[-1]['sr']
+                step_sr_loss += sr_value
+                class_value = losses[-1]['classification']
+                step_class_loss += class_value
+                if report:
+                    avg_cca_loss = float(step_cca_loss) / window_steps
+                    avg_sr_loss = float(step_sr_loss) / window_steps
+                    avg_class_loss = float(step_class_loss) / window_steps
+                    avg_total_loss = avg_cca_loss + avg_sr_loss + 0.01 * avg_class_loss
 
-            # Update loss tracking variables if logging is enabled.
             if is_logging:
-                total_cca_loss += cca_loss.item()
-                total_sr_loss += sr_loss.item()
-                total_class_loss += loss_classification.item()
-                step_cca_loss += cca_loss.item()
-                step_sr_loss += sr_loss.item()
-                step_class_loss += loss_classification.item()
-                
+                total_cca_loss += cca_value
+                total_sr_loss += sr_value
+                total_class_loss += class_value
                 # Collect accessibility labels (for CCA monitoring) with a limit for efficiency.
                 predicted_ccre_accessibility = outputs['predicted_cca_accessibility']
                 if len(cell_ccre_accessibility_list) < 10000:
@@ -714,12 +764,7 @@ def fine_tune_epiagent_for_OSP(
                 classification_predicted_labels.extend(predicted_classes.cpu().numpy().tolist())
 
                 # Log training details every 'log_steps' steps.
-                if (global_step % log_steps) == 0:
-                    avg_cca_loss = step_cca_loss / log_steps
-                    avg_sr_loss = step_sr_loss / log_steps
-                    avg_class_loss = step_class_loss / log_steps
-                    avg_total_loss = avg_cca_loss + avg_sr_loss + 0.01 * avg_class_loss
-
+                if due:
                     # Calculate classification accuracy.
                     classification_true = np.array(classification_true_labels)
                     classification_pred = np.array(classification_predicted_labels)
@@ -767,18 +812,32 @@ def fine_tune_epiagent_for_OSP(
                         f"AUROC: {auroc:.4f}, AUPRC: {auprc:.4f}"
                     )
 
-                    # Reset step loss accumulators and classification lists.
-                    step_cca_loss = 0.0
-                    step_sr_loss = 0.0
-                    step_class_loss = 0.0
+                    # Reset metric samples.
                     cell_ccre_accessibility_list = []
                     predicted_ccre_accessibility_list = []
                     classification_true_labels = []
                     classification_predicted_labels = []
 
+            if report:
+                if history is not None:
+                    measured = is_logging and due
+                    history(global_step, epoch + 1, avg_total_loss, iteration_lr,
+                        cca_loss=avg_cca_loss, sr_loss=avg_sr_loss, classification_loss=avg_class_loss,
+                        acc=classification_accuracy if measured else None,
+                        cca_pos_acc=ps_acc if measured else None, cca_neg_acc=ns_acc if measured else None,
+                        auroc=auroc if measured else None, auprc=auprc if measured else None,
+                        window_steps=window_steps, lr_timing='iteration')
+                window_steps = 0
+                step_cca_loss = step_sr_loss = step_class_loss = 0.0
+            if observer is not None:
+                observer(global_step, num_steps, global_step-skipped_updates)
+
             # Save a model checkpoint every 'save_steps' steps.
             if state is not None:
-                state.complete(global_step, dict(skips=skipped_updates, losses=losses))
+                window = (window_steps, step_cca_loss, step_sr_loss, step_class_loss,
+                          cell_ccre_accessibility_list, predicted_ccre_accessibility_list,
+                          classification_true_labels, classification_predicted_labels) if window_steps else None
+                state.complete(global_step, dict(window=window, skips=skipped_updates, losses=losses))
             elif (global_step % save_steps) == 0 and global_step < num_steps:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
@@ -902,8 +961,10 @@ def fine_tune_epiagent_for_RDI(
     model.train()
     classifier_model.train()
 
-    # Initialize loss tracking variables for logging.
-    if is_logging:
+    history = getattr(model, '_history_observer', None)
+    collect = is_logging or history is not None
+    window_steps = 0
+    if collect:
         total_cca_loss = 0.0
         total_sr_loss = 0.0
         total_class_loss = 0.0
@@ -931,6 +992,10 @@ def fine_tune_epiagent_for_RDI(
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model, classifier_optimizer=optimizer_classifier),
             dict(task='RDI', learning_rate=learning_rate, warmup_steps=warmup_steps, device=str(device),
                  optimizer_fused=optimizer_fused, classifier_learning_rate=classifier_learning_rate, weight_decay=weight_decay))
+        if counters.get('window'):
+            (window_steps, step_cca_loss, step_sr_loss, step_class_loss,
+             cell_ccre_accessibility_list, predicted_ccre_accessibility_list,
+             classification_true_labels, classification_predicted_labels) = counters['window']
         global_step = state.step
         model_skips = counters.get('skips', 0)
         classifier_skips = counters.get('classifier_skips', 0)
@@ -1012,24 +1077,33 @@ def fine_tune_epiagent_for_RDI(
             # Backpropagation (now only model is updated)
             scaler.scale(loss).backward()
             previous_scale = scaler.get_scale()
+            iteration_lr = optimizer.param_groups[0]['lr']
             scaler.step(optimizer)
             scaler.update()
             model_skips += int(scaler.get_scale() < previous_scale)
             scheduler.step()
 
             global_step += 1
-            if observer is not None:
-                observer(global_step, num_steps, global_step-model_skips)
+            due = collect and global_step % log_steps == 0
+            report = due or (history is not None and global_step == num_steps)
+            if collect:
+                window_steps += 1
+                cca_value = cca_loss.item()
+                step_cca_loss += cca_value
+                sr_value = sr_loss.item()
+                step_sr_loss += sr_value
+                class_value = loss_classification.item()
+                step_class_loss += class_value
+                if report:
+                    avg_cca_loss = float(step_cca_loss) / window_steps
+                    avg_sr_loss = float(step_sr_loss) / window_steps
+                    avg_class_loss = float(step_class_loss) / window_steps
+                    avg_total_loss = avg_cca_loss + avg_sr_loss - 0.1 * avg_class_loss
 
-            # Update loss tracking variables if logging is enabled.
             if is_logging:
-                total_cca_loss += cca_loss.item()
-                total_sr_loss += sr_loss.item()
-                total_class_loss += loss_classification.item()
-                step_cca_loss += cca_loss.item()
-                step_sr_loss += sr_loss.item()
-                step_class_loss += loss_classification.item()
-
+                total_cca_loss += cca_value
+                total_sr_loss += sr_value
+                total_class_loss += class_value
                 # Collect accessibility labels (for CCA monitoring) with a limit for efficiency.
                 predicted_ccre_accessibility = outputs['predicted_cca_accessibility']
                 if len(cell_ccre_accessibility_list) < 10000:
@@ -1044,12 +1118,7 @@ def fine_tune_epiagent_for_RDI(
 
 
                 # Log training details every 'log_steps' steps.
-                if (global_step % log_steps) == 0:
-                    avg_cca_loss = step_cca_loss / log_steps
-                    avg_sr_loss = step_sr_loss / log_steps
-                    avg_class_loss = step_class_loss / log_steps
-                    avg_total_loss = avg_cca_loss + avg_sr_loss - 0.1 * avg_class_loss
-
+                if due:
                     # Calculate classification accuracy.
                     classification_true = np.array(classification_true_labels)
                     classification_pred = np.array(classification_predicted_labels)
@@ -1085,18 +1154,32 @@ def fine_tune_epiagent_for_RDI(
                         f"AUROC: {auroc:.4f}, AUPRC: {auprc:.4f}"
                     )
 
-                    # Reset step loss accumulators and classification lists.
-                    step_cca_loss = 0.0
-                    step_sr_loss = 0.0
-                    step_class_loss = 0.0
+                    # Reset metric samples.
                     cell_ccre_accessibility_list = []
                     predicted_ccre_accessibility_list = []
                     classification_true_labels = []
                     classification_predicted_labels = []
 
+            if report:
+                if history is not None:
+                    measured = is_logging and due
+                    history(global_step, epoch + 1, avg_total_loss, iteration_lr,
+                        cca_loss=avg_cca_loss, sr_loss=avg_sr_loss, classification_loss=avg_class_loss,
+                        acc=classification_accuracy if measured else None, classifier_learning_rate=optimizer_classifier.param_groups[0]['lr'],
+                        cca_pos_acc=ps_acc if measured else None, cca_neg_acc=ns_acc if measured else None,
+                        auroc=auroc if measured else None, auprc=auprc if measured else None,
+                        window_steps=window_steps, lr_timing='iteration')
+                window_steps = 0
+                step_cca_loss = step_sr_loss = step_class_loss = 0.0
+            if observer is not None:
+                observer(global_step, num_steps, global_step-model_skips)
+
             # Save model checkpoint
             if state is not None:
-                state.complete(global_step, dict(skips=model_skips, classifier_skips=classifier_skips))
+                window = (window_steps, step_cca_loss, step_sr_loss, step_class_loss,
+                          cell_ccre_accessibility_list, predicted_ccre_accessibility_list,
+                          classification_true_labels, classification_predicted_labels) if window_steps else None
+                state.complete(global_step, dict(window=window, skips=model_skips, classifier_skips=classifier_skips))
             elif (global_step % save_steps) == 0:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)

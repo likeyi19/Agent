@@ -58,7 +58,7 @@ def training_attempts(tool=None, function=None, *, with_arguments=False):
                     # the attempt recorded by RunStore grants access.
                     from agent.schemas.orchestration import _serialize
                     attempt = identity(run_id, step.step_id, step.attempt_count, args['output_dir'])
-                    yield (attempt, _serialize(args)) if with_arguments else attempt
+                    yield (attempt, _serialize(args), step.result or {}) if with_arguments else attempt
 
 
 def prior_stages(tool):

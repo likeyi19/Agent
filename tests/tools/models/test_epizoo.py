@@ -136,43 +136,20 @@ def test_config_validation_rejects_mismatch() -> None:
         wrapper._validate_config_values(SimpleNamespace(**invalid_values))
 
 
-def _synthetic_compatible_state_dict() -> dict[str, torch.Tensor]:
-    def meta(shape: tuple[int, ...]) -> torch.Tensor:
-        return torch.empty(shape, device="meta", dtype=torch.float16)
-
-    state: dict[str, torch.Tensor] = {
-        "ccre_emb.weight": meta((1_514_484, 512)),
-        "seq_emb.weight": meta((1_514_484, 512)),
-        "rank_emb.weight": meta((8192, 512)),
-        "cca_head.net.0.weight": meta((128, 1024)),
-        "cca_head.net.4.weight": meta((1, 128)),
-        "signal_decoder.decoders.human.weight": meta((700_460, 512)),
-        "signal_decoder.decoders.mouse.weight": meta((814_020, 512)),
-    }
-    for layer in range(30):
-        state[f"encoder.layers.{layer}.mixer.Wqkv.weight"] = meta((1536, 512))
-        state[f"encoder.layers.{layer}.mlp.gate.weight"] = meta((4, 512))
-        for expert in range(4):
-            state[f"encoder.layers.{layer}.mlp.experts.{expert}.0.weight"] = meta(
-                (2048, 512)
-            )
-            state[f"encoder.layers.{layer}.mlp.experts.{expert}.2.weight"] = meta(
-                (512, 2048)
-            )
-    return state
-
-
-def test_checkpoint_shape_validation_without_allocating_weights() -> None:
-    state = _synthetic_compatible_state_dict()
-    wrapper._validate_checkpoint_state_dict(state)
-
-    state["ccre_emb.weight"] = torch.empty((10, 512), device="meta")
-    with pytest.raises(ValueError, match="ccre_emb.weight"):
-        wrapper._validate_checkpoint_state_dict(state)
+@pytest.mark.parametrize("state, message", [
+    ({"weight": torch.empty(2)}, "size mismatch"),
+    ({"other": torch.empty(1)}, "Missing key"),
+    ({"weight": torch.empty(1), "extra": torch.empty(1)}, "Unexpected key"),
+])
+def test_native_checkpoint_compatibility(tiny_checkpoint_loader, state, message):
+    checkpoint, _ = tiny_checkpoint_loader
+    torch.save(state, checkpoint)
+    with pytest.raises(RuntimeError, match=message):
+        wrapper.load_model(checkpoint, device="cpu")
 
 
 def test_fixed_loss_buffers_are_explicitly_synthesized() -> None:
-    state = _synthetic_compatible_state_dict()
+    state = {}
     cfg = SimpleNamespace(cca_pos_weight=1.0, signal_pos_weight=100.0)
     added = wrapper._add_fixed_loss_buffers(state, cfg)
     assert added == ("cca_loss_fn.pos_weight", "signal_loss_fn.pos_weight")
@@ -191,17 +168,12 @@ def tiny_checkpoint_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     class TinyModel(torch.nn.Module):
         def __init__(self, **kwargs):
             super().__init__()
-
-        def load_state_dict(self, state, **kwargs):
-            self.weight = torch.nn.Parameter(state["weight"])
-            return SimpleNamespace(missing_keys=[], unexpected_keys=[])
+            self.weight = torch.nn.Parameter(torch.empty(1))
 
     monkeypatch.setattr(wrapper, "_get_backend", lambda: SimpleNamespace(EpiZoo=TinyModel))
     monkeypatch.setattr(wrapper, "_build_model_config", lambda backend: SimpleNamespace())
     monkeypatch.setattr(wrapper, "_validate_config_values", lambda config: None)
-    monkeypatch.setattr(wrapper, "_validate_checkpoint_state_dict", lambda state: None)
     monkeypatch.setattr(wrapper, "_add_fixed_loss_buffers", lambda state, config: ())
-    monkeypatch.setattr(wrapper, "_validate_model_structure", lambda model: None)
     return checkpoint, TinyModel
 
 

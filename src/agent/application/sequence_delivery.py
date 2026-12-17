@@ -6,6 +6,7 @@ import re
 
 from agent.schemas.orchestration import _serialize
 from agent.tools.analysis import epizoo_sequence as epizoo, sequence_prediction as owner
+from agent.tools import training_history
 from .session_state import digest
 from agent.tools.analysis import (sequence_optimization, sequence_generation, scatac_regulatory_sequences,
                                   sequence_attribution, regulatory_motifs)
@@ -32,9 +33,9 @@ FILES = {
     'scores.png': ('DNase score comparison', 'image/png'),
     'metrics.json': ('Matched DNase evaluation', 'application/json'),
     'model.zip': ('Complete trained EpiZooSeq model', 'application/zip'),
+    **training_history.FILES,
     'training-log.tsv': ('EpiZooSeq native training loss', 'text/tab-separated-values; charset=utf-8'),
     'training-regions.tsv': ('Training and held-out genomic regions', 'text/tab-separated-values; charset=utf-8'),
-    'training.png': ('EpiZooSeq loss by training phase', 'image/png'),
     'accessibility.tsv': ('Predicted accessibility by sequence and group', 'text/tab-separated-values; charset=utf-8'),
     'accessibility.png': ('EpiZooSeq predicted accessibility', 'image/png'),
     'sequence-records.json': ('Sequence identities, coordinates and token counts', 'application/json'),

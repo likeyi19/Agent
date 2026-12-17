@@ -474,6 +474,9 @@ def execute(tool, args, identity):
     if tool in MODELS:
         torch.save(model.state_dict(),root/'model.pth')
         write(root/'training.json',record)
+    if tool == POSTTRAIN:
+        from agent.tools.training_history import publish
+        provenance['training_summary'] = publish(root, record)
     if tool == rep.EMBED:
         phase('verifying_publication')
     outputs = sorted(p.name for p in root.iterdir() if p.is_file())

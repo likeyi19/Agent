@@ -24,7 +24,8 @@ def directory(attempt):
 
 def public_pointer(pointer):
     if pointer is not None:
-        return {**pointer, 'attempt': {k:v for k,v in pointer['attempt'].items() if k != 'root'}}
+        return {**{k:pointer[k] for k in ('checkpoint', 'step') if k in pointer},
+                'attempt': {k:v for k,v in pointer['attempt'].items() if k != 'root'}}
 
 
 def _safe(path):
@@ -88,7 +89,7 @@ def discover(attempts, selector):
     raise ValueError('No valid matching checkpoint in this Session')
 
 
-def parent(tool, values, function=None):
+def parent(tool, values, function=None, inputs=None):
     if type(values.get('warm_start',False)) is not bool or (values.get('extra_steps') is not None
             and (type(values['extra_steps']) is not int or values['extra_steps'] < 1)):
         raise ValueError('Use a boolean warm start and a positive extra iteration count')
@@ -98,7 +99,24 @@ def parent(tool, values, function=None):
             raise ValueError('Select a parent checkpoint')
         return None
     from agent.orchestration.prior_outputs import training_attempts
-    return discover(training_attempts(tool, function), selector)
+    for attempt, previous, result in training_attempts(tool, function, with_arguments=True):
+        for pointer, record in available([attempt], selector):
+            if function:
+                from agent.tools.analysis.native_callable import same_training_inputs
+                if values.get('warm_start'):
+                    if previous['inputs'] != inputs:
+                        pointer['inputs'] = previous['inputs']
+                elif not same_training_inputs(function, previous, inputs, values):
+                    if selector == 'latest':
+                        break
+                    raise ValueError('Checkpoint native inputs, batch stream or training settings changed')
+            elif 'continuation' not in record:
+                # Earlier receipts combined science and runtime in an indivisible
+                # signature. Carry only the RunStore evidence needed by the worker.
+                pointer.update(arguments=previous, source_sha256=record.get('source_sha256'),
+                               manifest_sha256=result.get('manifest_sha256'))
+            return pointer
+    raise ValueError('No valid matching checkpoint in this Session')
 
 
 def atomic(path, writer):
@@ -138,13 +156,14 @@ def _restore_rng(loader, saved):
     random.setstate(saved['python'])
     np.random.set_state(saved['numpy'])
     torch.set_rng_state(saved['torch'])
-    torch.cuda.set_rng_state_all(saved['cuda'])
+    torch.cuda.set_rng_state_all(saved['cuda'][:torch.cuda.device_count()])
     for key, generator in _generators(loader).items():
         generator.set_state(saved['generators'][key])
 
 
 class TrainingState:
-    def __init__(self, attempt, contract, parent=None, *, warm_start=False, extra_steps=None, split=True, source_sha256=None):
+    def __init__(self, attempt, contract, parent=None, *, warm_start=False, extra_steps=None, split=True, source_sha256=None, axes=None):
+        self.axes = axes
         self.source_sha256 = source_sha256
         self.attempt, self.contract, self.parent = attempt, contract, parent
         self.warm_start, self.extra, self.split = warm_start, extra_steps, split
@@ -162,16 +181,18 @@ class TrainingState:
             raise ValueError('Exact continuation needs an ordered, restartable native DataLoader and positive cadence')
         self.loader, self.steps, self.cadence, self.parts = loader, steps, cadence, parts
         from agent.tools.models.epiagent_stages import _native_sources
-        config = dict(contract=self.contract, native=_native_sources('train','model','dataset','tokenization'),
-            runtime=dict(cuda=torch.version.cuda, devices=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]), settings=settings, torch=str(torch.__version__),
-            components={k:type(v).__qualname__ for k,v in parts.items()},
-            shapes={k:[(n,list(t.shape),str(t.dtype)) for n,t in v.state_dict().items()]
-                    for k,v in parts.items() if k in ('model','classifier')},
+        # Runtime details describe the producing run. Only the training contract
+        # and batch stream determine whether the saved position can be resumed.
+        self.provenance = dict(native=_native_sources('train','model','dataset','tokenization'),
+            torch=str(torch.__version__), cuda=torch.version.cuda, device=settings.get('device'),
+            devices=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
+            deterministic=torch.are_deterministic_algorithms_enabled())
+        self.continuation = digest(dict(contract=self.contract,
+            settings={k:v for k,v in settings.items() if k not in ('device','optimizer_fused')},
+            components={k:type(v).__qualname__ for k,v in parts.items() if k not in ('model','classifier')},
             dataset=type(loader.dataset).__qualname__, count=len(loader.dataset), batch=loader.batch_size,
-            workers=loader.num_workers, prefetch=loader.prefetch_factor, drop_last=loader.drop_last,
-            sampler=type(loader.sampler).__name__, generators=sorted(_generators(loader)),
-            cuda=torch.cuda.device_count(), deterministic=torch.are_deterministic_algorithms_enabled())
-        self.signature = digest(config)
+            workers=loader.num_workers, drop_last=loader.drop_last, sampler=type(loader.sampler).__name__,
+            generators=sorted(_generators(loader))))
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=False)
         if not self.parent:
             return {}
@@ -179,27 +200,46 @@ class TrainingState:
         folder = directory(pointer['attempt'])
         path = folder / f"{pointer['step']:012}-{pointer['checkpoint']}.json"
         record = _read(path, pointer['attempt'])
-        if (self.source_sha256 is not None and record.get('source_sha256', self.source_sha256) != self.source_sha256):
-            raise ValueError('Checkpoint source changed')
-        if record['signature'] != self.signature or self.attempt == pointer['attempt']:
-            raise ValueError('Incompatible checkpoint identity or training configuration')
-        if not self.warm_start and (steps < record['horizon'] or steps <= record['step']
-                or self.extra is not None and steps != record['step'] + self.extra):
-            raise ValueError('Keep the original schedule and specify total steps equal to completed plus extra steps')
-        if self.warm_start and self.extra is not None:
-            raise ValueError('Warm starts use a new total horizon')
+        if self.warm_start:
+            expected = record.get('axes') or pointer.get('axes')
+            if expected is not None and expected != self.axes:
+                if 'axis' in pointer:
+                    raise ValueError(f"Checkpoint ordered {pointer['axis']} differ")
+                raise ValueError('Checkpoint output labels or feature order changed')
+            if self.extra is not None:
+                raise ValueError('Warm starts use a new total horizon')
+        else:
+            if self.source_sha256 is not None and record.get('source_sha256', self.source_sha256) != self.source_sha256:
+                raise ValueError('Checkpoint source changed')
+            if 'continuation' in record:
+                if record['continuation'] != self.continuation:
+                    raise ValueError('Incompatible checkpoint training configuration')
+            else:
+                epoch, offset = divmod(record['step'] - 1, len(loader))
+                if (record['epoch'], record['position']) != (epoch, offset + 1):
+                    raise ValueError('Checkpoint batch position differs from the current data loader')
+            if (steps < record['horizon'] or steps <= record['step']
+                    or self.extra is not None and steps != record['step'] + self.extra):
+                raise ValueError('Keep the original schedule and specify total steps equal to completed plus extra steps')
+
         def load(key):
             path = member_path(pointer['attempt'], record, key)
             if file_sha256(_safe(path)) != record['files'][key]:
                 raise ValueError('Checkpoint integrity failure')
             return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
-        weights = parts.keys() & {'model', 'classifier'}
-        data = {} if self.warm_start and record['split'] and weights <= record['files'].keys() else load('state')
+        data = None if self.warm_start and record['split'] else load('state')
         for key, part in parts.items():
-            if not self.warm_start or key in ('model','classifier'):
-                part.load_state_dict(load(key) if key in record['files'] else data['parts'][key])
+            if self.warm_start and key not in ('model', 'classifier'):
+                continue
+            if record['split'] and key in ('model', 'classifier'):
+                part.load_state_dict(load(key))
+            else:
+                part.load_state_dict(data['parts'][key])
         if self.warm_start:
             return {}
+        history = getattr(parts['model'], '_history_observer', None)
+        if history is not None:
+            history.restore(pointer['attempt'], data.get('history'))
         self.step = record['step']
         self.saved = {k:data[k] for k in ('rng', 'epoch_rng', 'position')}
         return data['counters']
@@ -230,9 +270,13 @@ class TrainingState:
         record = dict(version=VERSION, attempt={k:v for k,v in self.attempt.items() if k != 'root'},
             source_sha256=self.source_sha256, parent=public_pointer(self.parent), warm_start=self.warm_start, save_steps=self.cadence,
             step=step, horizon=self.steps, epoch=epoch, position=offset+1, split=split,
-            signature=self.signature, files={}, counters={k:v for k,v in counters.items() if k!='losses'})
+            continuation=self.continuation, axes=self.axes, provenance=self.provenance, files={},
+            counters={k:v for k,v in counters.items() if k not in ('losses', 'window')})
         data = dict(counters=counters, parts={}, rng=_random_state(self.loader), epoch_rng=self.epoch_rng,
                     position=offset+1)
+        history = getattr(self.parts['model'], '_history_observer', None)
+        if history is not None:
+            data['history'] = history.checkpoint()
         def publish(key, value):
             path = member_path(self.attempt, record, key)
             atomic(path, lambda f: torch.save(value, f))
@@ -258,10 +302,12 @@ class TrainingState:
             (self.folder/(old.name.split('-')[0]+'.pt')).unlink(missing_ok=True)
 
 
-def attach(model, options, **dependencies):
+def attach(model, options, *, axes=None, **dependencies):
     settings = options.get('_checkpoint')
     if settings:
-        model._agent_resume = TrainingState(contract=digest([settings['contract'], dependencies]),
+        # Strict loading checks dimensions but cannot detect reordered classes or genes.
+        axes = digest(axes) if axes is not None else None
+        model._agent_resume = TrainingState(contract=digest([settings['contract'], axes, dependencies]), axes=axes,
             **{k:v for k,v in settings.items() if k != 'contract'})
 
 
@@ -341,18 +387,21 @@ def prepare_parent(tool, arguments, context):
     from agent.tools.analysis.cell_representation import PT_TRAIN
     inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
     fixed = set(inherit) - {'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step',
-                            'checkpoint_selection','log_steps','save_steps'}
+                            'checkpoint_selection','log_steps','save_steps','device'}
+    if warm:
+        fixed.intersection_update({'training_genes'})
     candidates = {}
-    for attempt, previous in training_attempts(tool, with_arguments=True):
-        if (previous.get('method') != 'epiagent' or str(source.path) != previous.get('input_path')
+    for attempt, previous, _ in training_attempts(tool, with_arguments=True):
+        if (previous.get('method') != 'epiagent' or (not warm and str(source.path) != previous.get('input_path'))
                 or any(k in args and previous.get(k) != args[k] for k in
                        ('method', 'species', 'assembly', 'model_resource_id') if args.get(k) is not None)):
             continue
-        if any(_serialize(args[k]) != previous[k] for k in fixed & args.keys() & previous.keys()):
+        if any(_serialize(args[k]) != previous[k] for k in fixed & args.keys() & previous.keys()
+               if previous[k] is not None):
             continue
         for pointer, record in available([attempt], selector or 'latest', requested):
-            if (record.get('source_sha256', None if tool == PT_TRAIN else source.sha256) != source.sha256
-                    or requested is not None and requested != record['step']):
+            if (str(source.path) == previous.get('input_path') and
+                    record.get('source_sha256', None if tool == PT_TRAIN else source.sha256) != source.sha256):
                 continue
             candidates[pointer['checkpoint']] = (record, previous)
             if mode == 'latest':
@@ -372,10 +421,11 @@ def prepare_parent(tool, arguments, context):
         if not filename.isprintable() or '/' in filename or '\\' in filename:
             filename = ''
         labels = {}
-        for key, (record, _) in candidates.items():
+        for key, (record, previous) in candidates.items():
             parent_id = record['attempt']
             labels[key] = dict(run=parent_id['run'], operation=parent_id['step'], attempt=parent_id['attempt'],
-                               saved=record['step'], target=record['horizon'], filename=filename,
+                               saved=record['step'], target=record['horizon'],
+                               filename=filename if previous.get('input_path') == str(source.path) else '',
                                saved_at=record.get('saved_at'))
         raise ScientificInputRequired(ScientificInputRequirement('resume_checkpoint', 'resume_checkpoint', 'scalar',
             choices=tuple(labels), applicability=dict(checkpoint_choices=labels, warm_start=warm,

@@ -63,6 +63,42 @@ For managed cell model execution, use `cpu` or `cuda` and specify a device
 index when needed, such as `cuda:1`. The worker uses native PyTorch spelling
 for these values and retains the original request in its provenance.
 
+## Training history
+
+AI Research and Native Functions deliver `training_history.tsv`, a loss plot
+(`training.png`) and `training_summary.json` alongside the native outputs.
+The summary gives the last measurement per split and available update counts.
+Explicitly disabling native EpiAgent logging leaves the table empty and omits
+the plot. The native OSP per-iteration report remains available.
+
+Each row identifies the completed step and one-based epoch. `split` separates
+validation from training. `window_steps` gives the actual number of training
+steps averaged, including a final short window. EpiZooSeq reports epoch-to-date
+means and identifies the training phase. Specialization restarts the step count.
+EpiAgent records the rate set for that iteration. EpiZoo records the rate
+after scheduling. A completed step can include an AMP-skipped optimizer update.
+Blank metric fields indicate unavailable observations. Annotation's
+`best_val_loss` is blank until the first validation and includes the current
+result on validation rows.
+
+Expand **Training curve** to inspect the run from the first reading through
+the latest. Long curves retain up to 120 original points per split, doubling
+the sampling interval as needed. Switch metrics in the header or hover over
+a reading for its timing.
+Hover or use the arrow keys on the graph to inspect unsmoothed values.
+The download includes the full history. Interrupted attempts retain their
+written rows in the run workspace. Exact checkpoint continuation carries
+forward the saved prefix and unfinished logging window when available.
+Older checkpoints without those records begin reporting at the next observation.
+
+EpiAgent loads warm-start weights into the native model and starts a new
+optimizer and history. Ordered labels and decoder features must still correspond
+when recorded. Continuation also restores optimizer, scheduler, scaler, random
+states, counters and batch position for the same scientific inputs and training
+configuration. Native code hashes, versions and device details describe the
+producing environment. They can differ across compatible runs. Numerical
+reproducibility across hardware or software versions is not guaranteed.
+
 ## Install in the qualified environment
 
 Use the existing Linux x86_64 / Python 3.11 numerical and CUDA environment. The

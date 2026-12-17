@@ -14,6 +14,7 @@ import numpy as np
 
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, digest
+from agent.tools import training_history
 from agent.tools._cancellation import cancellation_checkpoint
 from agent.tools._file_identity import pins as file_pins
 from agent.tools._native_process import call
@@ -44,7 +45,8 @@ EVAL_FIELDS = dict(COMMON, metrics_path=(str,), metrics_sha256=(str,),
                    n_observations=(int,), measurement=(str,), metrics=(list,), limitations=(str,))
 PUBLICATIONS = {
     TRAIN_KIND: (TRAIN, 'epizoo-sequence-training.v1',
-                 ('model.zip', 'training-log.tsv', 'training.png', 'training-regions.tsv', 'metadata.json'),
+                 ('model.zip', 'training-log.tsv', training_history.FIGURE, 'training-regions.tsv', 'metadata.json',
+                  training_history.TABLE, training_history.SUMMARY),
                  (('model', 'model.zip'),)),
     PREDICT_KIND: (shared.TOOL, 'epizoo-sequence-prediction.v1',
                    ('sequence-records.json', 'sequences.fasta', 'accessibility.tsv',
@@ -187,14 +189,13 @@ def _output(args, execution_identity, kind, operation):
                           sources, names, provenance)
 
 
-def _train_phase(model, loader, stage, name, options):
+def _train_phase(model, loader, stage, name, options, measurements=None):
     """Observe native optimizer steps and native epoch logs without changing the update."""
     from epizoo.train.loss import CosineMSELogLoss
     from epizoo.train.seq import EpiZooSeqTrainConfig, EpiZooSeqTrainer
     from agent.tools.training_progress import observe_trainer
 
     history = []
-    counts = dict(updates=0, attempted=0)
     phase_counts = {}
 
     class ObservedTrainer(EpiZooSeqTrainer):
@@ -205,17 +206,13 @@ def _train_phase(model, loader, stage, name, options):
                 self.optimizer.register_step_post_hook(self._updated)
 
         def _updated(self, optimizer, args, kwargs):
-            counts['updates'] += 1
+            self.optimizer_updates += 1
             phase_counts[self.phase_name]['updates'] += 1
 
         def train_step(self, batch):
             cancellation_checkpoint()
-            counts['attempted'] += 1
             phase_counts[self.phase_name]['attempted'] += 1
-            result = super().train_step(batch)
-            if hasattr(self, '_iteration_observer'):
-                self._iteration_observer(counts['attempted'], self.cfg.epochs * len(loader), counts['updates'])
-            return result
+            return super().train_step(batch)
 
         def _train_epoch(self, epoch):
             self.phase_name = name if name == 'specialization' else (
@@ -234,8 +231,12 @@ def _train_phase(model, loader, stage, name, options):
         raise ValueError('Invalid EpiZooSeq epoch or checkpoint-retention settings')
     trainer = ObservedTrainer(model, loader, config, CosineMSELogLoss(
         max_weight=config.loss_max_weight, multiplier=config.loss_multiplier))
-    observe_trainer(trainer)
+    trainer.optimizer_updates = 0
+    observe_trainer(trainer, stage, history=measurements)
     model = trainer.train()
+    if measurements is not None:
+        # Specialization restarts the native step counter.
+        measurements.step_offset += trainer.global_step
     checkpoint = stage / name / f'epoch_{config.epochs}.pth'
     if not checkpoint.exists():
         trainer.save_checkpoint(checkpoint.name)
@@ -249,8 +250,7 @@ def _train_phase(model, loader, stage, name, options):
 def _train(args, stage):
     import torch
     from epizoo.train.seq import EpiZooSeqTrainConfig
-    from matplotlib.figure import Figure
-    from agent.tools.training_progress import phase
+    from agent.tools.training_progress import current as attempt, phase
 
     seed = args.get('seed', 0)
     phase('preparing_data')
@@ -341,12 +341,13 @@ def _train(args, stage):
             spec_targets = targets[special]
         phases.append(('specialization', spec_seqs, spec_targets,
                        dict(settings, epochs=args['specialization_epochs'], warmup_epochs=0)))
+    measurements = training_history.TrainingHistory(stage, attempt())
     histories, phase_summaries, effective, native_logs = [], [], {}, {}
     for name, phase_sequences, phase_targets, options in phases:
         loader = native.loader(phase_sequences, targets=phase_targets, max_tokens=max_tokens,
                                batch_size=_batch(args, device, max_tokens),
                                shuffle=args.get('shuffle', False), seed=seed)
-        model, checkpoint, history, counts, log, config = _train_phase(model, loader, stage, name, options)
+        model, checkpoint, history, counts, log, config = _train_phase(model, loader, stage, name, options, measurements)
         histories.extend(history)
         for subphase, counter in counts.items():
             phase_summaries.append(dict(phase=subphase, skipped=counter['attempted'] - counter['updates'], **counter))
@@ -363,14 +364,9 @@ def _train(args, stage):
     table(stage / 'training-regions.tsv',
           ('region_id', 'chrom', 'start', 'end', 'split', 'specialization', 'source', 'sequence_sha256'),
           (*primary_rows, *specialization_rows))
-    fig = Figure(figsize=(7, 4), layout='constrained')
-    ax = fig.subplots()
-    for name in dict.fromkeys(r['phase'] for r in histories):
-        selected = [(i + 1, r['loss']) for i, r in enumerate(histories) if r['phase'] == name]
-        ax.plot(*zip(*selected), marker='o', label=name)
-    ax.set(xlabel='Epoch', ylabel='Native mean training loss')
-    ax.legend()
-    save_figure(fig, stage / 'training.png', dpi=140)
+    training_summary = training_history.publish(stage, dict(executed_iterations=sum(p['attempted'] for p in phase_summaries),
+        optimizer_updates=sum(p['updates'] for p in phase_summaries),
+        amp_skipped_updates=sum(p['skipped'] for p in phase_summaries)))
     evidence.update(model=metadata, training=effective, native_training_logs=native_logs,
                     phases=phase_summaries, batch_size=_batch(args, device, max_tokens),
                     seed=seed, shuffle=args.get('shuffle', False),
@@ -381,7 +377,7 @@ def _train(args, stage):
     shared.write(stage / 'metadata.json', _serialize(evidence))
     return (dict(groups=groups, measurement=measurement, phases=phase_summaries,
                  n_sequences=len(sequences)),
-            sources, dict(model=metadata, reference=genome))
+            sources, dict(model=metadata, reference=genome, training_summary=training_summary))
 
 
 def train_regulatory_sequence_model(output_dir, input_path=None, embedding_path=None,

@@ -45,6 +45,9 @@ def embed(model, sentences, *, device, batch_size, max_length, is_random=True, p
     return infer_cell_embeddings(model, device, observe_inference(loader, phase=phase))
 
 
+DI_SCHEDULER = 'NoamLR'
+
+
 def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size,
               max_length, continuous=False, **parameters):
     from epiagent.dataset import CellDatasetForUFE, collate_fn_for_UFE
@@ -53,7 +56,7 @@ def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size
         from epiagent.dataset import CellDatasetForDI, collate_fn_for_DI
         factory, collate = CellDatasetForDI, collate_fn_for_DI
         model.criterion_SR = torch.nn.MSELoss()
-        parameters.setdefault('scheduler', 'NoamLR')
+        parameters.setdefault('scheduler', DI_SCHEDULER)
     else:
         factory, collate = CellDatasetForUFE, collate_fn_for_UFE
     dataset = factory(counts, sentences, max_length=max_length, alpha_for_CCA=1, is_random=True)

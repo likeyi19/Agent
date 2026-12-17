@@ -129,7 +129,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         raise ValueError('Unexpected zero-shot embedding dimensions')
     tfidf.obsm[keys[0]] = zero
     from agent.tools.training_progress import phase, observe_trainer, observe_ot
-    observe_trainer(model)
+    observe_trainer(model, root)
     phase('preparing_ot')
     budget = options.get('ot_max_iterations', 2_000_000)
     matched = generate_adata_for_RDI(tfidf, keys[0], batch, budget, _observe=observe_ot)
@@ -145,7 +145,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     training.update(num_steps=options['steps'], optimizer_fused=cuda)
     from .training_checkpoint import attach
     from agent.tools._file_identity import file_sha256
-    attach(model, options, classes=list(map(str, classes)), pairs=file_sha256(root/'matching.tsv'))
+    attach(model, options, axes=classes, pairs=file_sha256(root/'matching.tsv'))
     fine_tune_epiagent_for_RDI(model, batch_classifier, loader, device=device, save_dir=str(root),
                                **training)
     model.zero_grad(set_to_none=True)

@@ -109,17 +109,19 @@ class EpiZooAnnotationTrainer:
 
                 step_out = self.train_step(batch)
                 self.global_step += 1
-                if observer is not None:
-                    observer(self.global_step,self.cfg.max_steps,getattr(self,'optimizer_updates',None))
-
                 self._update_running(running, step_out)
 
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_train(running)
                     running = self._empty_running()
+                elif self.global_step == self.cfg.max_steps and hasattr(self, "_history_observer"):
+                    self._observe("train", running["loss"] / running["steps"], running["steps"])
 
                 if self.val_loader is not None and self.global_step % self.cfg.eval_steps == 0:
                     self.evaluate_and_save_best()
+
+                if observer is not None:
+                    observer(self.global_step,self.cfg.max_steps,getattr(self,'optimizer_updates',None))
 
                 if self.global_step % self.cfg.save_steps == 0:
                     self.save_checkpoint()
@@ -255,6 +257,9 @@ class EpiZooAnnotationTrainer:
                 keep_recent=False,
             )
             print(f"New best model saved. val_loss={val_loss:.4f}")
+
+        if hasattr(self, "_history_observer"):
+            self._observe("val", val_loss, None, metrics["val_acc"], metrics["val_kappa"], metrics["val_macro_f1"])
 
     def save_checkpoint(
         self,
@@ -396,6 +401,16 @@ class EpiZooAnnotationTrainer:
             kappa=metrics["kappa"],
             macro_f1=metrics["macro_f1"],
         )
+
+        if hasattr(self, "_history_observer"):
+            self._observe("train", loss, running["steps"], metrics["acc"], metrics["kappa"], metrics["macro_f1"])
+
+    def _observe(self, split, loss, steps, acc=None, kappa=None, macro_f1=None):
+        self._history_observer(self.global_step, (self.global_step - 1) // len(self.train_loader) + 1,
+                               loss, self.scheduler.get_last_lr()[0], split=split, window_steps=steps,
+                               aggregation="validation_mean" if split == "val" else "window_mean",
+                               acc=acc, kappa=kappa, macro_f1=macro_f1,
+                               best_val_loss=None if self.best_val_loss == float("inf") else self.best_val_loss)
 
     def _append_log_row(
         self,

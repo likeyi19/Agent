@@ -15,7 +15,6 @@ from importlib import import_module, metadata as importlib_metadata
 from io import BytesIO
 import os
 from pathlib import Path
-import re
 import stat
 import tempfile
 from types import MappingProxyType
@@ -267,79 +266,6 @@ def _unwrap_state_dict(checkpoint: Any) -> OrderedDict[str, torch.Tensor]:
     return state_dict
 
 
-def _expect_shape(
-    state_dict: Mapping[str, torch.Tensor], key: str, expected: tuple[int, ...]
-) -> None:
-    if key not in state_dict:
-        raise ValueError(f"Checkpoint is missing required tensor {key!r}.")
-    actual = tuple(state_dict[key].shape)
-    if actual != expected:
-        raise ValueError(
-            f"Checkpoint tensor {key!r} has shape {actual}; expected {expected}."
-        )
-
-
-def _validate_checkpoint_state_dict(state_dict: Mapping[str, torch.Tensor]) -> None:
-    _expect_shape(state_dict, "ccre_emb.weight", (1_514_484, 512))
-    _expect_shape(state_dict, "seq_emb.weight", (1_514_484, 512))
-    _expect_shape(state_dict, "rank_emb.weight", (8192, 512))
-    _expect_shape(state_dict, "cca_head.net.0.weight", (128, 1024))
-    _expect_shape(state_dict, "cca_head.net.4.weight", (1, 128))
-    _expect_shape(
-        state_dict, "signal_decoder.decoders.human.weight", (700_460, 512)
-    )
-    _expect_shape(
-        state_dict, "signal_decoder.decoders.mouse.weight", (814_020, 512)
-    )
-
-    layer_ids = {
-        int(match.group(1))
-        for key in state_dict
-        if (match := re.match(r"encoder\.layers\.(\d+)\.", key))
-    }
-    if layer_ids != set(range(30)):
-        raise ValueError(
-            "Checkpoint encoder layers do not match the required contiguous range 0..29."
-        )
-
-    for layer_id in range(30):
-        _expect_shape(
-            state_dict,
-            f"encoder.layers.{layer_id}.mixer.Wqkv.weight",
-            (1536, 512),
-        )
-        _expect_shape(
-            state_dict,
-            f"encoder.layers.{layer_id}.mlp.gate.weight",
-            (4, 512),
-        )
-        expert_ids = {
-            int(match.group(1))
-            for key in state_dict
-            if (
-                match := re.match(
-                    rf"encoder\.layers\.{layer_id}\.mlp\.experts\.(\d+)\.", key
-                )
-            )
-        }
-        if expert_ids != {0, 1, 2, 3}:
-            raise ValueError(
-                f"Checkpoint layer {layer_id} experts are {sorted(expert_ids)}; "
-                "expected [0, 1, 2, 3]."
-            )
-        for expert_id in range(4):
-            _expect_shape(
-                state_dict,
-                f"encoder.layers.{layer_id}.mlp.experts.{expert_id}.0.weight",
-                (2048, 512),
-            )
-            _expect_shape(
-                state_dict,
-                f"encoder.layers.{layer_id}.mlp.experts.{expert_id}.2.weight",
-                (512, 2048),
-            )
-
-
 def _add_fixed_loss_buffers(
     state_dict: OrderedDict[str, torch.Tensor], cfg: Any
 ) -> tuple[str, ...]:
@@ -382,30 +308,6 @@ def _validate_config_values(cfg: Any) -> None:
         raise ValueError(f"EpiZoo model config is checkpoint-incompatible: {details}.")
 
 
-def _validate_model_structure(model: Any) -> None:
-    cfg = getattr(model, "cfg", None)
-    if cfg is None:
-        raise TypeError("`model` must be an EpiZoo model with a `cfg` attribute.")
-    _validate_config_values(cfg)
-
-    expected_shapes = {
-        "ccre_emb.weight": (1_514_484, 512),
-        "seq_emb.weight": (1_514_484, 512),
-        "rank_emb.weight": (8192, 512),
-        "signal_decoder.decoders.human.weight": (700_460, 512),
-        "signal_decoder.decoders.mouse.weight": (814_020, 512),
-    }
-    state = model.state_dict()
-    for key, expected in expected_shapes.items():
-        if key not in state or tuple(state[key].shape) != expected:
-            actual = tuple(state[key].shape) if key in state else None
-            raise ValueError(
-                f"Model tensor {key!r} has shape {actual}; expected {expected}."
-            )
-    if len(model.encoder.layers) != 30:
-        raise ValueError("EpiZoo model must contain exactly 30 encoder layers.")
-
-
 def _validate_loaded_model(model: Any) -> None:
     if not getattr(model, "_agent_checkpoint_validated", False):
         raise ValueError(
@@ -444,7 +346,6 @@ def load_model(
             mmap=True,
         )
         state_dict = _unwrap_state_dict(checkpoint)
-        _validate_checkpoint_state_dict(state_dict)
         synthesized_buffers = _add_fixed_loss_buffers(state_dict, cfg)
 
         # Meta construction avoids randomly initializing 2.6B parameters that are
@@ -459,7 +360,7 @@ def load_model(
         with torch.device("meta"):
             model = model_class(cfg=cfg)
         incompatible = model.load_state_dict(state_dict, strict=not missing, assign=True)
-        if incompatible.missing_keys != missing or incompatible.unexpected_keys:
+        if missing and (incompatible.missing_keys != missing or incompatible.unexpected_keys):
             raise RuntimeError(
                 "Strict EpiZoo checkpoint loading returned incompatible keys: "
                 f"missing={incompatible.missing_keys}, "
@@ -471,7 +372,6 @@ def load_model(
             model.cancer_emb.reset_parameters()
         model = model.to(device=resolved_device, dtype=dtype)
         model.eval()
-        _validate_model_structure(model)
         if model.training:
             raise RuntimeError("EpiZoo model remained in training mode after eval().")
         _check_resource_snapshot(checkpoint_path, checkpoint_snapshot)
@@ -941,7 +841,7 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
         group['foreach'] = False
         group['fused'] = trainer.device.type == 'cuda'
     from agent.tools.training_progress import observe_trainer, phase
-    observe_trainer(trainer)
+    observe_trainer(trainer, output_dir)
     trainer.train()
     phase('saving_checkpoint')
     trainer.model.training_observations = dict(executed_iterations=trainer.global_step,

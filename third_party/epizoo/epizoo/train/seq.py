@@ -100,11 +100,17 @@ class EpiZooSeqTrainer:
         )
 
     def train(self):
+        self._observer = getattr(self, "_iteration_observer", None)
+        if self._observer is not None:
+            self._total = self.cfg.epochs * len(self.train_loader)
+            self._observer(0, self._total, None)
         for epoch in range(self.cfg.epochs):
             self._setup_phase(epoch)
 
             out = self._train_epoch(epoch)
             self._log_epoch(epoch, out)
+            if self._observer is not None:
+                self._observer(self.global_step, self._total, getattr(self, "optimizer_updates", None))
 
             if (epoch + 1) % self.cfg.save_epochs == 0:
                 self.save_checkpoint(
@@ -153,6 +159,9 @@ class EpiZooSeqTrainer:
                     epoch=epoch,
                     loss=total_loss / max(1, num_steps),
                 )
+
+            if self._observer is not None and num_steps < len(self.train_loader):
+                self._observer(self.global_step, self._total, getattr(self, "optimizer_updates", None))
 
         return {
             "loss": total_loss / max(1, num_steps),
@@ -410,6 +419,15 @@ class EpiZooSeqTrainer:
         epoch: int,
         train_loss: float,
     ):
+        history = getattr(self, "_history_observer", None)
+        if history is not None and getattr(self, "_observed_step", None) != self.global_step:
+            self._observed_step = self.global_step
+            groups = self.optimizer.param_groups
+            phase = "warmup" if epoch < self.cfg.warmup_epochs else "joint"
+            history(self.global_step, epoch + 1, train_loss, self._current_lr(),
+                    window_steps=self.global_step - epoch * len(self.train_loader),
+                    phase=getattr(self, "phase_name", phase), aggregation="epoch_to_date",
+                    backbone_learning_rate=groups[1]["lr"] if len(groups) > 1 else None)
         with open(self.log_path, "a", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(

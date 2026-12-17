@@ -240,28 +240,12 @@ def train(model, ranked, root, options, *, joint=None):
         warmup_steps=steps//5 if warmup is None else warmup, freeze_seq_emb=True, device=options['device'],
         log_steps=1, save_steps=steps+1, output_dir=str(root), log_file='loss.csv')
     trainer = EpiZooXPostTrainer(model, loader, config)
-    observe_trainer(trainer)
+    observe_trainer(trainer, root)
     trainer.train()
     phase('saving_checkpoint')
-    history = pd.read_csv(root/'loss.csv')
-    training_figure(root, history, trainer.optimizer_updates, trainer.global_step)
     return dict(native_config=asdict(config), requested_iterations=steps, executed_iterations=trainer.global_step,
                 optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates,
                 batch_size=options['batch_size'], max_length=options['max_length'], cca_alpha=options['cca_alpha'])
-
-
-def training_figure(root, history, updates, iterations, *, title='EpiZooX post-training'):
-    from matplotlib.ticker import MaxNLocator
-    fig, (ax,) = panels()
-    for key,label,color in (('loss','Total','#243746'),('sr_loss','Signal reconstruction','#cb7036'),
-                            ('cca_loss','CCA','#287a82')):
-        ax.plot(history.global_step, history[key], marker='o' if iterations<20 else None,
-                markersize=4, label=label, color=color)
-    ax.set(title=f'{title}  ·  {updates:,}/{iterations:,} updates applied',
-           xlabel='Completed training iteration', ylabel='Native loss')
-    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-    ax.legend(frameon=False)
-    save(fig, root, 'training.png')
 
 
 def initialize_joint(root, anchor_regions, partner_regions, mapping, checkpoint, sequences, branch, architecture):

@@ -114,12 +114,44 @@ def invoke(package, function_name, inputs, parameters, output_dir, outputs=None)
         parameters=parameters, output_dir=output_dir, **({'outputs': outputs} if outputs is not None else {})))
 
 
+def same_training_inputs(function, previous, inputs, parameters):
+    """Compare effective native options, including omitted loader and trainer defaults."""
+    import inspect
+    from epiagent import train, dataset
+    from .native_model_objects import build_loader
+
+    def defaults(fn, supplied):
+        bound = inspect.signature(fn).bind_partial(**supplied)
+        bound.apply_defaults()
+        return bound.arguments
+
+    def bindings(items):
+        result = {key: {k:v for k,v in item.items() if k != 'device'} for key,item in items.items()}
+        loader = result['train_dataloader']
+        options = defaults(build_loader, loader['options'])
+        if options['dataset']:
+            factory = getattr(dataset, options['dataset'])
+            options['dataset_kwargs'] = defaults(factory, options['dataset_kwargs'] or {})
+        loader['options'] = options
+        return result
+
+    fn = getattr(train, function.split('.')[-1])
+    controls = {'resume_checkpoint', 'warm_start', 'extra_steps', 'num_steps', 'log_steps',
+                'save_steps', 'save_dir', 'device', 'optimizer_fused'}
+
+    def settings(values):
+        return {k:v for k,v in defaults(fn, values).items() if k not in controls}
+
+    return settings(previous['parameters']) == settings(parameters) and (
+        previous['inputs'] == inputs or bindings(previous['inputs']) == bindings(inputs))
+
+
 def execute(values, execution_identity=None, *, checkpoint_parent=None):
     values = arguments(values)
     if (values['package'] == 'epiagent' and values['function_name'].startswith('train.')
             and checkpoint_parent is None):
         from agent.tools.models.training_checkpoint import parent
-        checkpoint_parent = parent(TOOL, values['parameters'], values['function_name'])
+        checkpoint_parent = parent(TOOL, values['parameters'], values['function_name'], values['inputs'])
     return call('native_callable', dict(values=values, execution_identity=execution_identity,
         checkpoint_parent=checkpoint_parent), lambda: _execute(values, execution_identity, checkpoint_parent))
 

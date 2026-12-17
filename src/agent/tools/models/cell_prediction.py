@@ -68,7 +68,7 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
             trainer.optimizer_updates += 1
         trainer.optimizer.register_step_post_hook(observed)
         from agent.tools.training_progress import observe_trainer
-        observe_trainer(trainer)
+        observe_trainer(trainer, root)
         model = trainer.train()
         updates = trainer.optimizer_updates
         model.training_observations = dict(executed_iterations=trainer.global_step,

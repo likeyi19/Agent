@@ -699,9 +699,13 @@ def _owner(tool):
     if tool == PT_TRAIN:
         files.update({'ot_matches.tsv.gz': ('Per-gene control to measured cell matches','application/gzip'),
                       'decoder.tsv.gz': ('Frozen ordered cCRE decoder axis','application/gzip')})
-    if tool == TRAIN:
-        files.update({'training.csv': ('Native training loss history', 'text/csv'),
-                      'training.png': ('Native EpiZooCancer SR and CCA losses', 'image/png')})
+    if tool in TRAINERS or tool == species_models.POSTTRAIN:
+        from agent.tools.training_history import FILES
+        files.update(FILES)
+    if tool in (TRAIN, DI):
+        files['training.csv'] = ('Native training loss history', 'text/csv')
+    if tool == CLASSIFIER:
+        files['training_log.csv'] = ('Native classification history', 'text/csv')
     if tool in (PT_PREDICT, OSP_PREDICT):
         files['change-summary.tsv'] = ('Descriptive predicted TF-IDF changes by condition', 'text/tab-separated-values')
         files['largest-changes.tsv'] = ('Largest positive and negative predicted mean changes','text/tab-separated-values')
@@ -735,7 +739,7 @@ def _owner(tool):
     titles = FIGURE_TITLES.get(tool, {})
     files.update({name:(title,'image/png') for name,title in titles.items()})
     figures = tuple((name, ('response-' if tool == PROJECT else '') + Path(name).stem) for name in titles)
-    if tool == TRAIN:
+    if tool in TRAINERS:
         figures += (('training.png', 'training'),)
     if tool in HISTORICAL_FIGURES:
         figures += (HISTORICAL_FIGURES[tool],)
@@ -762,6 +766,8 @@ def _owner(tool):
             return required
         if tool in species_models.MODELS:
             required = set(files)
+            if tool == species_models.POSTTRAIN:
+                required.difference_update({'training_history.tsv', 'training_summary.json'} - set(value['output_files']))
             if value['training'].get('vocabulary_kind') == 'joint':
                 required.discard('df.npy')
                 if not value['training']['anchor'].get('official_branch'):
@@ -794,7 +800,7 @@ def _owner(tool):
             periodic = [name for name in value['output_files']
                         if name.startswith('checkpoint_step_') and name.endswith('.pth')
                         and name[16:-4].isdigit()]
-            return (*(key for key in files if key not in ('resume.json','optimizer.pt') or key in value['output_files']), *periodic)
+            return (*(key for key in files if key not in ('resume.json','optimizer.pt', *FILES) or key in value['output_files']), *periodic)
         if tool == OSP_PREDICT:
             if value['provenance'].get('baseline_unavailable'):
                 return ['predicted.h5ad', 'osp-signal.png']
@@ -1075,15 +1081,86 @@ def effective_options(tool, args):
     if tool == PT_TRAIN:
         for key in PT_DECLARATIONS:
             bound.arguments.pop(key)
+    if tool == TRAIN and bound.arguments['method'] == 'epiagent' and bound.arguments['batch_size'] is None:
+        bound.arguments['batch_size'] = 2
     return bound.arguments
 
 
-def training_contract(tool, options, source_pins):
-    """Sign effective native options, including the original training_genes representation."""
-    from agent.tools.models.training_checkpoint import digest
-    controls = {'output_dir', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
+def _training_settings(tool, options):
+    """Compare effective scientific options, including defaults delegated to the trainer."""
+    controls = {'output_dir', 'device', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
                 'extra_steps', 'warm_start', 'checkpoint_selection', 'checkpoint_step'}
-    return digest([tool, _serialize({k:v for k,v in options.items() if k not in controls}), source_pins])
+    values = _serialize({k:v for k,v in options.items() if k not in controls})
+    if tool in (TRAIN, CLASSIFIER, DI, PT_TRAIN):
+        from epiagent import train
+        fn = train.fine_tune_epiagent_for_SCA if tool == CLASSIFIER else train.fine_tune_epiagent_for_UFE
+        defaults = inspect.signature(fn).parameters
+        if tool == DI and values['scheduler'] is None:
+            from agent.tools.models.epiagent import DI_SCHEDULER
+            values['scheduler'] = DI_SCHEDULER
+        for key in ('learning_rate', 'warmup_steps', 'scheduler'):
+            if key in values and values[key] is None:
+                values[key] = defaults[key].default
+    return values
+
+
+def training_contract(tool, options, source_pins, parent=None, input_sha=None):
+    from agent.tools.models.training_checkpoint import digest
+    settings = _training_settings(tool, options)
+    if parent and 'arguments' in parent:
+        _checkpoint_inputs(tool, parent, settings, source_pins, input_sha, options['warm_start'])
+    return digest([tool, settings, source_pins])
+
+
+def _checkpoint_inputs(tool, parent, settings, source_pins, input_sha, warm):
+    """Use RunStore evidence when the receipt has no separate scientific contract."""
+    from agent.tools.models.training_checkpoint import digest
+    previous = effective_options(tool, parent['arguments'])
+    root = Path(previous['output_dir'])
+    if not warm:
+        old = _training_settings(tool, previous)
+        if parent['manifest_sha256']:
+            saved, _ = OWNERS[tool].load(root/'manifest.json', parent['manifest_sha256'])
+            if saved['sources'] != source_pins:
+                raise ValueError('Checkpoint scientific input files changed')
+            config = saved['training'].get('training_config', {})
+            for key in ('learning_rate', 'warmup_steps', 'scheduler'):
+                if key in old and key in config:
+                    old[key] = config[key]
+        elif previous.get('label_table_path'):
+            raise ValueError('Cannot establish the original classifier label table identity')
+        changed = [key for key in old if old[key] != settings[key]]
+        if changed:
+            raise ValueError('Checkpoint training settings changed: ' + ', '.join(changed))
+        return
+
+    if tool == OSP_TRAIN:
+        parent['axes'] = digest([previous['resting_label'], previous['stimulated_label']])
+        return
+    selectors = {
+        CLASSIFIER: ('label_column', 'label_table_path', 'table_label_column', 'cell_id_column'),
+        RDI: ('batch_label',),
+        PT_TRAIN: ('condition_column', 'control_label', 'context_column', 'training_genes',
+                   'feature_mode', 'features', 'top_n', 'matrix_semantics'),
+    }
+    if tool not in selectors:
+        return
+    # The same measured input and selectors determine the same order even if
+    # training was interrupted before a result manifest could be published.
+    if (input_sha and input_sha == parent['source_sha256'] and not previous.get('label_table_path')
+            and all(previous[key] == settings[key] for key in selectors[tool])):
+        return
+    axis = 'perturbation genes and decoder features' if tool == PT_TRAIN else 'classifier labels'
+    if not parent['manifest_sha256']:
+        raise ValueError(f'Cannot establish ordered {axis} from the original checkpoint input')
+    saved, _ = OWNERS[tool].load(root/'manifest.json', parent['manifest_sha256'])
+    training = saved['training']
+    if tool == PT_TRAIN:
+        from agent.tools.models.epiagent_pt import saved_axes
+        axes = saved_axes(root, training, saved['files'])
+    else:
+        axes = training['classes'] if tool == CLASSIFIER else training['batches']
+    parent.update(axes=digest(axes), axis=axis)
 
 
 def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=None):
@@ -1383,7 +1460,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         if not attempt() and checkpoint_parent:
             raise ValueError('Checkpoint restore requires a managed training attempt')
         if attempt():
-            contract = training_contract(tool, options, source_pins)
+            contract = training_contract(tool, options, source_pins, checkpoint_parent, input_sha)
             options['_checkpoint'] = dict(attempt=attempt(), contract=contract, parent=checkpoint_parent, source_sha256=input_sha,
                                           warm_start=options['warm_start'], extra_steps=options['extra_steps'])
             provenance['checkpoint_parent'] = public_pointer(checkpoint_parent)
@@ -1483,8 +1560,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     if training and tool not in (RDI, OSP_TRAIN, PT_TRAIN):
         if method=='epiagent':
             from agent.tools.models.training_checkpoint import attach
-            attach(model, options, classes=classes if classifier else None)
-            observe_trainer(model)
+            attach(model, options, axes=classes if classifier else None)
+            observe_trainer(model, root)
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
         kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps', 'save_steps') if options[k] is not None}
@@ -1540,13 +1617,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                                              **common, **kwargs)
             record['training_config'] = trained_model._agent_training_config
             if cancer_model:
-                import pandas as pd
-                from agent.tools.models.epizoox import training_figure
-                observations = trained_model.training_observations
-                if not observations['optimizer_updates']:
+                if not trained_model.training_observations['optimizer_updates']:
                     raise ValueError('EpiZooCancer training completed without a successful optimizer update.')
-                training_figure(root, pd.read_csv(root/'training.csv'), observations['optimizer_updates'],
-                                observations['executed_iterations'], title='EpiZooCancer training')
         if continuous:
             record.update(reconstruction_loss='MSELoss', reconstruction_target='observed_native_tfidf', cca_alpha=1)
         record.update(requested_iterations=options['steps'], **trained_model.training_observations)
@@ -1595,6 +1667,9 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                    uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
+    if training:
+        from agent.tools.training_history import publish
+        provenance['training_summary'] = publish(root, record)
     if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_pins(root/p for p in output_files),

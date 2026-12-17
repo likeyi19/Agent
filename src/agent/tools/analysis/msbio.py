@@ -87,26 +87,37 @@ def taxon(value):
     return taxonomy(value)
 
 
-def native_options(parameters, inventory):
+def native_options(parameters, inventory, *, direct_call=False):
+    if direct_call:
+        import re
+        for key in CLI_OPTIONS.keys() & parameters.keys():
+            if parameters[key] is None or not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', str(parameters[key])):
+                raise ValueError('Expected a single MSBio CLI value for ' + key)
+    else:
+        validate_selection(parameters, inventory)
+    if any(key in parameters and type(parameters[key]) is not bool for key in ('one_list', 'skip_convert')):
+        raise ValueError('MSBio single-list and conversion switches are Boolean.')
+    settings = {key: parameters[key] for key in SETTINGS if key in parameters}
+    if not direct_call:
+        for key, value in settings.items():
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f'Invalid native MSBio setting {key}.')
+            if key == 'min_overlap' and type(value) is not int or key == 'p_cutoff' and not 0 < value <= 1:
+                raise ValueError(f'Invalid native MSBio setting {key}.')
+    return {'enrichment': dict(l_GO=True, S_go_category=[16], l_QC=True, S_qc_category=[16], **settings)}
+
+
+def validate_selection(parameters, inventory):
     for key in ('source_tax_id', 'target_tax_id'):
         if key in parameters and str(taxon(parameters[key])) not in inventory[key + 's']:
             raise ValueError(f'{key} is unavailable in the selected MSBio release.')
     if 'id_type' in parameters and parameters['id_type'] not in ID_TYPES:
         raise ValueError('Unsupported MSBio identifier conversion type.')
-    if any(key in parameters and type(parameters[key]) is not bool for key in ('one_list', 'skip_convert')):
-        raise ValueError('MSBio single-list and conversion switches are Boolean.')
-    settings = {key: parameters[key] for key in SETTINGS if key in parameters}
-    for key, value in settings.items():
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-            raise ValueError(f'Invalid native MSBio setting {key}.')
-        if key == 'min_overlap' and type(value) is not int or key == 'p_cutoff' and not 0 < value <= 1:
-            raise ValueError(f'Invalid native MSBio setting {key}.')
-    return {'enrichment': dict(l_GO=True, S_go_category=[16], l_QC=True, S_qc_category=[16], **settings)}
 
 
-def execute(entry, input_path, work, parameters, *, log):
+def execute(entry, input_path, work, parameters, *, log, direct_call=False):
     inventory = qualify(entry['resource'])
-    options = native_options(parameters, inventory)
+    options = native_options(parameters, inventory, direct_call=direct_call)
     work.mkdir()
     data = work/'data'
     data.mkdir()
@@ -127,7 +138,7 @@ def execute(entry, input_path, work, parameters, *, log):
     command.extend(flag for key, flag in (('one_list', '-u'), ('skip_convert', '-s')) if parameters.get(key))
     for key, flag in CLI_OPTIONS.items():
         if key in parameters:
-            value = taxon(parameters[key]) if key.endswith('_tax_id') else parameters[key]
+            value = taxon(parameters[key]) if not direct_call and key.endswith('_tax_id') else parameters[key]
             command.extend((flag, str(value)))
     command.append('/data/' + source_name)
     if log.exists():
@@ -196,17 +207,13 @@ def direct(request, stage, output_dir, entry):
     binding = request['inputs']['input']
     if binding['adapter'] == 'file':
         path = Path(binding['path'])
-    elif binding['adapter'] == 'accepted' and binding['descriptor']['encoding'] == 'file':
-        previous = read(binding['result_path'])
-        index = int(binding['selection'].removeprefix('file:'))
-        path = Path(binding['root']) / previous['produced_files'][index]['file']
     else:
         raise ValueError('Select a compatible native MSBio input file.')
     parameters.pop('resource_id', None)
     objects = stage/'objects'
     objects.mkdir()
     log = output_dir.parent/f'.{output_dir.name}-msbio.log'
-    output, options, inventory = execute(entry, path, stage/'job', parameters, log=log)
+    output, options, inventory = execute(entry, path, stage/'job', parameters, log=log, direct_call=True)
     package_results(objects/'msbio-results.zip', output)
     effective = dict(resource_id=entry['id'], version=entry['version'], database=inventory['database_version'],
                      parameters=parameters, option=options, background=inventory['background'])

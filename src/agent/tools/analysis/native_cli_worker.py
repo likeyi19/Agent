@@ -1,10 +1,8 @@
 """Selected installed CLI scientific interfaces, executed as argv without a shell."""
-import hashlib
 import argparse
 import json
 from pathlib import Path
 import runpy
-import shutil
 import subprocess
 import sys
 sys.dont_write_bytecode = True
@@ -69,28 +67,23 @@ def main():
         else: print(encoded)
         return
     request=json.loads(Path(sys.argv[1]).read_text()); root=Path(request['stage'])
-    work=root/'work';work.mkdir();objects=root/'objects';objects.mkdir()
+    work=root/'work';objects=root/'objects';objects.mkdir()
     def write(name,value): (root/name).write_text(json.dumps(value,allow_nan=False))
     succeeded=False
+    completed=None
     try:
         exe=request['executable'];name=request['function'];command=subcommands(exe)[name]
         actions={a.dest:a for a in command._actions}
         supplied=dict(request['parameters'])
-        if request['package'] == 'bedtools':
-            if set(request['inputs']) != {'a', 'b'} or {'a', 'b'} & supplied.keys() or request['outputs']:
-                raise ValueError('Supply both bedtools inputs as managed files.')
-        for key,binding in request['inputs'].items():
-            if binding['adapter']=='accepted' and binding['descriptor']['encoding']=='file':
-                data=json.loads(Path(binding['result_path']).read_text())
-                index=int(binding['selection'].removeprefix('file:'))
-                path=Path(binding['root'])/data['produced_files'][index]['file']
-            elif binding['adapter']=='file': path=Path(binding['path'])
-            else: raise ValueError('CLI input requires a managed file representation')
-            destination=work/('input-'+str(len(list(work.iterdir())))+path.suffix)
-            shutil.copyfile(path,destination);supplied[key]=str(destination)
-        for key,name_ in request['outputs'].items(): supplied[key]=str(work/name_)
+        for key, binding in request['inputs'].items():
+            if binding['adapter'] != 'value':
+                raise ValueError('CLI operands require values or managed paths')
+            supplied[key] = json.loads(binding['json']) if 'json' in binding else binding['value']
         argv=[exe,name]
-        for key,value in supplied.items():
+        for key in actions:
+            if key not in supplied:
+                continue
+            value = supplied[key]
             action=actions[key]
             flag=next((v for v in action.option_strings if v.startswith('--')),action.option_strings[0] if action.option_strings else None)
             if isinstance(action,(argparse._StoreTrueAction,argparse._StoreFalseAction)):
@@ -100,15 +93,17 @@ def main():
                 continue
             if value is None: raise ValueError('This CLI argument has no explicit null representation')
             values=value if isinstance(value,list) else [value]
-            if not flag: argv.extend(map(str,values))
+            if any(item is None or isinstance(item, (dict,list)) for item in values):
+                raise ValueError('A CLI operand must be a scalar')
+            if isinstance(action, argparse._AppendAction):
+                for item in values:
+                    argv.extend((flag,str(item)))
+            elif not flag: argv.extend(map(str,values))
             elif len(values)==1 and flag.startswith('--'): argv.append(flag+'='+str(values[0]))
             else:
                 if any(str(v).startswith('-') and not isinstance(v,(int,float)) for v in values):
                     raise ValueError('CLI vector values cannot introduce option flags')
                 argv.append(flag);argv.extend(map(str,values))
-        def checksum(path):
-            with path.open('rb') as stream: return hashlib.file_digest(stream, 'sha256').hexdigest()
-        before={p:checksum(p) for p in work.rglob('*') if p.is_file()}
         with (root/'stdout.txt').open('wb') as stdout, (root/'stderr.txt').open('wb') as stderr:
             completed=subprocess.run(argv,cwd=work,stdout=stdout,stderr=stderr,stdin=subprocess.DEVNULL)
         if completed.returncode: raise ValueError((root/'stderr.txt').read_text()[-8000:] or 'Native CLI exited with '+str(completed.returncode))
@@ -118,18 +113,16 @@ def main():
             native_output_type='CLI.no_return_value',supplied_parameters=request['parameters'])
         write('execution.json',receipt)
         produced=[]
-        for path in sorted(work.rglob('*')):
-            if path.is_symlink(): raise ValueError('Native-produced symbolic links are not portable outputs')
-            if path.is_dir(): continue
-            if path in before and before[path] == checksum(path): continue
-            target=objects/('file-'+str(len(produced))+path.suffix);shutil.copyfile(path,target)
-            produced.append(dict(name=str(path.relative_to(work)),file=target.name))
         if (root/'stdout.txt').stat().st_size:
-            shutil.copyfile(root/'stdout.txt',objects/'stdout.txt');produced.append(dict(name='Standard output',file='stdout.txt'))
+            (root/'stdout.txt').rename(objects/'stdout.txt')
+            produced.append(dict(name='Standard output', file='stdout.txt'))
+        if (root/'stderr.txt').stat().st_size:
+            (root/'stderr.txt').rename(objects/'stderr.txt')
+            produced.append(dict(name='Standard error', file='stderr.txt'))
         result=dict(return_value=dict(type='CLI.no_return_value',encoding='json',value=None),modified_inputs={},produced_files=produced)
         write('result.json',result);write('preview.json',result)
     except Exception as exc:
-        write('error.json',dict(message=str(exc),type=type(exc).__name__,native_execution='succeeded' if succeeded else 'failed',result_representation='failed' if succeeded else 'not_started'))
+        write('error.json',dict(message=str(exc),native_exit_code=completed.returncode if completed else None,type=type(exc).__name__,native_execution='succeeded' if succeeded else 'failed',result_representation='failed' if succeeded else 'not_started'))
         sys.exit(1)
 
 

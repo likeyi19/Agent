@@ -62,7 +62,7 @@ def metadata_item(handle, path):
 
 
 def inspect(source, *, private_paths=(), privacy=False, observation_fields=None, require_matrix=True,
-            max_logical_bytes=_DEFAULT, metadata_paths=None):
+            max_logical_bytes=_DEFAULT, metadata_paths=None, storage_only=False):
     """Reject indirect storage, unsafe filters and excessive allocations."""
     logical_limit, chunk_limit = _LIMITS.get()
     from agent.tools._native_process import _CONTROLLED
@@ -74,6 +74,9 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
             # The kernel controls native allocations; encoded scientific size
             # is not a numerical applicability rule. Delivery has its own scope.
             max_logical_bytes = None
+    # Direct Native inputs need link, layout and filter checks before the
+    # native reader runs. Delivery and bounded inspections still scan values.
+    scan_values = not storage_only or privacy or max_logical_bytes is not None
     with (nullcontext(source) if isinstance(source,h5py.File) else h5py.File(source,'r')) as f:
         # Native fragment storage may have obs/obsm and zero features, with
         # neither X nor var. Matrix consumers retain the stricter requirement.
@@ -92,7 +95,7 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
             if address in seen:
                 raise ValueError('Repeated HDF5 object is unsupported')
             seen.add(address)
-            for key in item.attrs:
+            for key in item.attrs if scan_values else ():
                 members = [np.asarray(item.attrs[key])]
                 while members:
                     value = members.pop()
@@ -133,6 +136,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                 if string:
                     if item.ndim > 1:
                         raise ValueError('Only scalar/vector strings are supported')
+                    if not scan_values:
+                        return
                     selections = [()] if item.ndim == 0 else (slice(i,min(i+4096,len(item))) for i in range(0,len(item),4096))
                     for selection in selections:
                         for text in strings(item, selection):
@@ -140,7 +145,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                             if privacy and item.name not in private_paths and (_PATH.search(text) or any(ord(c)<32 for c in text)):
                                 raise ValueError('Private locator or control character in H5AD metadata')
                 elif item.dtype.kind in 'biufc':
-                    size += (item.size or 0) * item.dtype.itemsize
+                    if scan_values:
+                        size += (item.size or 0) * item.dtype.itemsize
                 elif item.dtype.names and item.ndim == 1:
                     # AnnData rank statistics use flat record arrays with one
                     # numeric/string field per group. No references, nested
@@ -150,8 +156,11 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                         if privacy and _PATH.search(field):
                             raise ValueError('Private locator in H5AD record field')
                         if dtype.kind in 'biufc':
-                            size += item.size * dtype.itemsize
+                            if scan_values:
+                                size += item.size * dtype.itemsize
                         elif h5py.check_string_dtype(dtype) is not None:
+                            if not scan_values:
+                                continue
                             for text in record_strings(item, field):
                                 size += len(text.encode('utf-8')) + 8
                                 if privacy and (_PATH.search(text) or any(ord(c)<32 for c in text)):

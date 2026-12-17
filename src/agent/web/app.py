@@ -66,6 +66,7 @@ class NativeCall(_Body):
     inputs: dict = Field(default_factory=dict)
     parameters: dict = Field(default_factory=dict)
     outputs: dict = Field(default_factory=dict)
+    save_inputs: list[StrictStr] = Field(default_factory=list)
 
 
 class CompleteFastqCollection(_Body):
@@ -251,11 +252,12 @@ class _LocalWorkers:
                 raise _WorkersBusy()
             del self.receipts[oldest]
 
-    def native_status(self, session_id):
+    def native_status(self, session_id, selected=None):
         from agent.application.native_functions import history
-        result = history(self.application, session_id)
+        result = history(self.application, session_id, selected)
         with self.lock:
             for (scope, call_id), receipt in self.receipts.items():
+                if selected is not None and call_id != selected: continue
                 if scope != 'native:' + session_id or any(r['call_id'] == call_id for r in result['calls']):
                     continue
                 error = receipt.future.exception() if receipt.future.done() else None
@@ -536,8 +538,8 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         return workers.native_status(session_id)
 
     @app.get('/api/v1/native/sessions/{session_id}')
-    def native_history(session_id: str):
-        return workers.native_status(session_id)
+    def native_history(session_id: str, call_id: str | None = None):
+        return workers.native_status(session_id, call_id)
 
     @app.post('/api/v1/native/sessions/{session_id}/calls', status_code=202)
     def native_call(session_id: str, body: NativeCall):

@@ -14,7 +14,7 @@ from agent.tools.analysis import archr, monalisa
 from agent.tools.data.authority_context import VerificationContext, authority_operation
 
 
-def test_cancer_native_training_and_model_restoration(tmp_path, monkeypatch):
+def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch):
     import torch
     from epizoo.models.epizoo_cancer import EpiZooCancer, EpiZooCancerConfig
     from agent.tools.analysis import native_callable_worker as worker
@@ -26,34 +26,35 @@ def test_cancer_native_training_and_model_restoration(tmp_path, monkeypatch):
     model._agent_cancer_label_mapping = mapping
     original = worker.preserve(model, tmp_path, 'model')
 
-    def accepted(descriptor, root, result_path):
-        result_path.write_text(json.dumps({'return_value': descriptor}))
-        return dict(adapter='accepted', root=str(root), result_path=str(result_path),
-                    result_sha256=worker.sha(result_path), selection='return')
-
     data = ad.AnnData(obs=pd.DataFrame({'tokens': ['[4, 5]', '[6, 7]'],
                                        'tissue': ['BRCA', 'LUAD']}, index=['a', 'b']))
     options = dict(package='epizoo', sentence_key='tokens', species=0, batch_size=2,
                    cancer_column='tissue', cancer_label_mapping=mapping)
     train_loader = worker.model_objects().build_loader(data, dataset='CellDatasetCancer',
         dataset_kwargs=dict(human_num_ccres=4, mouse_num_ccres=4), **options)
-    training_dataset = accepted(worker.preserve(train_loader.dataset, tmp_path, 'train'),
-                                tmp_path, tmp_path / 'train.json')
+    source = tmp_path/'cells.h5ad'
+    data.write_h5ad(source)
+    checkpoint = tmp_path/original['file']
     stage = tmp_path / 'training'
     stage.mkdir()
     lora = dict(use_embedding=True, use_transformer=True, use_decoder=True, r=2, alpha=4, dropout=0.1)
     worker.invoke(dict(stage=str(stage), package='epizoo', function='train.EpiZooCancerTrainer.train', parameters={},
         inputs={'self': dict(adapter='trainer', cancer=True, lora=lora,
-            model=accepted(original, tmp_path, tmp_path / 'model.json'),
-            loader=dict(adapter='cell_loader', package='epizoo', source=training_dataset, options={'batch_size': 2}),
+            model=dict(adapter='model', package='epizoo', path=str(checkpoint),
+                       architecture='EpiZooCancer', config=original['config'], from_backbone=False, cancer_labels=list(mapping)),
+            loader=dict(adapter='cell_loader', package='epizoo', path=str(source),
+                        options=dict(dataset='CellDatasetCancer',dataset_kwargs=dict(human_num_ccres=4, mouse_num_ccres=4),
+                                     **{k:v for k,v in options.items() if k!='package'})),
             config=dict(mode='sr', freeze_seq_emb=False, max_steps=1, warmup_steps=0, log_steps=1, device='cpu'))}))
     saved_model = json.loads((stage / 'result.json').read_text())['return_value']
     assert saved_model['lora'] == lora
     assert saved_model['cancer_label_mapping'] == mapping
     assert saved_model['training_observations']['optimizer_updates'] == 1
-    restored_model = worker.restore(saved_model, stage / 'objects').eval()
-    assert restored_model._agent_native_lora == lora
-    assert restored_model._agent_cancer_label_mapping == mapping
+    from agent.tools.models.epizoo import load_trained_model
+    from epizoo.train.finetune import LoRAConfig
+    restored_model = load_trained_model(stage/'objects'/saved_model['file'], saved_model['config'],
+                                        LoRAConfig(**lora), 'cpu', cancer=True)
+    restored_model._agent_cancer_label_mapping = saved_model['cancer_label_mapping']
     assert not torch.equal(restored_model.cancer_emb.weight, model.cancer_emb.weight)
     assert restored_model.seq_emb.weight.requires_grad
     assert torch.count_nonzero(restored_model.signal_decoder.decoders['human'].lora_B)
@@ -69,11 +70,9 @@ def test_cancer_native_training_and_model_restoration(tmp_path, monkeypatch):
         inference.dataset._agent_cancer_label_mapping = label_mapping
         inference.dataset.cancer_type = [np.int64(1), np.int64(0)]
         encoded = worker.preserve(inference.dataset, tmp_path, name)
-        binding = accepted(encoded, tmp_path, tmp_path / (name + '.json'))
-        loader = worker.construct(dict(adapter='cell_loader', package='epizoo', source=binding,
-                                       options={'batch_size': 2}), tmp_path)
-        assert next(iter(loader))[-1].tolist() == [1, 0]
-        assert getattr(loader.dataset, '_agent_cancer_label_mapping', None) == label_mapping
+        assert encoded.get('cancer_label_mapping') == label_mapping
+        assert json.loads((tmp_path/encoded['file']).read_text())['cancer_type'] == [1,0]
+        loader = inference
         if name == 'conflicting':
             with pytest.raises(ValueError, match='mapping differs'):
                 worker.model_objects().check_cancer_loader(restored_model, loader)

@@ -398,19 +398,20 @@ def test_prior_effective_settings_and_batch_stream(tmp_path, monkeypatch):
         rep.training_contract(rep.TRAIN, settings, ['original'], parent)
     rep.training_contract(rep.TRAIN, dict(settings, learning_rate=.003), ['original'], parent)
 
-    name = 'train.fine_tune_epiagent_for_UFE'
     inputs = dict(model=dict(adapter='model', device='cuda'), train_dataloader=dict(
         adapter='cell_loader', sha256='a', options=dict(dataset='CellDatasetForUFE')))
-    saved = dict(inputs=inputs, parameters={})
     def native(**options):
         current = dict(model=dict(adapter='model', device='cpu'), train_dataloader=dict(
             inputs['train_dataloader'], options=dict(dataset='CellDatasetForUFE', **options)))
-        return same_training_inputs(name, saved, current, dict(device='cpu', learning_rate=5e-5))
+        return same_training_inputs(inputs, current)
     assert native(batch_size=1, shuffle=False, drop_last=False, dataset_kwargs={'max_length':8192})
     for changes in [dict(shuffle=True), dict(batch_size=2), dict(drop_last=True),
                     dict(dataset_kwargs={'max_length':32})]:
         assert not native(**changes)
-    assert not same_training_inputs(name, saved, inputs, dict(warmup_steps=1))
+    reuploaded = dict(inputs['train_dataloader'], path='/new', resource_id='new', filename='other.h5ad')
+    assert same_training_inputs(inputs, dict(inputs, train_dataloader=reuploaded))
+    reuploaded['sha256'] = 'different'
+    assert not same_training_inputs(inputs, dict(inputs, train_dataloader=reuploaded))
 
 
 def test_warm_start_ordered_labels_and_decoder(tmp_path, monkeypatch):

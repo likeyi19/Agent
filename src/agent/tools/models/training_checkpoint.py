@@ -103,13 +103,13 @@ def parent(tool, values, function=None, inputs=None):
         for pointer, record in available([attempt], selector):
             if function:
                 from agent.tools.analysis.native_callable import same_training_inputs
-                if values.get('warm_start'):
-                    if previous['inputs'] != inputs:
-                        pointer['inputs'] = previous['inputs']
-                elif not same_training_inputs(function, previous, inputs, values):
+                same = same_training_inputs(previous['inputs'], inputs)
+                if not same and values.get('warm_start'):
+                    pointer['inputs'] = previous['inputs']
+                elif not same:
                     if selector == 'latest':
                         break
-                    raise ValueError('Checkpoint native inputs, batch stream or training settings changed')
+                    raise ValueError('Checkpoint native inputs or batch stream changed')
             elif 'continuation' not in record:
                 # Earlier receipts combined science and runtime in an indivisible
                 # signature. Carry only the RunStore evidence needed by the worker.

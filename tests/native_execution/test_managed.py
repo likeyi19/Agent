@@ -402,13 +402,10 @@ def test_small_native_training_progress(tmp_path):
         emb_dim=32, num_heads=2, num_layers=1, max_rank=8, use_flash_attn=False, num_cancer_types=2))
     mapping = {'LUAD': 0, 'BRCA': 1}
     model._agent_cancer_label_mapping = mapping
-    model_root = tmp_path/'model'
-    model_root.mkdir()
-    model_result = model_root/'result.json'
-    model_result.write_text(json.dumps({'return_value': worker.preserve(model, model_root, 'model')}))
-    model_binding = dict(adapter='accepted', root=str(model_root), result_path=str(model_result),
-                         result_sha256=worker.sha(model_result), selection='return',
-                         files=file_closure(sorted(model_root.iterdir())))
+    model_path = tmp_path/'model.pth'
+    saved = worker.preserve(model, tmp_path, 'model')
+    model_binding = dict(adapter='model', package='epizoo', path=str(model_path), sha256=worker.sha(model_path),
+                         architecture='EpiZooCancer', config=saved['config'], from_backbone=False)
     data_path = tmp_path/'fixture.h5ad'
     ad.AnnData(obs=pd.DataFrame({'tokens': ['[4, 5]', '[6, 7]'], 'tissue': ['BRCA', 'LUAD']},
                                index=['a', 'b'])).write_h5ad(data_path)
@@ -427,4 +424,7 @@ def test_small_native_training_progress(tmp_path):
     assert native_callable.verify_publication(result['manifest_path'], expected_sha256=result['manifest_sha256']) == result
     progress = json.loads(training_progress._path(attempt).read_text())
     assert progress['identity'] == attempt
-    assert progress['observation'] == dict(phase='verifying_publication', completed=1, total=1, updates=1, skipped=0)
+    expected = dict(phase='verifying_publication', completed=1, total=1, updates=1, skipped=0)
+    assert expected.items() <= progress['observation'].items()
+    assert len(progress['observation']['history']) == 1
+    assert progress['observation']['history'][0]['loss'] is not None

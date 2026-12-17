@@ -18,7 +18,7 @@ def tool_spec():
     return ToolSpec(name=owner.TOOL, function=owner.invoke,
         required_arguments={k: ArgumentSpec(t) for k, t in dict(package=(str,), function_name=(str,),
             inputs=(Mapping,), parameters=(Mapping,), output_dir=(str, Path)).items()},
-        optional_arguments={'outputs': ArgumentSpec((Mapping,))},
+        optional_arguments={'outputs': ArgumentSpec((Mapping,)), 'save_inputs': ArgumentSpec((tuple, list))},
         result_contract=ResultContract('NativeCallableResult', owner.RESULT_FIELDS), exception_classifier=classify,
         durable_hooks=DurableToolHooks(owner.execute, owner.recover), recovery_policy_version=owner.POLICY,
         scientific_delivery=delivery_spec(owner, 'scientific_native_output'),

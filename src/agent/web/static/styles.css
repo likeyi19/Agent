@@ -956,6 +956,12 @@ body[data-mode=native] .research-only, body[data-mode=native] .workspace-switch,
 .native-controls > textarea, .native-controls .native-wide, .native-wide + .selection-trigger { grid-column: 1 / -1; }
 .native-controls button.secondary { justify-self: start; font-size: 13px; min-height: 36px; }
 .native-controls textarea { min-height: 64px; }
+.native-members:empty { display: none; }
+.native-members { max-height: 14rem; overflow: auto; }
+.native-members > div { display: flex; align-items: center; gap: 5px; padding-block: 2px; }
+.native-members code { min-width: 0; }
+.native-argument > div, .native-controls > * { min-width: 0; }
+#native-description code, #native-description p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .native-recipe summary { font-size: 13px; padding-block: 8px; }
 .native-argument-state, .native-field-error { margin: 5px 0 0; font-size: 11px; line-height: 1.4; color: var(--muted); }
 .native-field-error { color: var(--error); font-size: 13px; }

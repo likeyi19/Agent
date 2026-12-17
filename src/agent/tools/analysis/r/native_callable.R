@@ -59,39 +59,46 @@ executed <- FALSE
 check_resources <- function(value) {
   kind <- typeof(value)
   if(kind %in% c('externalptr','weakref','environment','closure','builtin','special') || inherits(value,'connection'))
-    stop(paste('RDS input restoration is unavailable for runtime resource',kind,'in',paste(class(value),collapse='/')))
-  if(isS4(value)) {
-    for(slot in methods::slotNames(value)) check_resources(methods::slot(value,slot))
-  } else if(is.list(value) || is.pairlist(value) || is.expression(value) || is.call(value)) {
+    stop(paste('Cannot save runtime resource',kind,'in',paste(class(value),collapse='/')))
+  if(is.list(value) || is.pairlist(value) || is.expression(value) || is.call(value)) {
     for(member in as.list(value)) check_resources(member)
   }
-  # A formula/language object can carry its runtime in attributes.
+  # Attributes include S4 slots and formula environments.
   for(attribute in attributes(value)) check_resources(attribute)
 }
 tryCatch({
   package <- request$package; name <- request[['function']]
   fn <- getExportedValue(package,name)
+  # Only homogeneous, nonempty scalar sequences default to vectors.
+  ordinary <- function(x) {
+    if(is.list(x) && is.null(names(x)) && length(x) &&
+       all(vapply(x,function(item) is.atomic(item) && length(item)==1L,logical(1))) &&
+       length(unique(vapply(x,typeof,character(1))))==1L) return(unlist(x,recursive=FALSE))
+    x
+  }
   inputs <- lapply(request$inputs,function(binding) {
     if(binding$adapter == 'r_matrix') {
       value <- readMM(binding$path)
+      if(isTRUE(binding$dense)) value <- as.matrix(value)
       if(!is.null(binding$row_names)) rownames(value) <- unlist(binding$row_names)
       if(!is.null(binding$column_names)) colnames(value) <- unlist(binding$column_names)
       return(value)
     }
     if(binding$adapter == 'r_dataframe') return(read.table(binding$path,sep=binding$separator,header=TRUE,check.names=FALSE,stringsAsFactors=FALSE))
-    if(binding$adapter == 'r_accepted') {
-      value <- readRDS(binding$path); check_resources(value); return(value)
+    if(binding$adapter %in% c('value','list','vector')) {
+      x <- if(!is.null(binding$json)) parse_json(binding$json,simplifyVector=FALSE) else binding$value
+      if(binding$adapter == 'list') return(x)
+      if(binding$adapter == 'vector') return(unlist(x,recursive=FALSE))
+      return(ordinary(x))
     }
-    if(binding$adapter == 'file') return(binding$path)
-    if(binding$adapter == 'value') return(if(is.list(binding$value)) unlist(binding$value,recursive=FALSE) else binding$value)
     stop(paste('Unsupported R input adapter:',binding$adapter))
   })
-  parameters <- lapply(request$parameters,function(value) if(is.list(value) && is.null(names(value))) unlist(value,recursive=FALSE) else value)
-  for(key in names(request$outputs)) parameters[key] <- list(file.path(root,'work',request$outputs[[key]]))
+  parameters <- lapply(request$parameters,ordinary)
+  supplied <- c(inputs,parameters)
+  arguments <- c(supplied[setdiff(names(supplied),'...')],supplied[['...']])
   setwd(file.path(root,'work'))
-  before <- tools::md5sum(list.files('.',recursive=TRUE,full.names=TRUE,all.files=TRUE,no..=TRUE))
   before_devices <- grDevices::dev.list()
-  value <- do.call(fn,c(inputs,parameters))
+  value <- do.call(fn,arguments)
   executed <- TRUE
   receipt <- list(native_execution='succeeded',package=package,version=as.character(packageVersion(package)),function_name=name,
     supplied_parameters=request$parameters,native_output_type=paste(class(value),collapse='/'))
@@ -99,49 +106,42 @@ tryCatch({
   # Finish only devices opened by this call, so actual native graphics files
   # are flushed before the ordinary produced-file snapshot. Never plot again.
   for(device in setdiff(grDevices::dev.list(),before_devices)) grDevices::dev.off(device)
+  preview <- function(value, returned) {
+    clip <- function(x) if(is.character(x)) substr(x,1,500) else x
+    if(typeof(value) %in% c('logical','integer','double','character') && !is.object(value) && is.null(dim(value))) returned$preview <- as.list(clip(head(value,12)))
+    if(is.matrix(value) && typeof(value) %in% c('logical','integer','double','character') && !is.object(value)) returned$preview <- clip(value[seq_len(min(nrow(value),8)),seq_len(min(ncol(value),8)),drop=FALSE])
+    if(is.data.frame(value)) {
+      small <- value[seq_len(min(nrow(value),8)),seq_len(min(ncol(value),8)),drop=FALSE]
+      if(all(vapply(small,function(x) typeof(x) %in% c('logical','integer','double','character') && !is.object(x),logical(1)))) returned$preview <- lapply(small,clip)
+    }
+    returned
+  }
   retain <- function(value, name) {
     if(is.null(value)) return(list(type='R.NULL',encoding='json',value=NULL))
     check_resources(value)
     file <- paste0(name,'.rds');saveRDS(value,file.path(root,'objects',file),version=3)
-    restored <- readRDS(file.path(root,'objects',file))
-    check_resources(restored)
-    if(!identical(value,restored)) stop(paste('RDS round trip changed native object',paste(class(value),collapse='/')))
     dimensions <- dim(value)
-    list(type=paste0('R.',paste(class(value),collapse='/')),encoding='r',file=file,
-      classes=as.list(class(value)),r_type=typeof(value),restorable=TRUE,
-      restoration='Checked saveRDS/readRDS round trip in the selected installed R runtime; not a portability guarantee.',
+    descriptor <- list(type=paste0('R.',paste(class(value),collapse='/')),encoding='r',file=file,
+      classes=as.list(class(value)),r_type=typeof(value),
       shape=if(is.null(dimensions)) list(length(value)) else as.list(dimensions),
       names=as.list(substr(head(names(value),12),1,500)),
       slots=if(isS4(value)) as.list(head(methods::slotNames(value),12)) else list())
+    tryCatch(preview(value, descriptor), error=function(e) descriptor)
   }
-  representation_error <- NULL
-  returned <- tryCatch(retain(value,'return'), error=function(e) {
-    representation_error <<- conditionMessage(e); NULL
+  export_errors <- structure(list(), names=character())
+  export <- function(x, label) tryCatch(retain(x,label), error=function(e) {
+    unlink(file.path(root,'objects',paste0(label,'.rds')))
+    export_errors[[label]] <<- conditionMessage(e)
+    list(type=paste0('R.',paste(class(x),collapse='/')),encoding='summary')
   })
-  produced <- list()
-  after <- tools::md5sum(list.files('.',recursive=TRUE,full.names=TRUE,all.files=TRUE,no..=TRUE))
-  changed <- names(after)[!names(after) %in% names(before) | is.na(before[names(after)]) | after != before[names(after)]]
-  for(path in changed) {
-    if(nzchar(Sys.readlink(path))) stop('Native-produced symbolic links are not portable outputs')
-    file <- paste0('file-',length(produced),'.',tools::file_ext(path))
-    file.copy(path,file.path(root,'objects',file)); produced[[length(produced)+1]] <- list(name=path,file=file)
-  }
-  result <- list(return_value=returned,modified_inputs=structure(list(),names=character()),produced_files=produced)
-  if(!is.null(representation_error)) {
-    write_json(result,'unpublished.json'); stop(representation_error)
-  }
+  returned <- export(value,'return')
+  saved <- structure(list(), names=character())
+  for(key in request$save_inputs) saved[[key]] <- export(supplied[[key]],paste0('input-',length(saved)))
+  result <- list(return_value=returned,modified_inputs=saved,produced_files=list())
+  if(length(export_errors)) result$export_errors <- export_errors
   write_json(result,'result.json')
-  # Only ordinary atomic/table values enter JSON; specialized classes retain
-  # their RDS meaning and bounded structural metadata, without custom coercion.
-  clip <- function(x) if(is.character(x)) substr(x,1,500) else x
-  if(typeof(value) %in% c('logical','integer','double','character') && !is.object(value) && is.null(dim(value))) returned$preview <- as.list(clip(head(value,12)))
-  if(is.matrix(value) && typeof(value) %in% c('logical','integer','double','character') && !is.object(value)) returned$preview <- clip(value[seq_len(min(nrow(value),8)),seq_len(min(ncol(value),8)),drop=FALSE])
-  if(is.data.frame(value)) {
-    small <- value[seq_len(min(nrow(value),8)),seq_len(min(ncol(value),8)),drop=FALSE]
-    if(all(vapply(small,function(x) typeof(x) %in% c('logical','integer','double','character') && !is.object(x),logical(1)))) returned$preview <- lapply(small,clip)
-  }
-  write_json(list(return_value=returned,modified_inputs=structure(list(),names=character()),produced_files=produced),'preview.json')
-  receipt$result_representation <- 'succeeded';write_json(receipt,'execution.json')
+  write_json(result,'preview.json')
+  receipt$result_representation <- if(length(export_errors)) 'partial' else 'succeeded';write_json(receipt,'execution.json')
 }, error=function(e) {
   write_json(list(message=conditionMessage(e),type=class(e)[[1]],native_execution=if(executed)'succeeded' else 'failed',result_representation=if(executed)'failed' else 'not_started'),'error.json')
   quit(status=1)

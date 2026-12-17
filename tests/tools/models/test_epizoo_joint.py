@@ -117,13 +117,18 @@ def test_query_truth_independent_of_prediction(tmp_path):
 
 
 @pytest.mark.parametrize('inference', [False, True])
-def test_native_joint_dataset_round_trip(tmp_path, inference):
-    from agent.tools.analysis.native_callable_worker import preserve, restore
+def test_native_joint_dataset_export(tmp_path, inference):
+    from agent.tools.analysis.native_callable_worker import preserve
     from epizoo.data.datasets import CellDatasetJoint, InferenceCellDatasetJoint
 
     constructor = InferenceCellDatasetJoint if inference else CellDatasetJoint
     dataset = constructor([[4, 5]], 'new', {i: i + 4 for i in range(1100)}, {0: 4, 1: 4})
-    restored = restore(preserve(dataset, tmp_path, 'dataset'), tmp_path)
+    import json
+    saved = preserve(dataset, tmp_path, 'dataset')
+    maps = saved['maps']
+    ref = dict(np.load(tmp_path/maps['ref_to_joint']['file']).tolist())
+    new = {item['key']['value']:item['value']['value'] for item in maps['new_to_joint']['items']}
+    restored = constructor(**json.loads((tmp_path/saved['file']).read_text()), ref_to_joint=ref, new_to_joint=new)
     assert type(restored) is constructor
     assert restored.ref_to_joint == dataset.ref_to_joint
     assert restored.new_to_joint == dataset.new_to_joint

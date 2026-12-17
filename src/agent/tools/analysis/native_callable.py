@@ -109,41 +109,41 @@ def discover(package, function=None):
     return _discover(str(executable(package)), package, function)
 
 
-def invoke(package, function_name, inputs, parameters, output_dir, outputs=None):
+def invoke(package, function_name, inputs, parameters, output_dir, outputs=None, save_inputs=()):
     return execute(dict(package=package, function_name=function_name, inputs=inputs,
-        parameters=parameters, output_dir=output_dir, **({'outputs': outputs} if outputs is not None else {})))
+        parameters=parameters, output_dir=output_dir, save_inputs=save_inputs, **({'outputs': outputs} if outputs is not None else {})))
 
 
-def same_training_inputs(function, previous, inputs, parameters):
-    """Compare effective native options, including omitted loader and trainer defaults."""
-    import inspect
-    from epiagent import train, dataset
+def same_training_inputs(previous, current):
+    """Identify data and constructor choices. TrainingState checks the actual runtime settings."""
+    def identity(items):
+        result = {}
+        for key, item in items.items():
+            ignored = {'device'}
+            if item.get('sha256'):
+                ignored.update(('resource_id', 'path', 'filename'))
+            result[key] = {k:v for k,v in item.items() if k not in ignored}
+        return result
+
+    old, new = identity(previous), identity(current)
+    if old == new:
+        return True
+    # An explicit dataset default and an omitted one describe the same stream.
+    from inspect import signature
+    from epiagent import dataset
     from .native_model_objects import build_loader
 
     def defaults(fn, supplied):
-        bound = inspect.signature(fn).bind_partial(**supplied)
-        bound.apply_defaults()
-        return bound.arguments
+        options = {k:p.default for k,p in signature(fn).parameters.items() if p.default is not p.empty}
+        return {**options, **supplied}
 
-    def bindings(items):
-        result = {key: {k:v for k,v in item.items() if k != 'device'} for key,item in items.items()}
-        loader = result['train_dataloader']
-        options = defaults(build_loader, loader['options'])
+    for items in (old, new):
+        loader = items['train_dataloader']
+        options = loader['options'] = defaults(build_loader, loader['options'])
         if options['dataset']:
             factory = getattr(dataset, options['dataset'])
             options['dataset_kwargs'] = defaults(factory, options['dataset_kwargs'] or {})
-        loader['options'] = options
-        return result
-
-    fn = getattr(train, function.split('.')[-1])
-    controls = {'resume_checkpoint', 'warm_start', 'extra_steps', 'num_steps', 'log_steps',
-                'save_steps', 'save_dir', 'device', 'optimizer_fused'}
-
-    def settings(values):
-        return {k:v for k,v in defaults(fn, values).items() if k not in controls}
-
-    return settings(previous['parameters']) == settings(parameters) and (
-        previous['inputs'] == inputs or bindings(previous['inputs']) == bindings(inputs))
+    return old == new
 
 
 def execute(values, execution_identity=None, *, checkpoint_parent=None):
@@ -156,35 +156,114 @@ def execute(values, execution_identity=None, *, checkpoint_parent=None):
         checkpoint_parent=checkpoint_parent), lambda: _execute(values, execution_identity, checkpoint_parent))
 
 
-def _selected_files(binding):
-    from .native_callable_worker import read_result, selected_descriptor
-    root = Path(binding['root'])
-    path = binding['result_path']
-    available = {pin['path']: pin for pin in binding['files']}
-    receipt = available[path]
-    if Path(path) != root.parent / 'result.json' or binding['result_sha256'] != receipt['sha256']:
-        raise AuthorityError('Accepted result identity changed')
-    context = current()
-    def read(name, sha):
-        return read_result(name, sha, receipt['size_bytes'])
-    data = context.read_manifest(path, receipt['sha256'], read) if context else read(path, receipt['sha256'])
-    selected = selected_descriptor(binding, data)
+def stage_paths(request, stage):
+    """Give each operand a private root. Only explicitly retained inputs become outputs."""
+    skip = set()
+    staged = set()
+    for index, (key, binding) in enumerate(request['inputs'].items()):
+        kind = binding['adapter']
+        if kind not in ('file', 'files', 'directory'):
+            continue
+        staged.add(key)
+        base = stage / 'inputs' / str(index)
+        members = binding.get('members', [binding])
+        paths = []
+        for i, item in enumerate(members):
+            directory = base / str(i) if kind == 'files' else base
+            name = item.get('relative_path', item['filename'])
+            target = directory / name
+            if Path(name).is_absolute() or '..' in Path(name).parts or target.exists():
+                raise ValueError('Invalid or duplicate native input path')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if item.get('empty'):
+                target.touch(exist_ok=False)
+            else:
+                shutil.copyfile(item['path'], target)
+            if key not in request['save_inputs']:
+                skip.add(target)
+            paths.append(str(target))
+        if kind == 'directory':
+            value = str(base / Path(members[0]['relative_path']).parts[0])
+        else:
+            value = paths if kind == 'files' else paths[0]
+        request['inputs'][key] = dict(adapter='value', value=value)
+    work = stage / 'work'
+    work.mkdir()
+    for key, destination in request['outputs'].items():
+        directory = isinstance(destination, dict)
+        name = destination['directory'] if directory else destination
+        if not name or Path(name).is_absolute() or '..' in Path(name).parts:
+            raise ValueError('Choose a relative managed destination')
+        target = work / name
+        (target if directory else target.parent).mkdir(parents=True, exist_ok=True)
+        request['inputs'][key] = dict(adapter='value', value=str(target))
+    request['save_inputs'] = [k for k in request['save_inputs'] if k not in staged]
+    return skip
 
-    def members(value):
-        if isinstance(value, dict):
-            for name, item in value.items():
-                if name in ('file', 'embeddings') and 'encoding' in value and isinstance(item, str):
-                    yield str(root / item)
-                elif value.get('encoding') != 'json':
-                    yield from members(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from members(item)
 
-    paths = set(members(selected))
-    if any(name not in available or Path(name).parent != root for name in paths):
-        raise AuthorityError('Unbound native object member')
-    return [receipt, *(available[name] for name in sorted(paths))]
+def collect_files(stage, skip):
+    """Move generated files once. Retain the working tree in the complete archive."""
+    produced = []
+    for base in (stage / 'work', stage / 'inputs', stage / 'model'):
+        if base.is_symlink():
+            raise ValueError('Unexpected link in native outputs')
+        for path in sorted(base.rglob('*')):
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError('Native outputs must be regular files or directories')
+            if path in skip or path.is_dir():
+                continue
+            if '\\' in path.name or path.stat().st_nlink != 1:
+                raise ValueError('Linked native files are unsupported')
+            name = path.relative_to(base if base.name == 'work' else stage)
+            target = stage / 'objects' / ('file-' + str(len(produced)) + ''.join(path.suffixes))
+            if target.exists():
+                raise ValueError('Native output identity collision')
+            path.rename(target)
+            produced.append(dict(name=str(name), file=target.name, archive='files/' + str(path.relative_to(stage))))
+    return produced
+
+
+def isolated_command(command, stage, sources, request):
+    """Run the installed worker offline with no access to unrelated workspaces."""
+    import sys
+    sandbox = shutil.which('bwrap')
+    if not sandbox:
+        raise RuntimeError('Native isolation unavailable. Install Bubblewrap (bwrap) and enable user namespaces.')
+    flags = [sandbox, '--unshare-all', '--die-with-parent', '--proc', '/proc', '--dev', '/dev',
+             '--tmpfs', '/tmp', '--dir', '/tmp/home', '--chdir', str(stage / 'work')]
+    project = Path(__file__).resolve().parents[4]
+    paths = [Path(p) for p in ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/fonts',
+                               '/etc/alternatives/which', '/etc/localtime', '/etc/passwd', '/etc/group', '/sys/devices/system/cpu')]
+    paths.extend([Path(sys.prefix), Path(command[0]).parent.parent, project / 'src', project / 'third_party'])
+    # File and folder operands already have private copies. Only readers
+    # constructing objects need direct read access to pinned originals.
+    paths.extend(Path(pin['path']) for pin in sources)
+    if request.get('checkpoint_parent'):
+        from agent.tools.models.training_checkpoint import directory
+        from agent.tools.training_history import attempt_path
+        parent = request['checkpoint_parent']['attempt']
+        paths.append(directory(parent))
+        # The trainer checks the saved byte count and digest of this prefix.
+        history = attempt_path(parent)
+        if not request['parameters'].get('warm_start') and history.is_file() and history.resolve() == history:
+            paths.append(history)
+    for path in dict.fromkeys(paths):
+        if path == Path('/'):
+            raise ValueError('Invalid isolated runtime root')
+        if path.exists():
+            flags.extend(['--ro-bind', str(path), str(path)])
+    for device in Path('/dev').glob('nvidia*'):
+        flags.extend(['--dev-bind', str(device), str(device)])
+    # Training progress and committed checkpoints live beside this call's destination.
+    writable = stage.parent.parent if 'training_attempt' in request else stage
+    flags.extend(['--bind', str(writable), str(writable)])
+    env = {k: v for k, v in r_environment().items() if k in (
+        'PATH', 'LANG', 'LC_ALL', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES', 'PYTORCH_ALLOC_CONF',
+        'PYTORCH_CUDA_ALLOC_CONF', 'R_ENVIRON_USER', 'R_PROFILE_USER', 'MPLBACKEND',
+        'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMBA_NUM_THREADS',
+        'NUMEXPR_NUM_THREADS', 'RAYON_NUM_THREADS', 'POLARS_MAX_THREADS')}
+    env.update(HOME='/tmp/home', TMPDIR='/tmp', NUMBA_CACHE_DIR='/tmp/numba')
+    return flags + command, env
 
 
 def _execute(values, execution_identity, checkpoint_parent=None):
@@ -194,30 +273,39 @@ def _execute(values, execution_identity, checkpoint_parent=None):
     exe = Path(msbio_entry['resource']['files']['launcher']['path']) if msbio_entry else executable(args['package'])
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()): raise ValueError('Native invocation destination is not empty; no automatic rerun')
-    sources = []
+    sources = {}
+    reader_sources = {}
+    inspected = set()
     bindings = list(args['inputs'].values())
     for binding in bindings:
         if binding['adapter'] in ('trainer', 'sequence_trainer'):
             bindings.extend([binding['model'],binding['loader']])
-            if binding.get('criterion'):
-                bindings.append(binding['criterion'])
             if binding.get('val_loader'):
                 bindings.append(binding['val_loader'])
-        if binding['adapter'] == 'cell_loader' and 'source' in binding:
-            bindings.append(binding['source'])
+        if isinstance(binding.get('group_embeddings'), dict):
+            bindings.append(binding['group_embeddings'])
+        for member in binding.get('members', []):
+            bindings.append(dict(member, adapter='file'))
         if 'path' in binding:
-            pin = file_pins([binding['path']])[0]
-            if pin['sha256'] != binding['sha256']: raise AuthorityError('Selected input bytes changed')
-            sources.append(pin)
-            if binding['adapter'] == 'anndata' or binding['adapter'] == 'r_matrix' and binding.get('format') == 'h5ad':
+            path = binding['path']
+            if path not in sources:
+                sources[path] = file_pins([path])[0]
+            if sources[path]['sha256'] != binding['sha256']:
+                raise AuthorityError('Selected input bytes changed')
+            if binding['adapter'] != 'file':
+                reader_sources[path] = sources[path]
+            if binding['adapter'] in ('anndata', 'cell_loader') or binding['adapter'] == 'r_matrix' and binding.get('format') == 'h5ad':
                 from .peak_h5ad import inspect as inspect_h5ad
-                inspect_h5ad(binding['path'], require_matrix=False, max_logical_bytes=None)
-        elif binding['adapter'] in ('accepted', 'goea_study', 'library_genome'):
-            entries = _selected_files(binding) if binding['adapter'] == 'accepted' else binding['files']
+                if path not in inspected:
+                    inspect_h5ad(path, require_matrix=False, max_logical_bytes=None, storage_only=True)
+                    inspected.add(path)
+        elif binding['adapter'] in ('seam_tokenizer', 'goea_study', 'library_genome'):
+            entries = binding['files']
             if file_pins(p['path'] for p in entries) != sorted(entries, key=lambda p:p['path']):
-                raise AuthorityError('Accepted input bytes changed')
-            sources.extend(entries)
-    sources = sorted({p['path']: p for p in sources}.values(), key=lambda p: p['path'])
+                raise AuthorityError('Resource bytes changed')
+            for pin in entries:
+                sources[pin['path']] = reader_sources[pin['path']] = pin
+    sources = sorted(sources.values(), key=lambda p: p['path'])
     is_r = args['package'] in R_RUNTIMES
     script = Path(__file__).parent / ('r/native_callable.R' if is_r else 'native_callable_worker.py')
     cli = args['package'] in ('MACS3', 'bedtools')
@@ -237,7 +325,7 @@ def _execute(values, execution_identity, checkpoint_parent=None):
     implementation = file_pins(implementation_paths)
     with tempfile.TemporaryDirectory(prefix='.msbio-' if msbio_entry else '.invocation-', dir=root) as temp:
         stage = Path(temp)
-        request = dict(package=args['package'], function=args['function_name'], inputs=args['inputs'],
+        request = dict(package=args['package'], function=args['function_name'], inputs=dict(args['inputs']), save_inputs=args.get('save_inputs', []),
             parameters=args['parameters'], outputs=args.get('outputs', {}), stage=str(stage))
         from agent.tools import training_progress
         if training_progress.current() is not None:
@@ -245,11 +333,13 @@ def _execute(values, execution_identity, checkpoint_parent=None):
             if args['package'] == 'epiagent' and args['function_name'] in training_progress.TRAINING_FUNCTIONS['epiagent']:
                 request['checkpoint_parent'] = checkpoint_parent
             training_progress.phase('preparing_data')
+        produced = []
+        if not (is_meme or msbio_entry):
+            skip = stage_paths(request, stage)
         if is_r:
-            request['inputs'] = prepare_r_inputs(args['inputs'], stage)
+            request['inputs'] = prepare_r_inputs(request['inputs'], stage)
         if cli: request['executable'] = str(exe)
-        write(stage / 'request.json', request)
-        argument = str(stage / 'request.json')
+
         import sys
         runner = exe.parent / 'python' if args['package'] == 'MACS3' else sys.executable if cli else exe
         if is_meme:
@@ -257,19 +347,37 @@ def _execute(values, execution_identity, checkpoint_parent=None):
         elif msbio_entry:
             msbio.direct(request, stage, root, msbio_entry)
         else:
-            code = run([str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage / 'native.log', environment=r_environment())
-            shutil.copyfile(stage / 'native.log', root.parent / 'native.log')
+            argument = str(stage / 'request.json')
+            Path(argument).write_text(json.dumps(request, allow_nan=False))
+            try:
+                command, environment = isolated_command(
+                    [str(runner), '--vanilla' if is_r else '-I', str(script), argument], stage, reader_sources.values(), request)
+            except RuntimeError as exc:
+                write(root / 'failure.json', dict(type='IsolationError', message=str(exc), native_execution='not_started'))
+                raise
+            code = run(command, stage / 'native.log', environment=environment)
+            if any(p.is_symlink() for p in stage.iterdir()):
+                raise AuthorityError('Native execution produced an indirect path')
+            (stage / 'native.log').replace(root.parent / 'native.log')
             if code:
-                error = read(stage / 'error.json') if (stage / 'error.json').is_file() else dict(message='Native process failed; see retained diagnostic', native_execution='failed')
+                if (stage / 'error.json').is_file():
+                    error = read(stage / 'error.json')
+                else:
+                    with (root.parent / 'native.log').open('rb') as log:
+                        diagnostic = log.read(4096).decode(errors='replace').strip()
+                    isolation = diagnostic.startswith('bwrap:')
+                    error = dict(type='IsolationError' if isolation else 'WorkerError',
+                                 message=('Native isolation unavailable. Check Bubblewrap and user namespaces. '
+                                          + diagnostic if isolation else 'Native process exited with code ' + str(code)
+                                          + '. See the retained native log.'),
+                                 native_execution='not_started' if isolation else 'failed')
                 write(root / 'failure.json', error)
                 if (stage / 'execution.json').is_file(): shutil.copyfile(stage / 'execution.json', root / 'execution.json')
-                if (stage / 'unpublished.json').is_file():
-                    shutil.copyfile(stage / 'unpublished.json', root / 'unpublished.json')
-                    shutil.copytree(stage / 'objects', root / 'unpublished-objects')
                 if error.get('type') == 'OptimalTransportError':
                     from agent.tools._native_process import NativeExecutionError
                     raise NativeExecutionError('EXACT_OT_FAILED', error['message'])
                 raise ValueError(error['native_execution'] + ': ' + error['message'])
+            produced = collect_files(stage, skip)
         receipt = read(stage / 'execution.json')
         native_implementation = receipt.get('implementation', [])
         if native_implementation and file_pins(p['path'] for p in native_implementation) != sorted(native_implementation, key=lambda p:p['path']):
@@ -277,11 +385,19 @@ def _execute(values, execution_identity, checkpoint_parent=None):
         implementation = sorted({p['path']: p for p in implementation + native_implementation}.values(), key=lambda p:p['path'])
         receipt['implementation'] = implementation
         receipt['input_construction'] = args['inputs']
+        receipt['save_inputs'] = args.get('save_inputs', [])
+        receipt['outputs'] = args.get('outputs', {})
         if 'checkpoint_parent' in request:
             from agent.tools.models.training_checkpoint import public_pointer
             receipt['checkpoint_parent'] = public_pointer(checkpoint_parent)
         preview = read(stage / 'preview.json')
-        (stage / 'result.json').rename(root / 'result.json')
+        if produced:
+            preview['produced_files'].extend(produced)
+            data = read(stage / 'result.json')
+            data['produced_files'].extend(produced)
+            (root / 'result.json').write_text(json.dumps(data, allow_nan=False))
+        else:
+            (stage / 'result.json').rename(root / 'result.json')
         shutil.move(str(stage / 'objects'), root / 'objects')
         write(root / 'execution.json', receipt)
     if file_pins(p['path'] for p in sources) != sources or file_pins(p['path'] for p in implementation) != implementation:
@@ -289,8 +405,11 @@ def _execute(values, execution_identity, checkpoint_parent=None):
     training_progress.phase('verifying_publication')
     with zipfile.ZipFile(root / 'outputs.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(root / 'result.json', 'result.json')
+        paths = {item['file']: item['archive'] for item in produced}
         for path in sorted((root / 'objects').iterdir()):
-            archive.write(path, 'objects/' + path.name, compress_type=zipfile.ZIP_STORED if path.suffix == '.pth' else zipfile.ZIP_DEFLATED)
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('Invalid native publication member')
+            archive.write(path, paths.get(path.name, 'objects/' + path.name), compress_type=zipfile.ZIP_STORED if path.suffix == '.pth' else zipfile.ZIP_DEFLATED)
     summary = dict(status='partial' if receipt.get('native_execution') == 'partial' else 'success',
         contract_version=CONTRACT,
         function_name=args['package'] + '.' + args['function_name'], preview=preview,
@@ -311,18 +430,13 @@ def prepare_r_inputs(bindings, stage):
     import anndata as ad
     from scipy import sparse
     from scipy.io import mmwrite
-    from .native_callable_worker import construct, selected_descriptor
-    work = stage / 'work'; work.mkdir()
+    from .native_callable_worker import construct
+    work = stage / 'work'
     (stage / 'objects').mkdir()
     result = {}
-    for key, binding in bindings.items():
+    for index, (key, binding) in enumerate(bindings.items()):
         adapter = binding['adapter']
-        if adapter == 'accepted' and binding['descriptor']['encoding'] == 'r':
-            descriptor = selected_descriptor(binding)
-            result[key] = dict(adapter='r_accepted', path=str(Path(binding['root']) / descriptor['file']))
-        elif adapter == 'accepted' and binding['descriptor']['encoding'] == 'file':
-            result[key] = dict(adapter='file', path=construct(binding, work))
-        elif adapter in ('r_matrix', 'anndata', 'matrix', 'array', 'sparse', 'numpy', 'accepted'):
+        if adapter in ('r_matrix', 'anndata', 'matrix', 'array', 'sparse', 'numpy'):
             specification = dict(binding)
             if adapter == 'r_matrix':
                 specification['adapter'] = 'anndata' if binding.get('format') == 'h5ad' else 'matrix'
@@ -333,17 +447,19 @@ def prepare_r_inputs(bindings, stage):
                 value = value.X
             if binding.get('orientation') == 'transpose':
                 value = value.T; rows, columns = columns, rows
-            destination = stage / (key + '.mtx')
-            mmwrite(destination, sparse.coo_matrix(value))
-            result[key] = dict(adapter='r_matrix', path=str(destination), row_names=rows, column_names=columns)
+            destination = stage / (str(index) + '.mtx')
+            dense = not sparse.issparse(value)
+            # Matrix::readMM supports coordinate storage only.
+            mmwrite(destination, sparse.coo_matrix(value) if dense else value, symmetry="general")
+            result[key] = dict(adapter='r_matrix', path=str(destination), dense=dense, row_names=rows, column_names=columns)
         elif adapter == 'dataframe':
             if binding.get('options'):
                 raise ValueError('R data-frame construction currently supports an explicit separator and header row; extra parsing options are unavailable')
             result[key] = dict(adapter='r_dataframe', path=binding['path'], separator=binding.get('separator', ','))
-        elif adapter in ('column', 'value'):
-            result[key] = dict(adapter='value', value=construct(binding, work))
-        elif adapter == 'file':
-            result[key] = dict(adapter='file', path=construct(binding, work))
+        elif adapter in ('value', 'vector', 'list'):
+            result[key] = binding
+        elif adapter == 'column':
+            result[key] = dict(adapter='vector', value=construct(binding, work))
         else:
             raise ValueError('No R object adapter for ' + adapter)
     return result

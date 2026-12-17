@@ -5,7 +5,7 @@ answers) from **Native Functions** (a structured, zero-provider function runner)
 Both share the existing scientific Executor, RunStore, accepted Revisions and
 downloads. Native-only Web configuration needs no model profile or OpenAI key.
 See the [native function guide](docs/guides/native-functions.md) for inputs,
-installed API discovery, parameter omission, output preservation and exact reuse.
+installed API discovery, parameter omission, explicit input saving and downloads.
 The [implementation report](../agent-data/acceptance/dual-mode-2026-11-10/REPORT.md)
 records verification scope and remaining limitations. Earlier integration counts
 below describe their historical reviewed research-method inventories.

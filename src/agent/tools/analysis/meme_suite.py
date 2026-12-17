@@ -82,20 +82,26 @@ def versions(bin_dir, directory, names=('xstreme', 'meme', 'streme', 'sea', 'tom
     return result
 
 
-def settings(tool, parameters):
+def settings(tool, parameters, *, direct_call=False):
     options = OPTIONS[tool]
     if parameters.keys() - options.keys():
         raise ValueError('Choose only supported native options for ' + tool)
     arguments = []
     for key, value in parameters.items():
         kind, _ = options[key]
-        if (kind is float and (type(value) not in (float, int) or not math.isfinite(value) or value < 0)
+        if direct_call:
+            # Keep switches and single safe argv operands unambiguous.
+            if ((kind is bool and type(value) is not bool) or
+                    (kind is not bool and type(value) not in (float,int) and
+                     (not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_.+][A-Za-z0-9_.+-]*', value)))):
+                raise ValueError('Expected a single CLI value for ' + key)
+        elif (kind is float and (type(value) not in (float, int) or not math.isfinite(value) or value < 0)
                 or kind is not float and type(value) is not kind
                 or kind is int and value < 0):
             raise ValueError('Invalid native value for ' + key)
-        if key == 'meme-mod' and value not in ('oops', 'zoops', 'anr'):
+        if not direct_call and key == 'meme-mod' and value not in ('oops', 'zoops', 'anr'):
             raise ValueError('Choose a native MEME site distribution.')
-        if key == 'dist' and value not in DISTANCES:
+        if not direct_call and key == 'dist' and value not in DISTANCES:
             raise ValueError('Choose a native Tomtom distance.')
         flag = ('-' if tool == 'tomtom' else '--') + key
         if kind is bool:
@@ -106,9 +112,9 @@ def settings(tool, parameters):
     return arguments
 
 
-def invoke(bin_dir, tool, directory, inputs, parameters, *, output='native'):
+def invoke(bin_dir, tool, directory, inputs, parameters, *, output='native', direct_call=False):
     """All argv file operands use fixed names inside the private work directory."""
-    flags = settings(tool, parameters)
+    flags = settings(tool, parameters, direct_call=direct_call)
     spec = INPUTS[tool]
     if inputs.keys() - spec.keys() or any(needed and key not in inputs for key, needed in spec.items()):
         raise ValueError('Supply the required managed input files for ' + tool)
@@ -220,13 +226,16 @@ def archive(destination, root, files):
             output.write(path, path.relative_to(root))
 
 
-def convert_iupac(bin_dir, directory, motifs, destination, *, numseqs=20, pseudo=0.0):
+def convert_iupac(bin_dir, directory, motifs, destination, *, numseqs=20, pseudo=0.0, direct_call=False):
     """Run native consensus conversion, retaining separate ordered motif IDs."""
-    if type(numseqs) is not int or numseqs < 1 or type(pseudo) not in (int, float) or not math.isfinite(pseudo) or pseudo < 0:
+    if direct_call:
+        if any(type(val) not in (int, float) for val in (numseqs, pseudo)):
+            raise ValueError('Expected numeric conversion options')
+    elif type(numseqs) is not int or numseqs < 1 or type(pseudo) not in (int, float) or not math.isfinite(pseudo) or pseudo < 0:
         raise ValueError('Supply a positive native site count and a finite nonnegative pseudocount.')
     if (not motifs or len({name for name, _ in motifs}) != len(motifs)
             or any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name)
-                   or not re.fullmatch(r'[ACGTRYSWKMBDHVN]+', motif) for name, motif in motifs)):
+                   or not re.fullmatch(r'[A-Za-z]+' if direct_call else r'[ACGTRYSWKMBDHVN]+', motif) for name, motif in motifs)):
         raise ValueError('Supply distinct query identifiers and nonempty IUPAC DNA consensus strings.')
     converter = utility(bin_dir, 'iupac2meme')
     argv = [str(converter), '-dna', '-nosort', '-named', '-numseqs', str(numseqs), '-pseudo', str(pseudo)]
@@ -288,8 +297,8 @@ def direct(request, stage, output_dir):
             names = [f'query-{i}' for i in range(1, len(queries) + 1)]
         if not isinstance(names, list) or not all(isinstance(name, str) for name in names) or len(names) != len(queries):
             raise ValueError('Supply one distinct motif name for each query.')
-        receipt = convert_iupac(runtime(), work, list(zip(names, (query.upper() for query in queries))),
-                                objects / 'query.meme', **parameters)
+        receipt = convert_iupac(runtime(), work, list(zip(names, queries)),
+                                objects / 'query.meme', direct_call=True, **parameters)
         write(stage / 'execution.json', dict(receipt, native_output_type='CLI.no_return_value',
                                             native_execution='succeeded', version=VERSION))
         value = dict(return_value=dict(type='CLI.no_return_value', encoding='json', value=None),
@@ -305,10 +314,6 @@ def direct(request, stage, output_dir):
     for key, binding in request['inputs'].items():
         if binding['adapter'] == 'file':
             path = Path(binding['path'])
-        elif binding['adapter'] == 'accepted' and binding['descriptor']['encoding'] == 'file':
-            data = json.loads(Path(binding['result_path']).read_text())
-            index = int(binding['selection'].removeprefix('file:'))
-            path = Path(binding['root']) / data['produced_files'][index]['file']
         else:
             raise ValueError('Supply native file operands as managed files.')
         name = key + ('.fasta' if key in ('p', 'n') else '.bfile' if key == 'bfile' else '.meme')
@@ -316,7 +321,7 @@ def direct(request, stage, output_dir):
         inputs[key] = name
     bin_dir = runtime()
     version = versions(bin_dir, work, (tool,))
-    receipt = invoke(bin_dir, tool, work, inputs, request['parameters'])
+    receipt = invoke(bin_dir, tool, work, inputs, request['parameters'], direct_call=True)
     copyfile(work / receipt['log'], output_dir / 'native.log')
     native_status = {'status': 'succeeded' if receipt['return_code'] == 0 else 'failed'}
     if tool == 'xstreme':

@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-from agent.application.native_functions import bind, execute, history, _accepted
+from agent.application.native_functions import bind, execute, history
 from agent.providers import PlanningModelFactoryRegistry
 from agent.tools.analysis import native_callable as owner
 from agent.tools.analysis import native_callable_worker as worker
@@ -49,9 +49,9 @@ def write(name, value):
     (root / name).write_text(json.dumps(value, indent=2) + '\n')
 
 
-def call(label, package, function, inputs=None, parameters=None, outputs=None, expected='succeeded'):
+def call(label, package, function, inputs=None, parameters=None, outputs=None, save_inputs=(), expected='succeeded'):
     payload = dict(call_id=label, expected_generation=app._application.sessions.load('outputs').generation,
-        package=package, function=function, inputs=inputs or {}, parameters=parameters or {}, outputs=outputs or {})
+        package=package, function=function, inputs=inputs or {}, save_inputs=list(save_inputs), parameters=parameters or {}, outputs=outputs or {})
     saved_call = next((r for r in records if r['label'] == label), None)
     if saved_call is None:
         execute(app, 'outputs', payload, bind(app, 'outputs', payload))
@@ -67,8 +67,7 @@ def call(label, package, function, inputs=None, parameters=None, outputs=None, e
     assert run.steps[0].attempt_count == 1
     if expected != 'succeeded':
         return row, None
-    manifest = _accepted(app, 'outputs', row['revision_id'])[1]
-    data = json.loads((Path(manifest['arguments']['output_dir']) / 'result.json').read_text())
+    data = json.loads(Path(run.steps[0].result['manifest_path']).with_name('result.json').read_text())
     saved = {}
     destination = downloads / label; destination.mkdir(exist_ok=continuing)
     for handle in app.scientific_artifact_handles('outputs', row['revision_id']):
@@ -83,8 +82,9 @@ def call(label, package, function, inputs=None, parameters=None, outputs=None, e
             snapshot.close()
     with zipfile.ZipFile(io.BytesIO(saved['outputs.zip'])) as archive:
         assert json.loads(archive.read('result.json')) == data
+        members = {v['file']: v['archive'] for v in data['produced_files'] if 'archive' in v}
         for name, raw in saved.items():
-            if name != 'outputs.zip': assert archive.read('objects/' + name) == raw
+            if name != 'outputs.zip': assert archive.read(members.get(name, 'objects/' + name)) == raw
     write('download-verification.json', {p.relative_to(downloads).as_posix(): dict(
         sha256=hashlib.sha256(p.read_bytes()).hexdigest(), size_bytes=p.stat().st_size)
         for p in downloads.rglob('*') if p.is_file()})
@@ -121,24 +121,16 @@ assert fr['return_value']['encoding'] == 'dataframe' and fr['return_value']['sha
 assert len(json.loads(fr['return_value']['preview'])['data']) == 8
 normalized, nm = call('sparse-dict', 'scanpy', 'pp.normalize_total', input_data, dict(inplace=False, target_sum=100))
 assert nm['modified_inputs'] == {} and nm['return_value']['encoding'] == 'dict'
-mutation, m = call('mutation', 'scanpy', 'pp.log1p', {'X': input_data['adata']})
+mutation, m = call('mutation', 'scanpy', 'pp.log1p', {'X': input_data['adata']}, save_inputs=['X'])
 assert m['return_value']['value'] is None and m['modified_inputs']['X']['encoding'] == 'anndata'
-reused, r = call('reuse-anndata', 'scanpy', 'pp.log1p', {'X': dict(adapter='accepted', revision_id=mutation['revision_id'], output='modified:X')}, dict(copy=True))
-assert r['return_value']['encoding'] == 'anndata' and r['modified_inputs'] == {}
 array, ar = call('numpy-return', 'scanpy', 'pp.log1p', {'X': dict(adapter='array', value=[[1.,3.],[5.,7.]])}, dict(copy=True))
 assert ar['return_value']['encoding'] == 'numpy' and ar['modified_inputs'] == {}
 call('native-failure', 'scanpy', 'pl.embedding', input_data, dict(basis='absent', show=False), expected='failed')
-unsupported, _ = call('unsupported-dotplot', 'scanpy', 'pl.dotplot', input_data,
-    dict(var_names=['f0'], groupby='group', return_fig=True), expected='failed')
-assert unsupported['native_error']['native_execution'] == 'succeeded'
-assert 'DotPlot' in unsupported['native_error']['message']
+unsupported, result = call('unsupported-dotplot', 'scanpy', 'pl.dotplot', input_data,
+    dict(var_names=['f0'], groupby='group', return_fig=True))
+assert 'DotPlot' in result['return_value']['type'] and result['return_value']['encoding'] == 'summary'
 granges, gr = call('granges', 'Signac', 'StringToGRanges', parameters={'regions': ['chr1-1-10','chr2-20-40']})
-assert gr['return_value']['classes'] == ['GRanges'] and gr['return_value']['restorable']
-strings, st = call('reuse-granges', 'Signac', 'GRangesToString',
-    {'grange': dict(adapter='accepted', revision_id=granges['revision_id'], output='return')})
-assert strings['preview']['return_value']['preview'] == ['chr1-1-10','chr2-20-40']
-call('reuse-r-vector', 'Signac', 'StringToGRanges',
-    {'regions': dict(adapter='accepted', revision_id=strings['revision_id'], output='return')})
+assert gr['return_value']['classes'] == ['GRanges']
 files, fi = call('native-h5ad-file', 'scanpy', 'write', input_data, outputs={'filename': 'actual.h5ad'})
 assert fi['return_value']['value'] is None and len(fi['produced_files']) == 1
 bed = config.upload_root / 'tiny.bed'
@@ -153,32 +145,31 @@ assert b'chr1' in (downloads/'cli-stdout/stdout.txt').read_bytes()
 # Worker-only contracts exercise base/stats/graphics types without exposing
 # additional packages in the product or accepting researcher-supplied R code.
 r_cases = json.loads((root/'r-worker-cases.json').read_text()) if continuing and (root/'r-worker-cases.json').exists() else []
-def r_worker(label, package, function, parameters=None, inputs=None, expected=0):
+def r_worker(label, package, function, parameters=None, inputs=None, save_inputs=()):
     stage = root / label
-    if continuing and (stage/('result.json' if expected == 0 else 'error.json')).is_file():
-        return json.loads((stage/('result.json' if expected == 0 else 'error.json')).read_text())
+    if continuing and (stage/'result.json').is_file():
+        return json.loads((stage/'result.json').read_text())
     stage.mkdir(); (stage/'work').mkdir(); (stage/'objects').mkdir()
-    request = dict(package=package, function=function, stage=str(stage), inputs=inputs or {}, parameters=parameters or {}, outputs={})
+    request = dict(package=package, function=function, stage=str(stage), inputs=inputs or {}, save_inputs=list(save_inputs), parameters=parameters or {}, outputs={})
     (stage/'request.json').write_text(json.dumps(request))
     code = owner.run([str(owner.executable('Signac')), '--vanilla', str(Path(owner.__file__).parent/'r/native_callable.R'), str(stage/'request.json')], stage/'native.log', environment=owner.r_environment())
-    assert code == expected, (stage/'native.log').read_text()
+    assert code == 0, (stage/'native.log').read_text()
     r_cases.append(dict(label=label, request=request, exit_code=code,
-        result=json.loads((stage/('result.json' if expected == 0 else 'error.json')).read_text())))
+        result=json.loads((stage/'result.json').read_text())))
     write('r-worker-cases.json', r_cases)
     return r_cases[-1]['result']
 
-density = r_worker('r-s3-density', 'stats', 'density', dict(x=[1,2,4,5,7], n=32))
+density = r_worker('r-s3-density', 'stats', 'density', dict(x=[1,2,4,5,7], n=32), save_inputs=['x'])
+assert density['modified_inputs']['x']['file'] == 'input-0.rds'
+assert density['modified_inputs']['x']['preview'] == [1,2,4,5,7]
 assert density['return_value']['classes'] == ['density']
-approx = r_worker('r-s3-reuse', 'stats', 'approx', dict(n=6),
-    {'x': dict(adapter='r_accepted', path=str(root/'r-s3-density/objects/return.rds'))})
-assert approx['return_value']['restorable']
 graphics = r_worker('r-graphics', 'graphics', 'plot', dict(x=[1,4,2]))
-pdf = root/'r-graphics/objects'/graphics['produced_files'][0]['file']
+pdf = root/'r-graphics/work/Rplots.pdf'
 assert pdf.read_bytes().startswith(b'%PDF') and b'%%EOF' in pdf.read_bytes()
 for label, package, function, params in [('r-environment','base','new.env',{}), ('r-pointer','methods','new',{'Class':'externalptr'})]:
-    failure = r_worker(label, package, function, params, expected=1)
-    assert failure['native_execution'] == 'succeeded' and failure['result_representation'] == 'failed'
-    assert 'runtime resource' in failure['message']
+    unsupported = r_worker(label, package, function, params)
+    assert unsupported['return_value']['encoding'] == 'summary'
+    assert 'runtime resource' in unsupported['export_errors']['return']
 
 # Polars is installed in the existing SnapATAC2 runtime, not the Agent runtime.
 polars_stage = root/'polars'; polars_stage.mkdir(exist_ok=continuing)
@@ -190,7 +181,7 @@ spec=importlib.util.spec_from_file_location('native_outputs',sys.argv[1])
 worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
 root=Path(sys.argv[2]);value=pl.DataFrame({'a':[1,2],'text':['native',None]})
 saved=worker.preserve(value,root,'polars')
-assert worker.restore(saved,root).equals(value)
+assert pl.read_ipc(root/saved['file']).equals(value)
 assert worker.preview(saved,root)['preview']==value.to_dicts()
 (root/'checked.json').write_text(json.dumps(worker.preview(saved,root)))
 ''')
@@ -207,7 +198,7 @@ assert reopened._application.sessions.load('outputs') == state
 assert pins == {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in config.workspace_root.rglob('*') if p.is_file()}
 assert hashlib.sha256(source.read_bytes()).hexdigest() == source_sha
 assert not provider_calls
-write('summary.json', dict(baseline='73a826bf8ef72eea52046d26d4cbb015ecf67b28', native_calls=len(records),
+write('summary.json', dict(native_calls=len(records),
     r_worker_cases=len(r_cases), provider_calls=len(provider_calls), credential_variables_removed=len(removed),
     source_sha256=source_sha, reopened_without_changes=True, native_history=before,
     python=sys.version, runtimes={p:str(owner.executable(p)) for p in ('scanpy','Signac','MACS3')}))

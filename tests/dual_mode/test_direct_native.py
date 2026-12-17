@@ -41,9 +41,9 @@ def install(monkeypatch, fn):
     monkeypatch.setattr(owner, 'discover', lambda package, function: dict(functions=[worker.metadata(function, fn)]))
 
 
-def call(app, name, inputs=None, parameters=None):
+def call(app, name, inputs=None, parameters=None, **options):
     payload = dict(call_id=name, expected_generation=app._application.sessions.load('native').generation,
-        package='scanpy', function='function', inputs=inputs or {}, parameters=parameters or {}, outputs={})
+        package='scanpy', function='function', inputs=inputs or {}, parameters=parameters or {}, **options)
     execute(app, 'native', payload, bind(app, 'native', payload))
     return history(app, 'native')['calls'][-1]
 
@@ -67,27 +67,21 @@ def test_omission_types_none_and_no_provider(app, monkeypatch):
     assert len(calls) == 2
 
 
-def test_mutation_axis_change_and_exact_reuse(app, monkeypatch):
+def test_explicit_save_after_axis_change(app, monkeypatch):
     path = app.resources._workspace.root/'uploads'/'input.h5ad'
     ad.AnnData(np.arange(12,dtype=float).reshape(4,3)).write_h5ad(path)
     original = path.read_bytes()
     record = app.resources.register('input', path, input_type='attachment', label='input.h5ad', attribution='test', session_id='native')
     def subset(data): data._inplace_subset_obs([True,False,True,False])
     install(monkeypatch, subset)
-    row = call(app, 'subset', inputs={'data':dict(adapter='anndata',resource_id=record.resource_id)})
+    row = call(app, 'subset', save_inputs=['data'], inputs={'data':dict(adapter='anndata',resource_id=record.resource_id)})
     assert row['status']=='succeeded', row
     assert row['preview']['return_value']['value'] is None
     assert row['preview']['modified_inputs']['data']['shape']==[2,3]
     assert path.read_bytes()==original
-    def consume(data): return data.X.copy()
-    install(monkeypatch,consume)
-    second=call(app,'reuse',inputs={'data':dict(adapter='accepted',revision_id=row['revision_id'],output='modified:data')})
-    assert second['status']=='succeeded'
-    assert second['preview']['modified_inputs']=={}
-    assert second['preview']['return_value']['shape']==[2,3]
-    state=app._application.sessions.load('native')
-    assert state.revisions[-1].parent_revision_id==row['revision_id']
-    assert path.read_bytes()==original
+    again = call(app, 'independent', inputs={'data':dict(adapter='anndata',resource_id=record.resource_id)})
+    assert again['preview']['modified_inputs'] == {}
+    assert path.read_bytes() == original
     # Accepted downloads use the ordinary snapshot owner, and reopening runs no function.
     artifacts=app.scientific_artifact_handles('native',row['revision_id'])
     file=next(v for v in artifacts if v.filename.endswith('.h5ad'))
@@ -96,40 +90,112 @@ def test_mutation_axis_change_and_exact_reuse(app, monkeypatch):
     finally: snapshot.close()
 
 
-def test_reuse_checks_only_chosen_native_object(app, monkeypatch):
-    def arrays():
-        return (np.arange(4), np.arange(8))
-    install(monkeypatch, arrays)
-    row = call(app, 'arrays')
-    state = app._application.sessions.load('native')
-    run = app._application.run_store.load(state.revisions[-1].run_id)
-    root = Path(run.steps[0].result['manifest_path']).parent
-    first, second = json.loads((root/'result.json').read_bytes())['return_value']['items']
-    (root/'objects'/second['file']).write_bytes(b'changed')
+def test_no_live_anndata_serialization(tmp_path, monkeypatch):
+    data = ad.AnnData(np.ones((3, 2)))
+    data.obs['label'] = pd.Series(['a','a','b'], index=data.obs_names, dtype=object)
     def consume(data):
-        return data.tolist()
+        assert data.obs.label.dtype == object
+        data.X[0, 0] = 9
     install(monkeypatch, consume)
-    source = dict(adapter='accepted', revision_id=row['revision_id'], output='return/0')
-    saved = call(app, 'first', inputs={'data': source})
-    assert saved['status'] == 'succeeded'
-    (root/'objects'/first['file']).write_bytes(b'changed')
-    assert call(app, 'changed', inputs={'data': source})['status'] == 'failed'
+    monkeypatch.setattr(worker, 'construct', lambda *args: data)
+    monkeypatch.chdir(tmp_path)
+    worker.invoke(dict(package='scanpy', function='function', stage=str(tmp_path),
+                       parameters={}, inputs={'data':{'adapter':'anndata'}}, save_inputs=['data']))
+    assert data.obs.label.dtype == object
+    saved = ad.read_h5ad(tmp_path/'objects/input-0.h5ad')
+    assert saved.obs.label.dtype == object and saved.X[0,0] == 9
+
+
+def test_hints_and_variadics_are_native_arguments(app, monkeypatch):
+    seen = []
+    def fn(path: str, /, size=1, *values, **kwargs):
+        seen.append((path, size, values, kwargs))
+        path.append(4)
+    install(monkeypatch, fn)
+    row = call(app, 'override', parameters=dict(path=[1], values=[False, None]),
+               inputs=dict(size=dict(adapter='tuple', json='[2,3]'),
+                           kwargs=dict(adapter='value', json='{"z":9007199254740993,"a":1}')),
+               save_inputs=['path'])
+    assert seen == [([1,4], (2,3), (False,None), dict(z=9007199254740993,a=1))]
+    assert list(seen[0][-1]) == ['z','a']
+    assert row['preview']['modified_inputs']['path']['length'] == 2
+
+
+def test_private_paths_and_directory_layout(app, monkeypatch):
+    def fn(single, many, tree, output):
+        paths = list(map(Path, [single, *many, str(Path(tree)/'nested'/'counts.tsv.gz')]))
+        assert len(set(paths)) == 4 and all(p.name == 'counts.tsv.gz' for p in paths)
+        assert [p.read_text() for p in paths] == ['A','B','A','B']
+        paths[0].write_text('changed')
+        (Path(output)/'result.tsv.gz').write_text('result')
+    install(monkeypatch, fn)
+    members = []
+    for key in ('A','B'):
+        path = app.resources._workspace.root/'uploads'/key
+        path.write_text(key)
+        record = app.resources.register(key, path, input_type='attachment', label='counts.tsv.gz',
+                                        attribution='test', session_id='native')
+        members.append(dict(resource_id=record.resource_id))
+    tree = dict(members[1], relative_path='folder/nested/counts.tsv.gz')
+    inputs = dict(single=dict(adapter='file', **members[0]), many=dict(adapter='files',members=members[::-1]),
+                  tree=dict(adapter='directory', members=[tree]))
+    row = call(app, 'paths', inputs=inputs, outputs={'output':{'directory':'nested/out'}}, save_inputs=['single'])
+    assert row['status'] == 'succeeded', row
+    assert (app.resources._workspace.root/'uploads/A').read_text() == 'A'
+    import zipfile
+    run = app._application.run_store.load(app._application.sessions.load('native').turn('paths').run_id)
+    with zipfile.ZipFile(Path(run.steps[0].result['manifest_path']).with_name('outputs.zip')) as archive:
+        assert archive.read('files/work/nested/out/result.tsv.gz') == b'result'
+        assert [archive.read(p) for p in archive.namelist() if p.startswith('files/inputs')] == [b'changed']
+    for invalid in [[tree,tree], [dict(tree, relative_path='folder/../counts.tsv.gz')]]:
+        with pytest.raises(ValueError):
+            call(app,'invalid',inputs=dict(tree=dict(adapter='directory',members=invalid)))
+    with pytest.raises(ValueError, match='Session'):
+        bind(app,'other',dict(package='scanpy',function='function',inputs=inputs))
+
+
+def table(path):
+    import h5py
+    from anndata._io.specs import read_elem
+    with h5py.File(path) as handle:
+        return read_elem(handle['value'])
 
 
 def test_returns_are_complete_previews_are_bounded(tmp_path):
     value={'series':pd.Series([1,2],name=None), 'named_frame':pd.DataFrame({'x':[1,2]}).rename_axis(index='row',columns='column'), 'array':np.arange(1000,dtype=np.int32), 'tuple':(None,True,'text'), 'frame':pd.DataFrame({'x':np.array([1,2],dtype=np.int64)})}
     nonfinite = worker.preserve(float('inf'), tmp_path, 'nonfinite')
     assert worker.preview(nonfinite, tmp_path)['preview'] == 'inf'
-    assert worker.restore(nonfinite, tmp_path) == float('inf')
     saved=worker.preserve(value,tmp_path,'result')
-    restored=worker.restore(saved,tmp_path)
-    np.testing.assert_array_equal(restored['array'],value['array'])
-    assert type(restored['tuple']) is tuple
-    pd.testing.assert_frame_equal(restored['frame'],value['frame'])
-    pd.testing.assert_frame_equal(restored['named_frame'],value['named_frame'])
-    pd.testing.assert_series_equal(restored['series'],value['series'])
+    members = {item['key']['value']:item['value'] for item in saved['items']}
+    np.testing.assert_array_equal(np.load(tmp_path/members['array']['file']),value['array'])
+    assert members['tuple']['encoding'] == 'tuple'
+    for key in ('frame','named_frame'):
+        pd.testing.assert_frame_equal(table(tmp_path/members[key]['file']), value[key],check_names=False)
+    pd.testing.assert_series_equal(table(tmp_path/members['series']['file']).iloc[:,0],value['series'],check_names=False)
     preview=worker.preview(saved,tmp_path)
     assert len(preview['items'][2]['value']['preview'])<300
+
+
+def test_named_result_and_path_hints(tmp_path):
+    from collections import namedtuple
+
+    def read(path, file=None):
+        """Read data.
+
+        path
+            Path to directory containing data.
+        file
+            File name used to save an object.
+        """
+    fields = worker.metadata('read', read)['parameters']
+    assert [p['input_kind'] for p in fields] == ['directory', 'output']
+    assert fields[1]['default'] is None and not fields[1]['required']
+    pair = namedtuple('Pair', 'count sample')(2, np.arange(40))
+    descriptor = worker.preserve(pair, tmp_path, 'pair')
+    preview = worker.preview(descriptor, tmp_path)
+    assert preview['fields'] == ['count', 'sample']
+    assert preview['items'][0]['value'] == 2
+    np.testing.assert_array_equal(np.load(tmp_path / descriptor['items'][1]['file']), pair.sample)
 
 
 def test_no_data_and_unsupported_output_after_success(tmp_path,monkeypatch):
@@ -148,12 +214,87 @@ def test_no_data_and_unsupported_output_after_success(tmp_path,monkeypatch):
         return object()
     install(monkeypatch, unsupported)
     try:
-        with pytest.raises(worker.RepresentationError): worker.invoke(dict(request,stage=str(other)))
+        worker.invoke(dict(request,stage=str(other)))
     finally: os.chdir(before)
-    assert json.loads((other/'execution.json').read_text())['native_execution']=='succeeded'
-    assert not (other/'result.json').exists()
-    partial = json.loads((other/'unpublished.json').read_text())
-    assert (other/'objects'/partial['produced_files'][0]['file']).read_text() == 'native output before unsupported return'
+    receipt = json.loads((other/'execution.json').read_text())
+    assert receipt['native_execution']=='succeeded' and receipt['result_representation']=='partial'
+    result = json.loads((other/'result.json').read_text())
+    assert result['return_value'] == dict(type='builtins.object', encoding='summary')
+    assert (other/'work/retained.txt').read_text() == 'native output before unsupported return'
+
+
+def test_failed_optional_export_keeps_native_outputs(app, monkeypatch):
+    def fn(data):
+        Path('note.txt').write_text('completed')
+        return [np.arange(3), object(), np.arange(2)]
+    install(monkeypatch, fn)
+    monkeypatch.setattr(worker, 'construct', lambda *args: np.ones(2))
+    original = np.save
+    def fail_one(path, value, **kwargs):
+        if path.name in ('input-0.npy', 'return-2.npy'):
+            path.write_bytes(b'partial')
+            raise OSError('writer unavailable')
+        original(path, value, **kwargs)
+    monkeypatch.setattr(np, 'save', fail_one)
+    row = call(app, 'partial', inputs=dict(data=dict(adapter='array',value=[1,1])), save_inputs=['data'])
+    assert row['status'] == 'succeeded'
+    preview = row['preview']
+    assert preview['return_value']['items'][1]['encoding'] == 'summary'
+    assert preview['modified_inputs']['data']['type'] == 'numpy.ndarray'
+    assert 'writer unavailable' in preview['export_errors']['data']
+    assert 'writer unavailable' in preview['export_errors']['return-2']
+    files = {d['filename'] for d in row['downloads']}
+    assert {'return-0.npy', 'outputs.zip', preview['produced_files'][0]['file']} <= files
+    assert not {'input-0.npy', 'return-2.npy'} & files
+
+
+def test_isolation_failure_never_retries(app, monkeypatch):
+    install(monkeypatch, lambda: pytest.fail('unisolated execution'))
+    calls = []
+    def denied(command, log, **kwargs):
+        calls.append(command)
+        log.write_text('bwrap: Creating new namespace failed: Operation not permitted')
+        return 1
+    monkeypatch.setattr(owner, 'run', denied)
+    row = call(app, 'denied')
+    assert len(calls) == 1 and row['status'] == 'failed'
+    assert row['native_error']['native_execution'] == 'not_started'
+    assert 'user namespaces' in row['native_error']['message']
+    monkeypatch.setattr(owner.shutil, 'which', lambda _: None)
+    row = call(app, 'missing')
+    assert len(calls) == 1 and row['native_error']['type'] == 'IsolationError'
+    assert 'Install Bubblewrap' in row['native_error']['message']
+
+
+def test_sequence_weights_need_the_fixed_embeddings(app, tmp_path, monkeypatch):
+    import torch
+    from epizoo.models import epizoo_seq
+    from agent.tools.models import epizoo_sequence
+    monkeypatch.setattr(epizoo_seq, 'SEAM', lambda cfg: torch.nn.Linear(2, 2))
+    config = dict(seq_emb_dim=2, hidden_dim=3)
+    embeddings = np.eye(2, dtype=np.float32)
+    original = epizoo_seq.EpiZooSeq(embeddings, epizoo_seq.EpiZooSeqConfig(
+        str(epizoo_sequence.config_directory()), **config))
+    folder = tmp_path/'uploads'
+    folder.mkdir(exist_ok=True)
+    saved = worker.preserve(original, folder, 'tiny')
+    assert 'cell_type_emb' not in original.state_dict()
+    def register(key):
+        filename = saved[key]
+        return app.resources.register(key, folder/filename, input_type='attachment', label=filename,
+                                      attribution='synthetic', session_id='native').resource_id
+    weights = dict(adapter='weights', architecture='EpiZooSeq', config=saved['config'], resource_id=register('file'))
+    install(monkeypatch, lambda model: model)
+    def bind_model(**options):
+        payload = dict(package='epizoo', function='function', inputs=dict(model=dict(weights, **options)),
+                       parameters={}, outputs={}, call_id='sequence', expected_generation=0)
+        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+    with pytest.raises(ValueError, match='group_embeddings'):
+        bind_model()
+    for source in (embeddings.tolist(), dict(resource_id=register('embeddings'))):
+        loaded = worker.construct(bind_model(group_embeddings=source), tmp_path)
+        torch.testing.assert_close(loaded.cell_type_emb, original.cell_type_emb)
+        torch.testing.assert_close(loaded.state_dict(), original.state_dict())
 
 
 def test_files_and_multiple_outputs_are_distinct(tmp_path,monkeypatch):
@@ -168,6 +309,7 @@ def test_files_and_multiple_outputs_are_distinct(tmp_path,monkeypatch):
     result=json.loads((tmp_path/'result.json').read_text())
     assert result['return_value']['encoding']=='list'
     assert result['modified_inputs']=={}
+    result['produced_files'] = owner.collect_files(tmp_path, set())
     assert len(result['produced_files'])==1
     assert (tmp_path/'objects'/result['produced_files'][0]['file']).read_text()=='actual native bytes'
 
@@ -198,7 +340,7 @@ def test_long_table_cells_are_bounded_only_in_preview(tmp_path):
     value = pd.DataFrame({'text': ['x' * 100000]})
     saved = worker.preserve(value, tmp_path, 'long-table')
     assert len(worker.preview(saved, tmp_path)['preview']) < 1000
-    pd.testing.assert_frame_equal(worker.restore(saved, tmp_path), value)
+    pd.testing.assert_frame_equal(table(tmp_path/saved['file']), value)
 
 
 def test_figure_axes_nested_identity_and_actual_rendering(tmp_path):
@@ -210,7 +352,7 @@ def test_figure_axes_nested_identity_and_actual_rendering(tmp_path):
         axes.plot([1, 3, 2], label='Native trace')
         axes.set_title('Actual native figure')
         reference = tmp_path / 'reference.png'
-        figure.savefig(reference)
+        figure.savefig(reference, bbox_inches='tight')
         value = {'figure': figure, 'nested': [axes, (figure, 7)]}
         saved = worker.preserve(value, tmp_path, 'result')
         members = saved['items']
@@ -225,8 +367,6 @@ def test_figure_axes_nested_identity_and_actual_rendering(tmp_path):
         assert len(list(tmp_path.glob('result*.png'))) == 1
         assert len(list(tmp_path.glob('result*.svg'))) == 1
         assert worker.preview(saved, tmp_path)['items'][0]['value']['file'] == descriptors[0]['file']
-        with pytest.raises(worker.RepresentationError, match='cannot restore'):
-            worker.restore(saved, tmp_path)
     finally:
         plt.close(figure)
 
@@ -273,7 +413,7 @@ def test_closed_unreturned_figure_is_not_fabricated(tmp_path, monkeypatch):
     assert data['return_value']['value'] is None and data['produced_files'] == []
 
 
-def test_rendered_objects_not_offered_for_reuse_but_data_members_are(app, monkeypatch):
+def test_history_is_download_only(app, monkeypatch):
     import matplotlib.pyplot as plt
     figure, ax = plt.subplots()
     ax.plot([1, 2])
@@ -281,11 +421,11 @@ def test_rendered_objects_not_offered_for_reuse_but_data_members_are(app, monkey
         install(monkeypatch, lambda: [figure, np.arange(3)])
         row = call(app, 'visual')
         assert row['status'] == 'succeeded', row
-        assert [v['key'] for v in row['outputs']] == ['return/1']
+        assert 'outputs' not in row
         install(monkeypatch, lambda data: data)
         payload = dict(call_id='invalid-reuse', expected_generation=1, package='scanpy', function='function',
             inputs={'data': dict(adapter='accepted', revision_id=row['revision_id'], output='return/0')})
-        with pytest.raises(ValueError, match='cannot restore'):
+        with pytest.raises(ValueError, match='No input adapter'):
             bind(app, 'native', payload)
         assert len(app._application.sessions.load('native').turns) == 1
         # Images and ZIP go through the ordinary byte-checked delivery owner.
@@ -306,30 +446,16 @@ def test_rendered_objects_not_offered_for_reuse_but_data_members_are(app, monkey
         plt.close(figure)
 
 
-def test_rds_is_not_bound_to_a_python_runtime(app, monkeypatch):
-    import agent.application.native_functions as native
-    install(monkeypatch, lambda data: data)
-    monkeypatch.setattr(native, '_accepted', lambda *a: (None, {}))
-    monkeypatch.setattr(native, '_descriptors', lambda manifest: {'return': dict(type='R.GRanges', encoding='r', restorable=True)})
-    payload = dict(call_id='r-to-python', expected_generation=0, package='scanpy', function='function',
-        inputs={'data': dict(adapter='accepted', revision_id='selected', output='return')})
-    with pytest.raises(ValueError, match='requires an installed R runtime'):
-        bind(app, 'native', payload)
-    assert not app._application.sessions.load('native').turns
-
-
 def test_mixed_scientific_members_keep_values_and_native_types(tmp_path):
     from scipy import sparse
     value = [np.int32(4), sparse.csc_matrix([[0., 3.], [1., 0.]]),
         ad.AnnData(np.array([[1., 2.]])),
         {'x': (False, None, pd.Series([3, 4], name='series'))}]
     saved = worker.preserve(value, tmp_path, 'mixed')
-    restored = worker.restore(saved, tmp_path)
-    assert type(restored[0]) is np.int32
-    assert sparse.isspmatrix_csc(restored[1])
-    np.testing.assert_array_equal(restored[1].toarray(), value[1].toarray())
-    np.testing.assert_array_equal(restored[2].X, value[2].X)
-    pd.testing.assert_series_equal(restored[3]['x'][2], value[3]['x'][2])
+    files = [tmp_path/item['file'] for item in saved['items'][:3]]
+    assert np.load(files[0]).dtype == np.int32
+    assert sparse.isspmatrix_csc(sparse.load_npz(files[1]))
+    np.testing.assert_array_equal(ad.read_h5ad(files[2]).X, value[2].X)
     preview = worker.preview(saved, tmp_path)
     assert preview['items'][1]['shape'] == [2, 2]
     assert '3.0' in preview['items'][1]['preview']
@@ -339,7 +465,7 @@ def test_polars_ipc_retains_native_values(tmp_path):
     pl = pytest.importorskip('polars')
     value = pl.DataFrame({'a': [1, 2], 'text': ['native', None]})
     saved = worker.preserve(value, tmp_path, 'polars')
-    assert worker.restore(saved, tmp_path).equals(value)
+    assert pl.read_ipc(tmp_path/saved['file']).equals(value)
     assert worker.preview(saved, tmp_path)['preview'] == value.to_dicts()
 
 
@@ -347,7 +473,7 @@ def test_fortran_array_preview_keeps_native_order_and_full_data(tmp_path):
     value = np.asfortranarray(np.arange(120).reshape(12, 10))
     saved = worker.preserve(value, tmp_path, 'fortran')
     assert worker.preview(saved, tmp_path)['preview'] == repr(list(range(24)))
-    restored = worker.restore(saved, tmp_path)
+    restored = np.load(tmp_path/saved['file'])
     assert restored.flags.f_contiguous
     np.testing.assert_array_equal(restored, value)
 
@@ -412,6 +538,12 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
     inputs=dict(model=dict(adapter='model',model_resource_id=model['id']),
                 train_dataloader=dict(adapter='cell_loader',resource_id=data.resource_id,options={}))
     for generation in (0,1):
+        if generation:
+            duplicate = source.with_name('renamed.h5ad')
+            duplicate.write_bytes(source.read_bytes())
+            uploaded = app.resources.register('reupload',duplicate,input_type='h5ad',label='renamed.h5ad',
+                attribution='local',session_id='native')
+            inputs['train_dataloader']['resource_id'] = uploaded.resource_id
         payload=dict(call_id='native-'+str(generation),expected_generation=generation,
             package='epiagent',function=name,inputs=inputs,outputs={},
             parameters=dict(num_steps=2+generation,save_steps=1,is_logging=logging,log_steps=1,optimizer_fused=False,
@@ -430,3 +562,51 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
         if generation:
             assert record['parent']['checkpoint']==parent
         parent=pointer['checkpoint']
+
+    # The trainer itself checks its effective settings on exact continuation.
+    if not logging:
+        incompatible = dict(payload, call_id='wrong-warmup', expected_generation=2,
+            parameters=dict(payload['parameters'], resume_checkpoint=parent, num_steps=4, warmup_steps=2))
+        row = execute(app, 'native', incompatible, bind(app, 'native', incompatible))['calls'][0]
+        assert row['status'] == 'failed'
+        assert 'Incompatible checkpoint training configuration' in str(row['errors'])
+
+
+@pytest.mark.parametrize('name', ['epizoo_x.EpiZooX', 'epizoo_cancer.EpiZooCancer'])
+def test_configured_native_constructor(tmp_path, monkeypatch, name):
+    fn = 'models.' + name
+    metadata = worker.metadata(fn, worker.functions('epizoo')[fn])
+    cfg, = metadata['parameters']
+    assert cfg['configuration'] == name.split('.')[-1] + 'Config'
+    assert cfg['default'] is None and not cfg['required']
+    options = dict(vocab_size=12, emb_dim=32, num_heads=2, num_layers=1, max_rank=8, use_flash_attn=False)
+    if name.endswith('Cancer'):
+        options.update(human_vocab_size=4, mouse_vocab_size=4, num_cancer_types=2)
+    monkeypatch.chdir(tmp_path)
+    worker.invoke(dict(package='epizoo', function=fn, stage=str(tmp_path), parameters={},
+                       inputs=dict(cfg=dict(adapter='configuration', config=options))))
+    model = json.loads((tmp_path/'result.json').read_text())['return_value']
+    assert model['config'].items() >= options.items()
+    assert model['architecture'] == name.split('.')[-1]
+    assert (tmp_path/'objects'/model['file']).stat().st_size > 0
+
+
+def test_native_storage_inspection_avoids_string_reads(tmp_path, monkeypatch):
+    import h5py
+    from agent.tools.analysis import peak_h5ad
+    path = tmp_path / 'cells.h5ad'
+    with h5py.File(path, 'w') as f:
+        f.create_group('obs').create_dataset('labels', data=['one', 'two'])
+        f.create_dataset('records', data=np.array([(b'one',)], dtype=[('name','S3')]))
+    def unexpected(*args):
+        pytest.fail('read string values during storage-only inspection')
+    with monkeypatch.context() as scope:
+        scope.setattr(peak_h5ad, 'strings', unexpected)
+        scope.setattr(peak_h5ad, 'record_strings', unexpected)
+        peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=None, storage_only=True)
+    with pytest.raises(ValueError, match='storage limit'):
+        peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=1)
+    with h5py.File(path, 'a') as f:
+        f['external'] = h5py.ExternalLink('other.h5', 'data')
+    with pytest.raises(ValueError, match='Indirect'):
+        peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=None, storage_only=True)

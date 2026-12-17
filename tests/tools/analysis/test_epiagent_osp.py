@@ -181,8 +181,8 @@ def test_external_tfidf_provenance_and_range():
         prepare()
 
 
-def test_native_dataset_roundtrip_and_loader(tmp_path):
-    from agent.tools.analysis.native_callable_worker import preserve, restore
+def test_native_dataset_export_and_loader(tmp_path):
+    from agent.tools.analysis.native_callable_worker import preserve
     from agent.tools.analysis.native_model_objects import build_loader
 
     matched = generate_adata_for_OSP(reference(), 'zero', 'state', 'R', 'S', 'kind')
@@ -192,8 +192,13 @@ def test_native_dataset_roundtrip_and_loader(tmp_path):
     query = QueryDataset([[4], [7]], ['R', 'R'], ['R', 'S'], num_cCRE=12)
     for index, dataset in enumerate((training, query)):
         descriptor = preserve(dataset, tmp_path, f'dataset-{index}')
-        restored = restore(descriptor, tmp_path)
-        loader = build_loader(restored, package='epiagent', batch_size=len(dataset))
+        import json
+        assert len(json.loads((tmp_path/descriptor['file']).read_text())['cell_sentences']) == len(dataset)
+        cells = matched if index == 0 else ad.AnnData(obs=pd.DataFrame(
+            dict(cell_sentences=['[4]','[7]'], state=['R','R']), index=['a','b']))
+        loader = build_loader(cells, package='epiagent', batch_size=len(dataset),
+            dataset=type(dataset).__name__, sentence_key='cell_sentences', condition_column='state',
+            dataset_kwargs=dict(perturbation_labels=['R','S'],num_cCRE=12))
         batch = next(iter(loader))
         assert batch[-1].tolist() == ([False] * 4 + [True, True] if index == 0 else [True, True])
         if index == 0:

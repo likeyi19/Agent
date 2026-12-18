@@ -84,10 +84,10 @@
       "git_blob": "8510e545c98006e0c54e3ce158eea7c39e042790",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "c75f996dba3a5cbd3aeb63e54fc1886ad2fc5c655d3a614f1c6e5206c3de689f",
-      "vendored_bytes": 65924,
+      "vendored_sha256": "5a9204656748deaf47327da67996270a2bf8ad066e5812f3274c343a9a4e5a01",
+      "vendored_bytes": 65935,
       "byte_exact": false,
-      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy. OSP validates aligned continuous targets, class labels and vocabulary, preserves original CLS tokens, and collates explicit training and query PER flags. Query truncation defaults to deterministic native rank order. Explicitly resting Query sentences can be used without condition metadata. PT uses sparse selected continuous targets and a logical source/target/panel-node index. CCA uses the complete target sentence and canonical complement. Source truncation samples without replacement."
+      "amendment": "Correct is_random docstring defaults in CellDataset, CellDatasetForUFE, CellDatasetForSCA and CellDatasetForDI. RDI validates alignment and cCRE tokens, and binarizes a private matrix copy. OSP validates aligned continuous targets, class labels and vocabulary, preserves original CLS tokens, and collates explicit training and query PER flags. Query truncation defaults to native random sampling in rank order. Explicitly resting Query sentences can be used without condition metadata. PT uses sparse selected continuous targets and a logical source/target/panel-node index. CCA uses the complete target sentence and canonical complement. Source truncation samples without replacement."
     },
     {
       "path": "epiagent/inference.py",
@@ -154,10 +154,10 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "c1181493dd5f05b5e2a0d473945cdceb6d86db7f03201131b714cb2b74b82973",
-      "vendored_bytes": 27877,
+      "vendored_sha256": "d1d5b548c9623dba97f06d766df794a00a111defe36e227161a6f484dd8db279",
+      "vendored_bytes": 28790,
       "byte_exact": false,
-      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT adds retrospective population-mean Pearson and directional evaluation on supplied measured DA ranks. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity. Expose the exact POT iteration limit, solver observations and reconstruction of OSP rows from verified pairs."
+      "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT uses measured Scanpy Wilcoxon adjusted p-values for Pearson feature selection and log fold changes for directional evaluation. Explicit signed DA scores remain supported. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity. Expose the exact POT iteration limit, solver observations and reconstruction of OSP rows from verified pairs."
     }
   ],
   "excluded_content": [

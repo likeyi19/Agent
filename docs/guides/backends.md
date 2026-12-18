@@ -173,9 +173,9 @@ The filtering threshold must be finite and between 0 and 1 inclusive. If the
 threshold exceeds the frequency of the most common predicted category, lower
 the threshold to that frequency or disable filtering.
 
-Agent-managed cell embedding extraction, foundation model fine-tuning, and
-training and inference for classification and imputation use native random
-sequence sampling (`is_random=True` in EpiAgent and `random_sample=True` in
+Agent-managed cell sentence preparation, training, inference and downstream
+embedding extraction default to native random sampling in rank order
+(`is_random=True` in EpiAgent and `random_sample=True` in
 EpiZoo). Sampling applies only to token sequences longer than `max_length - 2`,
 leaving room for both special tokens. The run seed controls sampling. The full
 observed TF-IDF reconstruction target and supported cCRE feature space remain
@@ -448,8 +448,7 @@ a separate training dependency. GO enrichment annotations have a different
 format and role. Preparation checks both annotation resources before panel
 selection and execution verifies the exact files again. Existing PT models
 carry their trained graph. Prediction and evaluation require no fresh GO graph.
-For independent evaluation, also verify the isolated epiScanpy 0.4.0 runtime
-and its `tl.rank_features` function.
+Independent PT evaluation uses Scanpy in the Agent environment.
 
 `predict_pt_response` restores that model for one or several panel genes. Declare `query_population=control_only` or identify the controls in a mixed Query with `by_condition`. The output has one row per selected gene and query cell, continuous decoder values, both cell embeddings and an ordered feature axis. The change table uses the measured Query controls as its baseline. Experiments from a previously unseen cell line can supply Query cells. Cross-context prediction accuracy requires independent measurements.
 
@@ -489,8 +488,11 @@ Omitting the context pools both populations. Measured perturbation labels resolv
 cell IDs can differ. An optional prediction `obs.training_role` identifies the
 target's relationship to training.
 
-DA ranking uses the same measured-only epiScanpy ATAC t-test as OSP. The official
-PT notebook uses Scanpy Wilcoxon. Metrics include population-mean Pearson correlation
+Following the [official PT notebook](https://github.com/xy-chen16/EpiAgent/blob/main/demo/Fine-tuning%20EpiAgent%20for%20perturbation%20prediction.ipynb),
+Scanpy Wilcoxon compares measured perturbed cells with measured controls on the
+aligned decoder axis. Features are ranked by ascending adjusted p-value, both
+overall and separately for positive and negative log fold changes.
+Metrics include population-mean Pearson correlation
 over all decoder features and the top 1,000 measured DA features, alongside the
 measured control baseline. For fewer than 1,000 DA features, the available-feature
 PCC is recorded separately. Direction accuracy uses the actual number of available
@@ -512,7 +514,7 @@ AI Research supports four independent operations for measured human hg38 accessi
 
 For direct selection, enter canonical coordinates as a list or comma-separated text. To select from overlapping regions, supply zero-based half-open intervals. For gene-based selection, supply gene symbols or aliases and select from the returned canonical cCREs. The default window spans the strand-aware 5,000 bases upstream of each hg38 transcript TSS and includes the TSS base. The candidate list shows proximity and available measured accessibility. Each selected gene relationship is retained in the targets table. Proximity alone does not establish regulation. Scenario modes are `independent`, `joint`, `both` and `custom`. Custom combinations are a JSON object mapping scenario names to selected targets. A random repeat deletes as many effective tokens from each cell as the target scenario actually removed.
 
-Local TF-IDF uses canonical column totals fitted on the unmodified Query or the two original reference states. Zero denominators receive a floor of one. Global mode uses the model resource's frequencies. Both rank measured values divided by fixed frequency, breaking equal ranks in canonical feature order. The effective sentence reserves two positions for CLS and SEP. Deletions preserve order and never refill from the excluded tail. An accessible target can fall outside this prefix. A valid target absent throughout the prefix yields zero deletions and zero displacement. Euclidean and defined cosine effects describe the original CLS space. The population H5AD retains the unmodified measured or synthetic Query separately from model embeddings.
+Local TF-IDF uses canonical column totals fitted on the unmodified Query or the two original reference states. Zero denominators receive a floor of one. Global mode uses the model resource's frequencies. Both rank measured values divided by fixed frequency, breaking equal ranks in canonical feature order. EpiAgent samples overlength sentences without replacement in rank order, reserving two positions for CLS and SEP. Deletions preserve order without refilling. An accessible target can fall outside the sample. A target absent from all effective sentences yields zero deletions and zero displacement. Euclidean and defined cosine effects describe the original CLS space. The population H5AD retains the unmodified measured or synthetic Query separately from model embeddings.
 
 The continuous reference matches each State B cell to the State A cell with greatest mass in uniform cosine-cost optimal transport. Synthetic cells sample shared and exclusive accessible cCREs from each matched pair and preserve their measured values. Reference labels use requested, uniformly sampled State B fractions. Synthetic Query cells have a separate random stream and default fraction 0.5. State scoring uses the mean requested fraction of the exact Euclidean nearest neighbors, with default `k=20` capped at reference size. A positive paired change points toward State B on this reference. Evaluation uses uniform empirical populations and Euclidean ground cost in full CLS space. A negative distance change means greater similarity to the selected observed population under that metric.
 

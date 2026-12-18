@@ -123,7 +123,7 @@ def test_held_out_metrics_exact_shift():
 
 
 def test_conditioned_prediction_and_unconditioned_native_representation():
-    query = QueryDataset([[4, 7, 9]], num_cCRE=12, max_length=4)
+    query = QueryDataset([[4, 7, 9]], num_cCRE=12, max_length=4, is_random=False)
     assert query[0][0].tolist() == [1, 4, 7, 2]
     model = EpiAgent_OSP(**CONFIG).eval()
     tokens = torch.tensor([[1, 4, 2]])

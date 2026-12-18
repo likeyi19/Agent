@@ -442,28 +442,35 @@ def _pt_pearson(x, y):
 
 
 def pt_response_metrics(prediction, control, observed, indices, scores):
-    """Use measured DA scores for selection and measured control for both changes."""
+    """Select by measured Scanpy results or explicitly supplied signed DA scores."""
     prediction, control, observed = [np.asarray(v, dtype=np.float64) for v in (prediction, control, observed)]
     if (prediction.ndim != 1 or not prediction.size or control.shape != prediction.shape or
             observed.shape != prediction.shape or not all(np.isfinite(v).all() for v in (prediction, control, observed))):
         raise ValueError('Select three finite population means on the same ordered decoder axis')
     indices = np.asarray(indices)
-    scores = np.asarray(scores, dtype=np.float64)
-    if (indices.ndim != 1 or scores.shape != indices.shape or
+    wilcoxon = isinstance(scores, pd.DataFrame)
+    weights = np.asarray(scores['scores'] if wilcoxon else scores, dtype=np.float64)
+    if (indices.ndim != 1 or weights.shape != indices.shape or
             (indices.size and (not np.issubdtype(indices.dtype, np.integer) or
             indices.min() < 0 or indices.max() >= prediction.size or len(np.unique(indices)) != len(indices)))):
         raise ValueError('Each measured DA score requires one distinct valid decoder feature index')
     indices = indices.astype(np.intp, copy=False)
     observed_change = observed - control
     predicted_change = prediction - control
-    selected = (np.isfinite(scores) & (scores != 0) &
-                (np.sign(scores) == np.sign(observed_change[indices])))
-    idx, weights = indices[selected], scores[selected]
-    order = np.lexsort((idx, -np.abs(weights)))
-    ordered = idx[order]
-    top = ordered[:1000]
-    up = ordered[observed_change[ordered] > 0]
-    down = ordered[observed_change[ordered] < 0]
+    if wilcoxon:
+        ranked = scores.set_axis(indices, copy=False).sort_values('pvals_adj')
+        top = ranked.index[:1000].to_numpy()
+        up = ranked[ranked.logfoldchanges > 0].sort_values('pvals_adj').index
+        down = ranked[ranked.logfoldchanges < 0].sort_values('pvals_adj').index
+    else:
+        # Native Functions callers can supply a vector of signed scores directly.
+        selected = (np.isfinite(weights) & (weights != 0) &
+                    (np.sign(weights) == np.sign(observed_change[indices])))
+        idx = indices[selected]
+        ordered = idx[np.lexsort((idx, -np.abs(weights[selected])))]
+        top = ordered[:1000]
+        up = ordered[observed_change[ordered] > 0]
+        down = ordered[observed_change[ordered] < 0]
     metrics = dict(pearson_all=_pt_pearson(prediction, observed),
                    control_pearson_all=_pt_pearson(control, observed),
                    top_da_features=len(top), pearson_available_da=_pt_pearson(prediction[top], observed[top]),
@@ -488,5 +495,13 @@ def pt_response_metrics(prediction, control, observed, indices, scores):
     changes = pd.DataFrame(dict(feature_index=chosen, measured_mean=observed[chosen],
         predicted_mean=prediction[chosen], control_mean=control[chosen],
         measured_change=observed_change[chosen], predicted_change=predicted_change[chosen],
-        top1000=np.isin(chosen, top), da_score=pd.Series(weights,index=idx).reindex(chosen).to_numpy()))
+        top1000=np.isin(chosen, top)))
+    if wilcoxon:
+        # Preserve the notebook's tie order for audits of the exported subset.
+        changes[['da_score', 'pvals_adj', 'logfoldchanges']] = ranked.loc[
+            chosen, ['scores', 'pvals_adj', 'logfoldchanges']].to_numpy()
+        changes['da_rank'] = ranked.index.get_indexer(chosen) + 1
+        changes['direction_rank'] = np.maximum(up.get_indexer(chosen), down.get_indexer(chosen)) + 1
+    else:
+        changes['da_score'] = pd.Series(weights, index=indices).loc[chosen].to_numpy()
     return metrics, changes

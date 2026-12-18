@@ -9,7 +9,7 @@ from scipy import sparse
 
 
 def rank_measured_features(rest, truth):
-    """Rank measured changes on an already aligned decoder axis."""
+    """Rank measured OSP changes on an already aligned decoder axis."""
     from agent.tools.analysis.native_matrix import EPISCANPY
     from scipy.sparse import vstack
     signals = vstack([rest.X, truth.X], format='csr')
@@ -34,6 +34,23 @@ def rank_measured_features(rest, truth):
                 raise ValueError('Native DA feature identity differs from the decoder axis')
             scores = ranked['scores']['stim']
     return indices, scores
+
+
+def _rank_pt_features(rest, truth):
+    """Run the PT notebook's measured contrast once on the entire decoder axis."""
+    import scanpy as sc
+
+    if min(rest.n_obs, truth.n_obs) < 2:
+        return np.empty(0, dtype=int), pd.DataFrame(columns=['scores', 'pvals_adj', 'logfoldchanges'])
+    contrast = ad.AnnData(sparse.vstack([rest.X, truth.X], format='csr'),
+        obs=pd.DataFrame({'condition': pd.Categorical(['control'] * rest.n_obs + ['perturbed'] * truth.n_obs)},
+                         index=rest.obs_names.append(truth.obs_names)), var=rest.var)
+    sc.tl.rank_genes_groups(contrast, groupby='condition', groups=['perturbed'],
+                            reference='control', method='wilcoxon', use_raw=False)
+    result = contrast.uns['rank_genes_groups']
+    indices = rest.var_names.get_indexer(result['names']['perturbed'])
+    return indices, pd.DataFrame({key: result[key]['perturbed']
+                                  for key in ('scores', 'pvals_adj', 'logfoldchanges')})
 
 
 def _labels(data, column):
@@ -134,7 +151,7 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
                 result.update(status='unavailable', reason='Missing matched control or perturbed population')
                 continue
             truth = _measured(reference, truth_rows, cols, predicted.var_names)
-            indices, scores = rank_measured_features(rest, truth)
+            indices, scores = _rank_pt_features(rest, truth)
             metrics, changes = pt_response_metrics(_mean_prediction(predicted, rows),
                 np.asarray(rest.X.mean(axis=0, dtype=np.float64)).ravel(),
                 np.asarray(truth.X.mean(axis=0, dtype=np.float64)).ravel(), indices, scores)
@@ -148,9 +165,9 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
             frames.append(changes)
     defined = [r['pearson_top1000'] for r in results if r.get('pearson_top1000') is not None]
     report = dict(n_cells=predicted.n_obs, n_features=predicted.n_vars, reference_cells=reference.n_obs,
-                  ranking='epiScanpy 0.4.0 tl.rank_features, ATAC t-test, measured perturbed versus control',
+                  ranking='Scanpy tl.rank_genes_groups Wilcoxon, measured perturbed versus control, ascending adjusted p-value',
                   pearson_operands='Per-cCRE mean predicted TF-IDF and mean measured perturbed TF-IDF across unpaired cells',
-                  direction_operands='Signs of predicted and measured perturbed means after subtracting the measured control mean',
+                  direction_operands='Sign of predicted mean minus measured control mean versus sign of measured Scanpy log fold change',
                   direction_denominator='Available features per direction. Combined accuracy pools correct calls',
                   control_label=control, context_column=column,
                   context_source='selected_column' if column else 'pooled',
@@ -295,8 +312,9 @@ def _observed_embeddings(predicted, truth, args, original, pins):
     _, sentences = prepare_sentences(truth, None, dict(preparation='ordered_native_tfidf'))
     device = provenance['device']
     model = epiagent_osp.load_model(trained['model_path'], epiagent_osp.ARCHITECTURE, device, from_backbone=False)
+    np.random.seed(int(provenance['seed']))
     values = epiagent.embed(model, sentences, device=device, batch_size=int(provenance['batch_size']),
-        max_length=int(provenance['max_length']), is_random=False, phase='stimulated_embeddings')
+        max_length=int(provenance['max_length']), is_random=True, phase='stimulated_embeddings')
     return values.astype('f4'), 'trained_encoder'
 
 

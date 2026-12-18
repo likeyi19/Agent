@@ -117,7 +117,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
     if saved is None:
         stages.publish_matches(rows.loc[rows.per_enabled, fields], index_label='training_row')
     dataset = CellDatasetForOSP(matched, rows.cell_sentences, rows.predicted_cell_indices,
-        rows[condition], rows.label_for_classification, labels, max_length=options['max_length'])
+        rows[condition], rows.label_for_classification, labels, max_length=options['max_length'], is_random=True)
     loader = DataLoader(dataset, batch_size=options['batch_size'], collate_fn=collate_fn_for_OSP, shuffle=True)
     cuda = torch.device(device).type == 'cuda'
     config = dict(num_steps=options['steps'], optimizer_fused=cuda,
@@ -220,7 +220,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         for start in observe_batch_writes(range(0, query.n_obs, size), total=query.n_obs,
                 cell_count=lambda i: min(size, query.n_obs-i), phase='conditional_response'):
             batch = sentences[start:start+options['batch_size']]
-            dataset = TestCellDatasetForOSP(batch, perturbation_labels=labels, max_length=options['max_length'], is_random=False)
+            dataset = TestCellDatasetForOSP(batch, perturbation_labels=labels, max_length=options['max_length'], is_random=True)
             loader = DataLoader(dataset, batch_size=len(batch), collate_fn=collate_fn_for_OSP_test)
             response = infer_reconstructed_signals(model, device, loader, need_cell_embeddings=True)
             conditioned.append(response['cell_embeddings'].astype(np.float32))
@@ -231,7 +231,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             mean += values.sum(axis=0, dtype=np.float64)
     mean /= query.n_obs
     conditioned = np.concatenate(conditioned)
-    embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
+    embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
     baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32)
     rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel() if comparable else None
     del model

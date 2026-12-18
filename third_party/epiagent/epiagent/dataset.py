@@ -688,9 +688,9 @@ class TestCellDatasetForOSP(Dataset):
     This class processes input cell sentences and prepares them for downstream tasks, specifically for inferring cellular responses under perturbations.
     
     Every input is a resting query cell and carries a true PER flag. By default
-    long query sentences retain their highest-ranked cCREs in order.
+    long query sentences are randomly sampled without replacement in rank order.
     """
-    def __init__(self, cell_sentences, condition=None, perturbation_labels=['resting', 'stimulated'], max_length=8192, num_cCRE=1355445, is_random=False):
+    def __init__(self, cell_sentences, condition=None, perturbation_labels=['resting', 'stimulated'], max_length=8192, num_cCRE=1355445, is_random=True):
 
         self.perturbation_labels = list(perturbation_labels)
         if max_length < 2:

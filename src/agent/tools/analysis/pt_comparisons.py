@@ -74,8 +74,16 @@ def audit(root):
         counted += len(subset)
         for key in ('predicted', 'measured'):
             check(subset[key+'_mean'] - subset.control_mean, subset[key+'_change'])
-        check(np.sign(subset.da_score), np.sign(subset.measured_change))
-        ranked = subset.sort_values(['da_score','feature_index'], key=lambda s: -abs(s) if s.name=='da_score' else s)
+        if 'pvals_adj' in subset:
+            ranked = subset.sort_values(['pvals_adj', 'da_rank'])
+            check(ranked.head(1000).da_rank, np.arange(min(len(ranked), 1000)) + 1)
+            directional = subset.sort_values(['pvals_adj', 'direction_rank'])
+            direction = directional.logfoldchanges
+        else:
+            # Older downloads used signed DA scores.
+            check(np.sign(subset.da_score), np.sign(subset.measured_change))
+            ranked = subset.sort_values(['da_score','feature_index'], key=lambda s: -abs(s) if s.name=='da_score' else s)
+            directional, direction = ranked, ranked.measured_change
         check(ranked.top1000, np.arange(len(ranked)) < 1000)
         top = ranked.head(1000)
         check(len(top), item['top_da_features'])
@@ -84,7 +92,9 @@ def audit(root):
         for n, entry in item['direction_accuracy'].items():
             hits = total = 0
             for sign, side in ((1,'up'),(-1,'down')):
-                chosen = ranked[sign*ranked.measured_change > 0].head(int(n))
+                chosen = directional[sign*direction > 0].head(int(n))
+                if 'direction_rank' in chosen:
+                    check(chosen.direction_rank, np.arange(len(chosen)) + 1)
                 correct = (sign*chosen.predicted_change > 0).sum()
                 check(correct, entry[side]['correct'])
                 check(len(chosen), entry[side]['count'])

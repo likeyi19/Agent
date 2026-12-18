@@ -54,9 +54,9 @@ OSP stratified OT requires a stimulated target for each resting type. Extra stim
 The local `pt_response_metrics` extension evaluates fixed PT population means
 on a common ordered decoder axis. It uses measured-only DA scores, reports
 Pearson correlations and records the actual denominators for each direction.
-The application obtains the signed scores through the shared isolated
-epiScanpy ATAC ranking function. The upstream PT demonstration uses Scanpy
-Wilcoxon for its comparison. [Published PT benchmark](https://doi.org/10.1038/s41592-025-02822-z).
+The application follows the PT demonstration's Scanpy Wilcoxon comparison,
+ranking by adjusted p-value and selecting directions by log fold change.
+Explicit signed score vectors remain supported for direct calls. [Published PT benchmark](https://doi.org/10.1038/s41592-025-02822-z).
 
 The managed PT amendment uses an independent gene embedding followed by weighted SGConv and LayerNorm. It adds the resulting vector to the existing CLS for each conditioned example, as described in the published method. The notebook and original class used a replacement token. Gene indices now travel separately from canonical cCRE tokens. The newly initialized linear decoder predicts continuous TF-IDF on the frozen training axis. Its width is independent of the token embedding table. The state dictionary includes the directed graph and its weights. The accepted model publication also carries gene order, role assignments and decoder feature order.
 

@@ -175,6 +175,42 @@ def test_evaluation_keeps_only_requested_reference_resource(tmp_path):
             owner.prepare_pt_reference(prediction, ref, prepared, source.sha256, None)
 
 
+def test_pt_wilcoxon_uses_measured_decoder_and_log_fold_directions(monkeypatch):
+    import scanpy as sc
+    from agent.tools.analysis import response_evaluation as response
+    from agent.tools.analysis.unified_annotation import Gene, Vocabulary
+
+    keys = dict(assembly='hg38', frequency_sha256='a'*64, vocabulary_sha256='b'*64)
+    # The outlier increases the mean even though the Wilcoxon score is negative.
+    x = [[1., 2., 0.]] * 5 + [[0., 0., 0.]] * 4 + [[10., 0., 0.]]
+    truth = ad.AnnData(sparse.csr_matrix(x), var=pd.DataFrame(index=['up','down','flat']),
+        obs=pd.DataFrame(dict(condition=['R']*5 + ['A']*5), index=list('abcdefghij')),
+        uns=dict(keys, matrix_semantics='native_tfidf'))
+    pred = ad.AnnData(np.array([[0., 0., 2.]]), var=pd.DataFrame(index=['flat','down','up']),
+        obs=pd.DataFrame(dict(target_gene=['A']), index=['p']),
+        uns=dict(keys, matrix_semantics='pt_predicted_tfidf'))
+    calls = []
+    native = sc.tl.rank_genes_groups
+    def rank(data, **kwargs):
+        assert sparse.issparse(data.X) and data.shape == (10, 3)
+        assert kwargs['method'] == 'wilcoxon' and kwargs['reference'] == 'control'
+        assert kwargs['groups'] == ['perturbed'] and kwargs.get('layer') is None
+        native(data, **kwargs)
+        calls.append(data.uns['rank_genes_groups'])
+    monkeypatch.setattr(sc.tl, 'rank_genes_groups', rank)
+    report = response.evaluate_populations(pred, truth, dict(reference_label='condition', control_label='R'),
+        vocab=Vocabulary([Gene('HGNC:1','A')]))
+    assert len(calls) == 1
+    result = calls[0]
+    i = list(result['names']['perturbed']).index('up')
+    assert result['scores']['perturbed'][i] < 0 < result['logfoldchanges']['perturbed'][i]
+    item, = report['comparisons']
+    assert item['top_da_features'] == 3 and item['pearson_available_da'] == pytest.approx(1.)
+    direction = item['direction_accuracy']['100']
+    assert direction['up']['count'] == direction['down']['count'] == 1
+    assert direction['combined'] == 1.
+
+
 def test_asymmetric_top_and_export_audit(tmp_path, monkeypatch):
     from agent.tools.analysis import response_evaluation as response
     from agent.tools.analysis.pt_comparisons import audit
@@ -191,10 +227,10 @@ def test_asymmetric_top_and_export_audit(tmp_path, monkeypatch):
     pred = ad.AnnData(np.stack([means, control, control]),
         obs=pd.DataFrame(dict(target_gene=['A','B','C']),index=list('xyz')),
         uns=dict(keys,matrix_semantics='pt_predicted_tfidf'))
-    # Ties spanning the cutoff, plus invalid scores and a wrong sign.
-    scores = np.sign(means-control)
-    scores[-3:] = [np.nan,0,-1]
-    monkeypatch.setattr(response,'rank_measured_features',lambda *_:(np.arange(n)[::-1],scores[::-1]))
+    # The strongest absolute scores have the least significant adjusted p-values.
+    scores = pd.DataFrame(dict(scores=np.arange(n), pvals_adj=np.arange(n) / n,
+                               logfoldchanges=means-control))
+    monkeypatch.setattr(response,'_rank_pt_features',lambda *_:(np.arange(n)[::-1],scores.iloc[::-1]))
     report = response.evaluate_populations(pred,truth,dict(reference_label='condition',control_label='R'),tmp_path,vocab=vocab)
     write(tmp_path/'metrics.json',report)
     frame = audit(tmp_path)

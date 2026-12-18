@@ -30,6 +30,8 @@ def frequencies(counts, global_weights=None):
 
 
 def sentences(counts, weights, max_length):
+    from epiagent.dataset import CellDataset
+
     if type(max_length) is not int or not 2 <= max_length <= 8192:
         raise ValueError('EpiAgent supports 2 through 8192 tokens including CLS and SEP')
     # Row normalization, positive global scaling and log1p preserve within-cell order.
@@ -38,8 +40,11 @@ def sentences(counts, weights, max_length):
     for start, end in zip(counts.indptr[:-1], counts.indptr[1:]):
         columns = counts.indices[start:end]
         scores = counts.data[start:end] / weights[columns]
-        order = np.argsort(-scores, kind='stable')[: max_length - 2]
-        result.append((columns[order] + 4).tolist())
+        row = (columns[np.argsort(-scores, kind='stable')] + 4).tolist()
+        if len(row) > max_length - 2:
+            # Edits and coverage operate on the effective cCREs without CLS and SEP.
+            row = CellDataset([row], max_length=max_length, is_random=True)[0][1:-1].tolist()
+        result.append(row)
     return result
 
 

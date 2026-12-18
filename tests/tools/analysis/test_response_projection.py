@@ -113,6 +113,7 @@ def test_real_joint_fit_and_publication(tmp_path,monkeypatch):
 
 
 def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
+    from epiagent import dataset
     from types import SimpleNamespace as NS
     import torch
     from scipy import sparse
@@ -122,6 +123,11 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     from agent.tools.analysis.unified_annotation import Vocabulary,Gene
     from agent.tools.analysis.sequence_prediction import write
     from agent.tools._file_identity import file_sha256,file_closure
+    native = dataset.CellDataset
+    def construct(sentences, **kwargs):
+        assert kwargs['is_random'] is True
+        return native(sentences, **kwargs)
+    monkeypatch.setattr(dataset, 'CellDataset', construct)
     torch.manual_seed(4)
     arch=dict(vocab_size=16,num_layers=1,embedding_dim=16,num_attention_heads=2,
               max_rank_embeddings=12,use_flash_attn=False)
@@ -142,7 +148,8 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
         obs=pd.DataFrame(dict(condition=['R','R','R','A','B','X']), index=list('abcdef')),
         var=pd.DataFrame(index=[f'chr1:{i}-{i+1}' for i in range(12)]),
         uns=dict(matrix_semantics='native_tfidf',assembly='hg38',**keys))
-    data.obs['cell_sentences']=[str([4+i]) for i in range(6)]
+    data.X = sparse.vstack([data.X[:3], sparse.csr_matrix(np.ones((2,12), dtype='f4')), data.X[5:]], format='csr')
+    data.obs['cell_sentences']=[str(list(range(4,16)) if i in (3,4) else [4+i]) for i in range(6)]
     ref=tmp_path/'source.h5ad'
     data.write_h5ad(ref)
     folder=tmp_path/'model'
@@ -194,13 +201,23 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     fits=[]
     original_fit=umap.UMAP.fit_transform
     def fit(model, x, *a, **kw):
-        assert (model.n_neighbors, model.init, model.random_state, model.n_jobs) == (len(x)-1, 'random', 4, 1)
+        assert (model.n_neighbors, model.init, model.random_state, model.n_jobs) == (len(x)-1, 'random', 0 if len(x)==11 else 4, 1)
         fits.append(x.copy())
         return original_fit(model,x,*a,**kw)
     monkeypatch.setattr(umap.UMAP,'fit_transform',fit)
     projection.execute(dict(input_path=str(root/'predicted.h5ad'),include_measured=False, output_dir=str(tmp_path/'two')), 'test')
+    sampled = []
+    getitem = native.__getitem__
+    def record(ds, i):
+        row = getitem(ds, i)
+        sampled.append(row[1:-1].tolist())
+        return row
+    monkeypatch.setattr(native, '__getitem__', record)
+    np.random.seed(93)
     result=projection.execute(dict(input_path=str(root/'predicted.h5ad'),reference_path=str(ref),
-                              include_measured=True, output_dir=str(tmp_path/'joint')), 'test')
+                              include_measured=True, seed=0, output_dir=str(tmp_path/'joint')), 'test')
+    rng = np.random.RandomState(0)
+    assert sampled == [sorted(rng.choice(range(4,16), 6, replace=False)) for _ in range(2)]
     assert [len(x) for x in fits]==[9,11]
     np.testing.assert_array_equal(fits[0],fits[1][:9])
     layout=ad.read_h5ad(result['analysis_path'])

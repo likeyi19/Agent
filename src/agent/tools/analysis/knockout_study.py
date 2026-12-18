@@ -171,7 +171,7 @@ def run(
         if model is None:
             model = epiagent.load_model(checkpoint, options['device'])
         values = epiagent.embed(
-            model, rows, **{k: options[k] for k in ('batch_size', 'max_length', 'device')}, is_random=False
+            model, rows, **{k: options[k] for k in ('batch_size', 'max_length', 'device')}, is_random=True
         )
         if values.shape != (len(rows), 512) or not np.isfinite(values).all():
             raise ValueError('Invalid native CLS embeddings')
@@ -282,7 +282,7 @@ def run(
     configuration = {k: v for k, v in provenance.items() if k not in ('study_model', 'scenarios')}
     configuration.update(
         tfidf_mode=options['tfidf_mode'],
-        truncation='ranked prefix including room for CLS and SEP',
+        truncation='native random sampling in rank order, reserving CLS and SEP',
         versions={pkg: version(pkg) for pkg in ('epiagent', 'torch', 'numpy', 'POT', 'faiss-cpu')},
         trained_model_sha256=options.get('trained_model_sha256'),
         parents={role: options[role + '_sha256'] for role in publications},

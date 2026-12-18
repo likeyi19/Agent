@@ -105,10 +105,14 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
     torch.save(original.state_dict(), checkpoint)
     bindings = {k: dict(sha256=k, size_bytes=1) for k in ('vocabulary','frequency')}
     data = fixture()
+    # The first stimulated cell exceeds the eight-cCRE budget during preparation and training.
+    data.X = sparse.vstack([data.X[:1], sparse.csr_matrix([[1.]*12 + [0.]*5]), data.X[2:]], format='csr')
+    data.obs.loc['001', 'cell_sentences'] = json.dumps(list(range(4, 16)))
     calls, samples, prior = [], [], []
     embed, emd = epiagent.embed, ot.emd
 
     def infer(*args, **kwargs):
+        assert kwargs['is_random'] is True
         calls.append('embed')
         return embed(*args, **kwargs)
 
@@ -122,8 +126,10 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
     def stop(model, *args, **kwargs):
         assert torch.equal(model.cCRE_embedding.weight, original.cCRE_embedding.weight)
         ds = args[-1].dataset
+        assert (ds if task == 'osp' else ds.sentences).is_random is True
         rows = ds.adata.obs.to_csv() if task=='osp' else ds.examples.tobytes()
-        samples.append((rows, torch.get_rng_state().numpy().tobytes(), kwargs['num_steps']))
+        tokens = ds[0 if task == 'osp' else 1][0].tolist()
+        samples.append((rows, torch.get_rng_state().numpy().tobytes(), kwargs['num_steps'], tokens))
         raise TrainingStop
 
     monkeypatch.setattr(epiagent,'embed',infer)
@@ -139,10 +145,10 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
         opts = dict(condition_column='condition', control_label='R', resting_label='R', stimulated_label='S',
                     cell_type_column='kind', matching_mode='cell_type', context_column='kind', training_genes=None, modality=None,
                     feature_mode='all', top_n=17, features=None, device='cpu', steps=steps, learning_rate=1e-5,
-                    warmup_steps=2, log_steps=1, max_length=10, batch_size=4, ot_max_iterations=budget)
+                    warmup_steps=2, log_steps=1, max_length=10, batch_size=4, ot_max_iterations=budget, seed=42)
         opts.update(overrides)
         provenance = dict(source_sha256=source, preparation='ordered_native_tfidf', ot_max_iterations=budget)
-        train._seed_osp(42)
+        train._seed_osp(opts['seed'])
         calls.clear()
         args = data, checkpoint, None, root, opts, provenance, bindings
         if name == 'success':
@@ -182,6 +188,8 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
                          ('input',dict(source='different'))]:
         assert not execute(name, **change)['preparation']['reused']
         assert calls[0]=='embed'
+    # Same data and settings, fresh preparation ('input') versus reuse ('retry').
+    assert len(samples[0][-1]) == 10 and samples[0] == samples[-1]
     bindings['frequency']['sha256']='new'
     assert not execute('changed_frequency')['preparation']['reused']
     assert execute('success', steps=1)['matching']['reused'] and not calls

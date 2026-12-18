@@ -171,16 +171,17 @@ def test_epizoo_managed_prediction_loader_samples_tokens(monkeypatch, observatio
 
 @pytest.mark.parametrize(('package','native_class','option'), [
     ('epiagent','CellDataset','is_random'),
+    ('epiagent','TestCellDatasetForOSP','is_random'),
     ('epizoo','InferenceCellDataset','random_sample'),
 ])
 def test_direct_native_construction_keeps_default_and_explicit_false(package, native_class, option, observations):
     from agent.tools.analysis.native_model_objects import build_loader
     data, sentences, _ = observations
     data.obs['sentences'] = [str(s) for s in sentences]
-    construction = dict(package=package, dataset=native_class, sentence_key='sentences', species=0)
+    construction = dict(package=package, dataset=native_class, sentence_key='sentences', species=0, condition_column=None)
     default = build_loader(data, **construction, dataset_kwargs={'max_length':9})
     fixed = build_loader(data, **construction, dataset_kwargs={'max_length':9, option:False})
-    token = (lambda row: row[0]) if package == 'epizoo' else (lambda row: row)
+    token = (lambda row: row) if native_class == 'CellDataset' else (lambda row: row[0])
     assert getattr(default.dataset, option) is True
     assert getattr(fixed.dataset, option) is False
     assert_sampling(default.dataset, sentences, token)

@@ -135,7 +135,7 @@ def measured(pred, path, checksum, args, parent, pins, pt):
                                     device, from_backbone=False) if pt else
              epiagent_osp.load_model(trained['model_path'], training['architecture'], device, from_backbone=False))
     vectors = epiagent.embed(model, sentences, device=device, batch_size=info['batch_size'],
-        max_length=info['max_length'], is_random=False, phase='stimulated_embeddings')
+        max_length=info['max_length'], is_random=True, phase='stimulated_embeddings')
     return selected.obs_names, labels.iloc[rows].to_numpy(), vectors.astype('f4'), checksum
 
 
@@ -192,11 +192,14 @@ def execute(args, identity):
         if accepted['analysis_path'] != str(path) or accepted['analysis_sha256'] != pins[str(path)]:
             raise ValueError('Select the exact published prediction')
         info = manifest['provenance']
-        observed = measured(pred, reference, pins[str(reference)], args, manifest, pins, pt) if reference else None
+        seed = args.get('seed', info['seed'])
+        observed = None
+        if reference:
+            np.random.seed(seed)
+            observed = measured(pred, reference, pins[str(reference)], args, manifest, pins, pt)
         frame, vectors = populations(pred, observed)
     finally:
         pred.file.close()
-    seed = args.get('seed', info['seed'])
     fit = state_projection(vectors, frame.state.tolist(), frame.source_cell.tolist(), seed)
     if 'coordinates' not in fit:
         raise ValueError(fit['reason'])

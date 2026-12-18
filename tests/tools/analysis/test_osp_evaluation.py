@@ -80,6 +80,32 @@ def test_unpaired_alternate_reference_and_no_model_load(tmp_path, monkeypatch):
                               tmp_path,dict(**identity,source_sha256='1'*64),{})
 
 
+def test_observed_osp_sampling_uses_prediction_seed(tmp_path, monkeypatch):
+    from epiagent import inference
+    from agent.tools.analysis import cell_representation as rep
+
+    path = str(tmp_path/'predicted.h5ad')
+    checkpoint = tmp_path/'model.pth'
+    checkpoint.touch()
+    (tmp_path/'manifest.json').write_text('{}')
+    pin = file_sha256(checkpoint)
+    parent = dict(arguments=dict(trained_model_path='trained', trained_model_sha256='parent'))
+    monkeypatch.setattr(rep.OWNERS[rep.OSP_PREDICT].publication, 'selected',
+                        lambda *_: (parent, dict(analysis_path=path, analysis_sha256='prediction')))
+    monkeypatch.setattr(rep.OWNERS[rep.OSP_TRAIN].publication, 'selected',
+                        lambda *_: ({}, dict(model_path=str(checkpoint), model_sha256=pin)))
+    monkeypatch.setattr(epiagent_osp, 'load_model', lambda *a, **kw: None)
+    monkeypatch.setattr(inference, 'infer_cell_embeddings', lambda m, d, loader: next(iter(loader)).numpy())
+    pred = ad.AnnData(uns=dict(osp_prediction=dict(trained_manifest_sha256='parent', checkpoint_sha256=pin,
+                         device='cpu', batch_size=1, max_length=8, seed=17)))
+    truth = ad.AnnData(sparse.csr_matrix(np.ones((1,12))))
+    truth.obs['cell_sentences'] = [str(list(range(4,16)))]
+    np.random.seed(93)
+    tokens, _ = response._observed_embeddings(pred, truth, dict(input_path=path), False, {path:'prediction'})
+    expected = np.random.RandomState(17).choice(range(4,16), 6, replace=False)
+    np.testing.assert_array_equal(tokens[0], [1, *sorted(expected), 2])
+
+
 @pytest.mark.parametrize('budget', [None, 321])
 def test_exact_source_contrast_and_ot_preparation(tmp_path, budget):
     from agent.orchestration import build_default_tool_registry

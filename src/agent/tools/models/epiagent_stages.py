@@ -90,7 +90,7 @@ class TrainingInputs:
         source = self.provenance
         device = options['device']
         encoding = dict(device=device, batch_size=options['batch_size'],
-                        max_length=options['max_length'], is_random=False)
+                        max_length=options['max_length'], is_random=True)
         identity = dict(source={k: v for k, v in source.items() if k not in ('ot_max_iterations','training_start','checkpoint_parent')},
                         native_sources=_native_sources('preprocessing', 'tokenization', 'model', 'dataset', 'inference'),
                         architecture=ARCHITECTURE, model_class=model_class,
@@ -150,6 +150,9 @@ class TrainingInputs:
             self._complete('preparation', files, identity, rng_before=initial,
                            rng_after=torch.get_rng_state().tolist(),
                            signals={k: v for k, v in source.items() if k not in identity['source'] and k not in ('ot_max_iterations','training_start','checkpoint_parent')})
+        # Only fresh embedding preparation consumes NumPy draws for overlength cells.
+        # Start training from the same seed before any checkpoint restores its RNG state.
+        np.random.seed(options['seed'])
         return model, tfidf, sentences, zero
 
     def matching(self, budget, **contrast):

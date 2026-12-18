@@ -171,7 +171,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         raise ValueError('Stored PT pairs differ from the eligible population')
     gene_ids = {gene: i for i, gene in enumerate(graph['genes'])}
     examples.extend((int(s), int(t), gene_ids[gene]) for s,t,gene in zip(left, right, saved.target_gene))
-    dataset = TrainCellDatasetForPT(tfidf.X, sentences, examples, axis, max_length=options['max_length'])
+    dataset = TrainCellDatasetForPT(tfidf.X, sentences, examples, axis, max_length=options['max_length'], is_random=True)
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_for_PT_train)
     native_options = dict(num_steps=options['steps'], learning_rate=options['learning_rate'],
         warmup_steps=options['warmup_steps'], log_steps=options['log_steps'], is_logging=False,
@@ -292,7 +292,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         raise ValueError('Frozen decoder feature identities differ from Query preprocessing')
     device = options['device']
     model = load_model(checkpoint, graph, len(axis), device, from_backbone=False).eval()
-    common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=False)
+    common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
     resting = epiagent.embed(model, sentences, phase='resting_embeddings', **common).astype('f4')
     rows = []
     for gene in requested:
@@ -309,7 +309,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     output.uns.update(matrix_semantics='pt_predicted_tfidf', assembly='hg38',
                       frequency_sha256=bindings['frequency']['sha256'], vocabulary_sha256=bindings['vocabulary']['sha256'])
     output.write_h5ad(path)
-    source = CellDataset(sentences, max_length=options['max_length'], is_random=False)
+    source = CellDataset(sentences, max_length=options['max_length'], is_random=True)
     loader = DataLoader(source, batch_size=options['batch_size'], collate_fn=collate_fn)
     context = options['context_column']
     strata = context_labels(data.obs, context) if context else np.full(data.n_obs, 'pooled')

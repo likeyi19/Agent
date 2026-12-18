@@ -45,10 +45,15 @@ def test_joint_inference_no_refill_noop_and_random_counts():
         max_length=4,
         random_repeats=2,
     )
-    output, coverage, table, metrics = ko.simulate(
-        matrix, pd.DataFrame(index=list('xyz')), pd.Index(list('abcd')), np.ones(4), args, infer
-    )
-    assert calls[0] == [[4, 5], [5, 6], []]
+    state = np.random.get_state()
+    try:
+        np.random.seed(17)
+        output, coverage, table, metrics = ko.simulate(
+            matrix, pd.DataFrame(index=list('xyz')), pd.Index(list('abcd')), np.ones(4), args, infer
+        )
+    finally:
+        np.random.set_state(state)
+    assert calls[0] == [[4, 6], [5, 6], []]
     for label in json.loads(output.uns['scenarios_json']):
         subset = table[table.embedding == label['embedding']]
         for i, encoded in enumerate(subset.deleted_token_ids):

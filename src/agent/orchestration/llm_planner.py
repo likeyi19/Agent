@@ -1204,8 +1204,15 @@ def _semantic_v4_analysis(response, request, registry, contract, *, visible_tool
     from .semantic_wire_v4 import parse_semantic_wire_v4
     from .semantic_compiler import analyze_candidate
     candidate = parse_semantic_wire_v4(response, request, registry, visible_tool_names=visible_tool_names)
-    analysis = analyze_candidate(request, candidate, registry, contract)
-    return analysis
+    from .active_context import current_context
+    context = current_context()
+    # Only the planner can restore a missing consumer and its dependencies.
+    for role in context.task.get('input_roles', ()) if context else ():
+        if not any(step.tool_name == role['tool'] for step in candidate.steps):
+            raise _invalid_output('The plan omitted a selected input consumer.', code='UNUSED_REQUEST_INPUT',
+                stage=PlanningDiagnosticStage.ARGUMENT_BINDING, reason_code='unused_request_source',
+                diagnostic_fields=dict(input_name=role['input'], tool_name=role['tool'], target_port=role['port']))
+    return analyze_candidate(request, candidate, registry, contract)
 
 
 class LLMPlanner:

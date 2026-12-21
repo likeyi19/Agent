@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from agent.application import InteractiveAgentApplication
+from test_preparation_owner_contracts import confirm_settings
 from agent.application.shared_resources import ScientificResourceLibrary
 from agent.orchestration import PlanningModelProfile
 from agent.providers import PlanningModelFactoryRegistry
@@ -135,8 +136,7 @@ def lab(tmp_path, monkeypatch, request):
     first = choose(app, first, 'train-species', 'species', 'human', generation=0)
     assert first.status=='clarification', first.to_dict()
     first = choose(app, first, 'train-assembly', 'assembly', 'hg38', generation=0)
-    if first.status == 'clarification':
-        first = choose(app, first, 'train-measurement', 'matrix_semantics', 'peak_counts', generation=0)
+    first = confirm_settings(app, first)
     if fail_training:
         assert first.status == 'failed', first.to_dict()
         model.tool = EMBED
@@ -263,6 +263,7 @@ def test_explicit_historical_model_beats_current_model(lab):
         expected_generation=1, attachment_ids=[source.resource_id],
         parameter_overrides=[dict(tool=TRAIN, argument=key, value=value) for key,value in
                             dict(method='epiagent',steps=2,batch_size=8,learning_rate=0.0001,warmup_steps=1).items()])
+    second = confirm_settings(app, second)
     assert second.status == 'succeeded', second.to_dict()
     current = app._application.sessions.load('session')
     assert current.scientific_focus['model'][0]['accepted']['manifest_sha256'] != old_model['manifest_sha256']

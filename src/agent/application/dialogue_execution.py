@@ -1863,6 +1863,11 @@ def planning_task(interaction, state, registry=None):
     if registry is None:
         from agent.orchestration.registry import build_default_tool_registry
         registry = build_default_tool_registry()
+    group = current.get('registered_input') or {}
+    if group.get('roles'):
+        from .local_resources import role_sources
+        task['input_roles'] = [dict(role, input=source.selector)
+                               for role, source in role_sources(group['roles'], group['members'], registry)]
     settings = parameter_projection(interaction.admitted or {},state.interactions,registry,interaction=interaction)
     prepared=preparation_parameter_values(interaction,state.interactions,registry)
     if prepared:task['prepared_parameter_values']=list(prepared)

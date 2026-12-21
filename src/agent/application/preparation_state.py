@@ -114,6 +114,10 @@ def choices(interaction):
         if req['kind'] == 'scalar' and not req.get('choices'):
             option = dict(identity, action='parameter')
             selection = req.get('applicability', {})
+            if selection.get('training_review'):
+                option.update(training_review=True, previous_value=selection['previous_value'])
+                if 'automatic_warmup' in selection:
+                    option['automatic_warmup'] = selection['automatic_warmup']
             if 'multiple_selection' in selection:
                 option.update(multiple_selection=selection['multiple_selection'], select_all=selection['select_all'])
             for field in ('selection_mapping', 'selection_builder', 'indexed_selection', 'value_types'):
@@ -165,6 +169,24 @@ _MEASUREMENT_LABELS = {
     'paired_insertion_counts': 'preparation.pairedInsertionCounts',
     'summed_peak_signal': 'preparation.summedPeakSignal',
     'native_tfidf': 'preparation.nativeTfidf',
+}
+_TRAINING_LABELS = {
+    'batch_size': 'preparation.batchSize',
+    'learning_rate': 'preparation.learningRate',
+    'warmup_steps': 'preparation.warmupSteps',
+    'log_steps': 'preparation.logInterval',
+    'save_steps': 'preparation.checkpointInterval',
+    'extra_steps': 'preparation.extraSteps',
+    'max_length': 'preparation.maxSequenceLength',
+    'seed': 'preparation.randomSeed',
+    'device': 'preparation.device',
+    'scheduler': 'preparation.scheduler',
+    'strategy': 'preparation.trainingStrategy',
+    'cca_alpha': 'preparation.ccaRatio',
+    'weight_decay': 'preparation.weightDecay',
+    'epoch_decay': 'preparation.epochDecay',
+    'classifier_learning_rate': 'preparation.classifierLearningRate',
+    'inference_batch_size': 'preparation.inferenceBatchSize',
 }
 _OPERAND_LABELS = {
     'input_path': 'preparation.inputMatrix',
@@ -228,6 +250,8 @@ _BARCODE_MESSAGES = {
 def field_operand_message(requirement):
     if purpose := requirement.get('applicability', {}).get('operand_message'):
         return purpose
+    if requirement.get('applicability', {}).get('training_review'):
+        return _TRAINING_LABELS.get(requirement['argument'])
     field = requirement.get('applicability', {}).get('observation_field')
     if field is not None:
         if requirement['argument'] == 'groupby':
@@ -285,6 +309,8 @@ def choice_message_id(requirement, option):
     value = option.get('value')
     if requirement.get('applicability', {}).get('pt_exclusion'):
         return {'pt.hold': 'preparation.ptHold', 'pt.remove': 'preparation.ptRemove'}.get(handle)
+    if argument == 'source_label' and handle == 'batch.files':
+        return 'preparation.fileBatches'
     if argument == 'join' and requirement['tool_name'] == 'concat_cells':
         return {'inner': 'preparation.joinInner', 'outer': 'preparation.joinOuter'}.get(value)
     if argument == 'species':
@@ -893,7 +919,7 @@ def argument_origin(interactions, interaction):
 def scalar_bindings(interactions, record):
     """Replay only the selected task's exact predecessor chain."""
     bound = {}
-    for answer, _ in active_answers(interactions, record):
+    for answer, _ in active_answers(interactions, record, bindings_only=True):
         if answer['kind'] == 'resource' and answer['value'].get('argument') == answer['argument'] and 'value' in answer['value']:
             values = bound.setdefault(answer['step_id'], {})
             value = _serialize(answer['value']['value'])
@@ -1076,7 +1102,7 @@ def validate_record(session_id, interaction, preceding):
 from agent.orchestration.preparation_dependencies import operation_sources, operation_dependencies
 
 
-def active_answers(interactions, record):
+def active_answers(interactions, record, *, bindings_only=False):
     """Reduce answers and source-scoped declaration deltas along one task ledger.
 
     Requirements carry dependencies from their scientific owner and source
@@ -1142,6 +1168,19 @@ def active_answers(interactions, record):
                         source['parent'] == answer['argument'] or source['port'] == requirement['port']):
                     del active[key]
             active[(answer['step_id'], answer['argument'], answer.get('member'))] = (answer, requirement)
+    if bindings_only:
+        # Accepting a displayed value keeps its original authority, including
+        # omission when execution computes the default from other settings.
+        def accepted(answer, req):
+            details = req.get('applicability', {})
+            if not details.get('training_review'):
+                return False
+            previous = details['previous_value']
+            if (rule := details.get('automatic_warmup')) and (steps := active.get((answer['step_id'], 'steps', None))):
+                from agent.tools.analysis.cell_representation import warmup_default
+                previous = warmup_default(steps[0]['value'], **rule)
+            return previous == answer['value']
+        return tuple((answer, req) for answer, req in active.values() if not accepted(answer, req))
     return tuple(active.values())
 
 

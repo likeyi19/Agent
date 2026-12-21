@@ -9,6 +9,7 @@ import torch
 from scipy import sparse
 
 from agent.application import InteractiveAgentApplication
+from test_preparation_owner_contracts import confirm_settings
 from agent.application.shared_resources import ScientificResourceLibrary
 from agent.orchestration import PlanningModelProfile
 from agent.providers import PlanningModelFactoryRegistry
@@ -103,6 +104,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
             outcome=app.submit_turn(sid,'first','Train EpiAgent.', expected_generation=0,
                 registered_input=group,attachment_ids=[registered.resource_id],
                 parameter_overrides=[dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
+            outcome = confirm_settings(app, outcome)
             print('start',sid,outcome.status, str(outcome.to_dict())[:550],flush=True)
             assert outcome.status==('failed' if interrupt else 'succeeded'), outcome.to_dict()
             if not interrupt:
@@ -130,6 +132,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         assert pointer['checkpoint'] not in question.clarification_choices[0]['display_label']
         result=choose(app,question,'restore','resume_checkpoint',pointer['checkpoint'],generation=0)
         print('restore',str(result.to_dict())[:500])
+        result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
         assert continuous==trace
         parent, record=saved('session')[0]
@@ -161,6 +164,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         print('Extend candidates',labels)
         provider.retain_parent = True
         result=choose(app,question,'extension','resume_checkpoint',parent['checkpoint'])
+        result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
         provider.retain_parent = False
         from agent.application.structured_parameters import interaction_options
@@ -187,6 +191,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
             dict(tool=TRAIN,argument='checkpoint_step',literal='3',evidence='第3步'),
             dict(tool=TRAIN,argument='steps',literal='2',evidence='重新训练2步')]
         result=app.submit_turn('session','warm',text,expected_generation=2)
+        result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
         record=saved('session')[0][1]
         assert record['warm_start'] and record['parent']['checkpoint']==pointer['checkpoint']

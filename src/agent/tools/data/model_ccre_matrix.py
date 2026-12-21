@@ -1,4 +1,5 @@
 """Align a measured scATAC matrix to a model's ordered cCRE BED."""
+from functools import lru_cache
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,20 @@ from agent.tools.analysis.sequence_reference import coordinates
 
 MEASUREMENTS = ('peak_counts', 'fragment_counts', 'binary_accessibility', 'insertion_counts',
                 'paired_insertion_counts', 'summed_peak_signal')
+
+
+@lru_cache(maxsize=128)
+def prepared_count_like(path, snapshot):
+    """Reuse a bounded X check across questions only for the same file snapshot."""
+    import h5py
+    from agent.tools._file_identity import unchanged
+    from agent.tools.analysis.peak_h5ad import inspect
+
+    with h5py.File(path, 'r') as handle:
+        inspect(handle, require_matrix=False, metadata_paths=('X',), storage_only=True, max_logical_bytes=None)
+        compatible = count_like_matrix(handle)
+    unchanged({str(path): snapshot})
+    return compatible
 
 
 def count_like_matrix(handle):

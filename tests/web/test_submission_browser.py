@@ -95,7 +95,20 @@ def test_firefox_training_confirmations_keep_their_question_and_answer(tmp_path,
             firefox.click(active_choice)
             eventually(lambda: next_choice(assembly))
         firefox.click(active_choice)
+        eventually(lambda: script("""const form = document.querySelector('.clarification-group');
+          return form && form.querySelectorAll('input, select').length === form.querySelectorAll('fieldset').length;"""))
+        assert not executor.plans
+        assert script("""return Array.from(document.querySelectorAll('.clarification-group > fieldset input'), e=>e.value);""")[:2] == ['9', '7']
+        from agent.locales import message
+        labels = script("return Array.from(document.querySelectorAll('.clarification-group label'), e=>e.textContent)")
+        for key in ('batchSize', 'learningRate', 'warmupSteps', 'logInterval'):
+            assert message(language, 'preparation.' + key) in labels
+        firefox.click('.clarification-group summary')
+        firefox.screenshot(tmp_path / 'training-review.png')
+        firefox.type('.clarification-group > fieldset:nth-child(2) input', '1')
+        firefox.click('.clarification-group button[type=submit]')
         eventually(lambda: len(executor.plans) == 1)
+        assert executor.plans[0].steps[0].arguments['batch_size'] == 71
         eventually(lambda: script("""return !document.querySelector('[data-local-submission], .clarification-actions')
           && !document.querySelector('#submit-turn').disabled;"""))
 
@@ -103,7 +116,7 @@ def test_firefox_training_confirmations_keep_their_question_and_answer(tmp_path,
             return script("""return Array.from(document.querySelectorAll('#conversation-history .user .message-text'), node => node.textContent);""")
 
         answers = transcript()
-        assert answers[1] == first_answer and answers[-1] == assembly
+        assert answers[1] == first_answer and answers[-2] == assembly and '71' in answers[-1]
         assert not script("return Boolean(document.querySelector('#conversation-history .question-heading, .turn-arrived'))")
         firefox.screenshot(tmp_path / 'accepted-answers.png')
         firefox.request('POST', firefox.path + '/refresh', {})
@@ -410,3 +423,85 @@ def test_firefox_dynamic_native_menu_preserves_selection_and_supply(tmp_path, fi
             return [button.getAttribute('aria-expanded'), document.activeElement === button,
                     button.previousElementSibling.value, window.events];
         """, trigger) == ['false', True, 'r_matrix', ['input', 'change']]
+
+
+def test_firefox_concurrent_attachments(tmp_path, firefox, monkeypatch):
+    import asyncio
+    from agent.application.uploads import UploadError
+
+    app = harness(tmp_path).service
+    app.create_session('session')
+    root = app._application.workspace_root / 'uploads'
+    root.mkdir()
+    app.resources = LocalResourceAdmission(app._application._workspace, approved_source_roots=(root,),
+                                           registry=app._application.registry)
+    uploads = H5ADUploadAdmission(app.resources, root, max_concurrent=2)
+    receive = uploads.receive
+    starts = []
+    release = Event()
+
+    async def controlled(key, name, chunks, **kwargs):
+        starts.append((key, name))
+        if len(starts) <= 2:
+            while not release.is_set():
+                await asyncio.sleep(.02)
+            if name == 'retry.txt':
+                raise UploadError('UPLOAD_BUSY')
+        return await receive(key, name, chunks, **kwargs)
+
+    monkeypatch.setattr(uploads, 'receive', controlled)
+    files = ['cancel.txt', 'retry.txt', 'ready.txt', 'remove.txt']
+    for name in files:
+        (tmp_path / name).write_text(name)
+    with serve(app, uploads=uploads) as port:
+        open_research_session(firefox, f'http://127.0.0.1:{port}')
+        firefox.click('#attach-chat-files')
+        firefox.type('#chat-files', '\n'.join(str(tmp_path / f) for f in files))
+        firefox.click('#upload-file-button')
+        script = lambda code: browser_script(firefox, code)
+        try:
+            eventually(lambda: len(starts) == 2)
+            assert script("return document.querySelectorAll('#chat-attachments progress').length") == 2
+            firefox.screenshot(tmp_path/'concurrent.png')
+            assert script("return document.querySelector('#submit-turn').disabled")
+            firefox.click('#chat-attachments li:last-child button')
+            firefox.click('#chat-attachments li:first-child button')
+            eventually(lambda: script("return !!document.querySelector('.attachment-uploaded')"))
+            firefox.screenshot(tmp_path/'overlap.png')
+        finally:
+            release.set()
+        firefox.click('.attachment-failed button:first-of-type')
+        eventually(lambda: script("return document.querySelectorAll('.attachment-uploaded').length") == 2)
+        assert not script("return document.querySelector('#submit-turn').disabled")
+        assert len(starts) == 4 and [name for _, name in starts[2:]] == ['ready.txt', 'retry.txt']
+        assert starts[-1] in starts[:2]
+        firefox.request('POST', firefox.path + '/refresh', {})
+        eventually(lambda: script("return Array.from(document.querySelectorAll('.attachment-uploaded strong'), n=>n.textContent)") == files[1:3])
+
+
+def test_firefox_training_warmup_preview(tmp_path, firefox):
+    from agent.tools.analysis import cell_representation as owner
+
+    app = harness(tmp_path).service
+    app.create_session('session')
+    with serve(app) as port:
+        open_research_session(firefox, f'http://127.0.0.1:{port}')
+        rule = owner.automatic_warmup(owner.TRAIN, dict(model_type=owner.cancer.MODEL_TYPE))
+        browser_script(firefox, """
+          const items = ["steps", "warmup_steps"].map(argument => ({
+            argument, requirement_id: argument, label: argument, step_id: "fit", action: "parameter",
+            tool: arguments[0], handle: argument, training_review: true,
+            ...(argument === "steps" ? {previous_value: 1000} : {previous_value: 200, automatic_warmup: arguments[1]})
+          }));
+          document.body.append(groupedParameters("preview", items, items, "en"));
+        """, owner.TRAIN, rule)
+        eventually(lambda: browser_script(firefox, "return document.querySelectorAll('.clarification-group input').length === 2"))
+        assert browser_script(firefox, """
+          const [steps, warmup] = document.querySelectorAll('.clarification-group input');
+          const set = (input, value) => {
+            input.value = value;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            return warmup.value;
+          };
+          return [set(steps, 40), set(steps, 2000), set(warmup, 7), set(steps, 90)];
+        """) == ['8', '200', '7', '7']

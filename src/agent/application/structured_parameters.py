@@ -262,7 +262,7 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
     if interaction is not None and interaction.preparation is not None:
         from .preparation_state import active_answers, candidate_for
         record = interaction.preparation
-        answers = active_answers(interactions, record)
+        answers = active_answers(interactions, record, bindings_only=True)
         member_scopes = {requirement['step_id']: answer['value'] for answer, requirement in answers
                          if answer['kind'] == 'scope' and answer['member'] is not None}
         correction_turns = {i.turn_id for i in interactions if (i.submission or {}).get(
@@ -270,7 +270,8 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
         replacements = {(answer['step_id'], requirement['tool_name'], answer['argument'], requirement['native_function'])
                         for answer, requirement in answers
                         if answer['kind'] == 'scalar' and (
-                            requirement.get('applicability', {}).get('incompatible_method')
+                            requirement.get('applicability', {}).get('training_review')
+                            or requirement.get('applicability', {}).get('incompatible_method')
                             or requirement.get('applicability', {}).get('coordinate_conflict')
                             or answer['answering_interaction'] in correction_turns)}
         if replacements:
@@ -310,7 +311,7 @@ def preparation_parameter_values(interaction, interactions, registry):
     if interaction is None or interaction.preparation is None:return ()
     from .preparation_state import active_answers
     values={};record=interaction.preparation
-    for answer,requirement in active_answers(interactions,record):
+    for answer,requirement in active_answers(interactions,record, bindings_only=True):
         # Intake roles/declarations precede candidate selection and retain their
         # own admission validation; only operation parameter answers enter here.
         if answer['kind'] not in ('resource','scalar'):continue

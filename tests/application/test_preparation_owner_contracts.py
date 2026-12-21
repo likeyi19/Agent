@@ -285,6 +285,26 @@ def test_selected_genome_retains_finite_motif_choices_and_taxonomy_conflict(tmp_
         tool.preparation_owner(dict(args,taxonomy_id=10090),context)
 
 
+def confirm_settings(app, turn, edits=None, choices=None):
+    options = turn.clarification_choices
+    items = turn.preparation_question.get('items')
+    keys = [r['requirement_id'] for r in items] if items else [turn.preparation_question['requirement_id']]
+    settings, handles = [], []
+    for key in keys:
+        offered = [c for c in options if c['requirement_id'] == key]
+        c = offered[0]
+        arg = c['argument']
+        if c.get('action') == 'parameter':
+            settings.append(dict(tool=c['tool'], step_id=c['step_id'], argument=arg,
+                                 value=(edits or {}).get(arg, c.get('previous_value'))))
+        elif choices and arg in choices:
+            c = next(o for o in offered if o['choice_identity'] == choices[arg])
+        handles.append(c['handle'])
+    selection = dict(handles=handles) if items else dict(handle=handles[0])
+    return app.submit_turn(turn.session_id, turn.turn_id+'-review', '', expected_generation=turn.base_generation,
+        clarification_choice=dict(question_turn_id=turn.turn_id, **selection), parameter_overrides=settings)
+
+
 def representation_confirmation(tmp_path, monkeypatch, language='en'):
     from agent.tools.analysis import cell_representation as representation
 
@@ -351,11 +371,13 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
     assembly, = [option for option in switched.clarification_choices if option['argument'] == 'assembly']
     assert assembly['value'] == 'mm10'
     assert not executor.plans
-    done = app.submit_turn('session', 'assembly', '', expected_generation=0,
+    review = app.submit_turn('session', 'assembly', '', expected_generation=0,
         clarification_choice=dict(question_turn_id='switch', handle=assembly['handle']))
+    assert not executor.plans
+    done = confirm_settings(app, review)
     assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
     state = app._application.sessions.load('session')
-    origin, correction, switch, confirmed = state.interactions
+    origin, correction, switch, assembly_turn, confirmed = state.interactions
     assert len({row.preparation['candidate_id'] for row in (origin, correction, switch, confirmed)}) == 1
     assert origin.admitted['inputs'] == confirmed.admitted['inputs']
     plan, = executor.plans

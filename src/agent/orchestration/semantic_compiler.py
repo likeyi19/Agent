@@ -798,6 +798,19 @@ def _analyze_candidate(
     from .prior_outputs import channel_for, historical_ports, validate_binding
     context = current_context()
     settings = () if context is None else context.task.get('parameter_overrides', ())
+    roles = () if context is None else context.task.get('input_roles', ())
+    if roles:
+        # Normalize proposals before capturing the candidate. Repeated operations
+        # and previously captured bindings do not have a unique replacement.
+        def current_source(step, source):
+            if isinstance(source, SemanticContextSource) and source.handle is not None:
+                assigned = [r['input'] for r in roles if r['tool'] == step.tool_name and r['port'] == source.target_port]
+                if len(assigned) == 1 and sum(s.tool_name == step.tool_name for s in candidate.steps) == 1:
+                    return SemanticRequestInputSource(source.target_port, assigned[0])
+            return source
+
+        candidate = replace(candidate, steps=tuple(replace(step,
+            sources=tuple(current_source(step, source) for source in step.sources)) for step in candidate.steps))
     canonical_candidate = candidate
     original_inputs = request.inputs
     owned_inputs = {row['input_name'] for row in settings}

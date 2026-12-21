@@ -5,6 +5,7 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 from agent.application import InteractiveAgentApplication
+from test_preparation_owner_contracts import confirm_settings
 from agent.application.shared_resources import ScientificResourceLibrary
 from agent.orchestration import PlanningModelProfile
 from agent.providers import PlanningModelFactoryRegistry
@@ -123,6 +124,7 @@ def accepted_pt(tmp_path,monkeypatch,request):
         first=app.submit_turn('s','train','Train PT',expected_generation=0,registered_input=group,
             attachment_ids=[registered.resource_id],parameter_overrides=[
                 dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
+        first = confirm_settings(app, first)
     assert first.status=='succeeded',first.to_dict()
     state=app._application.sessions.load('s')
     revision,=state.revisions
@@ -223,6 +225,7 @@ def test_edit_accepted_continuation(accepted_pt, monkeypatch):
     result = app.submit_turn('s', 'resume', 'Train PT', expected_generation=1, registered_input=group,
         attachment_ids=[registered.resource_id], parameter_overrides=[
             dict(tool=TRAIN, argument=k, value=v) for k,v in settings.items()])
+    result = confirm_settings(app, result)
     assert result.status == 'succeeded', (result.error, result.clarification_choices)
     resumed = app._application.sessions.load('s').revisions[-1]
     step, = app._application.run_store.load(resumed.run_id).steps

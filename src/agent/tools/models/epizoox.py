@@ -9,7 +9,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from agent.tools.training_progress import observe_inference, observe_trainer, phase
-from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, _validate_checkpoint_state_dict
+from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, _unwrap_state_dict
 from .scientific_figures import panels, save
 
 OFFICIAL_CHECKPOINT = '6b2d13fdbd54a9b0d56efa5afa81bc4832b813f4eac8662e4d93cc08c9d9b39a'
@@ -163,7 +163,7 @@ def initialize(checkpoint, sequences, strategy, mapping, reference_species):
     from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
     from epizoo.models.transfer import transfer_epizoox_state_dict, transfer_epizoox_state_dict_with_map
     source = torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True)
-    _validate_checkpoint_state_dict(source)
+    source = _unwrap_state_dict(source)
     config = EpiZooXConfig(vocab_size=len(sequences)+4,
                             **{k:v for k,v in MODEL_CONFIG.items() if k in EpiZooXConfig.__dataclass_fields__ and k != 'vocab_size'})
     if strategy == 'mapped':
@@ -235,9 +235,10 @@ def train(model, ranked, root, options, *, joint=None):
         dataset = CellDatasetJoint(ranked, **joint, **settings)
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_x)
     steps = options['steps']
+    from agent.tools.analysis.cell_representation import warmup_default
     warmup = options['warmup_steps']
     config = EpiZooXPostTrainConfig(mode='sr_cca', max_steps=steps, lr=options['learning_rate'],
-        warmup_steps=steps//5 if warmup is None else warmup, freeze_seq_emb=True, device=options['device'],
+        warmup_steps=warmup_default(steps) if warmup is None else warmup, freeze_seq_emb=True, device=options['device'],
         log_steps=1, save_steps=steps+1, output_dir=str(root), log_file='loss.csv')
     trainer = EpiZooXPostTrainer(model, loader, config)
     observe_trainer(trainer, root)
@@ -264,7 +265,7 @@ def initialize_joint(root, anchor_regions, partner_regions, mapping, checkpoint,
     table.to_csv(root/'joint-members.tsv.gz', sep='\t', index=False)
     source = torch.load(checkpoint, mmap=True, weights_only=True, map_location='cpu')
     if branch:
-        _validate_checkpoint_state_dict(source)
+        source = _unwrap_state_dict(source)
     config = {k:v for k,v in architecture.items() if k in EpiZooXConfig.__dataclass_fields__}
     config['vocab_size'] = count + 4
     cfg = EpiZooXConfig(**config)

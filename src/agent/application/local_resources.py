@@ -593,7 +593,7 @@ def _group_declarations(registry):
     return aliases, declarations
 
 
-def _role_sources(roles, binding, registry):
+def role_sources(roles, members, registry):
     """Resolve existing request aliases from explicit roles, never source order.
 
     Repeated ports have no unique canonical alias. Their exact files must already
@@ -608,7 +608,7 @@ def _role_sources(roles, binding, registry):
     resolved = []
     for role in roles:
         port, source, _ = _group_port(registry, role['tool'], role['port'])
-        record = binding.members[int(role['source'].split('.')[1])]
+        record = members[int(role['source'].split('.')[1])]
         if counts[(role['tool'], role['port'])] == 1:
             for member in source.members:
                 value = record['source_sha256'] if member.name == 'sha256' else record['source_path']
@@ -620,7 +620,7 @@ def _role_sources(roles, binding, registry):
         if counts[(role['tool'], role['port'])] == 1:
             continue
         port, _, _ = _group_port(registry, role['tool'], role['port'])
-        record = binding.members[int(role['source'].split('.')[1])]
+        record = members[int(role['source'].split('.')[1])]
         matches = [source for source in port.request_sources
             if tuple(m.name for m in source.members) == tuple(m.name for m in port.members)
             and all(values.get(m.input_name) == (record['source_sha256'] if m.name == 'sha256'
@@ -649,7 +649,7 @@ def group_role_inputs(binding, roles, registry):
             raise ValueError('Unassigned selected input.')
         aliases, declarations = _group_declarations(registry)
         values = _serialize(binding.execution_inputs)
-        existing = {m.input_name for _, source in _role_sources(binding.roles, binding, registry)
+        existing = {m.input_name for _, source in role_sources(binding.roles, binding.members, registry)
                     for m in source.members}
         companions = {key: value for key, value in values.items() if key not in existing}
         if set(companions) - set(declarations):
@@ -666,7 +666,7 @@ def group_role_inputs(binding, roles, registry):
             # Shared names describe a union of possible consumers here. The
             # selected tool's typed admission and compiled arguments enforce
             # its own restrictions; an unrelated tool cannot narrow the name.
-        for role, source in _role_sources(roles, binding, registry):
+        for role, source in role_sources(roles, binding.members, registry):
             port, _, argument = _group_port(registry, role['tool'], role['port'])
             spec = registry.get(role['tool'])
             arguments = dict(spec.required_arguments) | dict(spec.optional_arguments)
@@ -717,7 +717,7 @@ def validate_group_roles(binding, roles, registry, required_roles, *, complete=F
                               if isinstance(r, InputRole) else r for r in roles], len(binding.members))
         if not {(r['tool'], r['port']) for r in values} <= set(required):
             raise ValueError('Unoffered required scientific role.')
-        _role_sources(values, binding, registry)
+        role_sources(values, binding.members, registry)
         if complete and ({(r['tool'], r['port']) for r in values} != set(required)
                 or not binding.attachment_candidates and
                 {r['source'] for r in values} != {f'source.{i}' for i in range(len(binding.members))}):

@@ -5,6 +5,7 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 import pytest
+from test_preparation_owner_contracts import confirm_settings
 
 from agent.application import InteractiveAgentApplication
 from agent.application.shared_resources import ScientificResourceLibrary
@@ -125,6 +126,7 @@ def test_holdout(lab):
     result = choose(app,'initial','field',result,'treatment')
     assert {o['value'] for o in result.clarification_choices} == {'vehicle','SUN','MOON','STAR'}
     result = choose(app,'field','control',result,'vehicle')
+    result = confirm_settings(app, result)
     assert plans, result.to_dict()
     step, = plans[0].steps
     assert step.arguments['input_path'] == str(path)
@@ -154,12 +156,14 @@ def test_exclusion_role(lab,role):
         result = app.submit_turn('s','select','',expected_generation=0,
             clarification_choice=dict(question_turn_id='control',handle=option['handle']),
             parameter_overrides=[dict(tool=TRAIN, argument='training_genes', step_id='fit', value=['SUN'])])
+        result = confirm_settings(app, result)
         assert plans, result.to_dict()
         subset, step = plans[0].steps
         assert subset.tool_name == SUBSET and step.arguments['input_path'].step_id == subset.step_id
         assert step.arguments['training_genes'] == ('SUN',)
     else:
         result = choose(app,'role','control',result,'vehicle')
+        result = confirm_settings(app, result)
         assert plans, result.to_dict()
         step, = plans[0].steps
         assert step.arguments['input_path'] == str(path)
@@ -173,6 +177,7 @@ def test_erroneous_candidate_cannot_add_filter_to_declared_holdout(lab):
     provider.arguments = [dict(tool=TRAIN, argument='held_out_genes', items=['SUN'], evidence=text)]
     result = app.submit_turn('s','initial',text,expected_generation=0, **upload(app,path),
         parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle'))
+    result = confirm_settings(app, result)
     assert plans, result.to_dict()
     step, = plans[0].steps
     assert step.tool_name == TRAIN and step.arguments['input_path'] == str(path)
@@ -210,6 +215,7 @@ def test_holdout_final_admission_rejects_substitution(lab, monkeypatch, argument
     monkeypatch.setattr(dialogue_execution, '_check_parameter_plan', observe)
     result = app.submit_turn('s', 'initial', text, expected_generation=0, **upload(app, path),
         parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle'))
+    result = confirm_settings(app, result)
     assert projected == [['MOON', 'STAR']], result.error
     assert not plans and result.status == 'failed', result.error
     expected = 'PLANNER_OUTPUT_INVALID' if argument == 'training_genes' else 'MULTI_INPUT_SOURCE_MISMATCH'
@@ -231,6 +237,7 @@ def test_explicit_all(lab):
     app, plans, provider, path = lab
     result = app.submit_turn('s','initial','Train on every perturbation.',expected_generation=0, **upload(app,path),
         parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle', supervision='all'))
+    result = confirm_settings(app, result)
     assert plans, result.to_dict()
     step, = plans[0].steps
     assert step.arguments['training_genes'] == ('MOON','STAR','SUN')
@@ -467,6 +474,7 @@ def test_mixed_condition_selection(lab,role,mode):
     req,=app._application.sessions.load('s').interactions[-1].admitted['preparation_result']['requirements']
     assert list(req['applicability']['pt_exclusion'])==['STAR']
     result=choose(app,'initial','role',result,role)
+    result = confirm_settings(app, result)
     assert plans,result.to_dict()
     subset,fit=plans[0].steps
     assert fit.arguments['condition_column']=='treatment'

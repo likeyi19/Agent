@@ -479,3 +479,30 @@ def test_close_failure_prevents_registration_and_allows_verified_retry(uploads, 
         receive(uploads, b'changed')
     assert conflict.value.code == 'UPLOAD_CONFLICT'
     assert Path(receive(uploads, b'payload').source_path).stat().st_ino == inode
+
+
+def test_simultaneous_session_uploads_with_same_old_lock_stripe(uploads):
+    from agent.application.session_state import canonical
+
+    def stripe(key):
+        identity = hashlib.sha256(canonical(['session', key])).hexdigest()
+        return hashlib.sha256(b'agent.web-h5ad-upload.v1\0' + identity.encode()).hexdigest()[0]
+
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def held():
+            yield b'first'
+            entered.set()
+            await release.wait()
+        other = next(str(i) for i in range(1000) if stripe(str(i)) == stripe('held'))
+        task = asyncio.create_task(uploads.receive('held', 'first.h5ad', held(), session_id='session'))
+        await entered.wait()
+        try:
+            record = await uploads.receive(other, 'second.h5ad', chunks(b'other'), session_id='session')
+            assert record.session_id == 'session' and not task.done()
+        finally:
+            release.set()
+            await task
+        assert len(uploads.session_attachments('session')) == 2
+        assert not list(uploads._locks.iterdir())
+    asyncio.run(exercise())

@@ -11,7 +11,7 @@ from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
-from agent.tools.data.model_ccre_matrix import MEASUREMENTS, count_like_matrix
+from agent.tools.data.model_ccre_matrix import MEASUREMENTS, prepared_count_like
 from agent.tools.data.authority_context import current
 from agent.tools.data.scatac_reference import canonical_species, species_match
 from . import perturbation_panel
@@ -585,16 +585,26 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
     import h5py
     from agent.tools._file_identity import checked_file
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
-    from agent.schemas import PriorOutputRef
+    from agent.schemas import PriorOutputRef, StepOutputRef
 
     accepts_tfidf = rdi or native_tfidf
     measurements = (*MEASUREMENTS, 'native_tfidf') if accepts_tfidf else MEASUREMENTS
     source = arguments.get(input_key)
+    choice = getattr(context, 'answers', {}).get(measurement_key, {})
+    selected = choice.get('parameter_change', {}).get(measurement_key)
+    scope = getattr(context, 'admitted', {}).get('scientific_context')
+    prior = {} if scope is None else scope.source_facts(source, getattr(context, 'selected', {}))
+    declared = selected or arguments.get(measurement_key) or prior.get('matrix_semantics')
     fields = ('measurement.X','fragment_storage')
+    if isinstance(source, StepOutputRef) and not declared:
+        fields += ('count_values.X', 'count_like.X')
     if rdi:
         batch_field = 'obs.' + arguments.get('batch_label', 'dataset')
-        fields += (batch_field,)
+        fields += (batch_field, 'reference_batch')
     props = context.properties(source, fields)
+    if rdi and 'batch_label' not in arguments and props.get('reference_batch'):
+        result['batch_label'] = props['reference_batch']
+        batch_field = 'obs.' + result['batch_label']
     if rdi and props.get(batch_field) is False:
         raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
             messages=('Select the observation column identifying the reference batches.',)), bindings=result)
@@ -613,26 +623,28 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         observed = props.get('measurement.X')
         if observed == 'unspecified_retained_measurement':
             observed = None
-        choice = getattr(context, 'answers', {}).get(measurement_key, {})
-        selected = choice.get('parameter_change', {}).get(measurement_key)
-        scope = getattr(context, 'admitted', {}).get('scientific_context')
-        prior = {} if scope is None else scope.source_facts(source, getattr(context, 'selected', {}))
-        declared = selected or arguments.get(measurement_key) or prior.get('matrix_semantics')
+        partial = props.get('partial_measurement.X')
+        if partial and (partial not in measurements or declared and declared != partial):
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'The declared measurement conflicts with a selected matrix.')
         if observed and (observed not in measurements or not shared_declaration and declared and observed != declared):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model preprocessing requires measured accessibility. The selected matrix has measurement ' + observed)
         if not (observed or declared) and source is not None:
+            count_like = props.get('count_like.X', props.get('count_values.X'))
             existing = context.existing(source)
             if existing is not None and h5py.is_hdf5(existing.path):
-                with h5py.File(existing.path, 'r') as handle:
-                    count_like = count_like_matrix(handle)
+                from agent.tools._file_identity import snapshot
+                count_like = prepared_count_like(existing.path, snapshot(existing.path))
                 checked_file(existing.path, existing.sha256)
-                if count_like is False:
-                    values = ('summed_peak_signal', 'native_tfidf') if accepts_tfidf else ('summed_peak_signal',)
-                    offers = tuple(dict(handle=value, label=value, parameter_change={measurement_key: value})
-                                   for value in values)
-                    raise ScientificInputRequired(ScientificInputRequirement(measurement_key, measurement_key, 'resource',
-                        offers=offers, messages=('Identify the measured accessibility signal or supply a compatible input.',)),
-                        bindings=result)
+            # An absent guarantee is not negative evidence. Native preprocessing
+            # still validates the actual matrix once the producer publishes it.
+            if count_like is False or partial:
+                values = ('summed_peak_signal', 'native_tfidf') if accepts_tfidf else ('summed_peak_signal',)
+                offers = tuple(dict(handle=value, label=value, parameter_change={measurement_key: value})
+                               for value in ((partial,) if partial else values))
+                raise ScientificInputRequired(ScientificInputRequirement(measurement_key, measurement_key, 'resource',
+                    offers=offers, messages=('Identify the measured accessibility signal or supply a compatible input.',)),
+                    bindings=result)
         if selected and shared_declaration:
             result[measurement_key] = selected
         elif (observed or declared) and not shared_declaration:
@@ -640,9 +652,13 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
     return result
 
 
+DEFAULT_STRATEGY = 'FFT/LoRA/LoRA'
+FULL_STRATEGY = 'FFT/FFT/FFT'
+
+
 def training_strategy(strategy):
     from epizoo.train.finetune import LoRAConfig
-    strategy = strategy or 'FFT/LoRA/LoRA'
+    strategy = strategy or DEFAULT_STRATEGY
     if strategy not in STRATEGIES:
         raise ValueError('Select an embedding/transformer/decoder strategy')
     embedding, transformer, decoder = strategy.split('/')
@@ -1079,6 +1095,96 @@ def native_device(value):
     return value
 
 
+WARMUP_DIVISOR = 5
+CANCER_WARMUP_LIMIT = 200
+
+
+def automatic_warmup(tool, arguments):
+    if arguments.get('warmup_steps') is None:
+        if tool == species_models.POSTTRAIN:
+            return dict(divisor=WARMUP_DIVISOR)
+        if tool == TRAIN and (arguments.get('model_type') == cancer.MODEL_TYPE or arguments.get('trained_model_path')):
+            return dict(divisor=WARMUP_DIVISOR, limit=CANCER_WARMUP_LIMIT)
+
+
+def warmup_default(steps, *, divisor=WARMUP_DIVISOR, limit=None):
+    return min(steps // divisor, limit) if limit is not None else steps // divisor
+
+
+def _foundation_defaults(options, cancer_model):
+    if options.get('batch_size') is None:
+        options['batch_size'] = 4 if cancer_model else 2
+    if cancer_model:
+        for key, default in dict(steps=1000, learning_rate=5e-5, cca_alpha=1, log_steps=50,
+                                 use_amp=True, weight_decay=0.01, epoch_decay=0.9).items():
+            if options.get(key) is None:
+                options[key] = default
+        if options.get('warmup_steps') is None:
+            options['warmup_steps'] = warmup_default(options['steps'], limit=CANCER_WARMUP_LIMIT)
+
+
+def _epiagent_defaults(tool):
+    from epiagent import train
+    fn = {CLASSIFIER: train.fine_tune_epiagent_for_SCA, OSP_TRAIN: train.fine_tune_epiagent_for_OSP}.get(
+        tool, train.fine_tune_epiagent_for_UFE)
+    defaults = {k: v.default for k, v in inspect.signature(fn).parameters.items()}
+    if tool == DI:
+        from agent.tools.models.epiagent import DI_SCHEDULER
+        defaults['scheduler'] = DI_SCHEDULER
+    return defaults
+
+
+def training_review(tool, arguments):
+    """Editable loop settings, resolved as in execution without binding omitted options."""
+    name = tool.name
+    posttrain = name == species_models.POSTTRAIN
+    if name not in TRAINERS and not posttrain:
+        return {}
+    args = dict(arguments)
+    cancer_model = name == TRAIN and (args.get('model_type') == cancer.MODEL_TYPE or args.get('trained_model_path'))
+    if name == TRAIN:
+        _foundation_defaults(args, cancer_model)
+    signature = inspect.signature(globals()[name]).parameters
+    fields = ['steps', 'batch_size', 'learning_rate', 'warmup_steps', 'log_steps', 'save_steps',
+              'max_length', 'seed', 'device', 'ot_max_iterations']
+    defaults = {}
+    if posttrain:
+        fields.extend(('cca_alpha', 'recompute_df'))
+        defaults['warmup_steps'] = warmup_default(args.get('steps', signature['steps'].default))
+    elif cancer_model or args.get('method') == 'epizoo':
+        # The managed complete checkpoint interval is EpiAgent-only.
+        fields.remove('save_steps')
+        from epizoo.train.annotation import AnnotationTrainConfig
+        from epizoo.train.cancer import CancerTrainConfig
+        from epizoo.train.finetune import FineTuneConfig
+        config = AnnotationTrainConfig if name == CLASSIFIER else CancerTrainConfig if cancer_model else FineTuneConfig
+        defaults = {k: v.default for k, v in inspect.signature(config).parameters.items()}
+        defaults['learning_rate'] = defaults['lr']
+        if cancer_model:
+            fields.extend(('cca_alpha', 'use_amp', 'weight_decay', 'epoch_decay'))
+        elif name in (TRAIN, DI):
+            fields.append('strategy')
+            defaults['strategy'] = FULL_STRATEGY if name == DI else DEFAULT_STRATEGY
+    elif name == RDI:
+        fields.extend(('classifier_learning_rate', 'weight_decay', 'inference_batch_size'))
+    else:
+        defaults = _epiagent_defaults(name)
+        fields.append('scheduler')
+    if args.get('resume_checkpoint') and not args.get('warm_start'):
+        fields = ['extra_steps' if args.get('extra_steps') else 'steps', 'log_steps', 'save_steps', 'device']
+    review = {}
+    for key in fields:
+        if key not in tool.optional_arguments and key not in tool.required_arguments:
+            continue
+        value = args.get(key, signature[key].default)
+        if value is inspect.Parameter.empty or value is None:
+            value = defaults.get(key)
+        if key == 'steps' and args.get('resume_checkpoint') and key not in args:
+            value = None
+        review[key] = value
+    return review
+
+
 def effective_options(tool, args):
     """Apply native defaults without signing or forwarding preparation-only fields."""
     bound = inspect.signature(globals()[tool]).bind(**args)
@@ -1097,15 +1203,10 @@ def _training_settings(tool, options):
                 'extra_steps', 'warm_start', 'checkpoint_selection', 'checkpoint_step'}
     values = _serialize({k:v for k,v in options.items() if k not in controls})
     if tool in (TRAIN, CLASSIFIER, DI, PT_TRAIN):
-        from epiagent import train
-        fn = train.fine_tune_epiagent_for_SCA if tool == CLASSIFIER else train.fine_tune_epiagent_for_UFE
-        defaults = inspect.signature(fn).parameters
-        if tool == DI and values['scheduler'] is None:
-            from agent.tools.models.epiagent import DI_SCHEDULER
-            values['scheduler'] = DI_SCHEDULER
+        defaults = _epiagent_defaults(tool)
         for key in ('learning_rate', 'warmup_steps', 'scheduler'):
             if key in values and values[key] is None:
-                values[key] = defaults[key].default
+                values[key] = defaults[key]
     return values
 
 
@@ -1281,19 +1382,10 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         if (method, species, options['assembly']) != ('epizoo', 'human', 'hg38'):
             raise ValueError('EpiZooCancer requires the official human hg38 EpiZoo vocabulary.')
     if tool == TRAIN:
-        if options['batch_size'] is None:
-            options['batch_size'] = 4 if cancer_model else 2
+        _foundation_defaults(options, cancer_model)
         if cancer_model:
             if options['strategy'] is not None:
                 raise ValueError('EpiZooCancer uses full native SR + CCA training with frozen sequence embeddings.')
-            if options['steps'] is None:
-                options['steps'] = 1000
-            if options['warmup_steps'] is None:
-                options['warmup_steps'] = min(200, options['steps'] // 5)
-            for key, default in dict(learning_rate=5e-5, cca_alpha=1, log_steps=50,
-                                     use_amp=True, weight_decay=0.01, epoch_decay=0.9).items():
-                if options[key] is None:
-                    options[key] = default
             options.update(model_type=cancer.MODEL_TYPE, method=method, species=species)
         elif any(options[key] is not None for key in ('cancer_column', 'cancer_labels', 'cca_alpha',
                                                      'use_amp', 'weight_decay', 'epoch_decay')):
@@ -1611,7 +1703,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
             record['training_config'] = dict(trained_model._agent_training_config, alpha_for_CCA=1)
         else:
-            lora = training_strategy(options['strategy'] or ('FFT/FFT/FFT' if continuous or cancer_model else None))
+            lora = training_strategy(options['strategy'] or (FULL_STRATEGY if continuous or cancer_model else None))
             record.update(architecture=asdict(model.cfg), lora=asdict(lora))
             if 'learning_rate' in kwargs:
                 kwargs['lr'] = kwargs.pop('learning_rate')

@@ -40,7 +40,7 @@ def test_upload_registration_discovery_and_retry_use_only_safe_metadata(uploaded
     assert set(resource) == {'resource_id', 'input_type', 'label', 'status'}
     assert resource['input_type'] == 'h5ad' and resource['status'] == 'registered'
     assert str(tmp_path) not in response.text
-    assert client.get('/api/v1/resources').json() == {'enabled': True, 'choices': [resource], 'upload_max_bytes': uploads.max_bytes}
+    assert client.get('/api/v1/resources').json() == {'enabled': True, 'choices': [resource], 'upload_max_bytes': uploads.max_bytes, 'upload_max_concurrent': uploads.max_concurrent}
     assert uploads.resolve(resource['resource_id']).resource_id == resource['resource_id']
     retried = attach(client, data)
     assert retried.status_code == 201 and retried.json() == resource
@@ -253,7 +253,7 @@ def test_catalog_advertises_actual_bounded_upload_limit(uploaded_web, limit):
     client, backend, uploads, _ = uploaded_web
     uploads.max_bytes = limit
     catalog = client.get('/api/v1/resources').json()
-    assert catalog == {'enabled': True, 'choices': [], 'upload_max_bytes': limit}
+    assert catalog == {'enabled': True, 'choices': [], 'upload_max_bytes': limit, 'upload_max_concurrent': uploads.max_concurrent}
     # Header admission independently enforces the real limit; no large allocation.
     response = client.put(
         '/api/v1/uploads/too-large?filename=tiny.h5ad', content=b'x',

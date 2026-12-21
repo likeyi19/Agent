@@ -338,7 +338,14 @@ class ScientificContext:
         for entry in state.interactions:
             if entry.turn_id == interaction.turn_id:
                 break
-            for row in (entry.admitted or {}).get('scientific_declarations', ()):
+            admission = entry.admitted or {}
+            # A rejected candidate cannot attest which object a declaration
+            # described. READY remains authoritative even if execution failed.
+            status = admission.get('preparation_result', {}).get('status')
+            if status == 'INVALID' or (status == 'NEEDS_INPUT' and
+                    (not task or (entry.preparation or {}).get('task_id') != task['task_id'])):
+                continue
+            for row in admission.get('scientific_declarations', ()):
                 facts[key(row['source'])].update(row['facts'])
         return cls(sessions, capture, () if context is None else context.items, admitted, members, focus, facts)
 

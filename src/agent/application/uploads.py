@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 from threading import BoundedSemaphore
 
 from agent.locales import PUBLIC_ERROR_IDS, message
@@ -141,6 +142,9 @@ class H5ADUploadAdmission:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise UploadError('UPLOAD_BUSY') from exc
+            # A previous holder may have unlinked this inode after our open.
+            if not os.fstat(descriptor).st_nlink:
+                raise UploadError('UPLOAD_BUSY')
             return descriptor
         except BaseException:
             os.close(descriptor)
@@ -338,8 +342,8 @@ class H5ADUploadAdmission:
         lease = None
         try:
             self._check_directories()
-            # Sixteen fixed stripes bound lock-file growth for arbitrary IDs.
-            lease = self._lease('upload-' + token[0] + '.lock')
+            lock_name = 'upload-' + token + '.lock'
+            lease = self._lease(lock_name)
             try:
                 accepted = self._owned(self.resources.load(self.resources.registration_id(registration_key)))
             except ResourceAdmissionError as exc:
@@ -413,6 +417,12 @@ class H5ADUploadAdmission:
                 stream, temporary = component['stream'], component['temporary']
                 if stream is not None:
                     stream.flush()
+                    if fresh:
+                        # Automatic write timestamps can share a kernel clock tick.
+                        # Stamp the finished writer at full resolution so a same-size
+                        # rewrite during registration changes its snapshot.
+                        finished = time.time_ns()
+                        os.utime(stream.fileno(), ns=(finished, finished))
                     os.fsync(stream.fileno())
                     if not fresh:
                         component['stream'] = None
@@ -502,6 +512,11 @@ class H5ADUploadAdmission:
                     if component['temporary'] is not None:
                         component['temporary'].unlink(missing_ok=True)
             finally:
-                if lease is not None:
-                    os.close(lease)
-                self._slots.release()
+                try:
+                    if lease is not None:
+                        try:
+                            (self._locks / lock_name).unlink(missing_ok=True)
+                        finally:
+                            os.close(lease)
+                finally:
+                    self._slots.release()

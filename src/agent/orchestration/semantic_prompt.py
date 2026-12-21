@@ -414,6 +414,11 @@ def build_semantic_planning_prompt(
                 'values and native defaults. Never supply a number inferred from a step label, metadata, prior result or example. '
                 'If a separately stated current value genuinely contradicts an already supplied value for the same operation, '
                 'quote the conflicting value for confirmation.',)
+        if active.task.get('input_roles'):
+            payload['instructions'] += ('task.input_roles binds selected sources to exact operation ports. '
+                'Include these operations with their indicated request inputs, preserving the assigned roles. '
+                'Connect their outputs to the intended downstream consumers. Historical outputs cannot replace '
+                'these inputs or operations. Use history for separately requested operands.',)
         if active.task.get('requested_parameters'):
             payload['instructions'] += ('Return a candidate plan for the supported scientific objective now. '
                 'task.requested_parameters identifies exact fields the researcher will select in the parameter form. '

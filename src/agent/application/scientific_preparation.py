@@ -708,6 +708,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                 raise ScientificDiagnostic('PREPARATION_CONTEXT_CHANGED',
                                     'The source or field of a selected category changed.')
                     scoped['scientific_context'] = view
+                    scoped['operation_answers'] = scoped_resources
                     if tool.preparation_owner is not None:
                         from agent.orchestration.scientific_inputs import OperationPreparationContext
                         owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
@@ -753,6 +754,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 req = ScientificRequirement(analysis.candidate_id, step_id, op.tool_name, None, port, arg, 'resource')
                 requirements.append(dict(req.to_dict(), offers=offers))
         from .dialogue_execution import _parameter_input
+        reviewed = {(a['step_id'], a['argument']) for a, req in history
+                    if req.get('applicability', {}).get('training_review')}
         for index, requested in enumerate(admitted.get('requested_parameters', ())):
             row = dict(tool=admitted['tool'], argument=requested) if isinstance(requested, str) else requested
             optional = app.registry.get(row['tool']).optional_arguments.get(row['argument'])
@@ -770,7 +773,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             elif len(matches) == 1:
                 op = matches[0]
                 selection = app.registry.get(op.tool_name).selected_scientific_contract(op.arguments).selection
-                if row['argument'] in selection.get('preparation_parameters', ()):
+                if (op.step_id, row['argument']) in reviewed or row['argument'] in selection.get('preparation_parameters', ()):
                     continue
                 if op.tool_name == 'analyze_gwas_enrichment':
                     from agent.tools.analysis.gwas_inputs import selected_parameter
@@ -788,6 +791,35 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             else:
                 raise ValueError('Requested scientific parameter has no selected operation.')
         owner_steps = {r['step_id'] for r in owner_requirements}
+        # Review the selected trainer once its method and checkpoint are resolved.
+        # Fold requested and compiler-required scalars into the same editable group.
+        from agent.tools.analysis.cell_representation import TRAINERS, species_models, training_review, automatic_warmup
+        for op in analysis.operations:
+            if op.tool_name not in TRAINERS and op.tool_name != species_models.POSTTRAIN:
+                continue
+            prerequisites = [(op.step_id, r['argument']) for r in (*owner_requirements, *requirements)
+                             if r['step_id'] == op.step_id and r['argument'] in
+                             ('method', 'species', 'assembly', 'resume_checkpoint', 'condition_column',
+                              'control_label', 'resting_label', 'stimulated_label', 'training_genes')]
+            if prerequisites:
+                for req in requirements:
+                    if (req['step_id'] == op.step_id and req['kind'] == 'scalar'
+                            and (op.step_id, req['argument']) not in prerequisites):
+                        req['waiting_on'] = prerequisites
+                continue
+            settings = training_review(app.registry.get(op.tool_name), op.arguments)
+            for key, value in settings.items():
+                if (op.step_id, key) in reviewed:
+                    continue
+                req = ScientificRequirement(analysis.candidate_id, op.step_id, op.tool_name, None,
+                                            key, key, 'scalar').to_dict()
+                existing = next((r for r in owner_requirements if r['requirement_id'] == req['requirement_id']), None)
+                if existing is None:
+                    existing = dict(req, applicability={})
+                    owner_requirements.append(existing)
+                existing['applicability'].update(training_review=True, previous_value=value)
+                if key == 'warmup_steps' and (rule := automatic_warmup(op.tool_name, op.arguments)):
+                    existing['applicability']['automatic_warmup'] = rule
         requirements = [r for r in requirements if not (r['kind'] == 'application' and r['step_id'] in owner_steps)]
         owner_keys = {(r['step_id'],r['argument'],r.get('member')) for r in owner_requirements}
         requirements = [r for r in requirements if (r['step_id'],r['argument'],r.get('member')) not in owner_keys]

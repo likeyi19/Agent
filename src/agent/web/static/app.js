@@ -31,7 +31,7 @@ const state = {
   artifactUrl: null, artifactEpoch: 0,
   attachments: [], attachmentSession: null, restoringAttachments: false,
   attachmentPicker: "attachment", referenceQuestion: null,
-  resources: [], resourcesEnabled: false, uploadMaxBytes: null, upload: null,
+  resources: [], resourcesEnabled: false, uploadMaxBytes: null, uploadConcurrency: 1, upload: null,
   selectedResourceIds: [],
   parameterEditor: null, parameterRequest: null, clusterRefinementDraft: null, requestOptions: null, optionsEpoch: 0,
   fastqMembers: [], fastqCompletion: null,
@@ -2147,8 +2147,19 @@ async function restoreAttachments(sessionId) {
   }
 }
 
+const activeTransfers = new Set();
+
 async function uploadChatAttachment(a) {
-  if (a.status === "uploading") return;
+  if (!["selected", "failed"].includes(a.status)) return;
+  a.status = "queued";
+  while (activeTransfers.size >= state.uploadConcurrency) await Promise.race(activeTransfers);
+  if (!state.attachments.includes(a)) return;
+  const transfer = transferChatAttachment(a);
+  activeTransfers.add(transfer);
+  try { await transfer; } finally { activeTransfers.delete(transfer); }
+}
+
+async function transferChatAttachment(a) {
   if (state.uploadMaxBytes && a.file.size > state.uploadMaxBytes) {
     a.status = "failed";
     a.error = chromeMessage("attachment.limit", {limit: formatBytes(state.uploadMaxBytes)});
@@ -2308,7 +2319,7 @@ async function uploadDraftFiles() {
   clearFileSelection();
   closeConversationDialog(element("attachment-dialog"));
   renderAttachments(); updateControls(); saveAttachments();
-  for (const a of additions) if (state.attachments.includes(a)) await uploadChatAttachment(a);
+  await Promise.all(additions.map(uploadChatAttachment));
   if (question && additions.every(a => a.status === "uploaded" && state.attachments.includes(a))
       && state.attachments.every(a => a.status === "uploaded")
       && state.session?.session_id === question.session_id && state.session.generation === question.base_generation
@@ -3015,8 +3026,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Barcodes aus einem BAM-Tag extrahieren",
     "preparation.barcodesFromMultipleSamples": "Barcodes aus mehreren Proben",
     "preparation.basisForTheEffectiveGenomeSize": "Grundlage für die effektive Genomgröße",
+    "preparation.batchSize": "Batchgröße",
     "preparation.binaryAccessibility": "Binäre Zugänglichkeit (0 oder 1)",
     "preparation.booleanQuestion": "Möchten Sie {label}?",
+    "preparation.ccaRatio": "CCA-Stichprobenverhältnis",
     "preparation.ccreGroups": "Wählen Sie für „{label}“ mindestens eine Option. Jede Option zeigt die Anzahl gemeinsamer und artspezifischer cCRE-Token.",
     "preparation.cellCount": "{count} Zellen",
     "preparation.cellGroupingField": "Feld für die Zellgruppierung",
@@ -3024,11 +3037,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "Feld für den Zelltyp",
     "preparation.cellsAlreadySelectedByTheStudy": "Bereits in der Studie ausgewählte Zellen",
     "preparation.checkpoint": "Trainingsstand",
+    "preparation.checkpointInterval": "Speicherintervall für Prüfpunkte (Schritte)",
     "preparation.checkpointOption": "{saved} / {target} Schritte abgeschlossen",
     "preparation.chooseOperand": "Welche Auswahl soll für „{label}“ in dieser Analyse verwendet werden?",
     "preparation.chooseOperandForTask": "Welches Feld ({label}) soll für „{purpose}“ verwendet werden?",
     "preparation.chooseStep": "Welcher Analyseschritt soll die Einstellung „{label}“ verwenden?",
     "preparation.chromosomeSizesReference": "Referenz für Chromosomengrößen",
+    "preparation.classifierLearningRate": "Lernrate des Klassifikators",
     "preparation.compareDeNovo": "neu entdeckte Motive vergleichen",
     "preparation.compareKnown": "bekannte Motive vergleichen",
     "preparation.configuredResource": "Welche konfigurierte wissenschaftliche Ressource soll für diese Quelle verwendet werden?",
@@ -3047,11 +3062,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "Zum De-novo-Transfer wechseln",
     "preparation.declarationDetails": "{label}: {details}",
     "preparation.depthFiltered": "Bereits nach Fragmentzahl gefilterte Barcodes",
+    "preparation.device": "Rechengerät",
     "preparation.dnaRecords": "DNA-Einträge",
     "preparation.effectiveGenomeSize": "Effektive Genomgröße",
     "preparation.embeddings": "Zelleinbettungen speichern",
+    "preparation.epochDecay": "Lernratenabnahme pro Epoche",
     "preparation.extendTarget": "Schritt {saved} erreicht. Wie viele Schritte insgesamt?",
+    "preparation.extraSteps": "Zusätzliche Trainingsschritte",
     "preparation.featureJoin": "Merkmalsabgleich",
+    "preparation.fileBatches": "Ein Batch pro Eingabedatei",
     "preparation.filterRare": "seltene Vorhersagen filtern",
     "preparation.fragmentCounts": "Fragmentzählwerte",
     "preparation.geneActivity": "die gewählte Matrix als Genaktivität verwenden",
@@ -3063,6 +3082,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "Gruppierungsfeld",
     "preparation.human": "Mensch",
     "preparation.incompatibleRepresentation": "Das gewünschte Modell {method} ist mit der gewählten Eingabe ({species}) nicht kompatibel. Stattdessen {alternative} verwenden?",
+    "preparation.inferenceBatchSize": "Batchgröße für die Inferenz",
     "preparation.inputAssembly": "Referenzgenom-Assembly",
     "preparation.inputMatrix": "Eingabematrix",
     "preparation.inputMatrixQuestion": "Was stellen die Werte in der {matrix} dar?",
@@ -3073,10 +3093,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "Tokens zufällig auswählen",
     "preparation.joinInner": "Nur gemeinsame Merkmale (inner)",
     "preparation.joinOuter": "Alle Merkmale, fehlende Werte auffüllen (outer)",
+    "preparation.learningRate": "Lernrate",
     "preparation.localPeaks": "Peaks der Ausgangsgruppe projizieren",
+    "preparation.logInterval": "Protokollintervall (Schritte)",
     "preparation.louvainClusters": "Louvain-Cluster",
     "preparation.macroCcreGroups": "Makro-cCRE-Gruppen",
     "preparation.mafDeduplication": "MAF-Duplikate entfernen",
+    "preparation.maxSequenceLength": "Maximale Sequenzlänge",
+    "preparation.moreSettings": "Weitere Trainingseinstellungen",
     "preparation.motifOperand": "Wählen Sie „{label}“ für die Motivanreicherung aus.",
     "preparation.mouse": "Maus",
     "preparation.nativeTfidf": "Bereits mit nativem TF-IDF normalisierte Zugänglichkeit",
@@ -3113,10 +3137,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Bestätigte Gruppierung veröffentlicht (Gruppenanzahl: {before} → {after}). Die Makro-cCRE-Paare wurden veröffentlicht.",
     "preparation.questionStale": "Diese Frage wurde geändert oder bereits beantwortet.",
+    "preparation.randomSeed": "Zufallsstartwert",
     "preparation.readGroupChoice": "BAM-Read-Group-Tag verwenden (barcode_tag=RG)",
     "preparation.recomputeDf": "Dokumenthäufigkeiten neu berechnen",
     "preparation.referenceAnnotationField": "Referenzannotationsfeld",
     "preparation.referenceAnnotations": "Referenzannotationen",
+    "preparation.referenceBatches": "Batch-Gruppierung der Referenzdaten",
     "preparation.referenceCellId": "Zell-ID-Feld der Referenztabelle",
     "preparation.referenceGenome": "Referenzgenom",
     "preparation.referenceGroups": "Wählen Sie die zu bewertenden Referenzzellgruppen aus.",
@@ -3135,6 +3161,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "Ausgewählte Gruppierung beibehalten und Makro-cCRE-Paare veröffentlicht.",
     "preparation.returnPredictions": "vollständige Vorhersagematrizen ausgeben",
     "preparation.scalarQuestion": "Welcher Wert soll für „{label}“ verwendet werden?",
+    "preparation.scheduler": "Lernratenplaner",
     "preparation.searchTraits": "Suchen Sie Merkmale, fügen Sie sie hinzu und schließen Sie die Auswahl ab.",
     "preparation.secondCoordinates": "Koordinatenkonvention der zweiten Eingabe",
     "preparation.secondInputGroupingField": "Gruppierungsfeld der zweiten Eingabe",
@@ -3177,7 +3204,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "Trainiertes Sequenzmodell",
     "preparation.trainingGenes": "Wählen Sie die Perturbationen für das Training. Die Anzahlen geben die gemessenen Zellen an. Deaktivieren Sie ein Gen, um alle Zellen mit dieser Perturbation vom Training auszuschließen.",
     "preparation.trainingGroups": "Wählen Sie die Gruppen, die sowohl zu den Einbettungen als auch zur Peak-Zugänglichkeit beitragen.",
+    "preparation.trainingReview": "Prüfen Sie die Trainingseinstellungen und bestätigen oder ändern Sie sie, bevor Sie fortfahren.",
     "preparation.trainingSteps": "Anzahl der Trainingsschritte",
+    "preparation.trainingStrategy": "Trainingsstrategie",
     "preparation.umapQuestion": "UMAP erzeugen? Es wurden keine kompatiblen UMAP-Koordinaten gefunden. Möchten Sie UMAP für die Visualisierung berechnen? Dadurch wird eine zusätzliche wissenschaftliche Analyse gestartet.",
     "preparation.unavailableControl": "Eine bereitgestellte Kontrolle enthält keine nutzbaren Sequenzen. Wählen Sie eine verfügbare Kontrollpopulation oder ausdrücklich nativ durchmischte Kontrollen aus. Um die Kontrolldatei zu ersetzen, hängen Sie die Ersatzdatei an eine neue Anfrage an.",
     "preparation.uncalledSample": "Eine Probe ohne vorheriges Cell Calling",
@@ -3194,6 +3223,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "Zelltypfeld der Validierungsdaten",
     "preparation.validationMatrix": "Validierungsmatrix",
     "preparation.visualizeStates": "eine gemeinsame UMAP für gemessene und vorhergesagte Zellzustände erstellen",
+    "preparation.warmupSteps": "Aufwärmschritte",
+    "preparation.weightDecay": "Gewichtsabnahme",
     "preparation.zeroBasedHalfOpen": "Nullbasiert, halboffen",
     "progress.alignment": "CCA-Verlust",
     "progress.alsoRunning": "Läuft ebenfalls: ",
@@ -4451,8 +4482,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extract barcodes from a BAM tag",
     "preparation.barcodesFromMultipleSamples": "Barcodes from multiple samples",
     "preparation.basisForTheEffectiveGenomeSize": "basis for the effective genome size",
+    "preparation.batchSize": "Batch size",
     "preparation.binaryAccessibility": "Binary accessibility (0 or 1)",
     "preparation.booleanQuestion": "Do you want to {label}?",
+    "preparation.ccaRatio": "CCA sampling ratio",
     "preparation.ccreGroups": "Select one or more {label}. Each option shows the counts of shared and species-specific cCRE tokens.",
     "preparation.cellCount": "{count} cells",
     "preparation.cellGroupingField": "cell grouping field",
@@ -4460,11 +4493,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "cell type field",
     "preparation.cellsAlreadySelectedByTheStudy": "Cells already selected by the study",
     "preparation.checkpoint": "Training checkpoint",
+    "preparation.checkpointInterval": "Checkpoint interval (steps)",
     "preparation.checkpointOption": "{saved} / {target} steps completed",
     "preparation.chooseOperand": "Which {label} should be used for this analysis?",
     "preparation.chooseOperandForTask": "Which {label} should be used for {purpose}?",
     "preparation.chooseStep": "Which analysis step should use this {label} setting?",
     "preparation.chromosomeSizesReference": "chromosome sizes reference",
+    "preparation.classifierLearningRate": "Classifier learning rate",
     "preparation.compareDeNovo": "compare newly discovered motifs",
     "preparation.compareKnown": "compare known motifs",
     "preparation.configuredResource": "Which configured scientific resource should be used for this source?",
@@ -4483,11 +4518,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "Switch to de novo transfer",
     "preparation.declarationDetails": "{label}: {details}",
     "preparation.depthFiltered": "Barcodes already filtered by fragment count",
+    "preparation.device": "Compute device",
     "preparation.dnaRecords": "DNA records",
     "preparation.effectiveGenomeSize": "effective genome size",
     "preparation.embeddings": "retain cell embeddings",
+    "preparation.epochDecay": "Learning rate decay per epoch",
     "preparation.extendTarget": "Training reached step {saved}. What total step should it reach?",
+    "preparation.extraSteps": "Additional training steps",
     "preparation.featureJoin": "feature alignment",
+    "preparation.fileBatches": "One batch per input file",
     "preparation.filterRare": "filter rare predictions",
     "preparation.fragmentCounts": "Fragment counts",
     "preparation.geneActivity": "treat the selected matrix as gene activity",
@@ -4499,6 +4538,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "grouping field",
     "preparation.human": "Human",
     "preparation.incompatibleRepresentation": "The requested {method} model is incompatible with the selected input ({species}). Use {alternative} instead?",
+    "preparation.inferenceBatchSize": "Inference batch size",
     "preparation.inputAssembly": "reference genome assembly",
     "preparation.inputMatrix": "input matrix",
     "preparation.inputMatrixQuestion": "What do the values in the {matrix} represent?",
@@ -4509,10 +4549,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "sample tokens randomly",
     "preparation.joinInner": "Shared features only (inner)",
     "preparation.joinOuter": "All features, filling missing entries (outer)",
+    "preparation.learningRate": "Learning rate",
     "preparation.localPeaks": "project parent peaks",
+    "preparation.logInterval": "Logging interval (steps)",
     "preparation.louvainClusters": "Louvain clusters",
     "preparation.macroCcreGroups": "macro-cCRE groups",
     "preparation.mafDeduplication": "deduplicate MAF observations",
+    "preparation.maxSequenceLength": "Maximum sequence length",
+    "preparation.moreSettings": "More training settings",
     "preparation.motifOperand": "Select the {label} for motif enrichment.",
     "preparation.mouse": "Mouse",
     "preparation.nativeTfidf": "Accessibility already normalized with native TF-IDF",
@@ -4549,10 +4593,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "Published the confirmed grouping ({before} → {after} groups).",
     "preparation.publishedGroupsAndPairs": "Published the confirmed grouping ({before} → {after} groups). Macro-cCRE pairs were published.",
     "preparation.questionStale": "This question has changed or already been answered.",
+    "preparation.randomSeed": "Random seed",
     "preparation.readGroupChoice": "Use BAM read-group tag (barcode_tag=RG)",
     "preparation.recomputeDf": "recompute document frequencies",
     "preparation.referenceAnnotationField": "reference annotation field",
     "preparation.referenceAnnotations": "reference annotations",
+    "preparation.referenceBatches": "Reference batch grouping",
     "preparation.referenceCellId": "cell ID field in the reference table",
     "preparation.referenceGenome": "reference genome",
     "preparation.referenceGroups": "Select the reference cell groups to evaluate.",
@@ -4571,6 +4617,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "Retained the selected grouping and published macro-cCRE pairs.",
     "preparation.returnPredictions": "return full prediction matrices",
     "preparation.scalarQuestion": "What value should be used for {label}?",
+    "preparation.scheduler": "Learning rate scheduler",
     "preparation.searchTraits": "Search and add traits, then finish the selection.",
     "preparation.secondCoordinates": "second input coordinate convention",
     "preparation.secondInputGroupingField": "second input grouping field",
@@ -4613,7 +4660,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "trained sequence model",
     "preparation.trainingGenes": "Select the perturbations to train on. Counts show measured cells. Uncheck a gene to hold out all its perturbed cells.",
     "preparation.trainingGroups": "Select the groups that contribute to both the embeddings and peak accessibility.",
+    "preparation.trainingReview": "Review the training settings and confirm or edit them before continuing.",
     "preparation.trainingSteps": "number of training steps",
+    "preparation.trainingStrategy": "Training strategy",
     "preparation.umapQuestion": "Generate UMAP? No compatible UMAP coordinates were found. Would you like to compute UMAP for visualization? This will run an additional scientific analysis.",
     "preparation.unavailableControl": "A supplied control has no usable sequences. Choose an available control population or explicitly choose native shuffled controls. To replace the control file, attach the replacement to a new request.",
     "preparation.uncalledSample": "One sample with no previous cell calling",
@@ -4630,6 +4679,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "validation cell type field",
     "preparation.validationMatrix": "validation matrix",
     "preparation.visualizeStates": "generate a joint UMAP of measured and predicted cell states",
+    "preparation.warmupSteps": "Warmup steps",
+    "preparation.weightDecay": "Weight decay",
     "preparation.zeroBasedHalfOpen": "Zero-based, half-open",
     "progress.alignment": "CCA loss",
     "progress.alsoRunning": "Also running: ",
@@ -5887,8 +5938,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extraer códigos de barras de una etiqueta BAM",
     "preparation.barcodesFromMultipleSamples": "Códigos de barras de varias muestras",
     "preparation.basisForTheEffectiveGenomeSize": "criterio para el tamaño efectivo del genoma",
+    "preparation.batchSize": "Tamaño del lote",
     "preparation.binaryAccessibility": "Accesibilidad binaria (0 o 1)",
     "preparation.booleanQuestion": "¿Quieres {label}?",
+    "preparation.ccaRatio": "Proporción de muestreo CCA",
     "preparation.ccreGroups": "Seleccione una o más opciones de {label}. Cada opción indica el número de tokens cCRE compartidos y específicos de especie.",
     "preparation.cellCount": "{count} células",
     "preparation.cellGroupingField": "campo de agrupación celular",
@@ -5896,11 +5949,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "campo de tipo celular",
     "preparation.cellsAlreadySelectedByTheStudy": "Células ya seleccionadas por el estudio",
     "preparation.checkpoint": "Punto de control",
+    "preparation.checkpointInterval": "Intervalo de guardado de puntos de control (pasos)",
     "preparation.checkpointOption": "{saved} / {target} pasos completados",
     "preparation.chooseOperand": "¿Qué opción de «{label}» debe usarse en este análisis?",
     "preparation.chooseOperandForTask": "¿Qué campo de tipo «{label}» se debe usar para «{purpose}»?",
     "preparation.chooseStep": "¿En qué paso del análisis debe aplicarse el ajuste «{label}»?",
     "preparation.chromosomeSizesReference": "referencia de tamaños cromosómicos",
+    "preparation.classifierLearningRate": "Tasa de aprendizaje del clasificador",
     "preparation.compareDeNovo": "comparar los motivos descubiertos",
     "preparation.compareKnown": "comparar los motivos conocidos",
     "preparation.configuredResource": "¿Qué recurso científico configurado debe usarse para esta fuente?",
@@ -5919,11 +5974,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "Cambiar a transferencia de novo",
     "preparation.declarationDetails": "{label}: {details}",
     "preparation.depthFiltered": "Códigos de barras ya filtrados por número de fragmentos",
+    "preparation.device": "Dispositivo de cómputo",
     "preparation.dnaRecords": "registros de DNA",
     "preparation.effectiveGenomeSize": "tamaño efectivo del genoma",
     "preparation.embeddings": "conservar las representaciones celulares",
+    "preparation.epochDecay": "Decaimiento de la tasa de aprendizaje por época",
     "preparation.extendTarget": "Paso {saved} completado. ¿Cuántos pasos en total?",
+    "preparation.extraSteps": "Pasos de entrenamiento adicionales",
     "preparation.featureJoin": "alineación de características",
+    "preparation.fileBatches": "Un lote por archivo de entrada",
     "preparation.filterRare": "filtrar las predicciones poco frecuentes",
     "preparation.fragmentCounts": "Recuentos de fragmentos",
     "preparation.geneActivity": "interpretar la matriz como actividad génica",
@@ -5935,6 +5994,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "campo de agrupación",
     "preparation.human": "Humano",
     "preparation.incompatibleRepresentation": "El modelo solicitado {method} es incompatible con la entrada seleccionada ({species}). ¿Usar {alternative} en su lugar?",
+    "preparation.inferenceBatchSize": "Tamaño del lote de inferencia",
     "preparation.inputAssembly": "ensamblaje del genoma de referencia",
     "preparation.inputMatrix": "matriz de entrada",
     "preparation.inputMatrixQuestion": "¿Qué representan los valores de la {matrix}?",
@@ -5945,10 +6005,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "muestrear tokens al azar",
     "preparation.joinInner": "Solo características comunes (inner)",
     "preparation.joinOuter": "Todas las características, rellenando los valores ausentes (outer)",
+    "preparation.learningRate": "Tasa de aprendizaje",
     "preparation.localPeaks": "proyectar los picos del grupo original",
+    "preparation.logInterval": "Intervalo de registro (pasos)",
     "preparation.louvainClusters": "clústeres de Louvain",
     "preparation.macroCcreGroups": "grupos de macro-cCRE",
     "preparation.mafDeduplication": "eliminar duplicados de MAF",
+    "preparation.maxSequenceLength": "Longitud máxima de la secuencia",
+    "preparation.moreSettings": "Más parámetros de entrenamiento",
     "preparation.motifOperand": "Seleccione la opción de {label} para el enriquecimiento de motivos.",
     "preparation.mouse": "Ratón",
     "preparation.nativeTfidf": "Accesibilidad ya normalizada con TF-IDF nativo",
@@ -5985,10 +6049,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Se publicó la agrupación confirmada (número de grupos: {before} → {after}) junto con los pares de macro-cCRE.",
     "preparation.questionStale": "Esta pregunta ha cambiado o ya se ha respondido.",
+    "preparation.randomSeed": "Semilla aleatoria",
     "preparation.readGroupChoice": "Usar la etiqueta de grupo de lecturas BAM (barcode_tag=RG)",
     "preparation.recomputeDf": "recalcular las frecuencias documentales",
     "preparation.referenceAnnotationField": "campo de anotación de referencia",
     "preparation.referenceAnnotations": "anotaciones de referencia",
+    "preparation.referenceBatches": "Agrupación por lotes de los datos de referencia",
     "preparation.referenceCellId": "campo de ID celular de la referencia",
     "preparation.referenceGenome": "genoma de referencia",
     "preparation.referenceGroups": "Seleccione los grupos celulares de referencia que desea evaluar.",
@@ -6007,6 +6073,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "Se conservó la agrupación seleccionada y se publicaron los pares de macro-cCRE.",
     "preparation.returnPredictions": "devolver matrices de predicción completas",
     "preparation.scalarQuestion": "¿Qué valor debe usarse para {label}?",
+    "preparation.scheduler": "Programador de la tasa de aprendizaje",
     "preparation.searchTraits": "Busque y añada los rasgos y después finalice la selección.",
     "preparation.secondCoordinates": "convención de coordenadas de la segunda entrada",
     "preparation.secondInputGroupingField": "campo de agrupación de la segunda entrada",
@@ -6049,7 +6116,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "modelo de secuencias entrenado",
     "preparation.trainingGenes": "Seleccione las perturbaciones para el entrenamiento. Los recuentos indican las células medidas. Desmarque un gen para excluir del entrenamiento todas sus células perturbadas.",
     "preparation.trainingGroups": "Seleccione los grupos que contribuyen tanto a las representaciones vectoriales como a la accesibilidad de los picos.",
+    "preparation.trainingReview": "Revise los parámetros de entrenamiento y confírmelos o modifíquelos antes de continuar.",
     "preparation.trainingSteps": "número de pasos de entrenamiento",
+    "preparation.trainingStrategy": "Estrategia de entrenamiento",
     "preparation.umapQuestion": "¿Generar UMAP? No se encontraron coordenadas UMAP compatibles. ¿Desea calcular UMAP para la visualización? Se ejecutará un análisis científico adicional.",
     "preparation.unavailableControl": "Un control proporcionado no contiene secuencias utilizables. Elija una población de control disponible o seleccione explícitamente controles nativos con reordenación aleatoria. Para sustituir el archivo de control, adjunte el nuevo archivo a una solicitud nueva.",
     "preparation.uncalledSample": "Una muestra sin identificación previa de células",
@@ -6066,6 +6135,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "campo de tipo celular de validación",
     "preparation.validationMatrix": "matriz de validación",
     "preparation.visualizeStates": "generar un UMAP conjunto de estados celulares medidos y predichos",
+    "preparation.warmupSteps": "Pasos de calentamiento",
+    "preparation.weightDecay": "Decaimiento de los pesos",
     "preparation.zeroBasedHalfOpen": "Base cero, intervalo semiabierto",
     "progress.alignment": "Pérdida de CCA",
     "progress.alsoRunning": "También en ejecución: ",
@@ -7323,8 +7394,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "Extraire les codes-barres d’une balise BAM",
     "preparation.barcodesFromMultipleSamples": "Codes-barres de plusieurs échantillons",
     "preparation.basisForTheEffectiveGenomeSize": "base de calcul de la taille effective du génome",
+    "preparation.batchSize": "Taille du lot",
     "preparation.binaryAccessibility": "Accessibilité binaire (0 ou 1)",
     "preparation.booleanQuestion": "Voulez-vous {label} ?",
+    "preparation.ccaRatio": "Ratio d’échantillonnage CCA",
     "preparation.ccreGroups": "Faites votre sélection pour « {label} » (un ou plusieurs choix). Chaque option indique le nombre de jetons cCRE partagés et spécifiques à l’espèce.",
     "preparation.cellCount": "{count} cellules",
     "preparation.cellGroupingField": "champ de regroupement des cellules",
@@ -7332,11 +7405,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "champ de type cellulaire",
     "preparation.cellsAlreadySelectedByTheStudy": "Cellules déjà sélectionnées dans l’étude",
     "preparation.checkpoint": "Point de contrôle",
+    "preparation.checkpointInterval": "Intervalle de sauvegarde des points de contrôle (étapes)",
     "preparation.checkpointOption": "{saved} / {target} étapes terminées",
     "preparation.chooseOperand": "Quel choix utiliser pour « {label} » dans cette analyse ?",
     "preparation.chooseOperandForTask": "Quel champ (« {label} ») utiliser pour « {purpose} » ?",
     "preparation.chooseStep": "À quelle étape de l’analyse appliquer le réglage « {label} » ?",
     "preparation.chromosomeSizesReference": "référence des tailles de chromosomes",
+    "preparation.classifierLearningRate": "Taux d’apprentissage du classifieur",
     "preparation.compareDeNovo": "comparer les motifs découverts",
     "preparation.compareKnown": "comparer les motifs connus",
     "preparation.configuredResource": "Quelle ressource scientifique configurée utiliser pour cette source ?",
@@ -7355,11 +7430,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "Passer au transfert de novo",
     "preparation.declarationDetails": "{label} : {details}",
     "preparation.depthFiltered": "Codes-barres déjà filtrés selon le nombre de fragments",
+    "preparation.device": "Périphérique de calcul",
     "preparation.dnaRecords": "enregistrements DNA",
     "preparation.effectiveGenomeSize": "taille effective du génome",
     "preparation.embeddings": "conserver les plongements cellulaires",
+    "preparation.epochDecay": "Décroissance du taux d’apprentissage par époque",
     "preparation.extendTarget": "Étape {saved} terminée. Combien d’étapes au total ?",
+    "preparation.extraSteps": "Étapes d’entraînement supplémentaires",
     "preparation.featureJoin": "alignement des caractéristiques",
+    "preparation.fileBatches": "Un lot par fichier d’entrée",
     "preparation.filterRare": "filtrer les prédictions rares",
     "preparation.fragmentCounts": "Comptages de fragments",
     "preparation.geneActivity": "interpréter la matrice comme une activité génique",
@@ -7371,6 +7450,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "champ de regroupement",
     "preparation.human": "Humain",
     "preparation.incompatibleRepresentation": "Le modèle demandé {method} est incompatible avec l’entrée sélectionnée ({species}). Utiliser {alternative} à la place ?",
+    "preparation.inferenceBatchSize": "Taille du lot d’inférence",
     "preparation.inputAssembly": "assemblage du génome de référence",
     "preparation.inputMatrix": "matrice d’entrée",
     "preparation.inputMatrixQuestion": "Que représentent les valeurs de la {matrix} ?",
@@ -7381,10 +7461,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "échantillonner les jetons aléatoirement",
     "preparation.joinInner": "Caractéristiques communes uniquement (inner)",
     "preparation.joinOuter": "Toutes les caractéristiques avec remplissage des valeurs manquantes (outer)",
+    "preparation.learningRate": "Taux d’apprentissage",
     "preparation.localPeaks": "projeter les pics du groupe parent",
+    "preparation.logInterval": "Intervalle de journalisation (étapes)",
     "preparation.louvainClusters": "clusters de Louvain",
     "preparation.macroCcreGroups": "groupes de macro-cCRE",
     "preparation.mafDeduplication": "supprimer les doublons MAF",
+    "preparation.maxSequenceLength": "Longueur maximale de la séquence",
+    "preparation.moreSettings": "Autres paramètres d’entraînement",
     "preparation.motifOperand": "Faites votre sélection pour « {label} » en vue de l’enrichissement en motifs.",
     "preparation.mouse": "Souris",
     "preparation.nativeTfidf": "Accessibilité déjà normalisée avec le TF-IDF natif",
@@ -7421,10 +7505,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "Regroupement confirmé publié (nombre de groupes : {before} → {after}).",
     "preparation.publishedGroupsAndPairs": "Regroupement confirmé publié (nombre de groupes : {before} → {after}). Les paires de macro-cCRE ont été publiées.",
     "preparation.questionStale": "Cette question a changé ou a déjà reçu une réponse.",
+    "preparation.randomSeed": "Graine aléatoire",
     "preparation.readGroupChoice": "Utiliser la balise de groupe de lectures BAM (barcode_tag=RG)",
     "preparation.recomputeDf": "recalculer les fréquences documentaires",
     "preparation.referenceAnnotationField": "champ d’annotation de référence",
     "preparation.referenceAnnotations": "annotations de référence",
+    "preparation.referenceBatches": "Regroupement des données de référence par lot",
     "preparation.referenceCellId": "champ ID cellulaire du tableau de référence",
     "preparation.referenceGenome": "génome de référence",
     "preparation.referenceGroups": "Sélectionnez les groupes de cellules de référence à évaluer.",
@@ -7443,6 +7529,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "Regroupement sélectionné conservé et paires de macro-cCRE publiées.",
     "preparation.returnPredictions": "renvoyer les matrices de prédiction complètes",
     "preparation.scalarQuestion": "Quelle valeur utiliser pour « {label} » ?",
+    "preparation.scheduler": "Planificateur du taux d’apprentissage",
     "preparation.searchTraits": "Recherchez et ajoutez les caractères, puis terminez la sélection.",
     "preparation.secondCoordinates": "convention des coordonnées de la deuxième entrée",
     "preparation.secondInputGroupingField": "champ de regroupement de la deuxième entrée",
@@ -7485,7 +7572,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "modèle de séquence entraîné",
     "preparation.trainingGenes": "Sélectionnez les perturbations à utiliser pour l’entraînement. Les effectifs indiquent le nombre de cellules mesurées. Décochez un gène pour exclure de l’entraînement toutes les cellules où il est perturbé.",
     "preparation.trainingGroups": "Sélectionnez les groupes qui contribuent à la fois aux plongements et à l’accessibilité des pics.",
+    "preparation.trainingReview": "Vérifiez les paramètres d’entraînement et confirmez-les ou modifiez-les avant de continuer.",
     "preparation.trainingSteps": "nombre de pas d’entraînement",
+    "preparation.trainingStrategy": "Stratégie d’entraînement",
     "preparation.umapQuestion": "Générer une projection UMAP ? Aucune coordonnée UMAP compatible n’a été trouvée. Souhaitez-vous calculer une projection UMAP pour la visualisation ? Cela lancera une analyse scientifique supplémentaire.",
     "preparation.unavailableControl": "Un témoin fourni ne contient aucune séquence utilisable. Choisissez une population témoin disponible ou sélectionnez explicitement les témoins mélangés par la méthode native. Pour remplacer le fichier témoin, joignez le nouveau fichier à une nouvelle demande.",
     "preparation.uncalledSample": "Un échantillon sans identification préalable des cellules",
@@ -7502,6 +7591,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "champ du type cellulaire de validation",
     "preparation.validationMatrix": "matrice de validation",
     "preparation.visualizeStates": "générer une UMAP commune des états cellulaires mesurés et prédits",
+    "preparation.warmupSteps": "Étapes de préchauffage",
+    "preparation.weightDecay": "Décroissance des poids",
     "preparation.zeroBasedHalfOpen": "Indexation à partir de 0, intervalle semi-ouvert",
     "progress.alignment": "Perte CCA",
     "progress.alsoRunning": "Également en cours : ",
@@ -8759,8 +8850,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "BAM タグからバーコードを抽出",
     "preparation.barcodesFromMultipleSamples": "複数サンプルのバーコード",
     "preparation.basisForTheEffectiveGenomeSize": "有効ゲノムサイズの根拠",
+    "preparation.batchSize": "バッチサイズ",
     "preparation.binaryAccessibility": "二値のアクセシビリティ（0 または 1）",
     "preparation.booleanQuestion": "{label}しますか？",
+    "preparation.ccaRatio": "CCA サンプリング比率",
     "preparation.ccreGroups": "{label} を1つ以上選択してください。各選択肢には、共有および種特異的な cCRE トークンの数を示しています。",
     "preparation.cellCount": "{count} 細胞",
     "preparation.cellGroupingField": "細胞グループのフィールド",
@@ -8768,11 +8861,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "細胞種のフィールド",
     "preparation.cellsAlreadySelectedByTheStudy": "研究で選択済みの細胞",
     "preparation.checkpoint": "チェックポイント",
+    "preparation.checkpointInterval": "チェックポイント保存間隔（ステップ）",
     "preparation.checkpointOption": "{saved} / {target} ステップ完了",
     "preparation.chooseOperand": "この解析ではどの {label} を使用しますか？",
     "preparation.chooseOperandForTask": "「{purpose}」にはどの{label}を使用しますか？",
     "preparation.chooseStep": "この {label} 設定をどの解析ステップに適用しますか？",
     "preparation.chromosomeSizesReference": "染色体サイズの参照データ",
+    "preparation.classifierLearningRate": "分類器の学習率",
     "preparation.compareDeNovo": "新規モチーフを比較",
     "preparation.compareKnown": "既知モチーフを比較",
     "preparation.configuredResource": "このソースに使用する設定済みの科学リソースを選択してください。",
@@ -8791,11 +8886,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "de novo 転移に切り替え",
     "preparation.declarationDetails": "{label}：{details}",
     "preparation.depthFiltered": "フラグメント数でフィルタリング済みのバーコード",
+    "preparation.device": "計算デバイス",
     "preparation.dnaRecords": "DNA レコード",
     "preparation.effectiveGenomeSize": "有効ゲノムサイズ",
     "preparation.embeddings": "細胞の埋め込みを保存",
+    "preparation.epochDecay": "エポックごとの学習率減衰",
     "preparation.extendTarget": "{saved} ステップ完了。合計何ステップまで学習しますか？",
+    "preparation.extraSteps": "追加学習ステップ数",
     "preparation.featureJoin": "特徴量の対応付け",
+    "preparation.fileBatches": "入力ファイルごとに 1 バッチ",
     "preparation.filterRare": "低頻度の予測を除外",
     "preparation.fragmentCounts": "フラグメントのカウント",
     "preparation.geneActivity": "選択した行列を遺伝子活性として使用",
@@ -8807,6 +8906,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "グループ化フィールド",
     "preparation.human": "ヒト",
     "preparation.incompatibleRepresentation": "要求された {method} モデルは選択された入力（{species}）に対応していません。代わりに {alternative} を使用しますか？",
+    "preparation.inferenceBatchSize": "推論時のバッチサイズ",
     "preparation.inputAssembly": "参照ゲノムのアセンブリ",
     "preparation.inputMatrix": "入力行列",
     "preparation.inputMatrixQuestion": "{matrix}の値は何を表していますか？",
@@ -8817,10 +8917,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "トークンを無作為に抽出",
     "preparation.joinInner": "共通の特徴量のみ（inner）",
     "preparation.joinOuter": "すべての特徴量を残し、欠損値を補完（outer）",
+    "preparation.learningRate": "学習率",
     "preparation.localPeaks": "親集団のピークを投影",
+    "preparation.logInterval": "ログ記録間隔（ステップ）",
     "preparation.louvainClusters": "Louvain クラスター",
     "preparation.macroCcreGroups": "macro-cCRE グループ",
     "preparation.mafDeduplication": "MAF の重複を除外",
+    "preparation.maxSequenceLength": "最大系列長",
+    "preparation.moreSettings": "その他の学習パラメータ",
     "preparation.motifOperand": "モチーフエンリッチメントに使用する {label} を選択してください。",
     "preparation.mouse": "マウス",
     "preparation.nativeTfidf": "ネイティブの TF-IDF で正規化済みのアクセシビリティ",
@@ -8857,10 +8961,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。",
     "preparation.publishedGroupsAndPairs": "確認済みのグループ分けを公開しました（{before} → {after} グループ）。macro-cCRE ペアも公開しました。",
     "preparation.questionStale": "この質問は変更されたか、すでに回答済みです。",
+    "preparation.randomSeed": "乱数シード",
     "preparation.readGroupChoice": "BAM のリードグループタグを使用（barcode_tag=RG）",
     "preparation.recomputeDf": "文書頻度を再計算",
     "preparation.referenceAnnotationField": "参照アノテーションのフィールド",
     "preparation.referenceAnnotations": "参照アノテーション",
+    "preparation.referenceBatches": "参照データのバッチ分け",
     "preparation.referenceCellId": "参照表の細胞 ID フィールド",
     "preparation.referenceGenome": "参照ゲノム",
     "preparation.referenceGroups": "評価する参照細胞グループを選択してください。",
@@ -8879,6 +8985,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "選択したグループ分けを保持し、macro-cCRE ペアを公開しました。",
     "preparation.returnPredictions": "完全な予測行列を出力",
     "preparation.scalarQuestion": "{label} に使用する値を指定してください。",
+    "preparation.scheduler": "学習率スケジューラ",
     "preparation.searchTraits": "形質を検索して追加し、選択を完了してください。",
     "preparation.secondCoordinates": "2番目の入力の座標規約",
     "preparation.secondInputGroupingField": "2番目の入力のグループ化フィールド",
@@ -8921,7 +9028,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "学習済み配列モデル",
     "preparation.trainingGenes": "学習に使用する摂動を選択してください。件数は測定した細胞数です。遺伝子の選択を外すと、その遺伝子への摂動を受けた全細胞を学習から除外します。",
     "preparation.trainingGroups": "埋め込みとピークアクセシビリティの両方に寄与するグループを選択してください。",
+    "preparation.trainingReview": "学習パラメータを確認し、必要に応じて編集してから次に進んでください。",
     "preparation.trainingSteps": "学習ステップ数",
+    "preparation.trainingStrategy": "学習戦略",
     "preparation.umapQuestion": "UMAP を生成しますか？互換性のある UMAP 座標が見つかりませんでした。可視化用に UMAP を計算する場合は、追加の解析を実行します。",
     "preparation.unavailableControl": "指定された対照に使用可能な配列がありません。使用可能な対照集団を選ぶか、ネイティブのシャッフル対照を明示的に選んでください。対照ファイルを置き換えるには、新しい要求に代わりのファイルを添付してください。",
     "preparation.uncalledSample": "セルコーリングをまだ行っていない単一サンプル",
@@ -8938,6 +9047,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "検証用の細胞型フィールド",
     "preparation.validationMatrix": "検証行列",
     "preparation.visualizeStates": "実測・予測細胞状態の統合 UMAP を作成",
+    "preparation.warmupSteps": "ウォームアップのステップ数",
+    "preparation.weightDecay": "重み減衰",
     "preparation.zeroBasedHalfOpen": "0始まりの半開区間",
     "progress.alignment": "CCA 損失",
     "progress.alsoRunning": "同時に実行中：",
@@ -10195,8 +10306,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "BAM 태그에서 바코드 추출",
     "preparation.barcodesFromMultipleSamples": "여러 시료의 바코드",
     "preparation.basisForTheEffectiveGenomeSize": "유효 유전체 크기 산정 근거",
+    "preparation.batchSize": "배치 크기",
     "preparation.binaryAccessibility": "이진 접근성(0 또는 1)",
     "preparation.booleanQuestion": "{label}하시겠습니까?",
+    "preparation.ccaRatio": "CCA 샘플링 비율",
     "preparation.ccreGroups": "{label} 항목을 하나 이상 선택하세요. 각 선택 항목에는 공유 및 종 특이적 cCRE 토큰 수가 표시됩니다.",
     "preparation.cellCount": "세포 {count}개",
     "preparation.cellGroupingField": "세포 그룹 필드",
@@ -10204,11 +10317,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "세포 유형 필드",
     "preparation.cellsAlreadySelectedByTheStudy": "연구에서 이미 선택한 세포",
     "preparation.checkpoint": "체크포인트",
+    "preparation.checkpointInterval": "체크포인트 저장 간격(스텝)",
     "preparation.checkpointOption": "{saved} / {target}단계 완료",
     "preparation.chooseOperand": "이 분석에서 어떤 {label} 항목을 사용할까요?",
     "preparation.chooseOperandForTask": "「{purpose}」에 어떤 {label}을 사용할까요?",
     "preparation.chooseStep": "이 {label} 설정을 어느 분석 단계에 적용할까요?",
     "preparation.chromosomeSizesReference": "염색체 크기 참조 데이터",
+    "preparation.classifierLearningRate": "분류기 학습률",
     "preparation.compareDeNovo": "새로 발견한 모티프를 비교",
     "preparation.compareKnown": "알려진 모티프를 비교",
     "preparation.configuredResource": "이 소스에 어떤 설정된 과학 리소스를 사용할까요?",
@@ -10227,11 +10342,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "de novo 전이로 전환",
     "preparation.declarationDetails": "{label}: {details}",
     "preparation.depthFiltered": "단편 수로 이미 필터링한 바코드",
+    "preparation.device": "연산 장치",
     "preparation.dnaRecords": "DNA 레코드",
     "preparation.effectiveGenomeSize": "유효 유전체 크기",
     "preparation.embeddings": "세포 임베딩을 저장",
+    "preparation.epochDecay": "에포크별 학습률 감쇠",
     "preparation.extendTarget": "{saved}단계 완료. 총 몇 단계까지 학습할까요?",
+    "preparation.extraSteps": "추가 학습 스텝 수",
     "preparation.featureJoin": "특성 정렬 방식",
+    "preparation.fileBatches": "입력 파일별로 하나의 배치 사용",
     "preparation.filterRare": "저빈도 예측을 제외",
     "preparation.fragmentCounts": "절편 카운트",
     "preparation.geneActivity": "선택한 행렬을 유전자 활성으로 사용",
@@ -10243,6 +10362,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "그룹화 필드",
     "preparation.human": "사람",
     "preparation.incompatibleRepresentation": "요청한 {method} 모델은 선택한 입력({species})과 호환되지 않습니다. 대신 {alternative}을 사용하시겠습니까?",
+    "preparation.inferenceBatchSize": "추론 배치 크기",
     "preparation.inputAssembly": "참조 유전체 어셈블리",
     "preparation.inputMatrix": "입력 행렬",
     "preparation.inputMatrixQuestion": "{matrix}의 값은 무엇을 나타내나요?",
@@ -10253,10 +10373,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "토큰을 무작위로 추출",
     "preparation.joinInner": "공통 특성만 유지 (inner)",
     "preparation.joinOuter": "모든 특성을 유지하고 결측값 채우기 (outer)",
+    "preparation.learningRate": "학습률",
     "preparation.localPeaks": "상위 집단의 피크를 투영",
+    "preparation.logInterval": "로그 기록 간격(스텝)",
     "preparation.louvainClusters": "Louvain 클러스터",
     "preparation.macroCcreGroups": "macro-cCRE 그룹",
     "preparation.mafDeduplication": "중복 MAF 관측값을 제거",
+    "preparation.maxSequenceLength": "최대 시퀀스 길이",
+    "preparation.moreSettings": "추가 학습 설정",
     "preparation.motifOperand": "모티프 풍부도 분석에 사용할 {label} 항목을 선택하세요.",
     "preparation.mouse": "생쥐",
     "preparation.nativeTfidf": "기본 TF-IDF로 이미 정규화된 접근성",
@@ -10293,10 +10417,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹).",
     "preparation.publishedGroupsAndPairs": "확인된 그룹 구성을 게시했습니다({before} → {after}개 그룹). macro-cCRE 쌍도 게시했습니다.",
     "preparation.questionStale": "이 질문이 변경되었거나 이미 답변했습니다.",
+    "preparation.randomSeed": "난수 시드",
     "preparation.readGroupChoice": "BAM 리드 그룹 태그 사용(barcode_tag=RG)",
     "preparation.recomputeDf": "문서 빈도를 다시 계산",
     "preparation.referenceAnnotationField": "참조 주석 필드",
     "preparation.referenceAnnotations": "참조 주석",
+    "preparation.referenceBatches": "참조 데이터 배치 구분 방식",
     "preparation.referenceCellId": "참조표의 세포 ID 필드",
     "preparation.referenceGenome": "참조 유전체",
     "preparation.referenceGroups": "평가할 참조 세포 그룹을 선택하세요.",
@@ -10315,6 +10441,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "선택한 그룹 구성을 유지하고 macro-cCRE 쌍을 게시했습니다.",
     "preparation.returnPredictions": "전체 예측 행렬을 반환",
     "preparation.scalarQuestion": "{label}에 어떤 값을 사용할까요?",
+    "preparation.scheduler": "학습률 스케줄러",
     "preparation.searchTraits": "형질을 검색해 추가한 뒤 선택을 완료하세요.",
     "preparation.secondCoordinates": "두 번째 입력의 좌표 규약",
     "preparation.secondInputGroupingField": "두 번째 입력의 그룹화 필드",
@@ -10357,7 +10484,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "학습된 서열 모델",
     "preparation.trainingGenes": "학습할 교란을 선택하세요. 수치는 측정한 세포 수입니다. 유전자 선택을 해제하면 해당 유전자가 교란된 모든 세포를 학습에서 제외합니다.",
     "preparation.trainingGroups": "임베딩과 피크 접근성 모두에 기여하는 그룹을 선택하세요.",
+    "preparation.trainingReview": "학습 설정을 확인하고 필요한 경우 수정한 후 계속하세요.",
     "preparation.trainingSteps": "학습 단계 수",
+    "preparation.trainingStrategy": "학습 전략",
     "preparation.umapQuestion": "UMAP을 생성할까요? 호환되는 UMAP 좌표를 찾을 수 없습니다. 시각화를 위해 UMAP을 계산하면 추가 분석이 실행됩니다.",
     "preparation.unavailableControl": "제공된 대조군에 사용할 수 있는 서열이 없습니다. 이용 가능한 대조 집단을 선택하거나 네이티브 셔플 대조군을 명시적으로 선택하세요. 대조 파일을 교체하려면 새 요청에 교체 파일을 첨부하세요.",
     "preparation.uncalledSample": "세포 판별을 아직 수행하지 않은 단일 시료",
@@ -10374,6 +10503,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "검증 데이터의 세포 유형 필드",
     "preparation.validationMatrix": "검증 행렬",
     "preparation.visualizeStates": "실측 및 예측 세포 상태의 통합 UMAP을 생성",
+    "preparation.warmupSteps": "워밍업 스텝 수",
+    "preparation.weightDecay": "가중치 감쇠",
     "preparation.zeroBasedHalfOpen": "0부터 시작하는 반열린 구간",
     "progress.alignment": "CCA 손실",
     "progress.alsoRunning": "함께 실행 중: ",
@@ -11631,8 +11762,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "从 BAM 标签提取条形码",
     "preparation.barcodesFromMultipleSamples": "条形码来自多个样本",
     "preparation.basisForTheEffectiveGenomeSize": "有效基因组大小的依据",
+    "preparation.batchSize": "批次大小",
     "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.booleanQuestion": "是否{label}？",
+    "preparation.ccaRatio": "CCA 采样比例",
     "preparation.ccreGroups": "请选择一个或多个{label}。每项列出共享与物种特异 cCRE token 的数量。",
     "preparation.cellCount": "{count} 个细胞",
     "preparation.cellGroupingField": "细胞分组字段",
@@ -11640,11 +11773,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "细胞类型字段",
     "preparation.cellsAlreadySelectedByTheStudy": "细胞已由原研究选定",
     "preparation.checkpoint": "训练检查点",
+    "preparation.checkpointInterval": "检查点保存间隔（步）",
     "preparation.checkpointOption": "已完成 {saved} / {target} 步",
     "preparation.chooseOperand": "本次分析应使用哪个{label}？",
     "preparation.chooseOperandForTask": "「{purpose}」应使用哪个{label}？",
     "preparation.chooseStep": "应在哪个分析步骤使用「{label}」这一设置？",
     "preparation.chromosomeSizesReference": "染色体长度参考",
+    "preparation.classifierLearningRate": "分类器学习率",
     "preparation.compareDeNovo": "比较新发现的基序",
     "preparation.compareKnown": "比较已知基序",
     "preparation.configuredResource": "此输入应使用哪一个已配置的科学资源？",
@@ -11663,11 +11798,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "切换为从头迁移",
     "preparation.declarationDetails": "{label}：{details}",
     "preparation.depthFiltered": "条形码已按片段数预筛选",
+    "preparation.device": "计算设备",
     "preparation.dnaRecords": "DNA 序列记录",
     "preparation.effectiveGenomeSize": "有效基因组大小",
     "preparation.embeddings": "保留细胞嵌入",
+    "preparation.epochDecay": "每轮学习率衰减",
     "preparation.extendTarget": "已完成 {saved} 步。希望训练到总共多少步？",
+    "preparation.extraSteps": "追加训练步数",
     "preparation.featureJoin": "特征对齐方式",
+    "preparation.fileBatches": "每个输入文件作为一个批次",
     "preparation.filterRare": "过滤低频预测",
     "preparation.fragmentCounts": "片段计数",
     "preparation.geneActivity": "将所选矩阵视为基因活性矩阵",
@@ -11679,6 +11818,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "分组字段",
     "preparation.human": "人类",
     "preparation.incompatibleRepresentation": "所请求的 {method} 模型与所选输入（{species}）不兼容。是否改用 {alternative}？",
+    "preparation.inferenceBatchSize": "推理批次大小",
     "preparation.inputAssembly": "参考基因组版本",
     "preparation.inputMatrix": "输入矩阵",
     "preparation.inputMatrixQuestion": "{matrix}中的数值代表什么？",
@@ -11689,10 +11829,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "随机采样词元",
     "preparation.joinInner": "仅保留共有特征（inner）",
     "preparation.joinOuter": "保留全部特征并填充缺失值（outer）",
+    "preparation.learningRate": "学习率",
     "preparation.localPeaks": "投影父群体的峰",
+    "preparation.logInterval": "日志记录间隔（步）",
     "preparation.louvainClusters": "Louvain 簇",
     "preparation.macroCcreGroups": "宏观 cCRE 分组",
     "preparation.mafDeduplication": "去除重复的 MAF 观测记录",
+    "preparation.maxSequenceLength": "最大序列长度",
+    "preparation.moreSettings": "更多训练参数",
     "preparation.motifOperand": "请选择用于 motif 富集分析的{label}。",
     "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 归一化的可及性",
@@ -11729,10 +11873,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "已发布确认的分组（{before} → {after} 组）。",
     "preparation.publishedGroupsAndPairs": "已发布确认的分组（{before} → {after} 组）。已发布 macro-cCRE 配对。",
     "preparation.questionStale": "此问题已更改或已回答。",
+    "preparation.randomSeed": "随机种子",
     "preparation.readGroupChoice": "使用 BAM 读段组标签（barcode_tag=RG）",
     "preparation.recomputeDf": "重新计算文档频率",
     "preparation.referenceAnnotationField": "参考注释字段",
     "preparation.referenceAnnotations": "参考注释",
+    "preparation.referenceBatches": "参考数据的批次划分方式",
     "preparation.referenceCellId": "参考表中的细胞 ID 字段",
     "preparation.referenceGenome": "参考基因组",
     "preparation.referenceGroups": "请选择要评估的参考细胞群体。",
@@ -11751,6 +11897,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "已保留原分组并发布 macro-cCRE 配对。",
     "preparation.returnPredictions": "返回完整预测矩阵",
     "preparation.scalarQuestion": "请提供本次分析所用的「{label}」。",
+    "preparation.scheduler": "学习率调度器",
     "preparation.searchTraits": "请搜索并添加性状，然后确认列表。",
     "preparation.secondCoordinates": "第二个输入的坐标约定",
     "preparation.secondInputGroupingField": "第二个输入的分组字段",
@@ -11793,7 +11940,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "训练好的序列模型",
     "preparation.trainingGenes": "请选择参与训练的扰动基因。括号内为实测细胞数，取消勾选会留出该基因的全部扰动细胞。",
     "preparation.trainingGroups": "请选择同时用于细胞嵌入和峰可及性的群体。",
+    "preparation.trainingReview": "请核对训练参数，可直接确认或修改后继续。",
     "preparation.trainingSteps": "训练步数",
+    "preparation.trainingStrategy": "训练策略",
     "preparation.umapQuestion": "是否生成 UMAP？未找到兼容的 UMAP 坐标。是否计算 UMAP 以进行可视化？这会额外运行一次科学分析。",
     "preparation.unavailableControl": "供给的对照至少有一个没有可用序列。请选择可用的对照组或明确使用原生随机打乱对照。若要更换对照文件，请将替换文件附加到新请求中。",
     "preparation.uncalledSample": "单个样本，尚未筛选细胞条形码",
@@ -11810,6 +11959,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "验证集细胞类型字段",
     "preparation.validationMatrix": "验证矩阵",
     "preparation.visualizeStates": "生成实测与预测细胞状态的联合 UMAP",
+    "preparation.warmupSteps": "预热步数",
+    "preparation.weightDecay": "权重衰减",
     "preparation.zeroBasedHalfOpen": "零基半开区间",
     "progress.alignment": "CCA 损失",
     "progress.alsoRunning": "同时运行：",
@@ -13067,8 +13218,10 @@ const UI_CATALOG = {
     "preparation.barcodeTagChoice": "從 BAM 標記擷取條碼",
     "preparation.barcodesFromMultipleSamples": "來自多個樣本的條碼",
     "preparation.basisForTheEffectiveGenomeSize": "有效基因組大小的依據",
+    "preparation.batchSize": "批次大小",
     "preparation.binaryAccessibility": "二值可及性（0 或 1）",
     "preparation.booleanQuestion": "是否{label}？",
+    "preparation.ccaRatio": "CCA 取樣比例",
     "preparation.ccreGroups": "請選取一或多個「{label}」選項。每個選項都會顯示共有及物種特有的 cCRE 詞元數。",
     "preparation.cellCount": "{count} 個細胞",
     "preparation.cellGroupingField": "細胞分組欄位",
@@ -13076,11 +13229,13 @@ const UI_CATALOG = {
     "preparation.cellTypeField": "細胞類型欄位",
     "preparation.cellsAlreadySelectedByTheStudy": "研究中已選取的細胞",
     "preparation.checkpoint": "訓練檢查點",
+    "preparation.checkpointInterval": "檢查點儲存間隔（步）",
     "preparation.checkpointOption": "已完成 {saved} / {target} 步",
     "preparation.chooseOperand": "此分析要使用哪個「{label}」選項？",
     "preparation.chooseOperandForTask": "「{purpose}」應使用哪個{label}？",
     "preparation.chooseStep": "哪個分析步驟應套用「{label}」設定？",
     "preparation.chromosomeSizesReference": "染色體大小參考資料",
+    "preparation.classifierLearningRate": "分類器學習率",
     "preparation.compareDeNovo": "比較新發現的基序",
     "preparation.compareKnown": "比較已知基序",
     "preparation.configuredResource": "此來源應使用哪個已設定的科學資源？",
@@ -13099,11 +13254,15 @@ const UI_CATALOG = {
     "preparation.deNovo": "切換為 de novo 轉移",
     "preparation.declarationDetails": "{label}：{details}",
     "preparation.depthFiltered": "已依片段數篩選的條碼",
+    "preparation.device": "運算裝置",
     "preparation.dnaRecords": "DNA 紀錄",
     "preparation.effectiveGenomeSize": "有效基因組大小",
     "preparation.embeddings": "保留細胞嵌入",
+    "preparation.epochDecay": "每輪學習率衰減",
     "preparation.extendTarget": "已完成 {saved} 步。希望訓練到總共多少步？",
+    "preparation.extraSteps": "額外訓練步數",
     "preparation.featureJoin": "特徵對齊方式",
+    "preparation.fileBatches": "每個輸入檔案視為一個批次",
     "preparation.filterRare": "篩除低頻預測",
     "preparation.fragmentCounts": "片段計數",
     "preparation.geneActivity": "將所選矩陣視為基因活性矩陣",
@@ -13115,6 +13274,7 @@ const UI_CATALOG = {
     "preparation.groupingField": "分組欄位",
     "preparation.human": "人類",
     "preparation.incompatibleRepresentation": "所要求的 {method} 模型與所選輸入（{species}）不相容。是否改用 {alternative}？",
+    "preparation.inferenceBatchSize": "推論批次大小",
     "preparation.inputAssembly": "參考基因組版本",
     "preparation.inputMatrix": "輸入矩陣",
     "preparation.inputMatrixQuestion": "{matrix}中的數值代表什麼？",
@@ -13125,10 +13285,14 @@ const UI_CATALOG = {
     "preparation.isRandom": "隨機抽樣詞元",
     "preparation.joinInner": "僅保留共有特徵（inner）",
     "preparation.joinOuter": "保留全部特徵並填補缺失值（outer）",
+    "preparation.learningRate": "學習率",
     "preparation.localPeaks": "投影父群體的峰",
+    "preparation.logInterval": "日誌記錄間隔（步）",
     "preparation.louvainClusters": "Louvain 群集",
     "preparation.macroCcreGroups": "macro-cCRE 分組",
     "preparation.mafDeduplication": "移除重複的 MAF 觀測紀錄",
+    "preparation.maxSequenceLength": "最大序列長度",
+    "preparation.moreSettings": "更多訓練參數",
     "preparation.motifOperand": "請為序列基序富集分析選取「{label}」。",
     "preparation.mouse": "小鼠",
     "preparation.nativeTfidf": "已使用原生 TF-IDF 正規化的可及性",
@@ -13165,10 +13329,12 @@ const UI_CATALOG = {
     "preparation.publishedGroups": "已發布確認的分組（群組數：{before} → {after}）。",
     "preparation.publishedGroupsAndPairs": "已發布確認的分組（群組數：{before} → {after}）及 macro-cCRE 配對。",
     "preparation.questionStale": "此問題已變更或已回答。",
+    "preparation.randomSeed": "隨機種子",
     "preparation.readGroupChoice": "使用 BAM 讀序群組標記（barcode_tag=RG）",
     "preparation.recomputeDf": "重新計算文件頻率",
     "preparation.referenceAnnotationField": "參考註釋欄位",
     "preparation.referenceAnnotations": "參考註釋",
+    "preparation.referenceBatches": "參考資料的批次分組方式",
     "preparation.referenceCellId": "參考表中的細胞 ID 欄位",
     "preparation.referenceGenome": "參考基因組",
     "preparation.referenceGroups": "請選取要評估的參考細胞分組。",
@@ -13187,6 +13353,7 @@ const UI_CATALOG = {
     "preparation.retainedPairs": "已保留所選分組並發布 macro-cCRE 配對。",
     "preparation.returnPredictions": "傳回完整預測矩陣",
     "preparation.scalarQuestion": "「{label}」應使用什麼值？",
+    "preparation.scheduler": "學習率排程器",
     "preparation.searchTraits": "請搜尋並新增性狀，再完成選取。",
     "preparation.secondCoordinates": "第二項輸入的座標慣例",
     "preparation.secondInputGroupingField": "第二項輸入的分組欄位",
@@ -13229,7 +13396,9 @@ const UI_CATALOG = {
     "preparation.trainedSequenceModel": "已訓練的序列模型",
     "preparation.trainingGenes": "請選取要用於訓練的擾動條件。數量代表實際量測的細胞數。取消勾選基因即可將該基因受擾動的所有細胞排除於訓練之外。",
     "preparation.trainingGroups": "請選取同時用於嵌入表示與峰區可及性分析的分組。",
+    "preparation.trainingReview": "請核對訓練參數，可直接確認或修改後繼續。",
     "preparation.trainingSteps": "訓練步數",
+    "preparation.trainingStrategy": "訓練策略",
     "preparation.umapQuestion": "要產生 UMAP 嗎？找不到相容的 UMAP 座標。是否計算 UMAP 供視覺化使用？這將額外執行一次科學分析。",
     "preparation.unavailableControl": "提供的對照組沒有可用的序列。請選擇可用的對照族群，或明確選擇原生隨機重排對照。如要更換對照檔，請在新要求中附上替代檔案。",
     "preparation.uncalledSample": "尚未進行細胞判定的單一樣本",
@@ -13246,6 +13415,8 @@ const UI_CATALOG = {
     "preparation.validationCellTypeField": "驗證集細胞類型欄位",
     "preparation.validationMatrix": "驗證矩陣",
     "preparation.visualizeStates": "產生實測與預測細胞狀態的聯合 UMAP",
+    "preparation.warmupSteps": "預熱步數",
+    "preparation.weightDecay": "權重衰減",
     "preparation.zeroBasedHalfOpen": "從 0 起算的半開區間",
     "progress.alignment": "CCA 損失",
     "progress.alsoRunning": "同時執行中：",
@@ -15862,6 +16033,8 @@ async function loadResources() {
   try {
     const catalog = await api("/resources");
     state.resourcesEnabled = catalog.enabled === true;
+    state.uploadConcurrency = Number.isSafeInteger(catalog.upload_max_concurrent) && catalog.upload_max_concurrent > 0
+      ? catalog.upload_max_concurrent : 1;
     state.uploadMaxBytes = Number.isSafeInteger(catalog.upload_max_bytes) && catalog.upload_max_bytes > 0 ? catalog.upload_max_bytes : null;
     bindMessage(element("upload-limit"), !state.resourcesEnabled ? "attachment.serverUploadsDisabled"
       : state.uploadMaxBytes ? "attachment.fileLimits" : "attachment.fileCountLimit", state.session?.language,
@@ -17022,9 +17195,11 @@ async function openResultParameters(revisionId, trigger = document.activeElement
   }
 }
 
-async function requestedParameterStep(option, sessionId) {
-  const view = await api(`/parameters?tool=${encodeURIComponent(option.tool)}` +
-    (option.native_function ? `&function=${encodeURIComponent(option.native_function)}` : ""));
+async function requestedParameterStep(option, sessionId, catalogs) {
+  const url = `/parameters?tool=${encodeURIComponent(option.tool)}` +
+    (option.native_function ? `&function=${encodeURIComponent(option.native_function)}` : "");
+  if (catalogs && !catalogs.has(url)) catalogs.set(url, api(url));
+  const view = await (catalogs?.get(url) ?? api(url));
   const recorded = option.previous_revision_id && !option.source
     ? await api(`${sessionPath(sessionId)}/revisions/${encodeURIComponent(option.previous_revision_id)}/parameters`)
     : null;
@@ -17507,16 +17682,22 @@ function correctionButton(turnId, handle, language) {
 function groupedParameters(turnId, items, options, language) {
   const form = document.createElement("form");
   form.className = "clarification-group";
+  const advanced = document.createElement("details");
+  advanced.append(bindMessage(document.createElement("summary"), "preparation.moreSettings", language));
   const sessionId = state.session.session_id, generation = state.session.generation;
+  const catalogs = new Map();
   const controls = items.map(item => {
     const fields = document.createElement("fieldset");
-    form.append(fields);
     const label = items.some(other => other !== item && other.label === item.label)
       ? item.label + " · " + item.step_id : item.label;
     const offered = options.filter(option => option.requirement_id === item.requirement_id);
     const first = offered[0];
+    if (first.training_review && first.previous_value != null &&
+        !["steps", "extra_steps", "batch_size", "learning_rate", "warmup_steps"].includes(first.argument)) {
+      advanced.append(fields);
+    } else form.append(fields);
     if (first.action === "parameter") {
-      const input = requestedParameterControl(first, turnId, label, language, null, true);
+      const input = requestedParameterControl(first, turnId, label, language, null, true, catalogs);
       if (first.selection_mapping || first.multiple_selection || first.selection_builder || first.indexed_selection) {
         const legend = document.createElement("legend"); legend.textContent = label; fields.append(legend);
       }
@@ -17548,6 +17729,7 @@ function groupedParameters(turnId, items, options, language) {
     return () => ({handle: select.value, label, value: select.selectedOptions[0].textContent});
   });
   const confirm = document.createElement("button");
+  if (advanced.childElementCount > 1) form.append(advanced);
   confirm.type = "submit"; confirm.dataset.actionKey = "clarification-group";
   bindMessage(confirm, "clarification.continue", language);
   form.append(confirm);
@@ -17572,7 +17754,7 @@ function groupedParameters(turnId, items, options, language) {
   return form;
 }
 
-function requestedParameterControl(option, questionTurnId, caption, language, captionMessage, grouped = false) {
+function requestedParameterControl(option, questionTurnId, caption, language, captionMessage, grouped = false, catalogs = null) {
   const wording = (id) => uiMessage(language, id);
   const form = document.createElement(grouped ? "div" : "form");
   form.className = "requested-parameter";
@@ -17680,7 +17862,7 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
     });
     return form;
   }
-  requestedParameterStep(option, sessionId).then((step) => {
+  requestedParameterStep(option, sessionId, catalogs).then((step) => {
     if (!form.isConnected || state.session?.session_id !== sessionId || state.session.generation !== generation) return;
     const [spec] = step.parameters;
     const types = (spec.types || []).filter((t) => t !== "NoneType");
@@ -17720,6 +17902,20 @@ function requestedParameterControl(option, questionTurnId, caption, language, ca
         bindMessage(input.options[1], "conversation.yes", language);
         bindMessage(input.options[2], "conversation.no", language);
       }
+    }
+    if (spec.previous_value != null && type === "choice") input.value = String(spec.choices.indexOf(spec.previous_value));
+    if (spec.previous_value != null && type === "boolean") input.value = String(spec.previous_value);
+    if (grouped && option.training_review && option.argument === "steps") form.dataset.steps = option.step_id;
+    if (grouped && option.automatic_warmup) {
+      const {divisor, limit} = option.automatic_warmup;
+      const group = form.closest(".clarification-group");
+      const preview = event => {
+        if (event.target.closest(".requested-parameter")?.dataset.steps === option.step_id) {
+          input.value = Math.min(Math.floor(event.target.valueAsNumber / divisor), limit ?? Infinity);
+        }
+      };
+      group.addEventListener("input", preview);
+      input.addEventListener("input", () => group.removeEventListener("input", preview), {once: true});
     }
     form.classList.add("scalar-parameter");
     const error = document.createElement("p");

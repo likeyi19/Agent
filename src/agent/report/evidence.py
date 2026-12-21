@@ -317,7 +317,7 @@ _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
 
 
 
-from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, prediction_evaluation, tf_target_enrichment, variant_prioritization
+from agent.tools.analysis import ccre_evolution, cell_representation as representation, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, integration_evaluation, prediction_evaluation, tf_target_enrichment, variant_prioritization
 
 from agent.tools.analysis import cell_partition, observation_statistics
 
@@ -377,6 +377,10 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
         *(_ArtifactProjection(prefix+'_path', owner.KIND if tool != representation.RDI else owner.KIND+'_'+prefix,
             ('exact_source_identity',), digest_field=prefix+'_sha256') for prefix in owner.publication.outputs)))
        for tool,owner in representation.OWNERS.items()},
+    integration_evaluation.TOOL: _ToolProjection(frozenset(integration_evaluation.RESULT_FIELDS), ('n_cells',),
+        integration_evaluation.CONTRACT, (
+            _ArtifactProjection('metrics_path', 'integration_metrics', ('artifact_integrity',), digest_field='metrics_sha256'),
+            _ArtifactProjection('analysis_path', 'integration_comparison', ('artifact_integrity',), digest_field='analysis_sha256'))),
     prediction_evaluation.TOOL: _ToolProjection(frozenset(prediction_evaluation.RESULT_FIELDS),prediction_evaluation.FACT_FIELDS,
         prediction_evaluation.CONTRACT,(_ArtifactProjection('metrics_path','prediction_metrics',('artifact_integrity',),digest_field='metrics_sha256'),)),
     _CHROMAP_NATIVE.TOOL: _ToolProjection(frozenset(_CHROMAP_NATIVE.RESULT_FIELDS), _CHROMAP_NATIVE.FACT_FIELDS, _CHROMAP_NATIVE.POLICY, (
@@ -1175,6 +1179,11 @@ def _prepare_evidence(
         }
         if step.tool_name in ccre_evolution.OWNERS:
             facts.update(_plain_json(ccre_evolution.facts(step.tool_name, step_result.result)))
+        if step.tool_name == integration_evaluation.TOOL:
+            from agent.tools.analysis.sequence_prediction import read
+            summary = read(step_result.result['metrics_path'], step_result.result['metrics_sha256'])
+            facts['integration_metrics'] = summary.pop('representations')
+            facts['integration_settings'] = summary
         if step.tool_name == prediction_evaluation.TOOL:
             from agent.tools.analysis.sequence_prediction import read
             metrics = read(step_result.result['metrics_path'],step_result.result['metrics_sha256'])
@@ -1202,7 +1211,10 @@ def _prepare_evidence(
                 arguments = manifest['arguments']
                 assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments['assembly']
                 facts.update(assembly=assembly, preparation=manifest['provenance']['preparation'])
-                if step.tool_name == representation.RDI:
+                if step.tool_name == representation.RDI and manifest['profile'] == representation.OWNERS[representation.RDI].publication.profile:
+                    facts.update(embedding_dim=512, representations=['X_epiagent_zero_shot', 'X_epiagent_rdi'],
+                                 batch_label=manifest['training']['batch_label'], label_column=manifest['training']['label_column'])
+                elif step.tool_name == representation.RDI:
                     from agent.tools.analysis.sequence_prediction import read
                     pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
                     metrics = read(pin['path'], pin['sha256'])

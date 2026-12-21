@@ -38,9 +38,9 @@ upstream API coverage. Future integrations remain demand-driven.
 
 The [scientific results guide](docs/guides/scientific-results-and-evaluation.md)
 describes native analysis/annotation, source-bound figures, readable accepted
-facts and downloads. The current product has 33 registered tools. Cell-type label
-renaming, ontology enrichment and post-annotation reference-label benchmarks are
-retired; independent research evaluation remains outside Agent. See the
+facts and downloads. Explicit downstream operations evaluate fixed
+clusters, annotations, model predictions and EpiAgent reference integration.
+Published-study benchmark protocols remain external. See the
 [retirement closeout](../agent-data/acceptance/scientific-results/cell-type-comparison-retirement-2026-11-08/REPORT.md)
 for exact cleanup and smoke qualification. Historical SRV and CWC acceptance
 reports describe their original scopes and do not restore retired operations.
@@ -730,6 +730,7 @@ Planner-visible coverage is registry-derived, not a permanent tool-count limit.
 | Representation learning | `extract_cell_embeddings`, `fine_tune_foundation_model`: ordered cell embeddings and reusable pretrained-model fine-tuning |
 | Inspect and embed | `inspect_scATAC`, `extract_cell_embeddings` for H5AD inspection and foundation-model inference |
 | Downstream embedding analysis | `run_scanpy`, `run_episcanpy`, `run_snapatac2`: native neighbors, Leiden and UMAP with each API’s compatible graph/representation, exact axes and source identities |
+| Reference integration evaluation | `evaluate_reference_integration` compares selected saved representations with requested clustering agreement, scIB batch metrics or UMAP |
 | Clustering evaluation | `evaluate_cell_clustering`: NMI, ARI, AMI, and Homogeneity for fixed clustering; arithmetic averaging for NMI/AMI |
 | Primary marker annotation | `annotate_scATAC_cell_types`: canonical matrix, exact groups and pinned context/resources; separate annotation authority and annotated H5AD |
 | Neutral matrix adoption | `adopt_scATAC_cell_by_features`: exact complete regulatory-feature reference and declared external value semantics |
@@ -753,9 +754,9 @@ neighbors, automatic k reduction, batch correction, clustering, or UMAP enters
 transfer. Query ground truth is unavailable to the production transfer path.
 
 Clustering evaluation consumes fixed clusters and exact ordered reference data;
-it never tunes upstream parameters or triggers reruns. Evaluation of assigned
-cell-type labels, label alignment and accuracy/F1 benchmarks are independent
-research tasks outside Agent.
+it never tunes upstream parameters or triggers reruns. Use `evaluate_cell_predictions`
+for independent cell-ID-aligned classification and `evaluate_reference_integration`
+for requested RDI representation comparisons.
 
 Regulatory analysis returns to raw sparse `X` or an explicitly named sparse
 layer. Feature validation requires declared fragment/insertion counts or binary

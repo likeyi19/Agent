@@ -137,8 +137,16 @@ def bind_output(store, registry, run_id, step_id, port_name):
     return _bound_output(store, registry, run_id, step_id, port_name)[0]
 
 
+# Additional views of the same publication, with their own Registry ports.
+_COMPANION_PORTS = {
+    ('integrate_reference_data', 'model'): 'dataset',
+    ('integrate_reference_data', 'dataset'): 'model',
+    ('evaluate_reference_integration', 'evaluation'): 'dataset',
+}
+
+
 def failed_step_inputs(state, registry):
-    """Only independent publications actually consumed by a failed step.
+    """Independent publications consumed by a failed step, including linked views.
 
     This selects candidate ports, never a successful Run. Binding still verifies
     the recorded execution identity, step anchor and scientific authority.
@@ -175,10 +183,16 @@ def failed_step_inputs(state, registry):
             if len(ports) != 1:
                 continue
             port = ports[0]
-            if (port.accepted_file_sha256_field is None and qualified_port(source.tool_name, port.name, registry)
-                    and ref.output_key == port.members[0].field_name
-                    and all(source.result.get(m.field_name) is not None for m in port.members)):
-                inputs[source.step_id, port.name] = ref.output_key
+            if ref.output_key != port.members[0].field_name:
+                continue
+            companion = _COMPANION_PORTS.get((source.tool_name, port.name))
+            if companion:
+                ports.append(source_port(registry, source.tool_name, companion))
+            for view in ports:
+                if (view.accepted_file_sha256_field is not None or not qualified_port(source.tool_name, view.name, registry)
+                        or any(source.result.get(m.field_name) is None for m in view.members)):
+                    break
+                inputs[source.step_id, view.name] = view.members[0].field_name
     return inputs
 
 
@@ -394,11 +408,12 @@ def _optional_member_binding(run_id, step_id, output_key, anchor, store, registr
     """
     from .verification_authority import _accepted, _accepted_step, _qualified_records
     state = store.load(run_id)
-    if (state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED
-            and not any(sid == step_id and key == output_key
-                        for (sid, _), key in failed_step_inputs(state, registry).items())):
-        raise AuthorityError('Historical source run is not terminal successful.')
-    stored, _, _ = _accepted_step(store, run_id, step_id)
+    stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
+    ports = _publication_ports(registry.get(stored.tool_name), stored.result, output_key)
+    if state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
+        eligible = failed_step_inputs(state, registry)
+        if not any((step_id, port.name) in eligible for port in ports):
+            raise AuthorityError('Historical source run is not terminal successful.')
     if accepted_step_digest(stored) != anchor or output_key not in stored.result:
         raise AuthorityError('Active locator accepted-step anchor changed.')
     qualified = _qualified_records(store, run_id)
@@ -406,8 +421,7 @@ def _optional_member_binding(run_id, step_id, output_key, anchor, store, registr
         raise AuthorityError('Qualification refers to an unknown accepted step.')
     authority = None
     if stored.verification.artifact_authority is not None or step_id in qualified:
-        _, authority, _, _ = _accepted(store, run_id, step_id)
-    ports = _publication_ports(registry.get(stored.tool_name), stored.result, output_key)
+        _, authority, _, _ = _accepted(store, run_id, step_id, state=state, registry=registry)
     if ports and any(stored.result.get(member.field_name) is None for member in ports[0].members):
         return None
     if len(ports) > 1:
@@ -461,6 +475,10 @@ def candidate_genes_binding(binding, store, registry):
 
 def companion_output_bindings(binding, store, registry):
     """Exact producer projections of the same accepted result."""
+    if binding.verification_mode == 'scientific-authority.v2':
+        port = _COMPANION_PORTS.get((binding.tool_name, binding.source_port))
+        if port:
+            return (bind_output(store, registry, binding.run_id, binding.step_id, port),)
     return tuple(view for project in (matrix_dataset_binding, candidate_genes_binding)
                  if (view := project(binding, store, registry)) is not None)
 

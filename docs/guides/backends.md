@@ -208,7 +208,7 @@ In AI Research, select one merged human hg38 H5AD and request
 `integrate_reference_data`. Identify the observation column for the reference
 batches (default `dataset`). Each of at least two observed batches needs two
 or more cells. A cell type column is optional and defaults to `cell_type` when
-present. It supplies evaluation labels. For measured accessibility, the shared
+present. QDM can use it for later label transfer. For measured accessibility, the shared
 model input preparation aligns cCREs or projects peaks, or obtains native region
 counts from accepted fragment ancestry. For an already transformed reference,
 declare `native_tfidf` and supply the exact ordered human cCRE axis. Supplied
@@ -225,17 +225,21 @@ AdamW learning rates 0.0005 and 0.00001, batch size 5, 30,000 Noam warmup
 steps, checkpoint interval 50,000 and logging interval 1,000. Use `steps` to
 request a bounded run. The default inference batch size is 8 and seed is 0.
 The integrated reference retains the selected source matrix, observations and
-`X_epiagent_rdi`. Its provenance identifies the exact model weights and
+both `X_epiagent_zero_shot` and `X_epiagent_rdi`. Its provenance identifies the exact model weights and
 canonical UTF-8 training JSON (sorted keys, compact separators). Batch IDs for
 reference inference are indices into the ordered `batches` list. Matching
 lineage uses the same batch indices for each OT pair. Lineage and classifier weights accompany the model for training audit.
 
-UMAPs compare zero-shot, integrated and top-50,000-cCRE PCA representations.
-Metrics include the resolution and cluster count when Leiden matches the number
-of known cell types. Optional batch metrics use scIB 1.1.7. Its iLISI executable
-must run on the host. To build it locally follow the README shipped in
-`scib/knn_graph`. kBET requires R with kBET, rpy2 and anndata2ri.
-The metrics JSON records prerequisites and undefined scores.
+Integration publishes training history, optimizer diagnostics and matching lineage
+without a benchmark. For a measured input, the reference also retains sparse
+canonical TF-IDF in `obsm['X_epiagent_rdi_tfidf']`. For precomputed input,
+`X` already holds that matrix. This lets a later PCA comparison use the original
+transformation even if the researcher supplied peaks on a different feature axis.
+
+Request [integration evaluation](scientific-results-and-evaluation.md#reference-integration-and-query-mapping)
+separately or as a downstream step. Only batch scores use scIB. For scIB 1.1.7
+the iLISI executable must run on the host. To build it locally follow the README
+in `scib/knn_graph`. kBET requires R with kBET, rpy2 and anndata2ri.
 
 In Native Functions select an individual EpiAgent module callable. For a
 pretrained `EpiAgent_BC`, choose the backbone resource and supply the batch
@@ -260,9 +264,11 @@ The default `k=20` must fit the reference population. Each query has K neighbors
 by squared Euclidean distance and K by cosine similarity in the 512-dimensional
 embedding space. The two predictions use independent pandas mode votes. The
 recorded reference label column supplies both votes when complete. Missing or
-incomplete reference labels retain all reference cells for mapping. Omitting
-`query_truth_label` still allows both predictions. When provided, this original
-query column is used only to evaluate the completed predictions. The structured evaluation identifies the two query-label comparisons.
+incomplete reference labels retain all reference cells for mapping. The
+original query annotations stay in the mapped H5AD. The mapping summary reports
+prediction counts and the fraction of identical L2 and cosine votes. Accuracy
+requires an independent `evaluate_cell_predictions` classification step for
+each requested method against the selected query labels.
 
 For a read-only follow-up, AI Research offers the unique result of the active
 scientific Revision, including after conversational turns. An explicit result
@@ -388,8 +394,8 @@ Independent evaluation plots valid native Pearson values by sampling unit and
 reports undefined counts. UFE publishes its embeddings. A requested projection
 uses the existing representation visualization workflow.
 
-RDI shows the three representation-specific UMAPs by batch and, with suitable
-annotations, by cell type. Integration metrics remain in the structured results.
+The independent integration evaluation can show the requested representations
+by batch and by an optional annotation. Its own publication holds the scores and settings.
 OSP prediction retains its descriptive signal and available change plots.
 Independent evaluation publishes signal and change fits, available direction
 accuracy, a measured DA table and an optional three-state plot. Each published PNG has its own preview and download in the result gallery.

@@ -26,6 +26,13 @@ def declaration_registry(current=None):
     current = build_default_tool_registry() if current is None else current
     historical = {}
     replay_only = dict(function=_read_only, preparation_owner=None, durable_hooks=None)
+    if current.contains('map_query_data'):
+        mapping = current.get('map_query_data')
+        historical[mapping.name] = replace(mapping, **replay_only,
+            optional_arguments=dict(mapping.optional_arguments, query_truth_label=_argument(
+                (str,), observation_source='dataset', scientific_parameter=True, conversational_exact_string=True)),
+            semantic_planning=replace(mapping.semantic_planning, consumer_ports=(
+                *mapping.semantic_planning.consumer_ports, _semantic_argument_port('query_truth_label', required=False))))
     if current.contains('predict_osp_response'):
         prediction = current.get('predict_osp_response')
         historical[prediction.name] = replace(prediction, **replay_only,
@@ -76,7 +83,8 @@ def declaration_registry(current=None):
 def recorded_registry(registry, step):
     """Select the declaration reader only for a retired input on an accepted step."""
     args = step.arguments
-    if (step.tool_name == 'predict_osp_response' and 'ot_max_iterations' in args
+    if (step.tool_name == 'map_query_data' and 'query_truth_label' in args
+            or step.tool_name == 'predict_osp_response' and 'ot_max_iterations' in args
             or step.tool_name == 'evaluate_cell_predictions' and
             ('classification_figure' in args or 'classification_figures' in args)
             or step.tool_name == 'summarize_cell_observations' and args.get('figure') == 'sankey'):

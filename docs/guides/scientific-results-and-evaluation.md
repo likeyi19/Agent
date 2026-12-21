@@ -8,9 +8,70 @@ Follow-up questions can refer to the saved answer from an earlier turn. Empirica
 
 Scientific Guidance uses the same generation and citation contract for explanations, including syntheses across up to four selected results. A researcher can discuss an analysis proposal before selecting it. Each option retains its original identity and readable evidence targets. Starting an option hands the selected capability to ordinary planning and preparation, which check the accepted inputs and request missing information. Figures and downloads remain available in the result panel.
 
+## Reference integration and query mapping
+
+AI Research can plan a requested evaluation after analysis in the same Run or
+use a selected saved result in a later turn. Integrating a reference and mapping
+a query each finish with their own verified scientific publication. Labels in
+the input never initiate a benchmark. A failed evaluation leaves the inputs
+intact. A combined Run can still fail overall. The usual failed-step rules
+allow reuse of verified inputs consumed by the failed step. For independent
+accepted Revisions, submit analysis and evaluation as separate requests.
+
+### Evaluating a saved reference
+
+Select the integrated H5AD from `integrate_reference_data` for
+`evaluate_reference_integration`. Choose one or more `metrics` and optionally
+`representations` as lists or comma-separated values. The default representation
+is `integrated`. Also available are `zero_shot` and `pca`. For example, ask
+“Compare integrated and zero_shot using iLISI” or “Integrate by study, then
+report ARI against cell_type at resolution 0.8 and plot UMAP.”
+
+| Requested analysis | What it uses |
+| --- | --- |
+| `nmi`, `ari`, `ami`, `homogeneity` | Leiden partition and complete biological annotations selected by `label_key`. NMI and AMI use arithmetic averaging. |
+| `kBET` | Native scaled scIB batch mixing within complete `label_key` strata. |
+| `iLISI` | Native scaled scIB graph LISI with recorded batches, k0 90 and no subsampling. No annotation required. |
+| `umap` | Independently fitted Scanpy layouts colored by batch and optionally by `label_key`. Axes differ across panels. |
+
+Clustering uses fixed `resolution` (default 1.0) or an independently specified
+`target_cluster_count`. The latter searches 0.05 through 8.0 by 0.05 with
+0.001 steps across crossings. Neither the count nor the resolution comes from
+evaluation labels. Graphs use up to 15 neighbors for embeddings and 10 for PCA,
+capped at the number of cells minus one. The seed defaults to the recorded RDI seed.
+The PCA baseline uses up to 50 components on up to 50,000 cCREs ranked by
+summed native TF-IDF. Batch metrics use scIB embedding mode with its own graphs.
+Unavailable scores carry reasons and have no numerical interpretation.
+
+`metrics.json` records settings and scores. `comparison.h5ad` contains the
+selected embeddings, batch, selected annotation and any requested partitions
+and layouts. Select that comparison to reuse a computed PCA. The original
+reference retains the full observations and measurement matrix. Ordinary PCA,
+neighbors, UMAP and Leiden remain available through native analysis. Use
+`evaluate_cell_clustering` for an existing fixed partition.
+
+### Evaluating mapped queries
+
+`map_query_data` uses only reference annotations for voting. A mapping without
+usable reference annotations still provides embeddings and both neighbor lists.
+Agreement between predictions cannot establish accuracy. For explicit
+classification, select the mapped query as the prediction source and specify
+the original query truth field as `reference_label` or supply a separate
+cell-ID-aligned reference. Use `prediction_label` to select any prediction
+column, including one already in the query before mapping. This also works
+when mapping produced no transferred labels. When only the method is named,
+the planner can select the published L2 or cosine role (`prediction_method`)
+without guessing a column name or neighbor count. Comparing two prediction
+fields measures label agreement. Only independent reference labels support
+an accuracy interpretation.
+For both methods request two `evaluate_cell_predictions` classification steps
+using the same mapping. For example, “Map this query, then evaluate L2 and
+cosine separately against the query’s curated_type column.” Each assessment
+has its own scores, alignment and figures.
+
 ## Fixed cell annotation evaluation
 
-`evaluate_cell_predictions` accepts label observations in the same H5AD, in separate H5ADs, or in CSV or TSV label tables with an explicit cell ID column. An accepted prediction with one producer-owned label field supplies that field automatically. The researcher can select any actual label field, including one of several distinct published annotations. Separate inputs may differ in feature space and ordering. All selected prediction IDs must exist uniquely in the reference. Additional reference cells are reported in the coverage denominator.
+`evaluate_cell_predictions` accepts label observations in the same H5AD, in separate H5ADs, or in CSV or TSV label tables with an explicit cell ID column. Agent can resolve a unique producer-declared prediction or the sole label field of a separately selected source. In a shared dataset, a remaining metadata column alone does not establish either role. If the role is unclear, Agent asks for the field or a separate reference. The researcher can select any actual label field, including one of several distinct published annotations. Separate inputs may differ in feature space and ordering. All selected prediction IDs must exist uniquely in the reference. Additional reference cells are reported in the coverage denominator.
 
 Original evaluation compares the labels as stored and requires no ontology. Standardized evaluation also reports a separate score after applying unambiguous Marker identities, accepted annotation identity metadata, or exact evaluation-scoped declarations keyed by `prediction` and `reference`. Unresolved labels retain their original comparison identity. Hierarchical evaluation additionally reports exact biological identity, strict broader compatibility, finer predictions that the reference cannot establish, unavailable labels and unresolved relationships. A shared ancestor supplies no exact credit. The managed Cell Ontology graph provides `is_a` relationships. A researcher can declare specific incompatible pairs for this evaluation. Other non-nested concepts remain unresolved.
 

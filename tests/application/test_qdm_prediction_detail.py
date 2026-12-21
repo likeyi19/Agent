@@ -27,6 +27,8 @@ def publication(root, left, right, observed, ids, *, truth='cell_type'):
     pins = []
     provenance = dict(k=20, transfer_status='performed', query_truth_label=truth, n_query=len(ids),
                       visualization=dict(method='Scanpy joint UMAP'))
+    if truth is None:
+        del provenance['query_truth_label']
     manifest = dict(arguments=dict(output_dir=str(root)), profile=owner.profile, provenance=provenance)
     for name in owner.files(manifest):
         path = root / name
@@ -127,3 +129,13 @@ def test_generated_column_cannot_become_observed_label(app, tmp_path):
     assert view.status == 'unavailable' and not view.detail
     with pytest.raises(ValueError):
         validate_scientific_detail(dict(section=detail.section, subject=None, offset=0, limit=8), 'second')
+
+
+def test_mapping_only_detail(app, tmp_path):
+    result = publication(tmp_path / 'published', ['A'], ['B'], [], ['x'], truth=None)
+    rev, _, _ = accepted(app, QDM, overrides=result)
+    view = app.sessions.evidence('session', rev, 'output0', detail=DetailRequest('qdm_predictions'))
+    fact, = view.detail
+    value = fact.to_dict()['value']
+    assert value['records'] == [dict(query_cell_id='x', predicted_label_L2='A', predicted_label_cosine='B')]
+    assert 'observed_query_label' not in value['columns']

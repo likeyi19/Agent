@@ -567,3 +567,16 @@ def test_shared_download_rows_show_names_sizes_and_actions_without_technical_met
         'href': '/api/v1/sessions/s/revisions/r/scientific-artifacts/matrix',
         'filename': 'result.h5ad',
     }
+
+
+def test_integration_and_mapping_summaries_distinguish_accuracy_and_agreement():
+    labels = run_render("""
+      const facts = [
+        {field:'integration_metrics.X_epiagent_rdi.ari', key:'integration_metrics.X_epiagent_rdi.ari',
+          label:'Integrated EpiAgent · ARI'},
+        {field:'mapping_metrics.agreement',key:'agreement'},
+        {field:'metrics.accuracy', key:'accuracy',population:'cosine'},
+        {field:'metrics.accuracy', key:'label_agreement',population:'L2 / cosine'}];
+      return facts.map(fact => summaryFactLabel(fact, 'zh-CN'));
+    """)
+    assert labels == ['整合后的 EpiAgent · ARI', 'L2 与余弦预测一致率', 'cosine · 准确率', 'L2 / cosine · 标签一致率']

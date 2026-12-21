@@ -8,7 +8,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from agent.tools.analysis.prediction_evaluation import evaluate
+from agent.tools.analysis.categorical import qdm_columns, selected_observations
 from agent.tools.analysis.sequence_prediction import read, write
 from . import epiagent, epiagent_rdi
 
@@ -25,22 +25,19 @@ def _reference(manifest, result, label=None):
     if (read(training_pin['path'], training_pin['sha256']) != training
             or training['files']['model.pth'] != result['model_sha256']):
         raise ValueError('RDI training manifest or recorded model hash differs')
-    reference = ad.read_h5ad(result['analysis_path'], backed='r')
-    try:
-        link = reference.uns['epiagent_rdi']
+    import h5py
+    from anndata.io import read_elem
+    with h5py.File(result['analysis_path'], 'r') as handle:
+        link = read_elem(handle['uns/epiagent_rdi'])
         if (link['model_sha256'] != result['model_sha256']
                 or link['model_manifest_sha256'] != training_pin['sha256']):
             raise ValueError('Integrated reference does not belong to the selected RDI model and training manifest')
-        if REFERENCE_KEY not in reference.obsm:
-            raise ValueError(f'Integrated reference lacks {REFERENCE_KEY}')
-        embedding = reference.obsm[REFERENCE_KEY]
-        if (embedding.shape != (reference.n_obs, 512) or not np.isfinite(embedding).all()
-                or not reference.n_obs or not reference.obs_names.is_unique or not all(reference.obs_names)):
-            raise ValueError('Invalid integrated RDI embedding or reference cell identities')
-        fields = [label] if label in reference.obs else []
-        return ad.AnnData(obs=reference.obs[fields].copy(), obsm={REFERENCE_KEY: embedding}), training_pin['sha256']
-    finally:
-        reference.file.close()
+        fields = [label] if label in handle['obs'].attrs['column-order'] else []
+        obs = selected_observations(handle, fields)
+        embedding = read_elem(handle['obsm'][REFERENCE_KEY])
+        if embedding.shape != (len(obs), 512):
+            raise ValueError('Invalid integrated RDI embedding dimensions')
+        return ad.AnnData(obs=obs, obsm={REFERENCE_KEY: embedding}), training_pin['sha256']
 
 
 def _valid_label(value):
@@ -62,7 +59,7 @@ def _neighbors(path, query_ids, details):
                     table.writerow(entry + ([labels[idx]] if labels is not None else []))
 
 
-def _figure(joint, reference, query, columns, metrics, root, seed):
+def _figure(joint, reference, query, columns, root, seed):
     import scanpy as sc
     from .scientific_figures import composition, panels, save, umap_point_size
     neighbors = min(15, joint.n_obs - 1)
@@ -98,23 +95,15 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
     label = options['reference_label'] if options['reference_label'] is not None else training['label_column']
     reference, training_sha = _reference(manifest, result, label)
     k = options['k']
-    if type(k) is not int or not 1 <= k <= reference.n_obs:
-        raise ValueError(f'k must be an integer between 1 and {reference.n_obs}, inclusive')
     if not 3 <= options['max_length'] <= training['architecture']['max_rank_embeddings']:
         raise ValueError('Query sequence length exceeds the supported RDI sequence range')
-    original = ad.read_h5ad(options['input_path'])
-    if (not original.n_obs or not original.obs_names.is_unique or not all(original.obs_names)
-            or not original.obs_names.equals(data.obs_names)):
-        raise ValueError('Query requires nonempty, unique cell IDs in original order')
+    original = epiagent_rdi.original_input(data, options, provenance)
     usable = label in reference.obs and all(_valid_label(v) for v in reference.obs[label])
     if options['reference_label'] is not None and not usable:
         raise ValueError('Selected reference label column is missing or incomplete')
-    columns = {metric: f'predicted_label_{metric}_k{k}' for metric in METHODS} if usable else {}
+    columns = qdm_columns(k) if usable else {}
     if QUERY_KEY in original.obsm or 'epiagent_qdm' in original.uns or set(columns.values()) & set(original.obs):
         raise ValueError('Query already contains selected QDM output fields')
-    # Track the original schema so generated prediction names cannot become truth.
-    original_fields = original.obs.columns
-
     _, sentences = epiagent_rdi.prepare_sentences(data, frequency, provenance)
     model = epiagent_rdi.load_model(result['model_path'], training['architecture'], options['device'], from_backbone=False)
     np.random.seed(options['seed'])
@@ -148,44 +137,16 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
     methods = dict(L2='IndexFlatL2: squared_l2_distance', cosine='normalize_L2 + IndexFlatIP: cosine_similarity')
     metrics = dict(n_reference=reference.n_obs, n_query=original.n_obs, k=k, methods=methods,
                    transfer_status='performed' if usable else 'unavailable: reference labels missing or incomplete',
-                   prediction_counts={}, evaluation={}, versions={name:metadata.version(name) for name in
+                   prediction_counts={}, versions={name:metadata.version(name) for name in
                        ('epiagent','faiss-cpu','torch','scanpy','pandas','numpy','scikit-learn','umap-learn')})
     for metric, column in columns.items():
         original.obs[column] = mapped.obs[column]
         metrics['prediction_counts'][metric] = original.obs[column].value_counts().to_dict()
 
-    truth = options['query_truth_label']
-    if truth is not None and truth not in original_fields:
-        raise ValueError('Selected independent query truth column is missing')
-    if not usable:
-        reason = 'Reference cell-type labels are unavailable; mapping completed without label transfer.'
-    elif truth is None:
-        reason = 'No independent query ground-truth label was supplied.'
-    elif not all(isinstance(v, str) and v.strip() for v in original.obs[truth]):
-        reason = 'The selected query ground-truth column is incomplete or invalid.'
-    elif not all(isinstance(v, str) for v in reference.obs[label]):
-        reason = 'Classification evaluation requires reference cell-type names.'
-    else:
-        reason = None
-    if reason is not None:
-        metrics['evaluation']['unavailable'] = reason
-    else:
-        for metric, column in columns.items():
-            scores = evaluate(original, original, dict(evaluation='classification',
-                prediction_label=column, reference_label=truth))
-            # Both sides of this evaluation are aligned query rows.
-            evaluated = {key:scores[key] for key in ('acc','macro_f1','kappa')}
-            undefined = [key for key,value in evaluated.items() if value is None]
-            if undefined:
-                evaluated['unavailable'] = {key:'Native classification score undefined for this label distribution'
-                                            for key in undefined}
-            metrics['evaluation'][metric] = dict(evaluated_query_cells=scores['n_cells'], **evaluated)
     if usable:
         metrics['agreement'] = float((original.obs[columns['L2']] == original.obs[columns['cosine']]).mean())
-    else:
-        metrics['agreement_unavailable'] = metrics['transfer_status']
     _neighbors(root/'neighbors.tsv.gz', original.obs_names, details)
-    viz = _figure(joint, reference.obs[label] if usable else None, original, columns, metrics, root, options['seed'])
+    viz = _figure(joint, reference.obs[label] if usable else None, original, columns, root, options['seed'])
     # Older accepted A1 publications already record the preparation route.
     reference_frequency = training.get('tfidf_frequency_usage',
         'precomputed_input_frequency_unverified' if training['preparation']=='ordered_native_tfidf' else 'applied_managed_frequency')
@@ -195,11 +156,10 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
         reference_frequency_usage=reference_frequency, vocabulary_sha256=training['resources']['vocabulary']['sha256'],
         managed_frequency_sha256=training['resources']['frequency']['sha256'], n_reference=reference.n_obs,
         n_query=original.n_obs, k=k, methods=methods, reference_label=label or '', transfer_status=metrics['transfer_status'],
-        query_truth_label=truth or '', evaluation=metrics['evaluation'], visualization=viz,
+        visualization=viz,
         reference_inference={key:training[key] for key in ('max_length','is_random','seed','inference_batch_size')},
         inference_overrides=options['explicit_inference'],
         inference=dict(inference, seed=options['seed'], batch_ids_supplied=False))
-    metrics['provenance'] = provenance
     original.uns['epiagent_qdm'] = provenance
     original.write_h5ad(root/'query.h5ad')
     write(root/'metrics.json', metrics)

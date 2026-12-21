@@ -728,7 +728,7 @@ def _owner(tool):
     if tool == QDM:
         files['query.h5ad'] = ('Mapped query cells and original accessibility', 'application/x-hdf5')
         files.update({'neighbors.tsv.gz': ('Ranked reference neighbors and FAISS scores', 'application/gzip'),
-                      'metrics.json': ('Mapping and prediction metrics', 'application/json'),
+                      'metrics.json': ('Mapping summary and prediction counts', 'application/json'),
                       'qdm.png': ('Query mapping in the reference embedding space', 'image/png')})
     if tool in cross.KINDS:
         files['metrics.json'] = ('Cross-species analysis evidence','application/json')
@@ -745,7 +745,8 @@ def _owner(tool):
         figures += (HISTORICAL_FIGURES[tool],)
     old_profile = digest([kind, 'upstream representation learning v1'])
     figures_profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
-    profile = digest([kind, 'prediction only v3']) if tool == OSP_PREDICT else figures_profile
+    profile = {OSP_PREDICT: digest([kind, 'prediction only v3']),
+               RDI: digest([kind, 'integration only v3'])}.get(tool, figures_profile)
     def publication_files(value):
         if tool == PROJECT:
             return set(files)
@@ -843,12 +844,16 @@ def _owner(tool):
                 required.remove('classification-umap.png')
             return required
         if value['profile'] != old_profile and tool == RDI:
-            required = {'rdi-batch.png','reference.h5ad','model.pth','classifier.pth','matching.tsv','metrics.json','training.json'}
+            required = {'reference.h5ad', 'model.pth', 'classifier.pth', 'matching.tsv', 'training.json'}
+            if value['profile'] == figures_profile:
+                required.update(('rdi-batch.png', 'metrics.json'))
+            else:
+                required.update(('training_history.tsv', 'training_summary.json'))
             return required.union(value['output_files'])
         return value['output_files']
 
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
-        profile=profile, historical_profiles=(old_profile, figures_profile) if tool == OSP_PREDICT else
+        profile=profile, historical_profiles=(old_profile, figures_profile) if tool in (OSP_PREDICT, RDI) else
             (old_profile,) if titles and tool not in ko.TOOLS else (),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=publication_files,
         arguments=_serialize, outputs=outputs)
@@ -976,7 +981,7 @@ def integrate_reference_data(input_path, output_dir, method, species, assembly, 
 
 def map_query_data(input_path, output_dir, method, species, assembly, trained_model_path,
                    trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
-                   k=20, reference_label=None, query_truth_label=None, batch_size=None,
+                   k=20, reference_label=None, batch_size=None,
                    max_length=None, seed=None, is_random=None, device=None):
     return execute(QDM, locals())
 

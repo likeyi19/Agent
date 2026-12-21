@@ -83,6 +83,16 @@ def prepare_sentences(data, frequency, provenance):
     return tfidf, sentences
 
 
+def original_input(data, options, provenance):
+    # Ordered routes already hold the complete source in this private worker.
+    if provenance['preparation'] in ('ordered_native_tfidf', 'ordered_cCRE_matrix'):
+        return data
+    original = ad.read_h5ad(options['input_path'])
+    if not original.obs_names.equals(data.obs_names):
+        raise ValueError('Prepared cell order differs from input')
+    return original
+
+
 def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     from epiagent.dataset import (CellDatasetForRDI, TestCellDatasetForRDI, collate_fn_for_RDI,
                                   collate_fn_for_RDI_test)
@@ -90,7 +100,6 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     from epiagent.model import classifier
     from epiagent.train import fine_tune_epiagent_for_RDI
     from epiagent.utils import _rdi_batch_encoder, generate_adata_for_RDI
-    from agent.tools.analysis.clustering_evaluation import reference_integration_evaluation
 
     batch = options['batch_label']
     label = options['label_column']
@@ -98,11 +107,6 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         label = 'cell_type'
     if batch not in data.obs or label is not None and label not in data.obs:
         raise ValueError('Selected batch or cell type observation column is missing')
-    if not data.obs_names.is_unique or data.obs[batch].isna().any():
-        raise ValueError('Reference requires unique cell IDs and complete batch labels')
-    counts = data.obs[batch].value_counts()
-    if len(counts[counts > 0]) < 2 or counts[counts > 0].min() < 2:
-        raise ValueError('RDI requires at least two observed batches with at least two cells each')
     encoder = _rdi_batch_encoder(data.obs[batch])
     ids = encoder.transform(data.obs[batch].to_numpy())
     classes = encoder.classes_.tolist()
@@ -110,11 +114,12 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         raise ValueError('RDI batch labels must be finite and nonempty')
     if options['max_length'] > 8192 or options['max_length'] < 3:
         raise ValueError('RDI sequence length must be between 3 and 8192')
-    original = ad.read_h5ad(options['input_path'])
-    if not original.obs_names.equals(data.obs_names):
-        raise ValueError('Prepared reference cell order differs from input')
-    keys = ('X_epiagent_zero_shot', 'X_epiagent_rdi', 'X_epiagent_rdi_pca')
-    if (set(keys) | {key + '_umap' for key in keys}) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
+    original = original_input(data, options, provenance)
+    keys = ('X_epiagent_zero_shot', 'X_epiagent_rdi')
+    # Retain native TF-IDF only where X contains a different measurement or axis.
+    tfidf_slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
+    slots = keys if tfidf_slot == 'X' else (*keys, tfidf_slot)
+    if set(slots) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
         raise ValueError('Input already contains RDI output representations or provenance')
     tfidf, sentences = prepare_sentences(data, frequency, provenance)
     tfidf.obs = data.obs[[batch]].copy()
@@ -153,7 +158,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     if not hasattr(model, '_agent_resume'):
         torch.save(model.state_dict(), root/'model.pth')
         torch.save(batch_classifier.state_dict(), root/'classifier.pth')
-    phase('evaluating_reference')
+    phase('embedding_inference')
     test = TestCellDatasetForRDI(sentences, max_length=common['max_length'], is_random=True, batch_ids=ids.tolist())
     inference_loader = DataLoader(test, batch_size=common['batch_size'], collate_fn=collate_fn_for_RDI_test)
     # Start the final inference from its recorded seed so it can be replayed independently.
@@ -187,7 +192,8 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     original.uns['epiagent_rdi'] = dict(provenance, model_sha256=record['files']['model.pth'],
         model_manifest='training.json', model_manifest_sha256=manifest_sha, batch_label=batch,
         batch_values=classes, inference_batch_size=common['batch_size'], is_random=True)
-    metrics = reference_integration_evaluation(original, tfidf, keys, batch, label, root, options['seed'])
-    write(root/'metrics.json', metrics)
+    original.uns['epiagent_rdi'].update(tfidf_slot=tfidf_slot, vocabulary_sha256=bindings['vocabulary']['sha256'])
+    if tfidf_slot != 'X':
+        original.obsm[tfidf_slot] = tfidf.X
     original.write_h5ad(root/'reference.h5ad')
     return record

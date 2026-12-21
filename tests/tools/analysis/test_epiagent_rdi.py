@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import anndata as ad
 import numpy as np
@@ -111,20 +112,6 @@ def test_trainer_crosses_epoch_boundary_and_counts_each_optimizer(tmp_path):
         classifier_optimizer_updates=3, amp_skipped_updates=0, classifier_amp_skipped_updates=0)
 
 
-def test_unlabeled_reference_evaluation(tmp_path):
-    from agent.tools.analysis.clustering_evaluation import reference_integration_evaluation
-    data = reference()
-    del data.obs['cell_sentences']
-    keys = ('zero','rdi','pca')
-    for key in keys[:2]:
-        data.obsm[key] = data.obsm['latent']
-    summary = reference_integration_evaluation(data,data,keys,'study',None,tmp_path,0)
-    for result in summary['representations'].values():
-        assert 'nmi' not in result and 'ari' not in result
-        assert 'unavailable' in result['batch_metrics']['kBET']
-    assert (tmp_path/'rdi-batch.png').is_file()
-
-
 def test_missing_default_batch_column_requests_the_source_field():
     from types import SimpleNamespace
     from agent.tools.analysis.cell_representation import _prepare_measurement
@@ -193,3 +180,244 @@ def test_rdi_frequency_usage_tracks_actual_preprocessing(tmp_path, monkeypatch, 
         epiagent_rdi.integrate(data, None, frequency, tmp_path, options, provenance, {})
     expected = 'precomputed_input_frequency_unverified' if precomputed else 'applied_managed_frequency'
     assert provenance['tfidf_frequency_usage'] == expected
+
+
+def controlled_reference(tmp_path, monkeypatch, annotated):
+    from functools import partial
+    from types import SimpleNamespace
+    import torch
+    from epiagent import dataset, train, tokenization
+    from agent.tools.analysis import cell_representation as owner, integration_evaluation as evaluation
+    from agent.tools.models import epiagent_rdi
+    from agent.tools._file_identity import file_closure
+
+    class Encoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.token = torch.nn.Embedding(12, 512)
+
+        def forward(self, input_ids, batch_ids=None, **kwargs):
+            features = self.token(input_ids[:, 1:2])
+            if batch_ids is not None:
+                features = features + batch_ids[:, None, None]
+            result = dict(transformer_outputs=features)
+            if kwargs.get('calculate_cca_loss'):
+                result.update(cca_loss=features.square().mean(), sr_loss=features.abs().mean())
+            return result
+
+    data = reference()
+    data.var_names = [f'chr1:{i}-{i+1}' for i in range(7)]
+    if annotated:
+        data.obs['cell_type'] = ['B', 'B', 'T', 'T', 'B', 'B', 'T']
+    source = tmp_path/'source.h5ad'
+    data.write_h5ad(source)
+    (tmp_path/'vocabulary').write_text(''.join(f'chr1\t{i}\t{i+1}\n' for i in range(7)))
+    (tmp_path/'checkpoint').write_bytes(b'controlled encoder')
+    np.save(tmp_path/'frequency.npy', np.ones(7))
+    files = file_closure([tmp_path/name for name in ('vocabulary', 'checkpoint', 'frequency.npy')])
+    bindings = {Path(row['path']).stem: row for row in files}
+    resource = dict(method='epiagent', species='human', assembly='hg38', files=bindings)
+    entry = dict(resource=resource, id='fixture', files=files, kind='representation_model')
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(get=lambda _: entry, entries=lambda: [entry]))
+    def load_encoder(checkpoint, config, device, *, from_backbone):
+        model = Encoder()
+        if not from_backbone:
+            model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
+        return model
+
+    monkeypatch.setattr(epiagent_rdi, 'load_model', load_encoder)
+    monkeypatch.setattr(dataset, 'CellDatasetForRDI', partial(dataset.CellDatasetForRDI, num_cCRE=7))
+    monkeypatch.setattr(tokenization, 'tokenization', partial(tokenization.tokenization, num_cCREs=7))
+    monkeypatch.setattr(train, 'fine_tune_epiagent_for_RDI', partial(train.fine_tune_epiagent_for_RDI, is_logging=False))
+    root = tmp_path/'integration'
+    args = dict(input_path=str(source), output_dir=str(root), method='epiagent', species='human',
+                assembly='hg38', model_resource_id='fixture', batch_label='study', device='cpu',
+                steps=1, warmup_steps=1, log_steps=1, matrix_semantics='native_tfidf' if annotated else 'peak_counts')
+    monkeypatch.setattr(owner, 'call', lambda operation, args, local: local())
+    monkeypatch.setattr(evaluation, 'call', lambda operation, args, local: local())
+    return data, args
+
+
+@pytest.mark.parametrize('annotated', [False, True])
+def test_reference_publication_then_requested_comparison(tmp_path, monkeypatch, annotated):
+    from types import SimpleNamespace
+    from agent.tools.analysis import cell_representation as owner, integration_evaluation as evaluation
+    from agent.tools._file_identity import file_sha256
+    from agent.orchestration import (AgentPlan, AgentRequest, AgentRuntime, FileRunStore, PlanStep,
+                                     RunStatus, StepOutputRef, build_default_tool_registry)
+    from agent.orchestration.prior_outputs import bind_output, companion_output_bindings
+    data, args = controlled_reference(tmp_path, monkeypatch, annotated)
+    root = Path(args['output_dir'])
+    registry = build_default_tool_registry()
+    store = FileRunStore(tmp_path/'store')
+    steps = [PlanStep('rdi', owner.RDI, args)]
+    if not annotated:
+        steps.append(PlanStep('compare', evaluation.TOOL, dict(input_path=StepOutputRef('rdi', 'analysis_path'),
+            output_dir=str(tmp_path/'failed'), metrics='ARI', label_key='missing'), ('rdi',)))
+    plan = AgentPlan('integration', 'request', 'fixture', tuple(steps))
+    runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request, registry: plan), registry=registry, run_store=store)
+    run = runtime.run(AgentRequest('request', 'Integrate reference', {}))
+    assert run.steps and run.steps[0].verification.passed, run.errors
+    assert run.status is (RunStatus.SUCCEEDED if annotated else RunStatus.FAILED)
+    result = run.steps[0].result
+    dataset_binding = bind_output(store, registry, run.run_id, 'rdi', 'dataset')
+    assert dataset_binding.manifest_sha256 == result['manifest_sha256']
+    if annotated:
+        from agent.report.evidence import build_analysis_evidence
+        from agent.report.analysis_report import build_analysis_report
+        evidence = build_analysis_evidence(run, tmp_path/'evidence', registry=registry)
+        report = build_analysis_report(run, evidence, tmp_path/'report', registry=registry)
+        text = Path(report['report_path']).read_text()
+        assert 'X_epiagent_zero_shot' in text and 'Integration metrics' not in text
+        model, = companion_output_bindings(dataset_binding, store, registry)
+        assert model.source_port == 'model' and companion_output_bindings(model, store, registry) == (dataset_binding,)
+    assert not (root/'metrics.json').exists() and not list(root.glob('rdi-*.png'))
+    saved = ad.read_h5ad(result['analysis_path'])
+    assert set(saved.obsm) == {'latent', 'X_epiagent_rdi', 'X_epiagent_zero_shot'} | (
+        set() if annotated else {'X_epiagent_rdi_tfidf'})
+    assert saved.obs_names.equals(data.obs_names) and set(saved.obs) == set(data.obs)
+    assert (saved.X != data.X).nnz == 0
+    training = json.loads((root/'training.json').read_text())
+    assert training['label_column'] == ('cell_type' if annotated else None)
+    assert training['is_random'] and training['classifier_optimizer_updates'] == training['optimizer_updates'] == 1
+    assert (root/'matching.tsv').is_file()
+    assert len(pd.read_csv(root/'training_history.tsv', sep='\t')) == 1
+    assert not np.array_equal(saved.obsm['X_epiagent_rdi'], saved.obsm['X_epiagent_zero_shot'])
+    options = dict(input_path=result['analysis_path'], output_dir=str(tmp_path/'evaluation'))
+    if annotated:
+        options.update(metrics=['NMI', 'ARI', 'UMAP'], label_key='cell_type',
+                       representations=['zero_shot', 'integrated', 'pca'])
+    else:
+        options.update(metrics='umap', representations='pca')
+    report = evaluation._execute(options, 'eval')
+    evaluation.verify_result(options, report)
+    scores = json.loads(Path(report['metrics_path']).read_text())['representations']
+    comparison = ad.read_h5ad(report['analysis_path'])
+    assert comparison.obs_names.equals(saved.obs_names)
+    assert set(scores) == (set(evaluation.KEYS.values()) if annotated else {'X_epiagent_rdi_pca'})
+    for key, values in scores.items():
+        assert ('ari' in values) == annotated and 'ami' not in values and 'kBET' not in values
+        assert key + '_umap' in comparison.obsm
+    assert (tmp_path/'evaluation/rdi-batch.png').is_file()
+    assert (tmp_path/'evaluation/rdi-cell-types.png').exists() == annotated
+    if annotated:
+        monkeypatch.setattr(evaluation, '_pca', lambda *args: pytest.fail('PCA already available'))
+        later = evaluation._execute(dict(input_path=report['analysis_path'], output_dir=str(tmp_path/'later'),
+            representations='pca', metrics='homogeneity', label_key='cell_type', resolution=.8), 'later')
+        summary = json.loads(Path(later['metrics_path']).read_text())
+        assert summary['pca_source'] == 'stored'
+        assert summary['representations']['X_epiagent_rdi_pca']['resolution'] == .8
+    assert result['analysis_sha256'] == file_sha256(result['analysis_path'])
+    owner.OWNERS[owner.RDI].verify_result(args, result)
+
+
+def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monkeypatch):
+    from agent.application import ResearchAgentApplication
+    from agent.orchestration import LLMPlanner
+    from agent.tools.analysis import cell_representation as owner, integration_evaluation as comparison, prediction_evaluation as classification
+    from agent.tools._file_identity import file_sha256
+
+    data, args = controlled_reference(tmp_path, monkeypatch, True)
+    del args['output_dir']
+    data.obs_names = [f'q{i}' for i in range(len(data))]
+    data.write_h5ad(tmp_path/'query.h5ad')
+    monkeypatch.setattr(classification, 'call', lambda operation, args, local: local())
+
+    def source(target, kind, **kw):
+        return dict(target=target, source=dict(kind=kind, **kw))
+
+    def step(name, tool, *sources):
+        return dict(step_id=name, tool=tool, sources=list(sources), control_dependencies=[])
+
+    class Script:
+        model_id = 'scripted:session'
+        def complete(self, *, prompt, response_schema):
+            request = json.loads(prompt)
+            if 'turn_schema_version' in request:
+                self.offers = request['dialogue'].get('planning_context', [])
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
+                    target=self.steps[0]['tool'], context='current' if self.offers else 'none')))
+            if 'selection_schema_version' in response_schema.get('properties', {}):
+                return json.dumps(dict(selection_schema_version=1, decision=dict(kind='select',
+                    capability_ids=list(request['capabilities']))))
+            if 'semantic_prompt_version' in request:
+                for op in self.steps:
+                    for row in op['sources']:
+                        if row['source']['kind'] == 'context':
+                            port = row['source']['handle']
+                            item, = [o for o in request['active_outputs'] if o['source_port'] == port]
+                            row['source']['handle'] = item['handle']
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.steps)))
+            if 'output_selection_schema_version' in request:
+                return json.dumps(dict(outputs=[dict(step_id=op['step_id'], name=op['step_id'],
+                    output_key='analysis_path' if op['tool'] in (owner.RDI, owner.QDM) else 'metrics_path')
+                    for op in self.steps]))
+            if 'dialogue_schema_version' in request:
+                return json.dumps(dict(support='insufficient_evidence', paragraphs=[dict(kind='limitation',
+                    text='Controlled session test.', citations=[], comparisons=[])]))
+            raise AssertionError(tuple(request))
+
+    model = Script()
+    workspace = tmp_path/'workspace'
+    app = ResearchAgentApplication(workspace, planner=LLMPlanner(model))
+    app.sessions.create('s')
+
+    def submit(turn, inputs, steps, text):
+        model.steps = steps
+        app = ResearchAgentApplication(workspace, planner=LLMPlanner(model))
+        outcome = app.sessions.respond('s', turn, text, interpreter=model, expected_generation=0,
+            execution_inputs=inputs, submission=dict(request=dict(inputs=inputs), profile_id='scripted'))
+        state = app.sessions.load('s')
+        assert state.turns and state.turns[-1].turn_id == turn, (outcome, state.interactions[-1].admitted)
+        return outcome, app.run_store.load(state.turns[-1].run_id)
+
+    failed_inputs = []
+
+    def fail(arguments, execution_identity):
+        failed_inputs.append(arguments['input_path'])
+        raise ValueError('Controlled downstream evaluation failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison, '_execute', fail)
+        outcome, integration = submit('integration', dict(args, metrics='ARI', label_key='cell_type'), [
+            step('rdi', owner.RDI, source('dataset', 'input', input='input_path')),
+            step('comparison', comparison.TOOL, source('dataset', 'step_port', step='rdi', source_port='dataset'))],
+            'Integrate the reference and calculate ARI against cell_type.')
+    assert outcome.status == 'failed' and integration.steps[0].verification.passed
+    rdi = integration.steps[0].result
+    with monkeypatch.context() as patch:
+        patch.setattr(classification, '_execute', fail)
+        outcome, mapping = submit('mapping', dict(input_path=str(tmp_path/'query.h5ad'), k=2,
+            species='human', assembly='hg38', method='epiagent', matrix_semantics='native_tfidf', reference_label='cell_type'), [
+            step('qdm', owner.QDM, source('dataset', 'input', input='input_path'), source('model', 'context', handle='model')),
+            step('evaluate', classification.TOOL, source('predictions', 'step_port', step='qdm', source_port='dataset'),
+                 source('evaluation', 'registered_choice', choice='classification'),
+                 source('reference_label', 'input', input='reference_label'),
+                 source('prediction_method', 'registered_choice', choice='L2'))],
+            'Map this query with the completed RDI model and evaluate L2 against query cell_type.')
+    assert {row['source_port'] for row in model.offers} == {'model', 'dataset'}
+    assert outcome.status == 'failed' and mapping.steps[0].verification.passed
+    qdm = mapping.steps[0]
+    assert failed_inputs == [rdi['analysis_path'], qdm.result['analysis_path']]
+    assert qdm.resolved_arguments['trained_model_path'] == rdi['manifest_path']
+    assert qdm.resolved_arguments['trained_model_sha256'] == rdi['manifest_sha256']
+    assert ad.read_h5ad(qdm.result['analysis_path']).uns['epiagent_qdm']['reference_sha256'] == rdi['analysis_sha256']
+    outcome, evaluation = submit('evaluate', dict(reference_label='cell_type'), [
+        step(method, classification.TOOL, source('predictions', 'context', handle='dataset'),
+             source('evaluation', 'registered_choice', choice='classification'),
+             source('reference_label', 'input', input='reference_label'),
+             source('prediction_method', 'registered_choice', choice=method)) for method in ('L2', 'cosine')],
+        'Evaluate both predictions on the saved query against cell_type.')
+    assert outcome.status == 'activated', outcome
+    assert len(evaluation.steps) == 2
+    for result in evaluation.steps:
+        assert result.resolved_arguments['input_path'] == qdm.result['analysis_path']
+        assert result.verification.passed
+    assert file_sha256(rdi['model_path']) == rdi['model_sha256']
+    assert file_sha256(qdm.result['analysis_path']) == qdm.result['analysis_sha256']
+
+    from agent.application.scientific_context import accepted_objects
+    revision, = app.sessions.load('s').revisions
+    for _, dependencies in accepted_objects(app.sessions, [revision]).values():
+        assert {(item.tool_name, item.source_port) for item in dependencies} >= {
+            (owner.QDM, 'dataset'), (owner.RDI, 'model'), (owner.RDI, 'dataset')}

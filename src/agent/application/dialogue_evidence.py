@@ -46,7 +46,9 @@ EVIDENCE_SCOPE_LIMITATIONS = (
 # Reviewed scope explanations only, not new scores, biological interpretations,
 # or method implementations. Values and method parameters remain evidence facts.
 RESULT_LIMITATIONS = {
-    'map_query_data': 'Reference labels supply the neighbor votes. Agreement compares the two predictions. Accuracy, macro-F1 and kappa evaluate them against the selected original query annotation.',
+    'evaluate_cell_predictions': 'Classification compares the selected fields by cell identity. Check evaluation_fields for both roles. Agreement with another prediction does not establish accuracy against independent truth.',
+    'evaluate_reference_integration': 'Clustering agreement uses the selected annotation. Scaled scIB kBET measures batch mixing within labels and iLISI measures mixing without labels. Higher scaled values indicate better mixing. Independently fitted UMAP axes cannot be compared pointwise.',
+    'map_query_data': 'Reference labels supply the neighbor votes. Agreement compares L2 and cosine predictions and does not measure accuracy. Only historical mappings may include inline evaluation against a selected query annotation.',
     'inspect_scATAC_fragments': 'Structural observations cover only the inspected prefix unless reached_eof is true. Distinct barcode strings are not cells. Reference compatibility, processing history, index correspondence and QC readiness are not established.',
     'compute_scATAC_qc': 'QC describes observed barcodes; it does not select barcodes or statistically call cells.',
     'select_scATAC_cells': 'QC selection applies explicit thresholds. Selected barcodes are candidate cells, not a statistical cell-calling result. These historical Agent thresholds use the recorded custom QC method; they are not SnapATAC2 defaults, universal biological optima or ArchR-equivalent scores. An empty selection means no barcode met these criteria; thresholds are not automatically lowered.',
@@ -912,7 +914,7 @@ def _qdm_predictions(result, request):
     import h5py
     import pandas as pd
     from agent.tools._file_identity import checked_file, snapshots, unchanged
-    from agent.tools.analysis.categorical import selected_observations
+    from agent.tools.analysis.categorical import qdm_columns, selected_observations
     from agent.tools.analysis.cell_representation import OWNERS, QDM
 
     owner = OWNERS[QDM]
@@ -926,9 +928,9 @@ def _qdm_predictions(result, request):
     provenance = manifest['provenance']
     if provenance['transfer_status'] != 'performed':
         raise _Unavailable('qdm_predictions_unavailable')
-    k = provenance['k']
-    left, right = f'predicted_label_L2_k{k}', f'predicted_label_cosine_k{k}'
-    truth = provenance['query_truth_label'] or None
+    columns = qdm_columns(provenance['k'])
+    left, right = columns['L2'], columns['cosine']
+    truth = provenance.get('query_truth_label') or None
     if truth in (left, right):
         raise _Unavailable('detail_result_binding_mismatch')
     before = snapshots((path, query))
@@ -946,15 +948,20 @@ def _qdm_predictions(result, request):
     records = []
     for cell, row in zip(page.index, page.itertuples(index=False, name=None)):
         l2, cosine = row[:2]
-        observed = row[2] if truth else None
-        if pd.isna(observed) or isinstance(observed, str) and not observed.strip():
-            observed = None
-        records.append(dict(query_cell_id=cell, observed_query_label=observed,
-                            predicted_label_L2=l2, predicted_label_cosine=cosine,
-                            l2_matches_observed_label=None if observed is None else l2 == observed,
-                            cosine_matches_observed_label=None if observed is None else cosine == observed))
+        record = dict(query_cell_id=cell, predicted_label_L2=l2, predicted_label_cosine=cosine)
+        if 'query_truth_label' in provenance:
+            observed = row[2] if truth else None
+            if pd.isna(observed) or isinstance(observed, str) and not observed.strip():
+                observed = None
+            record.update(observed_query_label=observed,
+                          l2_matches_observed_label=None if observed is None else l2 == observed,
+                          cosine_matches_observed_label=None if observed is None else cosine == observed)
+        records.append(record)
+    fields = dict(predicted_label_L2=left, predicted_label_cosine=right)
+    if 'query_truth_label' in provenance:
+        fields['observed_query_label'] = truth
     value = dict(n_query=len(frame), n_matching=len(frame) - differing, n_differing=differing,
-                 columns=dict(observed_query_label=truth, predicted_label_L2=left, predicted_label_cosine=right),
+                 columns=fields,
                  requested_cell=request.subject, offset=request.offset, total_selected=len(selected),
                  records=records, omitted_records=len(selected)-len(records))
     if len(_bytes(value)) > MAX_FACT_BYTES:
@@ -1396,6 +1403,9 @@ EXECUTION_DURATION_FIELDS = frozenset(('runtime_seconds',))
 
 
 def metric_dimension_label(tool, field):
+    if tool == 'evaluate_reference_integration' and field.startswith('integration_metrics.'):
+        from agent.tools.analysis.integration_evaluation import TITLES, KEYS
+        return next((TITLES[name] for name, key in KEYS.items() if key == field.split('.')[1]), None)
     if tool == 'evaluate_cell_predictions' and field.startswith('metrics.'):
         from agent.tools.analysis.prediction_evaluation import CORRELATION_TITLES
         metric, *subgroups = field.split('.')[1:]
@@ -1430,7 +1440,7 @@ def field_semantics(registry, tool, field, *, function=None):
         if dimension is not None:
             semantics.update(label=dimension if len(parts) == 2 else f"{dimension} · {parts[-1].replace('_', ' ').capitalize()}",
                              label_source='accepted_prediction_metrics', description=dimension + '.')
-    if tool == 'integrate_reference_data' and field.startswith('integration_metrics.'):
+    if tool in ('integrate_reference_data', 'evaluate_reference_integration') and field.startswith('integration_metrics.'):
         representation = field.split('.')[1]
         if representation in RDI_REPRESENTATION_MEANINGS:
             semantics.update(kind='integration_evaluation', description_source='reviewed_rdi_representation',
@@ -1465,7 +1475,7 @@ def field_semantics(registry, tool, field, *, function=None):
         semantics['description_source'] = 'reviewed_clustering_input_projection'
     if tool == 'map_query_data' and field == 'detail.qdm_predictions':
         semantics.update(kind='on_demand_prediction_comparison', description_source='accepted_qdm_observations',
-            description='Original query annotation and two predictions from the same published obs row. '
+            description='Two predictions from the same published query row. Only historical mappings may identify an observed query label. '
                         'Match flags use the selected annotation as evaluation reference; null means unavailable.')
     sequence_meanings = {
         'detail.attribution_profiles': 'Recorded signed extrema describe informative bases in each selected crop. Compare group profiles on the same sequence and position axis.',

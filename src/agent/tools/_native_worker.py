@@ -62,6 +62,9 @@ def main():
 
 
 def dispatch(operation, args):
+    if operation == 'evaluate_reference_integration':
+        from agent.tools.analysis.integration_evaluation import execute
+        return execute(**args)
     if operation == 'cell_prediction_evaluation':
         from agent.tools.analysis.prediction_evaluation import execute
         return execute(**args)

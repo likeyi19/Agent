@@ -365,7 +365,7 @@ def _reference_label(path, requested, *, context=None, arguments=None):
 
 
 def evaluate_cell_predictions(input_path, reference_path=None, *, output_dir, evaluation, reference_label=None,
-                              prediction_label=None, reference_model_resource_id=None, control_label=None,
+                              prediction_label=None, prediction_method=None, reference_model_resource_id=None, control_label=None,
                               stimulated_label=None, ot_max_iterations=None, visualize_states=None,
                               context_column=None, reference_matrix_semantics=None, reference_assembly=None,
                               classification_mode=None, label_mappings=None, incompatible_pairs=None,

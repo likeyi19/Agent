@@ -117,16 +117,13 @@ def test_rdi_publication_cross_links(tmp_path, fault):
             _reference(manifest,result)
 
 
-@pytest.mark.parametrize('labels,truth_key,truth_values,unavailable', [
-    (None, 'truth', ['a','b'], 'Reference cell-type labels are unavailable; mapping completed without label transfer.'),
-    (['known', None], 'truth', ['a','b'], 'Reference cell-type labels are unavailable; mapping completed without label transfer.'),
-    (['known', 'other'], None, None, 'No independent query ground-truth label was supplied.'),
-    (['known', 'other'], 'truth', ['known',None], 'The selected query ground-truth column is incomplete or invalid.'),
-    (['known', 'other'], 'truth', ['known','other'], None),
-    (['known', 'other'], 'truth', ['other','other'], None),
+@pytest.mark.parametrize('labels,truth_values', [
+    (None, ['a','b']), (['known', None], ['a','b']), (['known', 'other'], None),
+    (['known', 'other'], ['known',None]), (['known', 'other'], ['known','other']),
 ])
-def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, truth_key, truth_values, unavailable):
+def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, labels, truth_values):
     import gzip
+    from pathlib import Path
     from scipy import sparse
     from agent.tools.models import epiagent_qdm as qdm
 
@@ -142,14 +139,14 @@ def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, tru
     training = dict(label_column='cell_type' if labels else None, architecture={'max_rank_embeddings':8192},
                     executed_iterations=6, preparation='ordered_native_tfidf', batch_size=4, inference_batch_size=4,
                     seed=0, max_length=8, is_random=True, resources={'vocabulary':{'sha256':'v'},'frequency':{'sha256':'f'}})
-    options = dict(k=2, reference_label=None, query_truth_label=truth_key, input_path=source, device='cpu', seed=0,
+    options = dict(k=2, reference_label=None, input_path=source, device='cpu', seed=0,
                    max_length=8, is_random=True, batch_size=4, explicit_inference={})
     monkeypatch.setattr(qdm,'_reference',lambda *a:(ref,'training-hash'))
     monkeypatch.setattr(qdm.epiagent_rdi,'load_model',lambda *a,**kw:None)
     monkeypatch.setattr(qdm.epiagent,'embed',lambda *a,**kw:np.ones((2,512)))
     result = dict(model_path='model.pth', model_sha256='model', manifest_sha256='rdi', analysis_sha256='ref')
     provenance = {'preparation':'ordered_native_tfidf'}
-    qdm.map_query(query,None,tmp_path,options,provenance,{'training':training},result)
+    qdm.map_query(ad.read_h5ad(source),None,tmp_path,options,provenance,{'training':training},result)
     mapped = ad.read_h5ad(tmp_path/'query.h5ad')
     assert set(mapped.obsm)=={qdm.QUERY_KEY}
     assert set(mapped.uns)=={'epiagent_qdm'} and not query.uns and not query.obsm
@@ -159,15 +156,16 @@ def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, tru
     assert (tmp_path/'qdm-composition.png').is_file() == transferred
     predicted = ['predicted_label_L2_k2', 'predicted_label_cosine_k2']
     assert set(mapped.obs) - set(query.obs) == (set(predicted) if transferred else set())
-    scores = mapped.uns['epiagent_qdm']['evaluation']
+    import json
+    scores = json.loads((tmp_path/'metrics.json').read_text())
+    assert not {'evaluation', 'query_truth_label'} & mapped.uns['epiagent_qdm'].keys()
+    assert not {'evaluation', 'accuracy', 'acc', 'provenance'} & scores.keys()
     if transferred:
         for column in predicted:
             assert mapped.obs[column].tolist() == ['known', 'known']
         assert mapped.uns['epiagent_qdm']['transfer_status'] == 'performed'
-    if unavailable is None:
-        assert scores['L2']['acc'] == scores['cosine']['acc'] == truth_values.count('known') / 2
-    else:
-        assert scores == {'unavailable': unavailable}
+        assert scores['agreement'] == 1
+        assert scores['prediction_counts']['L2'] == {'known': 2}
     assert (mapped.X!=query.X).nnz == 0
     assert provenance['reference_frequency_usage'] == provenance['tfidf_frequency_usage'] == 'precomputed_input_frequency_unverified'
     with gzip.open(tmp_path/'neighbors.tsv.gz','rt') as stream:
@@ -180,9 +178,38 @@ def test_reference_votes_and_query_evaluation(tmp_path, monkeypatch, labels, tru
     else:
         assert 'reference_label' not in table
     assert (tmp_path/'qdm-source.png').stat().st_size > 0
-    if transferred and truth_key is None:
-        with pytest.raises(ValueError, match='Selected independent query truth column is missing'):
-            qdm.map_query(query,None,tmp_path,dict(options,query_truth_label=predicted[0]),provenance,{'training':training},result)
+    if transferred and truth_values is None:
+        from types import SimpleNamespace
+        from agent.orchestration import build_default_tool_registry
+        from agent.orchestration.scientific_inputs import ScientificInputRequired
+        from agent.tools._file_identity import file_sha256
+        from agent.tools.analysis import prediction_evaluation as evaluation
+        path = str(tmp_path/'query.h5ad')
+        context = SimpleNamespace(tool=build_default_tool_registry().get(evaluation.TOOL),
+                                  existing=lambda p: SimpleNamespace(path=p, sha256=file_sha256(p)))
+        with pytest.raises(ScientificInputRequired) as missing:
+            evaluation.prepare_operation(dict(input_path=path, prediction_method='cosine', evaluation='classification'), context)
+        assert [item.argument for item in missing.value.requirements] == ['reference_path']
+    if transferred and truth_values == ['known','other']:
+        from agent.tools.analysis import prediction_evaluation as evaluation
+        args = dict(input_path=str(tmp_path/'query.h5ad'), reference_label='truth', evaluation='classification')
+        for method, field in zip(('L2', 'cosine'), predicted):
+            result = evaluation._execute(dict(args, output_dir=str(tmp_path/method), prediction_method=method), None)
+            metrics = json.loads((tmp_path/method/'metrics.json').read_text())
+            assert metrics['accuracy'] == 0.5
+            assert metrics['evaluation_fields']['prediction']['label'] == field
+            assert metrics['evaluation_fields']['reference']['label'] == 'truth'
+            assert result['n_cells'] == 2
+        agreement = evaluation._execute(dict(args, output_dir=str(tmp_path/'agreement'),
+            prediction_label=predicted[0], reference_label=predicted[1]), None)
+        from agent.application.result_summary import candidates
+        metrics = json.loads(Path(agreement['metrics_path']).read_text())
+        fields = metrics['evaluation_fields']
+        rows = candidates(dict(facts=[dict(field=key, value=value, status='available')
+            for key, value in dict(evaluation='classification', metrics=metrics).items()]))
+        summary, = [row for row, _ in rows if row['field'] == 'metrics.accuracy']
+        assert summary['key'] == 'label_agreement' and summary['population'] == 'L2 / cosine'
+        assert [fields[side]['source_role'] for side in ('prediction', 'reference')] == ['L2', 'cosine']
     with pytest.raises(ValueError, match='reference label column'):
         qdm.map_query(query,None,tmp_path,dict(options,reference_label='absent'),provenance,{'training':training},result)
 

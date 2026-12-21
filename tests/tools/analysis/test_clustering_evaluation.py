@@ -227,21 +227,21 @@ def test_metric_failure_leaves_no_completed_report(
     assert not list(output.glob("*.tmp"))
 
 
-def test_inputs_unchanged_and_reference_is_opened_backed(
+def test_inputs_unchanged_and_only_selected_columns_are_read(
     sources: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import agent.tools.analysis.clustering_evaluation as module
 
     before = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources]
-    original = module.ad.read_h5ad
-    modes: list[object] = []
+    original = module.selected_observations
+    reads = []
 
-    def checked(path: object, *args: object, **kwargs: object):
-        modes.append(kwargs.get("backed"))
-        return original(path, *args, **kwargs)
+    def checked(handle, fields):
+        reads.append((handle.filename, fields))
+        return original(handle, fields)
 
-    monkeypatch.setattr(module.ad, "read_h5ad", checked)
+    monkeypatch.setattr(module, 'selected_observations', checked)
     evaluate_cell_clustering(*sources, "celltype", tmp_path / "out")
-    assert modes[-1] == "r" and modes.count("r") == 1
+    assert reads == [(str(sources[0]), ['leiden']), (str(sources[1]), ['celltype'])]
     after = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources]
     assert after == before

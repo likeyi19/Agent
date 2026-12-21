@@ -33,7 +33,6 @@ class ActivePlanningContext:
     def __post_init__(self):
         if (type(self.session_id) is not str or not self.session_id
                 or self.base_revision_id is not None and (type(self.base_revision_id) is not str or not self.base_revision_id)
-                or self.base_revision_id is None and self.items
                 or type(self.base_generation) is not int or self.base_generation < 0):
             raise ValueError('Invalid captured context identity.')
         if (type(self.items) is not tuple

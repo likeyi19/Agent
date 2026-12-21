@@ -17,7 +17,7 @@ TRAINING_FUNCTIONS = {
 _INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction',
                      'resting_embeddings', 'conditional_response', 'stimulated_embeddings'}
 _PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
-                              'saving_checkpoint', 'evaluating_reference', 'joint_states', 'response_metrics',
+                              'saving_checkpoint', 'joint_states', 'response_metrics',
                               'prediction_summary', 'verifying_publication', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
 _INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))

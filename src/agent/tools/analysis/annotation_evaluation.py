@@ -20,10 +20,14 @@ MISSING = dict(prediction='Missing prediction label', reference='Missing referen
 def resolve_fields(values, context=None):
     """Resolve exact columns, returning a scoped field question for real ambiguity."""
     from agent.orchestration.scientific_inputs import (
-        ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement)
+        ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement, parameter_requirements)
     args = dict(values)
     reference = args.get('reference_path') or args['input_path']
     args['reference_path'] = reference
+    # Once both operands are selected, the shared reader validates the actual
+    # columns and reads producer roles when it loads the aligned values.
+    if context is None and all(args.get(side + '_label') and not is_label_table(args[PATHS[side]]) for side in SIDES):
+        return args
 
     pending = []
 
@@ -35,19 +39,43 @@ def resolve_fields(values, context=None):
             applicability={} if source else dict(observed_selection=True),
             messages=(text,)))
 
+    @lru_cache(None)
+    def schema(operand):
+        path = operand
+        if context is not None:
+            observed = context.existing(operand)
+            if observed is None:
+                return None, context.planned(operand).get('prediction_fields'), False
+            path = observed.path
+        if is_label_table(path):
+            return table_fields(path), {}, True
+        from .peak_h5ad import inspect, metadata_item
+        with h5py.File(path, 'r') as handle:
+            inspect(handle, require_matrix=False, observation_fields=())
+            columns = metadata_item(handle, 'obs').attrs['column-order']
+            roles = annotation_fields(handle, columns)
+            # Include numeric labels when selected or published. Numeric QC
+            # columns alone cannot identify a prediction or reference.
+            selected = {args.get(side + '_label') for side in SIDES if args[PATHS[side]] == operand}
+            names = set(fields(handle)) | selected | roles.keys()
+            return [name for name in columns if name in names], roles, False
+
     for side in SIDES:
         key = side + '_label'
         requested = args.get(key)
-        path = args[PATHS[side]]
-        if context is not None:
-            observed = context.existing(path)
-            if observed is None:
-                continue
-            path = checked_file(observed.path, observed.sha256)
-        table = is_label_table(path)
+        available, roles, table = schema(args[PATHS[side]])
+        if available is None:
+            # Only the producer can offer fields before publication. Resolve
+            # conditional predictions against the actual result at execution.
+            if roles and not requested:
+                if side == 'reference':
+                    pending.extend(parameter_requirements(context.tool, (key,)))
+                elif not args.get('prediction_method'):
+                    question(key, roles, 'Select a prediction field.')
+            continue
+        names = list(available)
         if table:
             id_key = side + '_cell_id_column'
-            names = table_fields(path)
             if args.get(id_key) is None and args['input_path'] == reference:
                 other = 'reference' if side == 'prediction' else 'prediction'
                 if args.get(other + '_cell_id_column') in names:
@@ -56,60 +84,60 @@ def resolve_fields(values, context=None):
                 question(id_key, names, f'Select the cell identifier field in the {side} table.', source=False)
                 continue
             names.remove(args[id_key])
-            roles = {}
-        else:
-            names = fields(path)
-            if requested and requested not in names and has_field(path, requested):
-                names.append(requested)
-            roles = annotation_fields(path, names)
         if requested in names:
             continue
-        if side == 'prediction':
-            candidates = list(roles) or names
-        else:
-            candidates = [name for name in names if name not in roles] or names
         if args['input_path'] == reference:
             other = 'reference' if side == 'prediction' else 'prediction'
-            candidates = [name for name in candidates if name != args.get(other + '_label')]
-        if requested is None and len(candidates) == 1:
+            names = [name for name in names if name != args.get(other + '_label')]
+        candidates = [name for name in names if name not in roles and name != 'cell_sentences']
+        if side == 'prediction' and requested is None:
+            role = args.get('prediction_method')
+            published = [name for name in names if name in roles]
+            candidates = [name for name in published if roles[name] == role] if role else published or candidates
+        # A separate single-field source is scoped to its selected operand.
+        # Elimination within a shared dataset cannot establish a label role.
+        if requested is None and len(candidates) == 1 and (
+                candidates[0] in roles or (args['input_path'] != reference and len(names) == 1)):
             args[key] = candidates[0]
-        elif candidates or names:
-            question(key, candidates if requested is None and candidates else names,
-                     f'Select the {side} label field.', source=not table)
-        elif context is not None:
+        elif candidates or (requested and names):
+            question(key, names, f'Select the {side} label field.', source=not table)
+        elif context is not None and side == 'reference' and args['input_path'] == reference:
+            del args['reference_path']
+            pending.extend(parameter_requirements(context.tool, ('reference_path',)))
+        else:
             raise ScientificDiagnostic('ANNOTATION_LABEL_UNAVAILABLE',
                                        f'The selected {side} source has no available label field.')
-        else:
-            raise ValueError(f'The selected {side} source has no available label field.')
     if pending:
         raise ScientificInputRequired(*pending, bindings=args)
     return args
 
 
-def observations(path, label, id_column, status_column=None):
-    if is_label_table(path):
-        return label_table(path, id_column, columns=(label, *([status_column] if status_column else []))), None
-    role = annotation_fields(path, (label,)).get(label)
-    columns = [label]
-    if status_column:
-        columns.append(status_column)
-    if role == 'annotation':
-        columns += ['annotation_status', 'annotation_relation', 'agcell_id', 'cell_ontology_id', 'cell_ontology_mapping']
-    if role == 'label_transfer':
-        columns.append('prediction_status')
-    with h5py.File(path, 'r') as handle:
-        available = handle['obs'].attrs['column-order']
-        requested = tuple(dict.fromkeys(name for name in columns if name in available))
-        if label not in requested or status_column and status_column not in requested:
-            raise ValueError('Select actual label and status fields.')
-        return selected_observations(handle, requested), role
-
-
 def aligned_observations(args):
-    output, roles = {}, {}
+    output, roles, sources = {}, {}, {}
     for side in SIDES:
-        output[side], roles[side] = observations(args[PATHS[side]], args[side + '_label'],
-            args.get(side + '_cell_id_column'), args.get(side + '_status_column'))
+        path = args[PATHS[side]]
+        label, status = args[side + '_label'], args.get(side + '_status_column')
+        columns = [label, status] if status else [label]
+        if is_label_table(path):
+            output[side] = label_table(path, args.get(side + '_cell_id_column'), columns=columns)
+            roles[side] = None
+        else:
+            sources.setdefault(path, {})[side] = columns
+    for path, operands in sources.items():
+        with h5py.File(path, 'r') as handle:
+            from .peak_h5ad import metadata_item
+            available = metadata_item(handle, 'obs').attrs['column-order']
+            published = annotation_fields(handle, [cols[0] for cols in operands.values()])
+            for side, columns in operands.items():
+                roles[side] = published.get(columns[0])
+                if roles[side] == 'annotation':
+                    extra = ('annotation_status', 'annotation_relation', 'agcell_id', 'cell_ontology_id', 'cell_ontology_mapping')
+                    columns.extend(field for field in extra if field in available)
+                if roles[side] == 'label_transfer' and 'prediction_status' in available:
+                    columns.append('prediction_status')
+            frame = selected_observations(handle, [field for cols in operands.values() for field in cols])
+            for side, columns in operands.items():
+                output[side] = frame[list(dict.fromkeys(columns))]
     n_reference = len(output['reference'])
     selected = output['prediction'].index
     if not len(selected):
@@ -329,7 +357,7 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
     original = publish_statistics(root, keys, titles)
     n = len(comparison)
     coverage = {side: dict(Counter(statuses[side])) for side in SIDES}
-    scores = dict(original, original=original, reference_cells=n_reference, requested_prediction_cells=n,
+    scores = dict(original, reference_cells=n_reference, requested_prediction_cells=n,
                   aligned_cells=n, evaluation_coverage=n / len(data['prediction']),
                   reference_population_coverage=n / n_reference,
                   paired_labeled_cells=sum(a == b == 'labeled' for a, b in zip(*statuses.values())),
@@ -346,6 +374,7 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
             entry['source_sha256'] = source_pins[args[PATHS[side]]]['sha256']
     resource_pin = None
     if mode != 'original':
+        scores['original'] = original
         identities, ontology, entry, unavailable = identity_rows(data, roles, labels, statuses, mapping, mode)
         keys_std, names = comparison_keys(labels, statuses, identities)
         scores['standardized'] = publish_statistics(root, keys_std, names, prefix='standardized-', figures=False)

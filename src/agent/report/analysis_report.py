@@ -592,6 +592,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     observation_statistics.TOOL: observation_statistics.FACT_FIELDS,
     "call_scATAC_peaks": _PEAK_FACTS,
     "run_motifmatchr": _MATCH_FACTS,
+    "evaluate_reference_integration": ("n_cells", "integration_metrics", "integration_settings"),
     "evaluate_cell_predictions": ("evaluation","n_cells","metrics"),
     **{tool: representation.FACT_FIELDS for tool in representation.OWNERS},
     **{p.TOOL: p.FACT_FIELDS for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
@@ -755,6 +756,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     "call_scATAC_peaks": "Experimental accessible peaks",
     "run_motifmatchr": "Native sequence motif matches",
     representation.PROJECT: "Joint response UMAP",
+    "evaluate_reference_integration": "Reference integration evaluation",
     "evaluate_cell_predictions": "Cell prediction evaluation",
     representation.species_models.JOINT: "Initialized two-species EpiZooX model",
     representation.cross.COMPARE: "Cross-species cell embedding comparison",
@@ -834,6 +836,8 @@ _FIELD_LABELS: Mapping[str, str] = {
     "retained_proportion": "Retained proportion",
     "landscape_method": "Native clustering method",
     "pairing_method": "Native cosine pairing method",
+    "integration_settings": "Reference comparison settings",
+    "integration_metrics": "Reference comparison results",
     "evaluation": "Evaluation method",
     "runtime_seconds": "Execution time (seconds)",
     "preparation": "Model input preparation",
@@ -1061,7 +1065,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("dna_variant_effects", "Native EpiZoo DNA variant effects", frozenset((dna_variants.TOOL,))),
     ("tf_target_enrichment", "Transcription factor target enrichment", frozenset((tf_target_enrichment.TOOL,))),
     ("gwas_enrichment", "GWAS association-locus enrichment", frozenset((gwas_enrichment.TOOL,))),
-    ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions"))),
+    ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions", "evaluate_reference_integration"))),
     ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
     ("scatac_peaks", "Experimental accessible peaks", frozenset({"call_scATAC_peaks"})),
     ("native_chromvar_statistics", "Native chromVAR function results", frozenset({"run_chromvar"})),
@@ -1121,6 +1125,7 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     gwas_enrichment.TOOL: ('n_tests', 'n_valid_tests'),
     **{name: ('n_evaluated', 'n_high_impact', 'n_tests') for name in variant_prioritization.OWNERS},
     dna_variants.TOOL: ('n_variants', 'n_matches', 'n_unscored', 'n_cells'),
+    "evaluate_reference_integration": ("integration_settings",),
     "evaluate_cell_predictions": ("evaluation",),
     "call_scATAC_peaks": ("population", "limitations"),
     **{tool: ('method','species') for tool in representation.OWNERS},
@@ -1222,7 +1227,7 @@ def report_fact_fields(tool_name, raw_facts):
         fields = (*fields, 'evaluation_level')
     if tool_name in representation.OWNERS:
         fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
-                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
+                                         'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'batch_label', 'label_column', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
         fields += tuple(key for key in ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping',
                                         'cancer_label_counts', 'parent_model_sha256') if key in raw_facts)
     if tool_name in (representation.PT_TRAIN, representation.PT_PREDICT):
@@ -1647,7 +1652,7 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions",) + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('subset_cells', 'split_cells', 'summarize_cell_observations', 'run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
+    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions", "evaluate_reference_integration") + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('subset_cells', 'split_cells', 'summarize_cell_observations', 'run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
         lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
@@ -1838,6 +1843,7 @@ def _render_summary(
         "import_scATAC_fragments": "External fragment adoption succeeded; source contents and exact conservation were independently verified",
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
+        "evaluate_reference_integration": "Requested reference comparisons published",
         "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
         representation.ko.SIMULATE: "Paired CLS displacement and actual target deletions saved",
         representation.ko.REFERENCE: "Synthetic state coordinates and matched source cells saved",

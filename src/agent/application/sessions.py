@@ -739,20 +739,19 @@ class AnalysisSessions:
             interaction = replace(interaction, admitted=admitted)
         from .dialogue_execution import planning_task
         task = planning_task(interaction, state, self._application.registry)
-        if interaction.base_revision_id is None:
+        captured = _serialize(interaction.snapshot)
+        revision_id = interaction.base_revision_id
+        if revision_id is None:
             if selected_outputs is not None:
                 raise SessionError('Scientific selection requires a captured accepted Revision.')
-            return (ActivePlanningContext(session_id, None, interaction.base_generation, (), task=task)
-                    if task else None), MappingProxyType({})
-        revision = next((item for item in state.revisions
-                         if item.revision_id == interaction.base_revision_id), None)
-        captured = _serialize(interaction.snapshot)
-        base = captured['bases'].get(interaction.base_revision_id)
-        from dataclasses import asdict
-        if (revision is None or captured['relations'].get('current') != revision.revision_id
-                or base is None or base.get('revision_id') != revision.revision_id
-                or base.get('outputs') != [asdict(output) for output in revision.outputs]):
-            raise SessionError('Planning context differs from its captured Session revision.')
+        else:
+            from dataclasses import asdict
+            revision = next((item for item in state.revisions if item.revision_id == revision_id), None)
+            base = captured['bases'].get(revision_id)
+            if (revision is None or captured['relations'].get('current') != revision_id
+                    or base is None or base.get('revision_id') != revision_id
+                    or base.get('outputs') != [asdict(output) for output in revision.outputs]):
+                raise SessionError('Planning context differs from its captured Session revision.')
         # Distinct captured groups may retain the same accepted output.
         # The ordered inventory below already coalesces equal locators.
         if selected_outputs and any(not any(output in r.outputs for r in state.revisions)
@@ -760,7 +759,25 @@ class AnalysisSessions:
             raise SessionError('Scientific inputs differ from captured accepted outputs.')
         bindings, sources, reusable, labels, selected_bindings = {}, {}, {}, {}, set()
         focused = ()
-        if reuse:
+        # Scope failed-step operands to the previous scientific turn on
+        # this captured base. They never become selected Revision outputs.
+        if reuse and selected_outputs is None:
+            from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
+            preceding = {i.turn_id for i in state.interactions[:state.interactions.index(matches[0])]}
+            previous = next((t for t in reversed(state.turns) if t.turn_id in preceding), None)
+            if (previous and previous.status == 'failed' and previous.run_id
+                    and previous.base_revision_id == revision_id
+                    and previous.base_generation == interaction.base_generation):
+                registry = self._application.registry
+                try:
+                    ports = failed_step_inputs(self._run(previous), registry)
+                except RunNotFoundError:
+                    ports = {}
+                for step_id, port in ports:
+                    binding = bind_output(self._application.run_store, registry, previous.run_id, step_id, port)
+                    labels[binding] = f'Verified publication from the previous failed turn · {binding.tool_name} · {port}'
+                    bindings[binding] = []
+        if reuse and revision_id is not None:
             count = captured.get('dialogue', {}).get('context', {}).get('revision_count', len(state.revisions))
             published = accepted_objects(self, state.revisions[:count])
             focus = interaction.snapshot.get('scientific_focus', state.scientific_focus)
@@ -791,24 +808,6 @@ class AnalysisSessions:
                 *(b for b in focused if b in inventory),
                 *(b for output in revision.outputs for b in sources[output]),
                 *(b for output in order for b in sources[output]))))
-            # Scope failed-step operands to the previous scientific turn on
-            # this captured base. They never become selected Revision outputs.
-            if selected_outputs is None:
-                from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
-                preceding = {i.turn_id for i in state.interactions[:state.interactions.index(matches[0])]}
-                previous = next((t for t in reversed(state.turns) if t.turn_id in preceding), None)
-                if (previous and previous.status == 'failed' and previous.run_id
-                        and previous.base_revision_id == revision.revision_id
-                        and previous.base_generation == interaction.base_generation):
-                    registry = self._application.registry
-                    try:
-                        ports = failed_step_inputs(self._run(previous), registry)
-                    except RunNotFoundError:
-                        ports = {}
-                    for step_id, port in ports:
-                        binding = bind_output(self._application.run_store, registry, previous.run_id, step_id, port)
-                        labels[binding] = f'Verified input of the previous failed step · {binding.tool_name} · {port}'
-                        bindings[binding] = []
             for binding in preferred:
                 bindings[binding] = []
             for output in revision.outputs:
@@ -850,7 +849,7 @@ class AnalysisSessions:
                             current.get('cell_capabilities', {}).pop(key, None)
                 if live != descriptions:
                     raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
-        if not bindings and not descriptions:
+        if not bindings and not descriptions and (revision_id is not None or not task):
             return None, MappingProxyType({})
         items = tuple(ActiveContextItem(f'ctx.{index}', binding, labels.get(binding),
                                       binding in selected_bindings, binding in focused)
@@ -865,5 +864,5 @@ class AnalysisSessions:
                 for source in reusable.get(output, ())}
             description['reusable_inputs'] = [item.handle for item in items
                 if item.binding in qualified]
-        return ActivePlanningContext(session_id, revision.revision_id, interaction.base_generation,
+        return ActivePlanningContext(session_id, revision_id, interaction.base_generation,
                                      items, tuple(descriptions), task), locators

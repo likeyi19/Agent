@@ -17,6 +17,8 @@ _OUTCOMES = {
        for rank, key in enumerate(RESPONSE_FIT_TITLES, -len(RESPONSE_FIT_TITLES))},
     **{f'{root}.{key}': rank for root in ('metrics', 'evaluation')
        for rank, key in enumerate(('predicted_cells', 'truth_cells', 'resting_cells'), -5)},
+    'mapping_metrics.agreement': -4,
+    'mapping_metrics.transfer_status': -3,
     'metrics.macro_pearson_top1000': -16,
     'metrics.defined_top1000_comparisons': -15,
     'metrics.macro_direction_accuracy': -14,
@@ -69,6 +71,9 @@ def candidates(evidence):
     facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
     parameters = facts.get('parameters') or {}
     classification = facts.get('evaluation') == 'classification'
+    operands = facts.get('metrics', {}).get('evaluation_fields', {}) if classification else {}
+    prediction = operands.get('prediction', {}).get('source_role')
+    reference = operands.get('reference', {}).get('source_role')
     slots = facts.get('result_slots') or ()
     compact = facts.get('n_features') == 0 and facts.get('x_storage_type') in (None, 'absent', 'none') and (
         any(str(slot).startswith(('obsm.', 'obsp.', 'obs.')) for slot in slots)
@@ -104,6 +109,9 @@ def candidates(evidence):
         last = key.rsplit('.', 1)[-1]
         priority = _OUTCOMES.get(key)
         metric = '.' in key and _metric_root(key)
+        if tool == 'evaluate_reference_integration' and path.startswith('integration_metrics.') and last in (
+                'ari', 'nmi', 'ami', 'homogeneity', 'iLISI', 'kBET', 'unavailable'):
+            priority = -4
         if priority is None and metric:
             priority = 6
         if key == 'metrics.macro_direction_accuracy':
@@ -144,18 +152,30 @@ def candidates(evidence):
                 return
             name = 'match_status'
         label = labels.get(path) or RESPONSE_FIT_TITLES.get(name) or _label(name, _FIELD_LABELS)
+        if path == 'mapping_metrics.agreement':
+            label = 'L2 and cosine prediction agreement'
         if metric and depth > 1:
             parent = path.rsplit('.', 1)[0]
             context = labels.get(parent) or metric_dimension_label(tool, parent) or ' / '.join(
                 _label(part, _FIELD_LABELS) for part in path.split('.')[1:-1])
+            if tool == 'evaluate_reference_integration' and last in ('kBET', 'iLISI', 'ari', 'nmi', 'ami'):
+                label = last if last in ('kBET', 'iLISI') else last.upper()
             label = labels.get(path) or f'{context} · {label}'
             name = path
-        if classification and depth == 1 and path.startswith('metrics.') and last in _CLASSIFICATION_SUMMARY:
+        summary = classification and depth == 1 and path.startswith('metrics.') and last in _CLASSIFICATION_SUMMARY
+        if summary:
             priority = _CLASSIFICATION_SUMMARY.index(last) - len(_CLASSIFICATION_SUMMARY)
             label = _CLASSIFICATION_LABELS[last]
             if last == 'n_cells':
                 name = 'n_evaluated_cells'
+            if reference:
+                if last in ('n_correct', 'balanced_accuracy'):
+                    return
+                if last == 'accuracy':
+                    name, label = 'label_agreement', 'Label agreement'
         row = dict(field=path, key=name, label=label, value=value)
+        if summary and prediction:
+            row['population'] = f'{prediction} / {reference}' if reference else prediction
         if key in EXECUTION_DURATION_FIELDS:
             row['format'] = 'duration'
         elif key in _PROPORTIONS:

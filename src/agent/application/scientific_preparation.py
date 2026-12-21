@@ -141,11 +141,14 @@ def scoped_source_admission(admitted, intake_owner, captured_source, paths):
 def _field_object(tool, port, arguments, selected, registry, store, *, retained_obs=False):
     from .source_observations import existing_object, observation_source
     source = arguments.get(port.members[0].field_name)
-    # Joint embedding extraction preserves the source observation table in order.
-    # Project its fields for selection without granting the input file embedding identity.
-    if tool.name in ('compare_cross_species_cells','transfer_cross_species_cell_labels') and isinstance(source,StepOutputRef):
-        producer, values = selected.get(source.step_id,(None,{}))
-        if producer == 'extract_cell_embeddings' and source.output_key == 'analysis_path':
+    # Project inherited observations only. Future embeddings and prediction
+    # columns still require the actual upstream publication.
+    if isinstance(source, StepOutputRef) and source.output_key == 'analysis_path':
+        producer, values = selected.get(source.step_id, (None, {}))
+        if ((producer == 'extract_cell_embeddings' and tool.name in
+                ('compare_cross_species_cells', 'transfer_cross_species_cell_labels'))
+                or (producer == 'integrate_reference_data' and tool.name == 'evaluate_reference_integration')
+                or (producer == 'map_query_data' and retained_obs and tool.name == 'evaluate_cell_predictions')):
             source = values.get('input_path')
     observed = observation_source(source, selected, registry, store=store)
     overwritten = set()

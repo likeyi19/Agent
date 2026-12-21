@@ -1153,8 +1153,8 @@ ANSWER_INSTRUCTIONS = (
     'Answer the researcher directly, with depth and organization suited to the question. Use relevant scientific '
     'knowledge, interpret results, synthesize evidence, and discuss alternatives or testable hypotheses when useful.',
     'Cite offered accepted facts for empirical findings. Keep their source, population, measurement and reference '
-    'clear. General knowledge needs no accepted-result citation. Distinguish predictions, interpretations and '
-    'hypotheses from observations, and express uncertainty in proportion to the evidence.',
+    'clear. General knowledge needs no accepted-result citation. Distinguish observations, predictions, evaluation results, interpretations and '
+    'hypotheses. Express uncertainty in proportion to the evidence.',
     'Use finding for cited result statements, conditional for reasoning, hypotheses or general knowledge, and '
     'limitation for material uncertainty. Use support=supported when the question can be addressed, including '
     'general knowledge. Use insufficient_evidence for an empirical conclusion the evidence cannot establish.',

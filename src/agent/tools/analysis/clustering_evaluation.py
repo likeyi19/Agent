@@ -13,7 +13,8 @@ from pathlib import Path
 import tempfile
 from typing import Literal, TypedDict
 
-import anndata as ad
+import h5py
+from anndata.io import read_elem
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
@@ -25,7 +26,7 @@ from sklearn.metrics import (
 
 from .embedding_analysis import _cell_order_digest
 
-from .categorical import ordered_ids as _ordered_ids, label_token as _label_token, require_same_cells
+from .categorical import ordered_ids as _ordered_ids, label_token as _label_token, require_same_cells, selected_observations
 
 
 EVALUATION_REPORT_SCHEMA_VERSION = 1
@@ -201,54 +202,38 @@ def _validate_score(name: str, value: object, *, lower: float, upper: float) -> 
     return score
 
 
-def _close_adata(adata: ad.AnnData) -> None:
-    file_manager = getattr(adata, "file", None)
-    if file_manager is not None:
-        file_manager.close()
+CLUSTER_METRICS = ('nmi', 'ari', 'ami', 'homogeneity')
 
 
+def _cluster_scores(true_tokens, predicted_tokens, metrics=CLUSTER_METRICS):
+    implementations = dict(nmi=normalized_mutual_info_score, ari=adjusted_rand_score,
+                           ami=adjusted_mutual_info_score, homogeneity=homogeneity_score)
+    scores = {}
+    for name in metrics:
+        options = dict(average_method=AVERAGE_METHOD) if name in ('nmi', 'ami') else {}
+        score = implementations[name](true_tokens, predicted_tokens, **options)
+        scores[name] = _validate_score(name.upper(), score, lower=-1 if name in ('ari', 'ami') else 0, upper=1)
+    return scores
 
 
-def _cluster_scores(true_tokens, predicted_tokens):
-    nmi = _validate_score(
-        "NMI",
-        normalized_mutual_info_score(
-            true_tokens,
-            predicted_tokens,
-            average_method=AVERAGE_METHOD,
-        ),
-        lower=0.0,
-        upper=1.0,
-    )
-    ari = _validate_score(
-        "ARI",
-        adjusted_rand_score(true_tokens, predicted_tokens),
-        lower=-1.0,
-        upper=1.0,
-    )
-    ami = _validate_score(
-        "AMI",
-        adjusted_mutual_info_score(
-            true_tokens,
-            predicted_tokens,
-            average_method=AVERAGE_METHOD,
-        ),
-        lower=-1.0,
-        upper=1.0,
-    )
-    homogeneity = _validate_score(
-        "Homogeneity",
-        homogeneity_score(true_tokens, predicted_tokens),
-        lower=0.0,
-        upper=1.0,
-    )
-    return dict(nmi=nmi, ari=ari, ami=ami, homogeneity=homogeneity)
-
-
-def _reference_labels(reference, key):
-    if key not in reference.obs:
-        raise ValueError(f"Reference AnnData lacks label key {key!r}.")
-    return reference.obs[key].copy()
+def _read_labels(path, *, cluster=None, label=None):
+    from .peak_h5ad import inspect, metadata_item
+    try:
+        with h5py.File(path, 'r') as handle:
+            names = metadata_item(handle, 'obs').attrs['column-order']
+            if cluster and cluster not in names:
+                raise ValueError(f'Analysis artifact lacks cluster key {cluster!r}.')
+            if label and label not in names:
+                raise ValueError(f'Reference AnnData lacks label key {label!r}.')
+            frame = selected_observations(handle, [key for key in (cluster, label) if key])
+            native = None
+            if cluster and metadata_item(handle, 'uns/agent_native_invocation') is not None:
+                inspect(handle, require_matrix=False, metadata_paths=('uns/agent_native_invocation',))
+                native = read_elem(handle['uns/agent_native_invocation'])
+            return frame, native
+    except (OSError, AttributeError, KeyError) as exc:
+        name = 'analysis artifact' if cluster else 'reference AnnData'
+        raise ValueError(f'Unable to read {name}: {path}') from exc
 
 
 def prepare_operation(arguments, context):
@@ -286,43 +271,23 @@ def _evaluate_sources(
     if unresolved_input(current(), resolved_analysis, normalized_cluster_key):
         raise ValueError('Select a retained clustering candidate or a matched clustering assignment before evaluation.')
 
-    try:
-        analysis = ad.read_h5ad(resolved_analysis, backed='r')
-    except Exception as exc:
-        raise ValueError(f'Unable to read analysis artifact: {resolved_analysis}') from exc
-    try:
-        analysis_ids = _ordered_ids(analysis.obs_names, source='Analysis AnnData')
-        if normalized_cluster_key not in analysis.obs:
-            raise ValueError(f'Analysis artifact lacks cluster key {normalized_cluster_key!r}.')
-        predicted = analysis.obs[normalized_cluster_key].copy()
-        if shared_source:
-            reference_labels = _reference_labels(analysis, normalized_label_key)
-
-        stage, analysis_provenance_sha256 = 'unspecified', None
-        native = analysis.uns.get('agent_native_invocation')
-        if isinstance(native, Mapping):
-            try:
-                analysis_provenance_sha256 = _canonical_digest(native)
-            except (TypeError, ValueError):
-                pass  # The optional invocation metadata does not describe the selected labels.
-            else:
-                stage = 'umap' if str(native.get('function', '')).endswith('.tl.umap') else 'clustering'
-    finally:
-        _close_adata(analysis)
-
+    analysis, native = _read_labels(resolved_analysis, cluster=normalized_cluster_key,
+                                    label=normalized_label_key if shared_source else None)
+    analysis_ids = _ordered_ids(analysis.index, source='Analysis AnnData')
+    predicted = analysis[normalized_cluster_key]
+    reference = analysis
     if not shared_source:
+        reference, _ = _read_labels(resolved_reference, label=normalized_label_key)
+        require_same_cells(analysis_ids, _ordered_ids(reference.index, source='Reference AnnData'))
+    reference_labels = reference[normalized_label_key]
+    stage, analysis_provenance_sha256 = 'unspecified', None
+    if isinstance(native, Mapping):
         try:
-            reference = ad.read_h5ad(resolved_reference, backed="r")
-        except Exception as exc:
-            raise ValueError(
-                f"Unable to read reference AnnData file: {resolved_reference}"
-            ) from exc
-        try:
-            reference_ids = _ordered_ids(reference.obs_names, source="Reference AnnData")
-            reference_labels = _reference_labels(reference, normalized_label_key)
-        finally:
-            _close_adata(reference)
-        require_same_cells(analysis_ids, reference_ids)
+            analysis_provenance_sha256 = _canonical_digest(native)
+        except (TypeError, ValueError):
+            pass  # The optional invocation metadata does not describe the selected labels.
+        else:
+            stage = 'umap' if str(native.get('function', '')).endswith('.tl.umap') else 'clustering'
 
     true_tokens = _normalized_labels(
         reference_labels, source=f"Reference label column {normalized_label_key!r}"
@@ -650,104 +615,3 @@ def scientific_contract(arguments):
                                'ground_truth_dataset':'obs[label_key]'},'axes':'matched_ordered_observations'},
         outputs={'clustering_evaluation':{'measurement':'external_partition_agreement'}},
         effects={'source_mutation':False})
-
-
-def _batch_scores(view, batch, label, key):
-    calls = dict(kBET=dict(batch_key=batch, label_key=label, type_='embed', embed=key,
-                           scaled=True, return_df=False, verbose=False),
-                 ilisi_graph=dict(batch_key=batch, type_='embed', use_rep=key, k0=90,
-                                  subsample=None, scale=True, n_cores=1, verbose=False))
-    results = {}
-    try:
-        version = metadata.version('scib')
-    except metadata.PackageNotFoundError:
-        version = None
-    for name, kwargs in calls.items():
-        entry = results[name] = dict(implementation='scib.metrics.' + name, version=version, parameters=kwargs)
-        if name == 'kBET' and label is None:
-            entry['unavailable'] = 'Requires reference cell type labels.'
-        elif version is None:
-            entry['unavailable'] = 'Install scib with its LISI executable and the R kBET/rpy2 dependencies.'
-        elif name == 'ilisi_graph' and view.n_obs <= kwargs['k0']:
-            entry['unavailable'] = 'Too few cells for scIB k0=90.'
-        else:
-            try:
-                import scib
-                value = float(getattr(scib.metrics, name)(view, **kwargs))
-            except (ImportError, OSError) as exc:
-                entry['unavailable'] = ('Install rpy2, anndata2ri and R kBET for scIB kBET. ' if name == 'kBET' else
-                                            'Install the scIB graph-LISI executable compiled for this host. ') + str(exc).strip()
-            else:
-                if np.isfinite(value):
-                    entry['value'] = value
-                else:
-                    entry['unavailable'] = 'Native scIB returned a nonfinite score.'
-    return results
-
-
-def _reference_leiden(view, label, seed):
-    import scanpy as sc
-
-    target = view.obs[label].nunique() if label else None
-    def count(resolution):
-        sc.tl.leiden(view, resolution=resolution, random_state=seed, key_added='_rdi_clusters',
-                     flavor='leidenalg')
-        return view.obs['_rdi_clusters'].nunique()
-
-    previous = None
-    for resolution in ([1.] if target is None else np.arange(1, 161) / 20):
-        observed = count(float(resolution))
-        if previous and (previous[1] - target) * (observed - target) < 0:
-            for candidate in np.linspace(previous[0], resolution, 51)[1:-1]:
-                if count(float(candidate)) == target:
-                    resolution, observed = candidate, target
-                    break
-        if target is None or observed == target:
-            result = dict(resolution=float(resolution), n_clusters=int(observed))
-            if target is not None:
-                result.update(_cluster_scores(view.obs[label], view.obs['_rdi_clusters']))
-            return result
-        previous = resolution, observed
-    return dict(unavailable=f'No matching Leiden resolution for {target} cell types within the recorded search.')
-
-
-def reference_integration_evaluation(reference, tfidf, keys, batch, label, root, seed):
-    import matplotlib.pyplot as plt
-    import scanpy as sc
-
-    ranks = np.asarray(tfidf.X.sum(axis=0)).ravel()
-    selected = np.argsort(ranks)[-50000:]
-    baseline = ad.AnnData(tfidf.X[:, selected].copy())
-    dimensions = min(50, min(baseline.shape) - 1)
-    sc.pp.pca(baseline, n_comps=dimensions, random_state=seed)
-    reference.obsm[keys[2]] = baseline.obsm['X_pca']
-    colors = [batch] if label is None else list(dict.fromkeys([batch, label]))
-    from agent.tools.models.scientific_figures import panels, save, umap_point_size
-    size = umap_point_size(reference.n_obs)
-    comparison = [(batch,'rdi-batch.png')]
-    if label and reference.obs[label].notna().any():
-        comparison.append((label,'rdi-cell-types.png'))
-    figures = [panels(3,width=4.4) for _ in comparison]
-    summary = dict(versions=dict(_software_versions(), scanpy=metadata.version('scanpy'),
-                                 leidenalg=metadata.version('leidenalg')), seed=seed,
-                   pca_features=len(selected), pca_dimensions=dimensions, leiden_scan=dict(min=0.05,max=8.,
-                       step=0.05,crossing_step=0.001,flavor='leidenalg'), representations={})
-    for i, (key, title) in enumerate(zip(keys, ('Zero-shot EpiAgent', 'Integrated EpiAgent', 'PCA'))):
-        view = ad.AnnData(obs=reference.obs[colors].copy(), obsm={key: reference.obsm[key].astype(np.float32)})
-        for color in colors:
-            view.obs[color] = view.obs[color].astype('category')
-        neighbors = min(10 if i == 2 else 15, view.n_obs - 1)
-        sc.pp.neighbors(view, n_neighbors=neighbors, use_rep=key, random_state=seed)
-        sc.tl.umap(view, random_state=seed)
-        reference.obsm[key + '_umap'] = view.obsm['X_umap']
-        for (color,_),(fig,axes) in zip(comparison,figures):
-            sc.pl.umap(view, size=size, color=color, title=title, ax=axes[i],
-                       legend_loc='right margin' if i==2 else None, show=False)
-        usable_label = label if label and view.obs[label].notna().all() else None
-        result = summary['representations'][key] = dict(neighbors=neighbors)
-        result.update(_reference_leiden(view, usable_label, seed))
-        result['batch_metrics'] = _batch_scores(view, batch, usable_label, key)
-    for (color,name),(fig,_) in zip(comparison,figures):
-        fig.suptitle(f'Reference integration by {color} · independently fitted UMAPs')
-        save(fig,root,name)
-    return summary

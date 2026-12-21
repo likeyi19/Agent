@@ -26,8 +26,8 @@ The [CWC-1 readiness report](../../agent-data/acceptance/cross-capability-workfl
 records its then-current scientific inventory, statistical/evaluation
 acceptance and shared corrections. Its [blocker closeout](../../agent-data/acceptance/cross-capability-workflow-completeness/cwc-1/blocker-closeout/REPORT.md)
 records repeated source-scoped operations and then-current evaluation evidence,
-with a CONDITIONAL GO recommendation for those historical scopes. Current cell-type
-benchmark operations are retired; see the [current results guide](guides/scientific-results-and-evaluation.md).
+with a CONDITIONAL GO recommendation for those historical scopes. For current independent classification and integration
+evaluation operations see the [current results guide](guides/scientific-results-and-evaluation.md).
 The [backend installation guide](guides/backends.md) covers the managed EpiZoo and
 EpiAgent source snapshots, optional dependencies and exact import origins.
 The [native scATAC guide](guides/native-scatac-analysis.md) explains native QC,

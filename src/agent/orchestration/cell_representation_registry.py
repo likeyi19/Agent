@@ -53,10 +53,13 @@ def _matrix_contract(name, args):
         return ScientificContract(inputs=inputs)
     dataset = {'format':'h5ad'}
     if name in (owner.RDI, owner.QDM):
-        keys = (('X_epiagent_rdi', 'X_epiagent_zero_shot', 'X_epiagent_rdi_pca')
+        keys = (('X_epiagent_rdi', 'X_epiagent_zero_shot')
                 if name == owner.RDI else ('X_epiagent_qdm',))
         dataset.update(representations=keys, produced_representation=keys[0])
-        dataset['obsm.' + keys[0]] = True
+        dataset.update({'obsm.' + key: True for key in keys})
+        if name == owner.QDM:
+            from agent.tools.analysis.categorical import qdm_columns
+            dataset['prediction_fields'] = tuple(qdm_columns(args.get('k', 20)).values())
     elif name == owner.PT_PREDICT:
         dataset.update({'x': True, 'measurement.X':'pt_predicted_tfidf', 'count_values.X':False,
                         'representations':('X_epiagent_pt','X_epiagent_control'), 'produced_representation':'X_epiagent_pt',
@@ -324,7 +327,7 @@ def tool_specs():
                 optional['steps'] = required.pop('steps')
                 del optional['strategy']
                 for field, description in (('batch_label','Reference batch observation column (default dataset).'),
-                                           ('label_column','Cell type column for evaluation and plotting only.')):
+                                           ('label_column','Optional reference annotation for later label transfer. Defaults to cell_type when present.')):
                     optional[field] = arg((str,), description, observation_source='dataset', scientific_parameter=True,
                                           conversational_exact_string=True)
                 for field in ('inference_batch_size',):
@@ -362,8 +365,6 @@ def tool_specs():
             if name == owner.QDM:
                 optional.update(k=arg((int,), 'Number of reference neighbors per metric (default 20).', minimum=1, scientific_parameter=True),
                     reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
-                    query_truth_label=arg((str,), 'Independent query label column for evaluation only.', observation_source='dataset',
-                                          scientific_parameter=True, conversational_exact_string=True),
                     is_random=arg((bool,), 'Random token sampling. Inherits the RDI inference setting.', operand_message='preparation.isRandom', scientific_parameter=True))
             if name in (owner.PREDICT, owner.IMPUTE):
                 optional['embeddings'] = arg((bool,), 'Retain native cell embeddings.', operand_message='preparation.embeddings', scientific_parameter=True)
@@ -443,8 +444,8 @@ def tool_specs():
                  owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
                  owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
                  owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Only resting cells enter inference. For requested evaluation compose evaluate_cell_predictions with perturbation_response and the measured mixed Query or another selected reference.',
-                 owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer labels by exact L2 and cosine neighbors when available.',
-                 owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Produce a reusable RDI model and integrated original reference cells.',
+                 owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer reference labels by L2 and cosine neighbors when available. For requested accuracy compose evaluate_cell_predictions classification with the original query annotation and one step per requested method.',
+                 owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Publish the model and both integrated and zero-shot embeddings. Only for requested comparisons or metrics compose evaluate_reference_integration on the dataset output.',
                  owner.TRAIN:'Fine-tune on observed accessibility. For EpiZooCancer select model_type=epizoo_cancer and human hg38 cells. Use an actual cancer observation field and selected labels. Start from official pretrained EpiZoo or reuse a selected accepted EpiZooCancer checkpoint and its label mapping. Leave unknown selections to Preparation.',
                  owner.EMBED:'Extract cell embeddings using EpiAgent, EpiZoo or a selected EpiZooCancer or EpiZooX model. EpiZooCancer uses an observed cancer field or an explicitly shared trained label. EpiZooX inherits its target species and assembly. Mapped initialization uses mapped accessible tokens only. Post-trained models use the full target vocabulary.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
@@ -456,7 +457,7 @@ def tool_specs():
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
                 'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.', capability_ids=('species_adaptation',) if name in species_models.MODELS else ('embedding_analysis',) if name == owner.EMBED else ()),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))
-    return (*specs, evaluation_spec())
+    return (*specs, evaluation_spec(), integration_evaluation_spec())
 
 
 _RESPONSE_PRODUCERS = (owner.PT_PREDICT, owner.OSP_PREDICT)
@@ -545,9 +546,56 @@ def cross_species_spec(operation):
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
 
+def integration_evaluation_spec():
+    from agent.tools.analysis import integration_evaluation as ev
+    pub = ev.publication
+    required = dict(
+        input_path=arg((str, Path), 'Integrated reference H5AD or saved comparison with the selected embeddings.',
+                       source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,)),
+        output_dir=arg((str, Path), 'Managed evaluation output directory.'),
+        metrics=arg((str, list, tuple), 'One or more requested analyses: NMI, ARI, AMI, homogeneity, kBET, iLISI, UMAP.',
+                    scientific_parameter=True, conversational_exact_string=True))
+    optional = dict(
+        representations=arg((str, list, tuple), 'One or more of integrated (default), zero_shot, pca. Use the same cells.',
+                            scientific_parameter=True, conversational_exact_string=True),
+        label_key=arg((str,), 'Biological annotation for clustering agreement, stratified kBET or optional UMAP coloring.',
+                      observation_source='dataset', scientific_parameter=True, conversational_exact_string=True),
+        resolution=arg((float, int), 'Fixed Leiden resolution (default 1.0).', scientific_parameter=True),
+        target_cluster_count=arg((int,), 'Explicit independent target for the reference Leiden resolution scan.',
+                                 minimum=1, scientific_parameter=True),
+        seed=arg((int,), 'Scanpy seed. Defaults to the recorded reference seed.', scientific_parameter=True))
+    ports = (Consumer('dataset', (member('dataset', 'input_path'),), True,
+                      request_sources=(request('input_path', rm('dataset', 'input_path')),),
+                      accepted_upstream_types=('native_matrix_h5ad.v1',), accepted_producers=(owner.RDI, ev.TOOL)),
+             *(scalar(k, required=k in required) for k in ('output_dir', 'metrics', *optional)))
+    outputs = (Producer('evaluation', ev.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')),
+                        publication_output_field='metrics_path'),
+               Producer('dataset', 'native_matrix_h5ad.v1', (member('dataset', 'analysis_path'),
+                        member('sha256', 'analysis_sha256')), lineage_from_port='dataset'))
+    return ToolSpec(name=ev.TOOL, function=ev.evaluate_reference_integration,
+        required_arguments=required, optional_arguments=optional, preparation_owner=ev.prepare_operation,
+        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        scientific_contract=lambda _: ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
+            outputs={'dataset': {'format': 'h5ad', 'x': False}}, effects={'dataset_focus': 'preserve'}),
+        scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES, h5ad_roles=('comparison.h5ad',)),
+        result_contract=ResultContract(ev.TOOL, ev.RESULT_FIELDS, planning_fields={
+            k: _planning_result('Integration comparison publication.', bindable=True)
+            for k in ev.RESULT_FIELDS if k.endswith(('_path', '_sha256'))}),
+        durable_hooks=DurableToolHooks(ev.execute, pub.recover), exception_classifier=classify,
+        recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
+            producer_ports=('evaluation', 'dataset'), describe=pub.describe, publication_record=pub.publication_record,
+            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+        planning=_tool_planning(PlanningToolRole.OPERATION,
+            'Only on request evaluate or compare fixed EpiAgent RDI embeddings. Reuse an accepted reference or the dataset output of integrate_reference_data. Never repeat training for evaluation.',
+            'Use metrics for requested analyses only. NMI, ARI, AMI and homogeneity compare Leiden clusters to label_key. Native scIB kBET needs label_key, iLISI only uses recorded batches. UMAP compares selected representations by batch and optionally annotation.',
+            'For ordinary PCA, neighbors, Leiden or UMAP use native analysis. For an existing fixed partition use evaluate_cell_clustering.'),
+        semantic_planning=SemanticToolSpec(consumer_ports=ports, producer_ports=outputs))
+
+
 def evaluation_spec():
     from agent.tools.analysis import prediction_evaluation as ev
     from agent.tools.analysis.annotation_evaluation import MODES
+    from agent.tools.analysis.categorical import QDM_METHODS
     required = dict(output_dir=arg((str,Path),'Managed evaluation output directory.'),
         evaluation=arg((str,), 'Evaluate fixed class names or continuous model signals, or analyze ordered label correspondence.',
                        choices=('classification','label_correspondence','imputation','perturbation_response'),scientific_parameter=True,conversational_choice=True,planner_choice=True))
@@ -567,6 +615,8 @@ def evaluation_spec():
         reference_label=arg((str,), 'Measured labels or OSP stimulation condition column. For PT, select the column containing the control and single-gene perturbation labels.',
                            operand_message='preparation.referenceAnnotationField', scientific_parameter=True, conversational_exact_string=True, observation_source='reference',
                            provenance=PlanningProvenanceRole.REFERENCE),
+        prediction_method=arg((str,), 'Optional published prediction role when the exact prediction_label is unknown.',
+            choices=QDM_METHODS, scientific_parameter=True, planner_choice=True),
         prediction_label=arg((str,), 'Predicted cell type names or PT target gene column (PT default target_gene).',
                             operand_message='preparation.predictionField', scientific_parameter=True, conversational_exact_string=True, observation_source='predictions'),
         reference_model_resource_id=arg((str,), 'Optional exact declaration of measured preprocessing. Use the prediction’s preprocessing provenance by default.',
@@ -643,6 +693,7 @@ def evaluation_spec():
             independent_active_publications=True),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation, OSP stimulation or PT single-gene perturbation response predictions against measured reference data.',
             'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
+            'Prefer exact prediction_label and reference_label fields. If only a neighbor method is specified, use the registered prediction_method role L2 or cosine. For both use two steps on the same mapping. Only an independent query reference can assess accuracy.',
             'Classification delivers confusion matrices, per-class metrics, composition, Sankey and a comparison on any suitable existing UMAP coordinates. Coordinates are optional.',
             'Use label_correspondence with ordered label_stages to compare categorical stages aligned by cell IDs independently of classification metrics.',
             'Imputation assessment produces native Pearson correlations for fixed reconstructed and measured cell profiles and cCREs. It selects the exact original measured source when available. Cell-type labels are optional and add a comparison to measured cell-type means. Keep PCA and clustering independent.',

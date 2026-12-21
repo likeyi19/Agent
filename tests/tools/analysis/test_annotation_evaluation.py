@@ -39,6 +39,57 @@ def test_historical_classifier_role_resolves_a100_missing_parameter(tmp_path, me
     assert prepared['reference_label'] == 'cell_type'
 
 
+@pytest.mark.parametrize('transferred', [True, False])
+def test_selected_fields_are_independent_of_mapping_roles(tmp_path, transferred):
+    columns = dict(other_prediction=[1, 2], annotation=[1, 1])
+    if transferred:
+        columns.update(predicted_label_L2_k5=['B', 'B'], predicted_label_cosine_k5=['B', 'T'])
+    metadata = dict(k=5, transfer_status='performed' if transferred else 'unavailable')
+    path = h5ad(tmp_path / 'mapped.h5ad', columns, ['a', 'b'], uns={'epiagent_qdm': metadata})
+    args = dict(input_path=path, prediction_label='other_prediction', reference_label='annotation',
+                evaluation='classification')
+    prepared = owner.prepare_operation(args, context())
+    result = owner._execute(dict(prepared, output_dir=str(tmp_path / 'result')), None)
+    with open(result['metrics_path']) as stream:
+        metrics = json.load(stream)
+    assert metrics['accuracy'] == .5
+    for side in classification.SIDES:
+        field = metrics['evaluation_fields'][side]
+        assert field['label'] == args[side + '_label']
+        assert field['source_role'] is None
+
+
+@pytest.mark.parametrize('method', ['L2', 'cosine'])
+def test_prediction_method_does_not_establish_reference_labels(tmp_path, method):
+    path = h5ad(tmp_path / 'mapped.h5ad',
+                dict(dataset=['a', 'b'], cell_sentences=['[4]', '[5]'],
+                     predicted_label_L2_k5=['B', 'T'], predicted_label_cosine_k5=['B', 'B']),
+                ['one', 'two'], uns={'epiagent_qdm': dict(k=5, transfer_status='performed')})
+    args = dict(input_path=path, evaluation='classification', prediction_method=method)
+    with pytest.raises(ScientificInputRequired) as missing:
+        owner.prepare_operation(args, context())
+    requirement, = missing.value.requirements
+    assert requirement.argument == 'reference_label'
+    assert missing.value.bindings['prediction_label'] == f'predicted_label_{method}_k5'
+    assert 'reference_label' not in missing.value.bindings
+    assert 'dataset' in requirement.choices
+    with pytest.raises(ValueError, match='Select the reference label field'):
+        classification.resolve_fields(args)
+    assert owner.prepare_operation(dict(args, reference_label='dataset'), context())['reference_label'] == 'dataset'
+
+
+@pytest.mark.parametrize('side', classification.SIDES)
+def test_remaining_metadata_does_not_establish_a_label_role(tmp_path, side):
+    path = h5ad(tmp_path / 'cells.h5ad', dict(site=['A', 'B'], assignment=['T', 'B']), ['one', 'two'])
+    other = 'reference' if side == 'prediction' else 'prediction'
+    args = dict(input_path=path, evaluation='classification', **{other + '_label': 'assignment'})
+    with pytest.raises(ScientificInputRequired) as missing:
+        owner.prepare_operation(args, context())
+    requirement, = missing.value.requirements
+    assert requirement.argument == side + '_label'
+    assert requirement.choices == ('site',)
+
+
 def test_distinct_accepted_fields_use_scoped_question(tmp_path):
     original, filtered = 'epiagent_predicted_cell_type', 'epiagent_filtered_cell_type'
     path = h5ad(tmp_path / 'annotation.h5ad',
@@ -83,7 +134,7 @@ def test_ordered_label_table_and_all_denominators(tmp_path, monkeypatch, suffix)
                  ).to_csv(reference, sep='\t', index=False)
     root = tmp_path / 'result'
     args = dict(input_path=source, reference_path=str(reference), evaluation='classification',
-                prediction_label='predicted', reference_label='truth', reference_cell_id_column='barcode')
+                prediction_label='predicted', reference_cell_id_column='barcode')
     assert owner.prepare_operation(args, context())['reference_label'] == 'truth'
     result = owner._execute(dict(input_path=source, reference_path=str(reference), output_dir=str(root),
         evaluation='classification', prediction_label='predicted', reference_label='truth',

@@ -20,12 +20,32 @@ def classifier_label_fields(method):
     return {f'{method}_{role}_cell_type': role for role in ('predicted', 'filtered')}
 
 
+QDM_METHODS = ('L2', 'cosine')
+
+
+def qdm_columns(k):
+    return {method: f'predicted_label_{method}_k{k}' for method in QDM_METHODS}
+
+
+def _qdm_roles(handle):
+    from anndata.io import read_elem
+    from .peak_h5ad import inspect, metadata_item
+    status, k = 'uns/epiagent_qdm/transfer_status', 'uns/epiagent_qdm/k'
+    if metadata_item(handle, status) is None or metadata_item(handle, k) is None:
+        return {}
+    inspect(handle, require_matrix=False, metadata_paths=(status, k))
+    if read_elem(handle[status]) != 'performed':
+        return {}
+    return {field: method for method, field in qdm_columns(read_elem(handle[k])).items()}
+
+
 def annotation_fields(path, names):
     """Read producer-owned roles, including historical H5AD provenance."""
+    from contextlib import nullcontext
     from .hierarchical_annotation import UNS
-    roles = {}
-    with h5py.File(path, 'r') as handle:
+    with (nullcontext(path) if isinstance(path, h5py.File) else h5py.File(path, 'r')) as handle:
         from .peak_h5ad import metadata_item
+        roles = _qdm_roles(handle)
         if metadata_item(handle, 'uns/' + UNS) is not None:
             roles.update({name: 'annotation_level' for name in names if name.startswith('cell_type_level_')})
             roles.update(cell_type_final='annotation', cell_type_observed='observed_annotation')

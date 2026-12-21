@@ -99,8 +99,10 @@ def model_choices(sessions, state):
         for locator in sorted(revision.outputs, key=lambda o: (o.name, o.output_key)):
             if locator.run_id != revision.run_id:
                 continue
-            binding, _ = publications[locator]
-            if binding is None or role_for(binding, app.registry) != 'model':
+            _, bindings = publications[locator]
+            binding = next((item for item in bindings if (item.run_id, item.step_id) ==
+                            (locator.run_id, locator.step_id) and role_for(item, app.registry) == 'model'), None)
+            if binding is None:
                 continue
             handle = 'session-model-' + key(accepted(binding))[:40]
             canonical = min((o for o in revision.outputs if o.run_id == locator.run_id

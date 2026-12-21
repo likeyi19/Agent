@@ -1,6 +1,5 @@
 """Bounded EpiZoo embedding and composed scientific exports."""
 import os
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,8 +15,6 @@ INTEGRATED_ROLE = 'integrated_analysis_export'
 COMPOSED_ROLE = 'composed_analysis_export'
 COMPOSED_CONTRACT = 'qualified-multi-result-h5ad.v1'
 COMPOSED_FILENAME = 'composed-analysis.h5ad'
-COMPOSED_METADATA_BYTES = 256 * 1024
-COMPOSED_FIELD_OVERHEAD_BYTES = 8 * 1024
 EXPORT_KEY = 'agent_scientific_export'
 
 
@@ -223,7 +220,7 @@ def export_descriptions(sessions, session_id, targets):
     return tuple(descriptions)
 
 
-def _methods(handle, manifest):
+def _methods(manifest):
     from agent.tools.analysis.embedding_analysis import EPIZOO_REPRESENTATION
     methods = dict(embedding=dict(EPIZOO_REPRESENTATION))
     for key, versions in manifest.get('method_software_versions', {}).items():
@@ -236,18 +233,15 @@ def _methods(handle, manifest):
 
 
 def _compact_result(source, manifest, max_bytes):
-    from agent.tools.analysis.peak_h5ad import _PATH
-    from agent.tools.analysis.h5ad_delivery import _safe_objects, _strings
+    from agent.tools.analysis.peak_h5ad import _PATH, inspect
+    import pandas as pd
     with h5py.File(source, 'r') as handle:
-        _safe_objects(handle, max_bytes, numeric_kinds=frozenset({'i','f','b'}), max_depth=6, max_objects=160)
-        def bounded_strings(name, item):
-            if isinstance(item, h5py.Dataset) and h5py.check_string_dtype(item.dtype) is not None:
-                for _ in _strings(item, private=True):
-                    pass
-        handle.visititems(bounded_strings)
+        inspect(handle, require_matrix=False, max_logical_bytes=max_bytes)
         from anndata.io import read_elem
-        data = ad.AnnData(obs=read_elem(handle['obs']), obsm={'X_epizoo':read_elem(handle['obsm/X_epizoo'])})
-        methods = _methods(handle, manifest)
+        obs = handle['obs']
+        data = ad.AnnData(obs=pd.DataFrame(index=read_elem(obs[obs.attrs['_index']])),
+                          obsm={'X_epizoo': read_elem(handle['obsm/X_epizoo'])})
+        methods = _methods(manifest)
     if manifest.get('stage') != 'embedding' or data.n_obs != manifest['n_cells'] or not data.obs_names.is_unique:
         raise ValueError('Invalid compact EpiZoo identity')
     for text in data.obs_names:
@@ -256,7 +250,7 @@ def _compact_result(source, manifest, max_bytes):
     values = np.asarray(data.obsm['X_epizoo'])
     if values.shape != (data.n_obs,512) or not np.isfinite(values).all():
         raise ValueError('Invalid compact EpiZoo representation')
-    return ad.AnnData(obs=data.obs[[]].copy(), obsm={'X_epizoo':values.copy()}), methods
+    return data, methods
 
 
 def _metadata(manifest, methods, source_sha256, *, integrated=False):
@@ -281,8 +275,7 @@ def _metadata(manifest, methods, source_sha256, *, integrated=False):
     return metadata
 
 
-def create_analysis_export(source, destination, manifest, *, source_sha256,
-                           source_size_bytes, manifest_sha256, max_bytes):
+def create_analysis_export(source, destination, manifest, *, source_sha256, max_bytes):
     from agent.tools.analysis.h5ad_delivery import export_destination
     result, methods = _compact_result(source, manifest, max_bytes)
     result.uns[EXPORT_KEY] = _metadata(manifest, methods, source_sha256)
@@ -303,10 +296,9 @@ def create_integrated_export(source, original, destination, manifest, *, source_
     metadata['original_source_sha256'] = manifest['original_source']['sha256']
     metadata['fields'] = {}
     with h5py.File(original, 'r') as supplied:
-        inspect(supplied)
+        omitted = _redactions(supplied, redact_columns=True, require_matrix=True)
         cells = read_elem(supplied['obs'][supplied['obs'].attrs['_index']])
         require_same_cells(ordered_ids(cells, source='Original data'), tuple(result.obs_names))
-        omitted = _redactions(supplied, preserve_annotation=False)
         metadata['omitted_private_metadata_fields'] = len(omitted)
         with export_destination(destination, max_bytes) as exported:
             _copy(supplied, exported, omitted)
@@ -400,9 +392,9 @@ def _component(sessions, session_id, state, locator):
     return artifact, original
 
 
-def _component_methods(artifact, handle):
+def _component_methods(artifact):
     if artifact.role == ROLE:
-        return _methods(handle, artifact.manifest)
+        return _methods(artifact.manifest)
     from agent.tools.analysis.unified_annotation import METHOD
     if 'marker_reference_id' in artifact.manifest['arguments']:
         return dict(annotation=dict(method=METHOD, parameters={
@@ -412,49 +404,6 @@ def _component_methods(artifact, handle):
         parameters={k: artifact.manifest['arguments'][k] for k in
             ('maximum_levels','marker_alpha','ora_alpha','adjusted_p_threshold','minimum_peak_features')
             if k in artifact.manifest['arguments']}, validation_state='not_assessed'))
-
-
-@contextmanager
-def _accepted_metadata(artifact):
-    """Read selected native metadata only after its exact byte pin is checked."""
-    import hashlib
-    from .matrix_delivery import _open_matrix_source, _source_state, MATRIX_CHUNK_BYTES
-    from .delivery_policy import current
-    if not 0 < artifact.size_bytes <= current().source_bytes:
-        raise ValueError('Accepted export metadata exceeds the supported source size.')
-    with _open_matrix_source(artifact.path, artifact.managed_root) as stream:
-        before = os.fstat(stream.fileno())
-        if before.st_size != artifact.size_bytes:
-            raise ValueError('Accepted export metadata source size changed.')
-        checksum, copied = hashlib.sha256(), 0
-        while chunk := stream.read(MATRIX_CHUNK_BYTES):
-            copied += len(chunk)
-            if copied > artifact.size_bytes:
-                raise ValueError('Accepted export metadata source changed.')
-            checksum.update(chunk)
-        if (copied != artifact.size_bytes or checksum.hexdigest() != artifact.sha256
-                or _source_state(os.fstat(stream.fileno())) != _source_state(before)):
-            raise ValueError('Accepted export metadata source digest changed.')
-        stream.seek(0)
-        with h5py.File(stream, 'r') as handle:
-            yield handle
-        if _source_state(os.fstat(stream.fileno())) != _source_state(before):
-            raise ValueError('Accepted export metadata source changed while reading.')
-
-
-def _representation_fields(artifact, handle):
-    if artifact.role != ROLE:
-        return ()
-    methods = _component_methods(artifact, handle)
-    embedding = methods.get('embedding', {})
-    result = []
-    name = embedding.get('representation')
-    if name is not None and 'obsm/' + name in handle:
-        result.append(dict(field='obsm:' + name, role='accepted_representation', method=_json_values(embedding)))
-    if artifact.manifest['stage'] == 'umap' and 'obsm/X_umap' in handle:
-        result.append(dict(field='obsm:X_umap', role='accepted_coordinates',
-                           method=_json_values(methods.get('umap', {}))))
-    return tuple(result)
 
 
 def _observation_fields(artifact, handle, *, original=False):
@@ -468,45 +417,17 @@ def _observation_fields(artifact, handle, *, original=False):
     return tuple(name for name in names if not _unsafe_fact_field(name) and not _unsafe_fact_value(name))
 
 
-def _field_logical_bytes(handle, slot, field):
+def _inspect_field(handle, slot, field):
     """Bound each destination's selected values, including legacy categories."""
-    from agent.tools.analysis.peak_h5ad import strings
-    from .delivery_policy import current
-    seen = set()
-    def size(item):
-        address = h5py.h5o.get_info(item.id).addr
-        if address in seen:
-            return 0
-        seen.add(address)
-        if isinstance(item, h5py.Group):
-            if any(not isinstance(item.get(k, getlink=True), h5py.HardLink) for k in item):
-                raise ValueError('Indirect selected field storage is unsupported.')
-            return sum(size(value) for value in item.values())
-        if item.is_virtual or item.external:
-            raise ValueError('Indirect selected field storage is unsupported.')
-        if h5py.check_string_dtype(item.dtype) is not None:
-            if item.ndim > 1:
-                raise ValueError('Selected string field storage is unsupported.')
-            selections = ((),) if item.shape == () else (
-                slice(left, min(left + 4096, len(item))) for left in range(0, len(item), 4096))
-            amount = 0
-            for selection in selections:
-                amount += sum(len(value.encode('utf-8')) + 8 for value in strings(item, selection))
-                if amount > current().logical_bytes:
-                    raise ValueError('Selected field exceeds the export resource limit.')
-        elif item.dtype.kind in 'biuf':
-            amount = int(item.size) * item.dtype.itemsize
-        else:
-            raise ValueError('Selected field has unsupported scientific storage.')
-        if 'categories' in item.attrs:
-            amount += size(handle[item.attrs['categories']])
-        if amount > current().logical_bytes:
-            raise ValueError('Selected field exceeds the export resource limit.')
-        return amount
-    group = handle[slot]
-    if field not in group or not isinstance(group.get(field, getlink=True), h5py.HardLink):
+    from agent.tools.analysis.peak_h5ad import inspect, metadata_item
+    path = slot + '/' + field
+    item = metadata_item(handle, path)
+    if item is None:
         raise ExportSelectionError('selected_field_unavailable')
-    return size(group[field])
+    paths = [path]
+    if 'categories' in item.attrs:
+        paths.append(handle[item.attrs['categories']].name.lstrip('/'))
+    inspect(handle, metadata_paths=paths)
 
 
 def export_fields(sessions, session_id, target):
@@ -561,7 +482,7 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
     from .session_state import digest
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
     from agent.orchestration.verification_authority import _accepted_step
-    from agent.schemas.orchestration import _serialize
+    from agent.tools.analysis.peak_h5ad import metadata_item
     state = sessions.load(session_id)
     measurement = resolved_export['measurement']
     if 'registered_source' in measurement:
@@ -584,7 +505,7 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
         measurement_identity = dict(origin='accepted_output', accepted_output=dict(locator))
     base = _source_record(original['path'], original['sha256'], Path(original['path']).parent)
     measurement_identity['source_sha256'] = base['sha256']
-    components, sources, cached, metadata_cache, destinations = [], [], {}, {}, {'obs': set(), 'obsm': set()}
+    components, sources, cached, destinations = [], [], {}, {'obs': set(), 'obsm': set()}
     public = dict(observations=[], representations=[])
     for name, slot in (('observations', 'obs'), ('representations', 'obsm')):
         for selection in resolved_export[name]:
@@ -601,31 +522,22 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
                 artifact, relationship = _component(sessions, session_id, state, locator)
                 if relationship['sha256'] != base['sha256']:
                     raise ExportSelectionError('unqualified_measurement_source')
-                source = _source_record(artifact.path, artifact.sha256, artifact.managed_root)
+                source = dict(path=str(artifact.path), managed_root=str(artifact.managed_root),
+                              sha256=artifact.sha256, size_bytes=artifact.size_bytes)
                 if source not in sources:
                     sources.append(source)
-                source_key = tuple(source[k] for k in ('path', 'managed_root', 'sha256', 'size_bytes'))
-                if source_key not in metadata_cache:
-                    with _accepted_metadata(artifact) as handle:
-                        methods = _json_values(_component_methods(artifact, handle))
-                        representations = _representation_fields(artifact, handle)
-                    metadata_cache[source_key] = methods, representations
-                methods, representations = metadata_cache[source_key]
+                # Method evidence comes from the accepted record. The download
+                # snapshot verifies the payload once, before composing fields.
+                methods = _json_values(_component_methods(artifact))
                 if _unsafe_fact_value(methods):
                     raise ValueError('Recorded scientific methods are not eligible for public delivery.')
-                cached[identity] = artifact, sources.index(source), methods, representations
-            artifact, source_index, methods, representations = cached[identity]
-            if slot == 'obsm' and field not in {row['field'] for row in representations}:
-                raise ValueError('Select the actual declared accepted representation or UMAP field.')
+                cached[identity] = artifact, sources.index(source), methods
+            artifact, source_index, methods = cached[identity]
+            if slot == 'obsm' and (artifact.role != ROLE or field != 'obsm:' + methods['embedding']['representation']):
+                raise ValueError('Select the declared accepted representation.')
             if slot == 'obs' and (not field.startswith(('result:', 'source:')) or not field.split(':', 1)[1]
                     or _unsafe_fact_field(field.split(':', 1)[1]) or _unsafe_fact_value(field)):
                 raise ValueError('Select an exact eligible observation field.')
-            if slot == 'obs':
-                spec = base if field.startswith('source:') else sources[source_index]
-                with _open_matrix_source(spec['path'], spec['managed_root']) as stream, h5py.File(stream, 'r') as h:
-                    available = _observation_fields(artifact, h, original=field.startswith('source:'))
-                if field.split(':', 1)[1] not in available:
-                    raise ExportSelectionError('selected_field_unavailable')
             row = dict(accepted_output=dict(locator), field=field, destination=destination, method=methods)
             if slot == 'obs':
                 if field.startswith('source:'):
@@ -639,8 +551,11 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
             public[name].append(row)
             spec = base if field.startswith('source:') else sources[source_index]
             with _open_matrix_source(spec['path'], spec['managed_root']) as stream, h5py.File(stream, 'r') as h:
-                logical_bytes = _field_logical_bytes(h, slot, field.split(':', 1)[1])
-            components.append(dict(row, slot=slot, source_index=source_index, logical_bytes=logical_bytes))
+                column = field.split(':', 1)[1]
+                if (metadata_item(h, slot + '/' + column) is None or slot == 'obs' and
+                        column not in _observation_fields(artifact, h, original=field.startswith('source:'))):
+                    raise ExportSelectionError('selected_field_unavailable')
+            components.append(dict(row, slot=slot, source_index=source_index))
     if not 1 <= len(components) <= 32:
         raise ValueError('Select between one and 32 accepted export fields.')
     with _open_matrix_source(base['path'], base['managed_root']) as stream, h5py.File(stream, 'r') as supplied:
@@ -668,34 +583,25 @@ def create_composed_export(original, sources, destination, manifest, *, max_byte
     from contextlib import ExitStack
     from anndata.io import read_elem, write_elem
     from .matrix_delivery import _copy, _redactions
-    from agent.tools.analysis.peak_h5ad import inspect
-    from agent.tools.analysis.categorical import ordered_ids, require_same_cells, _labels, _series
+    from agent.tools.analysis.peak_h5ad import inspect, metadata_item
+    from agent.tools.analysis.categorical import ordered_ids, require_same_cells, _series
     import pandas as pd
-    required = (manifest['original_source']['size_bytes']
-        + sum(row['logical_bytes'] for row in manifest['components'])
-        + COMPOSED_METADATA_BYTES + len(manifest['components']) * COMPOSED_FIELD_OVERHEAD_BYTES)
-    if type(max_bytes) is not int or not required <= max_bytes:
-        raise ValueError('Composed export exceeds the admitted preparation budget.')
     with ExitStack() as stack:
         supplied = stack.enter_context(h5py.File(original, 'r'))
-        inspect(supplied)
+        omitted = _redactions(supplied, redact_columns=True, require_matrix=True)
         cells = ordered_ids(_series(supplied['obs'][supplied['obs'].attrs['_index']]), source='Original measurements')
         selected = [stack.enter_context(h5py.File(stream, 'r')) for stream in sources]
         for source in selected:
-            obs = source['obs']
-            inspect(source, observation_fields=(obs.attrs['_index'],))
+            obs = metadata_item(source, 'obs')
+            _inspect_field(source, 'obs', obs.attrs['_index'])
             require_same_cells(cells, ordered_ids(_series(obs[obs.attrs['_index']]), source='Accepted result'))
-        omitted = _redactions(supplied, preserve_annotation=False)
         # Collisions are checked against original names even when privacy policy
         # will omit one of those fields. No existing scientific field is renamed.
         for row in manifest['components']:
             if row['destination'] in supplied.get(row['slot'], {}):
                 raise ExportSelectionError('destination_collision')
-        # Keep the preparer's anonymous stream. Raising a custom size exception
-        # from HDF5's write callback can mask errors or crash during h5py close.
-        # Admit the resource budget before opening HDF5 instead, then enforce
-        # the actual byte cap before this derivative can be streamed.
-        with h5py.File(destination, 'w') as exported:
+        from agent.tools.analysis.h5ad_delivery import export_destination
+        with export_destination(destination, max_bytes) as exported:
             _copy(supplied, exported, omitted)
             for row in manifest['components']:
                 source = selected[row['source_index']]
@@ -708,24 +614,18 @@ def create_composed_export(original, sources, destination, manifest, *, max_byte
                     obs = field_source['obs']
                     if field not in obs.attrs['column-order']:
                         raise ValueError('The selected observation field is unavailable.')
-                    check = [obs.attrs['_index'], field]
-                    if 'categories' in obs[field].attrs:
-                        check.append(obs[obs[field].attrs['categories']].name)
-                    inspect(field_source, observation_fields=check)
-                    value = pd.Series(_series(obs[field]))
-                    if len(value) != len(cells):
+                    if location != 'source':
+                        _inspect_field(source, 'obs', field)
+                    elif obs[field].name in omitted:
+                        raise ExportSelectionError('selected_field_unavailable')
+                    value = _series(obs[field])
+                    if value.shape != (len(cells),):
                         raise ValueError('The selected observation field and cell axis differ.')
-                    if row.get('observation_role') == 'computational_assignment' or not pd.api.types.is_numeric_dtype(value.dtype):
-                        _labels(value)
-                    elif pd.api.types.is_complex_dtype(value.dtype):
-                        raise ValueError('Selected observation storage is unsupported.')
-                    payload = value.to_numpy() if isinstance(value.dtype, np.dtype) else value.array
-                    write_elem(group, row['destination'], payload)
+                    write_elem(group, row['destination'], value.array if isinstance(value, pd.Series) else value)
                     group.attrs['column-order'] = np.array([*group.attrs['column-order'], row['destination']],
                         dtype=h5py.string_dtype())
                 else:
-                    if location != 'obsm' or 'obsm/' + field not in source:
-                        raise ValueError('The selected accepted representation is unavailable.')
+                    _inspect_field(source, 'obsm', field)
                     values = np.asarray(read_elem(source['obsm'][field]))
                     if (values.ndim != 2 or values.shape[0] != len(cells) or values.shape[1] < 1
                             or values.dtype.kind not in 'fi' or not np.isfinite(values).all()
@@ -741,20 +641,13 @@ def create_composed_export(original, sources, destination, manifest, *, max_byte
                 raise ValueError('Original and composed export provenance keys collide.')
             from .session_state import canonical, digest
             selection_json = canonical(manifest['contents']).decode('utf-8')
-            if len(selection_json.encode('utf-8')) > 65536:
-                raise ValueError('Composed export provenance exceeds its bound.')
             # One portable bounded JSON value records all selected mappings and
             # methods, without duplicating deep HDF5 groups per component.
             metadata = dict(contract=COMPOSED_CONTRACT, selection_json=selection_json,
-                recipe_handle=manifest.get('recipe_handle', digest(manifest['recipe_identity'])),
+                recipe_handle=manifest.get('recipe_handle') or digest(manifest['recipe_identity']),
                 original_source_sha256=manifest['original_source']['sha256'],
                 authority_scope='Delivery derivative; does not issue scientific authority.',
                 omitted_private_metadata_fields=len(omitted))
             write_elem(uns, EXPORT_KEY, metadata)
-    destination.flush(); destination.seek(0)
-    destination.seek(0, 2)
-    if destination.tell() > max_bytes:
-        raise ValueError('Prepared composed H5AD exceeds its admitted byte limit.')
-    destination.seek(0)
     inspect(destination, privacy=True)
     destination.seek(0)

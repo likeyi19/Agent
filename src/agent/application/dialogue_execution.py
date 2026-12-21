@@ -244,6 +244,8 @@ def scientific_parameters(registry):
                 item['native_scope'] = True
             if spec.accepted_types == (bool,):
                 item['boolean'] = True
+            if spec.planning.conversational_count:
+                item['count'] = True
             if spec.planning.conversational_percentage:
                 item['accepts_percentage'] = True
             if spec.planning.conversational_choice:
@@ -570,7 +572,8 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
                       if isinstance(declaration, ExplicitArgument)}
     for declaration, name, specification, parameter in resolved:
         column = specification.planning.observation_source is not None
-        if not isinstance(declaration, ExplicitArgument) and not column and specification.planning.conversational_choice != isinstance(declaration, ScalarChoiceArgument):
+        if (not isinstance(declaration, ExplicitArgument) and not column and not specification.planning.conversational_count
+                and specification.planning.conversational_choice != isinstance(declaration, ScalarChoiceArgument)):
             raise IntentError('unsupported_intent', diagnostic_reason='parameter_form_mismatch',
                               operand='parameter.form')
         try:

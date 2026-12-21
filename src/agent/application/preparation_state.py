@@ -285,6 +285,8 @@ def choice_message_id(requirement, option):
     value = option.get('value')
     if requirement.get('applicability', {}).get('pt_exclusion'):
         return {'pt.hold': 'preparation.ptHold', 'pt.remove': 'preparation.ptRemove'}.get(handle)
+    if argument == 'join' and requirement['tool_name'] == 'concat_cells':
+        return {'inner': 'preparation.joinInner', 'outer': 'preparation.joinOuter'}.get(value)
     if argument == 'species':
         return {'human': 'preparation.human', 'mouse': 'preparation.mouse'}.get(value) if isinstance(value, str) else None
     if option.get('action') == 'upload_source':

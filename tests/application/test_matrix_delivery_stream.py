@@ -110,7 +110,7 @@ def test_invalid_native_text_closes_both_streams_and_releases_reservation(tmp_pa
     preparer = delivery.MatrixDownloadPreparer()
     with pytest.raises(delivery.MatrixDeliveryError) as error:
         preparer.prepare(native_text(path, chromvar_native))
-    assert error.value.code == 'SCIENTIFIC_DOWNLOAD_UNAVAILABLE'
+    assert error.value.code == 'SCIENTIFIC_DOWNLOAD_FAILED'
     assert len(opened) == 2 and all(stream.closed for stream in opened)
     assert preparer.active_count == 0 and preparer._reserved_bytes == 0
 
@@ -299,7 +299,7 @@ def test_table_preparation_failures_release_shared_capacity(tmp_path, monkeypatc
     item = identity(tmp_path, payload)
     item.contract, item.role = 'scatac-cell-selection.v1', 'selected'
     item.manifest = manifest(item.contract, item.role)
-    expected = 'SCIENTIFIC_DOWNLOAD_UNAVAILABLE'
+    expected = 'SCIENTIFIC_DOWNLOAD_FAILED'
     if change == 'bytes':
         item.path.write_bytes(payload[:-1] + bytes([payload[-1] ^ 1]))
     elif change == 'private_metadata':
@@ -308,6 +308,7 @@ def test_table_preparation_failures_release_shared_capacity(tmp_path, monkeypatc
         item.sha256, item.size_bytes = hashlib.sha256(payload).hexdigest(), len(payload)
     elif change == 'role':
         item.role = 'receipt'
+        expected = 'SCIENTIFIC_DOWNLOAD_UNAVAILABLE'
     elif change == 'size':
         item.size_bytes = delivery.MAX_MATRIX_BYTES + 1
         expected = 'SCIENTIFIC_DOWNLOAD_LIMIT'

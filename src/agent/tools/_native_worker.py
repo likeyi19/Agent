@@ -90,6 +90,9 @@ def dispatch(operation, args):
     if operation == 'split_cells':
         from agent.tools.analysis.cell_partition import execute
         return execute(**args)
+    if operation == 'concat_cells':
+        from agent.tools.analysis.cell_concatenation import execute
+        return execute(**args)
     if operation == 'subset_cells':
         from agent.tools.analysis.cell_subsetting import execute
         return execute(**args)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
+from agent.tools._file_identity import pins, snapshots, unchanged
 from .native_publication import NativePublication
 from .sequence_prediction import write
 
@@ -123,7 +124,7 @@ def _execute(values, execution_identity):
     import anndata
     import h5py
     from . import peak_h5ad
-    from .native_matrix import _pins, subset_input
+    from .native_matrix import subset_input
 
     args = arguments(values)
     root = Path(args['output_dir'])
@@ -131,17 +132,18 @@ def _execute(values, execution_identity):
     if any(root.iterdir()):
         raise ValueError('Cell subset destination must be empty.')
     path = args['input_path']
-    sources = _pins([path])
+    before = snapshots([path])
+    sources = pins([path])
     source = sources[0]
     if args.get('input_sha256', source['sha256']) != source['sha256']:
         raise AuthorityError('Cell subset source bytes changed.')
-    peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=None)
     filters = combine_filters(args.get('filters', ()))
     if not filters:
         raise ValueError('Cell subsetting requires at least one resolved observation condition.')
     # AnnData's backed X accessor requires the X node. Compact embeddings may
     # have no X node at all, and can be read directly without a matrix load.
     with h5py.File(path, 'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         backed = 'X' in handle and handle['X'].attrs.get('encoding-type') != 'null'
     matrix = anndata.read_h5ad(path, backed='r' if backed else None)
     try:
@@ -163,15 +165,16 @@ def _execute(values, execution_identity):
     with anndata.settings.override(allow_write_nullable_strings=True):
         selected.write_h5ad(root / 'subset.h5ad', convert_strings_to_categoricals=False)
     write(root / 'metadata.json', dict(summary=summary, selection=membership))
-    if _pins([path]) != sources:
-        raise AuthorityError('Cell subset source changed during execution.')
+    unchanged(before)
     manifest = root / 'manifest.json'
-    sha = write(manifest, dict(contract=CONTRACT, profile=publication.profile, arguments=args,
+    value = dict(contract=CONTRACT, profile=publication.profile, arguments=args,
         execution_identity=execution_identity, native_completion='succeeded', result=summary,
-        sources=sources, files=_pins(root / name for name in DELIVERY_FILES)))
+        sources=sources, files=pins(root / name for name in DELIVERY_FILES))
+    sha = write(manifest, value)
     if current() is not None:
         current().register_execution(KIND, root, execution_identity)
-    return publication.verify_publication(manifest, expected_sha256=sha)
+        return publication.verify_publication(manifest, expected_sha256=sha)
+    return publication.result(value, manifest, sha)
 
 
 def subset_cells(input_path, output_dir, criteria=None, selections=None, filters=None, input_sha256=None):

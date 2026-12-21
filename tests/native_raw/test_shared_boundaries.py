@@ -1,6 +1,5 @@
 """Bounded ICTA-2 native boundary cleanup; actual installed scientific calls."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -43,7 +42,6 @@ def execute(owner, source, root, function, **extra):
     args=dict(input_path=str(source), input_sha256=before, output_dir=str(root), function_name=function, **extra)
     from agent.application import ResearchAgentApplication
     from agent.orchestration import AgentRuntime, AgentRequest, AgentPlan, PlanStep
-    from agent.orchestration.prior_outputs import accepted_step_digest
     from agent.schemas.orchestration import _serialize
     app=ResearchAgentApplication(root.parent/(root.name+'-app'))
     runtime=AgentRuntime(registry=app.registry,run_store=app.run_store)
@@ -58,17 +56,7 @@ def execute(owner, source, root, function, **extra):
     identity=execution_identity(state.run_id,state.plan,state.plan.steps[0],app.registry.get(owner.TOOL))
     assert owner.recover(_serialize(state.steps[0].resolved_arguments), identity)==result
     assert result['parameters']['kwargs']==extra.get('kwargs', {})
-    result['_fixture_accepted_step_sha256']=accepted_step_digest(run.steps[0])
     return result,ad.read_h5ad(result['matrix_path'])
-
-
-def export(result, target):
-    from agent.application.statistical_delivery import create_statistical_export
-    path=Path(result['matrix_path'])
-    with path.open('rb') as source:
-        create_statistical_export(source, target, dict(tool_name='run_scanpy',accepted_step_sha256=result['_fixture_accepted_step_sha256']), source_sha256=result['matrix_sha256'],
-            source_size_bytes=path.stat().st_size, manifest_sha256=result['manifest_sha256'], max_bytes=1024**3)
-    return ad.read_h5ad(target)
 
 
 def test_native_long_kwargs_reach_installed_qc(native, source, tmp_path):
@@ -114,22 +102,24 @@ def test_native_conflicting_declarations_preserve_both(native, source, tmp_path,
     assert all(manifest['arguments'][k]==v for k,v in supplied.items())
 
 
-def test_native_wide_record_publication_and_delivery(native, source, tmp_path):
+def test_native_wide_record_publication_and_delivery(native, source, tmp_path, download_h5ad):
     a=ad.read_h5ad(source)
     records=np.zeros(2,dtype=[('group_'+str(i),'f8') for i in range(129)])
     for i,name in enumerate(records.dtype.names): records[name]=[i,i+0.5]
     a.uns['native_statistics']=records;a.write_h5ad(source)
     result,b=execute(SCANPY,source,tmp_path/'wide','pp.log1p',kwargs=dict(base=2))
     np.testing.assert_array_equal(b.uns['native_statistics'],records)
-    np.testing.assert_array_equal(export(result,io.BytesIO()).uns['native_statistics'],records)
+    delivered = ad.read_h5ad(download_h5ad(SCANPY.TOOL, result['matrix_path'], result['matrix_sha256']))
+    np.testing.assert_array_equal(delivered.uns['native_statistics'],records)
 
 
-def test_native_complex_result_publication_and_delivery(native, source, tmp_path):
+def test_native_complex_result_publication_and_delivery(native, source, tmp_path, download_h5ad):
     a=ad.read_h5ad(source);a.X=a.X.toarray().astype(complex)+0.5j;a.write_h5ad(source)
     result,b=execute(SCANPY,source,tmp_path/'complex','pp.log1p',kwargs=dict(base=2))
     assert b.X.dtype.kind=='c'
     np.testing.assert_allclose(b.X,np.log1p(a.X)/np.log(2))
-    np.testing.assert_array_equal(export(result,io.BytesIO()).X,b.X)
+    delivered = ad.read_h5ad(download_h5ad(SCANPY.TOOL, result['matrix_path'], result['matrix_sha256']))
+    np.testing.assert_array_equal(delivered.X,b.X)
 
 
 def test_native_repeated_population_reading_and_association(native, source, tmp_path):
@@ -266,8 +256,9 @@ def test_long_string_privacy_inspects_the_complete_tail(source, kind):
     peak_h5ad.inspect(source)
     with pytest.raises(ValueError,match='Private locator'):
         peak_h5ad.inspect(source,privacy=True)
-    if kind in {'scalar','vector'}:
-        peak_h5ad.inspect(source,privacy=True,private_paths=('/uns/long',))
+    private = set()
+    peak_h5ad.inspect(source, privacy=True, private_items=private)
+    assert private == ({'/uns'} if kind == 'attribute' else {'/uns/long'})
 
 
 @pytest.mark.parametrize('record',[False,True])

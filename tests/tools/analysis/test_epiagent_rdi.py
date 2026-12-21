@@ -421,3 +421,46 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     for _, dependencies in accepted_objects(app.sessions, [revision]).values():
         assert {(item.tool_name, item.source_port) for item in dependencies} >= {
             (owner.QDM, 'dataset'), (owner.RDI, 'model'), (owner.RDI, 'dataset')}
+
+
+@pytest.mark.parametrize('separate', [True, False])
+def test_reference_input_routes(tmp_path, monkeypatch, separate):
+    """Compile both reference routes and run the same controlled CPU RDI owner."""
+    from types import SimpleNamespace
+    from agent.orchestration import AgentRequest, AgentRuntime, FileRunStore, RunStatus, build_default_tool_registry
+    from agent.orchestration.semantic_compiler import (SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource,
+        SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
+        build_semantic_compiler_contract, compile_semantic_plan)
+    from agent.tools.analysis import cell_representation as owner
+    from agent.tools import _native_process
+
+    data, args = controlled_reference(tmp_path, monkeypatch, True)
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    steps = []
+    if separate:
+        del args['input_path'], args['batch_label']
+        for i, key in enumerate(['B', 'A'], 1):
+            path = tmp_path / f'{key}.h5ad'
+            data[data.obs.study == key].copy().write_h5ad(path)
+            args[f'input_{i}_path'] = str(path)
+        steps.append(SemanticPlanStep('combine', 'concat_cells', (
+            Input('dataset_1', 'input_1_path'), Input('dataset_2', 'input_2_path'), Input('output_dir', 'output_dir'),
+            SemanticRegisteredChoiceSource('source_label', 'dataset'))))
+        source = Output('dataset', 'combine', 'dataset')
+    else:
+        source = Input('dataset', 'input_path')
+    steps.append(SemanticPlanStep('rdi', owner.RDI, (source, *(Input(k, k) for k in args if not k.endswith('_path')))))
+    registry = build_default_tool_registry()
+    request = AgentRequest('reference', 'Integrate the selected reference batches.', args)
+    plan = compile_semantic_plan(request, SemanticPlanCandidate(tuple(steps)), registry,
+                                 build_semantic_compiler_contract(registry))
+    runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request, registry: plan),
+                           registry=registry, run_store=FileRunStore(tmp_path/'store'))
+    run = runtime.run(request)
+    assert run.status is RunStatus.SUCCEEDED, run.errors
+    assert [step.tool_name for step in run.steps] == (['concat_cells'] if separate else []) + [owner.RDI]
+    actual = ad.read_h5ad(run.steps[-1].result['analysis_path'])
+    assert actual.obs_names.equals(data.obs_names) and actual.obs.study.tolist() == data.obs.study.tolist()
+    assert 'X_epiagent_rdi' in actual.obsm
+    if separate:
+        assert actual.obs.dataset.tolist() == ['0'] * 3 + ['1'] * 4

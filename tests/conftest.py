@@ -76,3 +76,25 @@ def marker_options_fixture(monkeypatch):
         {'NCBITaxon:9606': 'Homo sapiens', 'NCBITaxon:10090': 'Mus musculus',
          'NCBITaxon:7955': 'Danio rerio', 'NCBITaxon:9989': 'Rodentia'},
         {'UBERON:0001264': 'pancreas', 'UBERON:0000178': 'blood'}))
+
+
+@pytest.fixture
+def download_h5ad():
+    """Exercise the Web snapshot owner with a fixture publication and its recorded digest."""
+    from io import BytesIO
+    from types import SimpleNamespace
+    from agent.application.matrix_delivery import MatrixDownloadPreparer
+    from agent.orchestration import build_default_tool_registry
+
+    registry = build_default_tool_registry()
+    preparer = MatrixDownloadPreparer(registry=registry)
+
+    def download(tool, path, sha256, role='result.h5ad'):
+        path = Path(path)
+        artifact = SimpleNamespace(path=path, managed_root=path.parent, size_bytes=path.stat().st_size,
+            sha256=sha256, contract=registry.get(tool).scientific_delivery.contract,
+            role=role, manifest=dict(tool_name=tool))
+        with preparer.prepare(artifact) as snapshot:
+            return BytesIO(b''.join(snapshot.iter_chunks()))
+
+    return download

@@ -30,7 +30,10 @@ def inspection_limits(logical_bytes, chunk_bytes):
         yield
     finally:
         _LIMITS.reset(token)
+
+
 _PATH = re.compile(r'(?:^|[\s\"\'=:(])(?:/|~/|[A-Za-z]:[\\/]|\\\\)|file://')
+_CONTROL = re.compile(r'[\x00-\x1f]')
 
 
 def strings(item, selection):
@@ -61,7 +64,7 @@ def metadata_item(handle, path):
     return item
 
 
-def inspect(source, *, private_paths=(), privacy=False, observation_fields=None, require_matrix=True,
+def inspect(source, *, privacy=False, private_items=None, observation_fields=None, require_matrix=True,
             max_logical_bytes=_DEFAULT, metadata_paths=None, storage_only=False):
     """Reject indirect storage, unsafe filters and excessive allocations."""
     logical_limit, chunk_limit = _LIMITS.get()
@@ -76,6 +79,13 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
             max_logical_bytes = None
     # Direct Native inputs need link, layout and filter checks before the
     # native reader runs. Delivery and bounded inspections still scan values.
+    # Delivery may collect offending objects for selective redaction during
+    # this same storage walk. Without a collector, fail closed as usual.
+    def private(item):
+        if private_items is None:
+            raise ValueError('Private locator or control character in H5AD metadata')
+        private_items.add(item.name)
+
     scan_values = not storage_only or privacy or max_logical_bytes is not None
     with (nullcontext(source) if isinstance(source,h5py.File) else h5py.File(source,'r')) as f:
         # Native fragment storage may have obs/obsm and zero features, with
@@ -95,7 +105,13 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
             if address in seen:
                 raise ValueError('Repeated HDF5 object is unsupported')
             seen.add(address)
+            if privacy and (item.name.rsplit('/', 1)[-1] in {'api_key', 'credentials'}
+                            or item.name in ('/uns/cell_type_annotation/matrix_manifest_path',
+                                             '/uns/cell_type_annotation/source_path')):
+                private(item)
             for key in item.attrs if scan_values else ():
+                if privacy and (key in {'api_key', 'credentials'} or _PATH.search(key)):
+                    private(item)
                 members = [np.asarray(item.attrs[key])]
                 while members:
                     value = members.pop()
@@ -107,8 +123,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                         for text in value.ravel():
                             text = text.decode('utf-8', errors='strict') if isinstance(text, bytes) else str(text)
                             size += len(text.encode('utf-8')) + 8
-                            if privacy and _PATH.search(text):
-                                raise ValueError('Private locator in H5AD metadata')
+                            if privacy and (_PATH.search(text) or _CONTROL.search(text)):
+                                private(item)
                     else:
                         size += value.nbytes
                     if max_logical_bytes is not None and size > max_logical_bytes:
@@ -118,8 +134,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                 for name in names:
                     if not isinstance(item.get(name, getlink=True), h5py.HardLink):
                         raise ValueError('Indirect HDF5 links are unsupported')
-                    if privacy and _PATH.search(name):
-                        raise ValueError('Private locator in H5AD field name')
+                    if privacy and (_PATH.search(name) or _CONTROL.search(name)):
+                        private(item[name])
                     visit(item[name], depth+1)
             else:
                 if item.is_virtual or item.external:
@@ -138,12 +154,12 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                         raise ValueError('Only scalar/vector strings are supported')
                     if not scan_values:
                         return
-                    selections = [()] if item.ndim == 0 else (slice(i,min(i+4096,len(item))) for i in range(0,len(item),4096))
+                    selections = [()] if item.ndim == 0 else (slice(i, i+64) for i in range(0, len(item), 64))
                     for selection in selections:
                         for text in strings(item, selection):
                             size += len(text.encode('utf-8')) + 8
-                            if privacy and item.name not in private_paths and (_PATH.search(text) or any(ord(c)<32 for c in text)):
-                                raise ValueError('Private locator or control character in H5AD metadata')
+                            if privacy and (_PATH.search(text) or _CONTROL.search(text)):
+                                private(item)
                 elif item.dtype.kind in 'biufc':
                     if scan_values:
                         size += (item.size or 0) * item.dtype.itemsize
@@ -153,8 +169,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                     # objects or variable-length numeric arrays are admitted.
                     for field in item.dtype.names:
                         dtype = item.dtype.fields[field][0]
-                        if privacy and _PATH.search(field):
-                            raise ValueError('Private locator in H5AD record field')
+                        if privacy and (_PATH.search(field) or _CONTROL.search(field)):
+                            private(item)
                         if dtype.kind in 'biufc':
                             if scan_values:
                                 size += item.size * dtype.itemsize
@@ -163,8 +179,8 @@ def inspect(source, *, private_paths=(), privacy=False, observation_fields=None,
                                 continue
                             for text in record_strings(item, field):
                                 size += len(text.encode('utf-8')) + 8
-                                if privacy and (_PATH.search(text) or any(ord(c)<32 for c in text)):
-                                    raise ValueError('Private locator or control character in H5AD record')
+                                if privacy and (_PATH.search(text) or _CONTROL.search(text)):
+                                    private(item)
                         else:
                             raise ValueError('Unsupported H5AD record field dtype')
                 else:

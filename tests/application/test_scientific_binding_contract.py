@@ -120,6 +120,34 @@ def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
     assert bound == {'field': 'cell_type', 'method': 'stratified', 'proportions': '2/3和1/3'}
 
 
+def test_partition_output_count_preserves_quoted_words_and_numeric_grounding(registry):
+    from agent.application.dialogue_execution import _bind_arguments, scientific_parameters
+
+    tool = 'split_cells'
+    dialogue = dict(outputs=[], tools=[tool], scientific_parameters=scientific_parameters(registry))
+    forms = decision_schema(dict(dialogue=dialogue))['$defs']['declaration']['anyOf']
+    assert any(row['properties']['argument'].get('enum') == ['n_subsets'] and
+               row['properties']['value']['pattern'] == '^[0-9]+$' for row in forms)
+
+    def bind(literal, argument='n_subsets', **normalized):
+        utterance = f'Split by study into {literal} files.'
+        count = dict(tool=tool, argument=argument, native_function=None, literal=literal,
+                     evidence=utterance, **normalized)
+        decision = parse_decision(wire(dict(kind='execute_plan', target=tool, arguments=[count])),
+                                  utterance=utterance)
+        captured, = decision.arguments
+        assert utterance[captured.start:captured.end] == captured.literal == literal
+        return _bind_arguments(registry, utterance, {}, decision.arguments)
+
+    assert bind('twenty-one', value='21') == bind('21') == {'n_subsets': 21}
+    with pytest.raises(IntentError):
+        bind('two', argument='seed', value='2')
+    with pytest.raises(IntentError):
+        bind('3', value='2')
+    with pytest.raises(IntentError):
+        bind('two', value='2.5')
+
+
 @pytest.mark.parametrize('utterance,literal', [
     ('Use an unstratified split.', 'stratified'),
     ('Use stratification.', 'strat'),

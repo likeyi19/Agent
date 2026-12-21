@@ -136,7 +136,7 @@ def test_registry_composes_analysis_and_evaluation():
 
 
 @pytest.mark.parametrize('fail', [True, False])
-def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail):
+def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail, download_h5ad):
     from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
     from agent.report.evidence import build_analysis_evidence
     from agent.report.analysis_report import build_analysis_report
@@ -180,15 +180,7 @@ def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail):
             saved = spec.prepare(stream, 'metrics.json')
         metrics = json.loads(saved)['representations']['X_epiagent_rdi']
         assert 'ari' in metrics and 'nmi' not in metrics
-        from agent.application.statistical_delivery import create_statistical_export
-        from agent.orchestration.prior_outputs import accepted_step_digest
-        output = tmp_path/'delivered.h5ad'
-        original = Path(publication['analysis_path'])
-        with original.open('rb') as source, output.open('w+b') as destination:
-            create_statistical_export(source, destination, dict(tool_name=ev.TOOL,
-                accepted_step_sha256=accepted_step_digest(step)), source_sha256=publication['analysis_sha256'],
-                source_size_bytes=original.stat().st_size, manifest_sha256=publication['manifest_sha256'],
-                max_bytes=8 * 1024**2)
-        delivered = ad.read_h5ad(output)
+        delivered = ad.read_h5ad(download_h5ad(ev.TOOL, publication['analysis_path'],
+                                              publication['analysis_sha256'], 'comparison.h5ad'))
         assert delivered.obs_names.equals(ad.read_h5ad(path).obs_names)
         assert 'X_epiagent_rdi_leiden' in delivered.obs and 'X_epiagent_rdi' in delivered.obsm

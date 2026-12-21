@@ -1,6 +1,5 @@
 """ICTA-2B: exact native input adaptations and one accepted marker interface."""
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -145,12 +144,11 @@ def test_single_cell_reaches_real_native_marker_failure(native, source, tmp_path
 
 
 @pytest.mark.parametrize('route', ['snapatac2', 'episcanpy', 'existing'])
-def test_three_routes_one_registered_marker_path_and_prior_subset(native, source, tmp_path, route, monkeypatch):
+def test_three_routes_one_registered_marker_path_and_prior_subset(native, source, tmp_path, route, monkeypatch, download_h5ad):
     from agent.application import ResearchAgentApplication, OutputSelection
     from agent.orchestration import AgentPlan, AgentRequest, PlanStep, StepOutputRef
-    from agent.orchestration.prior_outputs import bind_output, accepted_step_digest
+    from agent.orchestration.prior_outputs import bind_output
     from agent.schemas.prior_output import PriorOutputRef
-    from agent.application.statistical_delivery import create_statistical_export
     from agent.application.workspace import ManagedWorkspace
     a = ad.read_h5ad(source)
     gtf = tmp_path/'genes.gtf'
@@ -234,11 +232,7 @@ def test_three_routes_one_registered_marker_path_and_prior_subset(native, source
     np.testing.assert_array_equal(array(p.X), array(peaks.X)[[2, 0, 6, 4]])
     assert subset_peaks['parameters']['cell_subset']['provenance'] == 'exact source positions'
     # Existing download owner delivers the exact native marker comparison and its description.
-    target = io.BytesIO(); path = Path(local['matrix_path'])
-    with path.open('rb') as stream:
-        create_statistical_export(stream, target, dict(tool_name='run_scanpy', accepted_step_sha256=accepted_step_digest(outcome.run_result.steps[0])),
-            source_sha256=local['matrix_sha256'], source_size_bytes=path.stat().st_size, manifest_sha256=local['manifest_sha256'], max_bytes=1024**3)
-    delivered = ad.read_h5ad(target)
+    delivered = ad.read_h5ad(download_h5ad('run_scanpy', local['matrix_path'], local['matrix_sha256']))
     assert delivered.obs_names.tolist() == local_selection['cell_ids']
     np.testing.assert_array_equal(delivered.uns['rank_genes_groups']['scores'], local_data.uns['rank_genes_groups']['scores'])
     assert json.loads(delivered.uns['agent_gene_activity'])['description']['interface'] == 'gene-activity.v1'

@@ -302,7 +302,7 @@ def channel_for(binding, tool_name, target_port, registry):
     semantic = registry.get(tool_name).semantic_planning
     consumer = next((p for p in semantic.consumer_ports if p.name == target_port), None) if semantic else None
     if (producer.semantic_type != binding.semantic_type or consumer is None
-            or not consumer.accepts(binding.tool_name, producer.semantic_type)):
+            or not consumer.accepts_output(binding.tool_name, producer)):
         raise AuthorityError('Historical output is incompatible with the consumer port.')
     try:
         channel = StepOutputChannelRule.from_ports(binding.tool_name, producer, tool_name, consumer)

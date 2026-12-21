@@ -72,14 +72,13 @@ def test_native_matrix_acceptance_restart_reuse_and_integrity(tmp_path,monkeypat
     with pytest.raises(ValueError): _load_context(restarted.run_store,'first:run','historical_verified_sources.v1')
 
 @pytest.mark.parametrize('compression', ['blosc','zstd'])
-def test_native_fragment_storage_and_plugin_matrix_privacy_exports(tmp_path,compression):
-    import io
+def test_native_fragment_storage_and_plugin_matrix_privacy_exports(tmp_path,compression, download_h5ad):
+    import hashlib
     import anndata as ad
     import h5py
     import hdf5plugin
     import numpy as np
     import pandas as pd
-    from agent.application.statistical_delivery import create_statistical_export
     path=tmp_path/'native.h5ad'
     data=ad.AnnData(obs=pd.DataFrame(index=['B','A']))
     data.obsm['fragment_paired']=np.array([[0,4],[2,6]],dtype='uint32')
@@ -91,11 +90,8 @@ def test_native_fragment_storage_and_plugin_matrix_privacy_exports(tmp_path,comp
             **(hdf5plugin.Blosc() if compression=='blosc' else hdf5plugin.Zstd()))
         h['obsm/fragment_paired'].attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
     before=path.read_bytes()
-    target=io.BytesIO()
-    with path.open('rb') as stream:
-        create_statistical_export(stream,target,dict(tool_name='run_snapatac2',accepted_step_sha256='a'*64),
-            source_sha256='b'*64,source_size_bytes=path.stat().st_size,manifest_sha256='c'*64,max_bytes=1024**3)
+    target = download_h5ad('run_snapatac2', path, hashlib.sha256(before).hexdigest())
     with h5py.File(target,'r') as h:
-        assert h['obsm/fragment_paired'].compression=='gzip'
+        assert target.getvalue() == before
         np.testing.assert_array_equal(h['obsm/fragment_paired'][:],data.obsm['fragment_paired'])
     assert path.read_bytes()==before

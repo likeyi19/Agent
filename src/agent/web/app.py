@@ -464,6 +464,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             'MATRIX_DOWNLOAD_LIMIT': 413,
             'MATRIX_DOWNLOAD_BUSY': 503,
             'SCIENTIFIC_DOWNLOAD_UNAVAILABLE': 404,
+            'SCIENTIFIC_DOWNLOAD_FAILED': 422,
             'SCIENTIFIC_DOWNLOAD_LIMIT': 413,
             'MODEL_DOWNLOAD_LIMIT': 413,
             'SCIENTIFIC_DOWNLOAD_BUSY': 503,

@@ -28,7 +28,7 @@ def fixture(tmp_path, tool):
     path = tmp_path/'result.h5ad';data.write_h5ad(path,compression='gzip')
     item = SimpleNamespace(path=path,managed_root=tmp_path,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         size_bytes=path.stat().st_size,contract=owner.CONTRACT,role=owner.ROLE,
-        manifest=dict(tool_name=tool,accepted_step_sha256='a'*64),manifest_sha256=None,
+        manifest={},
         reference=SimpleNamespace(filename=owner.TOOLS[tool][2]))
     return item,data
 
@@ -48,24 +48,29 @@ def test_statistical_snapshot_preserves_axes_values_and_safe_methods(tmp_path,to
         assert 'source_path' not in result.uns['method']
         assert 'credentials' not in result.uns['method']
         assert 'checkpoint_path' not in result.uns['method']['model']
-        assert result.uns['agent_scientific_export']['source_sha256']==item.sha256
+        assert 'agent_scientific_export' not in result.uns
         if source.X is None:assert result.X is None
         else:assert sparse.isspmatrix_csr(result.X) and (source.X!=result.X).nnz==0
     finally:snapshot.close()
     assert manager.active_count==0 and item.path.read_bytes()==before
 
 
-@pytest.mark.parametrize('damage',['changed_bytes','private_identity','external_link'])
+@pytest.mark.parametrize('damage',['missing','changed_bytes','private_identity','external_link'])
 def test_statistical_export_rejects_invalid_bytes_or_scientific_identity(tmp_path,damage):
     item,_=fixture(tmp_path,'build_replicate_pseudobulk')
-    if damage=='changed_bytes':item.path.write_bytes(b'changed')
+    if damage == 'missing':
+        item.path.unlink()
+    elif damage == 'changed_bytes':
+        item.sha256 = '0' * 64
     else:
         with h5py.File(item.path,'r+') as f:
             if damage=='private_identity':f['obs/replicate'][0]='/private/identity'
             else:f['external']=h5py.ExternalLink('/private/file','/data')
         item.sha256=hashlib.sha256(item.path.read_bytes()).hexdigest();item.size_bytes=item.path.stat().st_size
     manager=MatrixDownloadPreparer()
-    with pytest.raises(MatrixDeliveryError):manager.prepare(item)
+    with pytest.raises(MatrixDeliveryError) as error:
+        manager.prepare(item)
+    assert error.value.code == ('SCIENTIFIC_DOWNLOAD_UNAVAILABLE' if damage == 'missing' else 'SCIENTIFIC_DOWNLOAD_FAILED')
     assert manager.active_count==0
 
 
@@ -111,9 +116,7 @@ def test_native_peak_export_reencodes_filters_and_enforces_completed_size(tmp_pa
     item = SimpleNamespace(
         path=path, managed_root=tmp_path, sha256=hashlib.sha256(before).hexdigest(),
         size_bytes=len(before), contract=spec.contract, role='result.h5ad',
-        manifest=dict(tool_name='run_snapatac2', function_name='snapatac2.pp.make_peak_matrix',
-                      accepted_step_sha256='a' * 64),
-        manifest_sha256=None,
+        manifest=dict(tool_name='run_snapatac2', function_name='snapatac2.pp.make_peak_matrix'),
     )
     preparer = MatrixDownloadPreparer()
     with preparer.prepare(item) as snapshot:
@@ -126,7 +129,7 @@ def test_native_peak_export_reencodes_filters_and_enforces_completed_size(tmp_pa
     assert sparse.isspmatrix_csr(result.X) and result.X.dtype == counts.dtype
     assert (result.X != data.X).nnz == 0
     assert result.uns['method'] == {'counting': 'paired-insertion'}
-    assert result.uns['agent_scientific_export']['source_sha256'] == item.sha256
+    assert 'agent_scientific_export' not in result.uns
     with h5py.File(BytesIO(payload), 'r') as handle:
         assert handle['X/data'].compression == 'gzip'
 
@@ -138,3 +141,71 @@ def test_native_peak_export_reencodes_filters_and_enforces_completed_size(tmp_pa
     assert capped._reserved_bytes == 0
     assert preparer.active_count == 0
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('tool', ['subset_cells', 'concat_cells', 'integrate_reference_data', 'map_query_data'])
+@pytest.mark.parametrize('redact', [False, True])
+def test_native_long_annotations(tmp_path, tool, redact):
+    from agent.application.native_delivery import definitions
+
+    first, second = 'a' * 106773, '细胞🙂' * 8111 + '尾'
+    obs = pd.DataFrame({'cell_sentences': [first, second, first],
+                        'other': pd.Categorical([second, first, first], ordered=True)},
+                       index=['c', 'b', 'a'])
+    data = ad.AnnData(sparse.eye(3, format='csr'), obs=obs)
+    if redact:
+        data.uns['method'] = {'private': second + ' /private/source', 'safe': first}
+    path = tmp_path/'native.h5ad'
+    data.write_h5ad(path, convert_strings_to_categoricals=False)
+    before = path.read_bytes()
+    spec = dict(definitions())[tool]
+    item = SimpleNamespace(path=path, managed_root=tmp_path, sha256=hashlib.sha256(before).hexdigest(),
+        size_bytes=len(before), contract=spec.contract, role=spec.h5ad_roles[0], manifest=dict(tool_name=tool))
+    policy = DeliveryPolicy() if redact else DeliveryPolicy(temporary_bytes=len(before))
+    with MatrixDownloadPreparer(policy).prepare(item) as snapshot:
+        payload = b''.join(snapshot.iter_chunks())
+        assert snapshot.source_sha256 == item.sha256
+        assert hashlib.sha256(payload).hexdigest() == snapshot.sha256
+    if not redact:
+        assert payload == before
+    result = ad.read_h5ad(BytesIO(payload))
+    pd.testing.assert_frame_equal(result.obs, obs)
+    assert result.uns == ({'method': {'safe': first}} if redact else {})
+    assert b'/private/source' not in payload
+    assert path.read_bytes() == before
+
+
+def test_composed_export_retains_long_annotations_and_requires_ordered_cells(tmp_path):
+    from agent.application import analysis_delivery as analysis
+
+    text = '细胞🙂' * 12000
+    obs = pd.DataFrame({'note': [text, 'x'], 'hidden': ['/private/file', 'y']}, index=['z', 'a'])
+    original = ad.AnnData(sparse.eye(2, format='csr'), obs=obs)
+    path = tmp_path/'original.h5ad'
+    original.write_h5ad(path)
+    accepted = ad.AnnData(obs=pd.DataFrame({'annotation': pd.Categorical(['a', text])}, index=obs.index))
+    extra = tmp_path/'output.h5ad'
+
+    def pin(file):
+        return dict(path=file, managed_root=tmp_path, size_bytes=file.stat().st_size,
+                    sha256=hashlib.sha256(file.read_bytes()).hexdigest())
+
+    def prepare(data, field='result:annotation'):
+        data.write_h5ad(extra)
+        source = pin(path)
+        manifest = dict(original_source=source, sources=[pin(extra)], recipe_handle='e' * 64, contents={},
+                        components=[dict(slot='obs', field=field, source_index=0, destination='assigned')])
+        item = SimpleNamespace(**source, contract=analysis.COMPOSED_CONTRACT, role=analysis.COMPOSED_ROLE,
+            reference=SimpleNamespace(filename=analysis.COMPOSED_FILENAME), manifest=manifest)
+        return MatrixDownloadPreparer().prepare(item)
+
+    with prepare(accepted) as snapshot:
+        result = ad.read_h5ad(BytesIO(b''.join(snapshot.iter_chunks())))
+    assert result.obs.note.tolist() == [text, 'x']
+    assert 'hidden' not in result.obs
+    pd.testing.assert_series_equal(result.obs.assigned, accepted.obs.annotation.rename('assigned'))
+    with pytest.raises(MatrixDeliveryError, match='prepared'):
+        prepare(accepted, 'source:hidden')
+    with pytest.raises(MatrixDeliveryError, match='prepared') as error:
+        prepare(accepted[::-1].copy())
+    assert error.value.code == 'SCIENTIFIC_DOWNLOAD_FAILED'

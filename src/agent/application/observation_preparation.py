@@ -39,7 +39,7 @@ def field_question(argument, fields, arguments, *, member=None, numerical=False)
 
 def grouping_field(observed, *, requested=None, value=None, include_numeric=False):
     """Pick a compatible actual grouping field or return the plausible choices."""
-    checked_file(observed.path, observed.sha256)
+    observed.checked_snapshot()
     names = fields(observed.path, include_numeric=include_numeric)
     if requested in names:
         return requested, ()

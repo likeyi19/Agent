@@ -43,6 +43,36 @@ numerical distributions or a cross-tabulation heatmap. Request
 `figure=proportion` for category proportions with all observations within
 each selected group as the denominator.
 
+## Concatenate cells
+
+Ask AI Research to combine specific H5AD files or accepted datasets, in order.
+For example, “Combine samples A, B and C by cells. Keep shared features,
+label the source column study, use keys A, B and C, and append the key to
+each cell ID with a hyphen.” The resulting H5AD can be downloaded or used
+as the input to a later operation. The metadata records the ordered source
+digests, sizes of the cell and feature axes, options and AnnData version.
+
+`concat_cells` calls `anndata.concat` along observations. An inner join keeps
+shared features and an outer join takes their union. When feature sets differ
+or a future input cannot yet be inspected, AI Research asks for the join if
+unspecified. Native outer alignment normally fills missing sparse entries
+with zero and dense entries with missing values. A missing measurement need
+not mean a biological zero. Check that feature names have comparable meaning
+across inputs.
+
+Native options include `join`, `merge`, `uns_merge`, `label`, `keys`,
+`index_unique`, `fill_value` and `pairwise`. By default AnnData keeps cell
+IDs, including duplicates, adds no source column and omits non-axis metadata
+controlled by the merge strategies. Choose `index_unique` for overlapping
+barcodes when a later operation needs unique IDs. A supplied `label` writes
+to that column, so choose a fresh name to preserve an existing annotation.
+
+For joint reference integration, identify the reference files and any
+separate query. If each reference file represents a batch, a source column
+can identify the batches. Otherwise specify the existing batch field. An
+already merged reference can go directly to integration. Concatenation
+performs no normalization, embedding or batch correction.
+
 ## Filter cells
 
 For `subset_cells`, `criteria={"field_1":"sample","notna_1":true}` retains
@@ -61,10 +91,16 @@ by observation predicates. The partition methods are:
 - `stratified` allocates individual cells using the exact observation
   `field` as the stratum.
 - `groupwise` keeps whole observed groups of the exact `field` together.
-  Random group-wise sizes count groups. Result metadata gives the actual
-  cell count of each subset.
+  With just the field it publishes one H5AD per observed value, in order
+  of first appearance. Cells keep their source order and unused category
+  levels produce no files. The composition records each typed value and
+  cell count. No allocation sizes or seed are needed. An explicit
+  `n_subsets` must agree with the actual output count. AI Research can
+  bind a count written in words by quoting the count and its surrounding
+  clause. A mismatch reports both counts and stops before publication.
+  To randomize whole groups, supply sizes in units of groups.
 
-Specify relative `proportions` such as `2:1`, `2/3,1/3` or `67%,33%`,
+For randomized allocations specify relative `proportions` such as `2:1`, `2/3,1/3` or `67%,33%`,
 or absolute `counts` such as `30,20,remainder`. All subsets receive positive
 sizes, and the sizes cover the full population of allocation units. Relative
 sizes are apportioned by largest remainder with ties resolved in subset order.
@@ -93,7 +129,8 @@ Each subset H5AD retains source observation order within its membership and
 the complete ordered feature axis. AnnData slices the aligned metadata,
 layers, representations and pairwise graphs. Recompute graphs or coordinates
 for local downstream analyses when the method requires them. The publication
-also contains the complete cell assignment table and provenance. A
+also contains the complete cell assignment table and provenance. The
+source row position identifies each cell even when barcodes repeat. A
 stratification or grouping field supplies the composition figure.
 When an analysis consumes a partition member, its direct lineage points to
 that member. The originating partition retains the complete collection.

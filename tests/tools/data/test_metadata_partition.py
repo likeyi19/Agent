@@ -223,3 +223,29 @@ def test_missing_and_finite_numerical_values(dataset, tmp_path, monkeypatch):
     assert row['n_valid'] == len(finite)
     assert row['mean'] == pytest.approx(finite.mean())
     assert row['std'] == pytest.approx(finite.std())
+
+
+def test_one_subset_per_observed_value(dataset):
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.partition_registry import prepare_operation
+    from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificInputRequired
+
+    registry = build_default_tool_registry()
+    context = OperationPreparationContext(registry.get('split_cells'), 'split', registry, {}, {}, {}, [], None, None, {})
+    args = dict(input_path=str(dataset[1]), method='groupwise')
+    with pytest.raises(ScientificInputRequired) as error:
+        prepare_operation(args, context)
+    assert {'label', 'donor'} <= set(error.value.requirements[0].choices)
+    assert prepare_operation(dict(args, field='donor'), context)['field'] == 'donor'
+    values = pd.Categorical([42, 3, 42, 7, 3, 42], categories=[3, 42, 8, 7], ordered=True)
+    obs = pd.DataFrame({'batch': values}, index=list('aabcde'))
+    options = dict(method='groupwise', field='batch')
+    indices, rows = partition(obs, **options)
+    assert indices == [[0, 2, 5], [1, 4], [3]]
+    assert [row['composition'] for row in rows] == [
+        [dict(label=label, count=count, proportion=1.)] for label, count in [(42, 3), (3, 2), (7, 1)]]
+    with pytest.raises(ValueError, match='3 subsets, but 2'):
+        partition(obs, n_subsets=2, **options)
+    obs.loc[2, 'batch'] = None
+    with pytest.raises(ValueError, match='missing values'):
+        partition(obs, **options)

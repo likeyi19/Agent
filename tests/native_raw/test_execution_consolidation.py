@@ -216,8 +216,7 @@ def test_epizoo_export_preserves_values_and_checks_completed_size(tmp_path, inte
                     source_sha256=hashlib.sha256(before).hexdigest(), max_bytes=max_bytes)
             else:
                 create_analysis_export(supplied, destination, manifest,
-                    source_sha256=hashlib.sha256(before).hexdigest(), source_size_bytes=len(before),
-                    manifest_sha256=None, max_bytes=max_bytes)
+                    source_sha256=hashlib.sha256(before).hexdigest(), max_bytes=max_bytes)
 
     destination = BytesIO()
     export(destination, 1024 * 1024)

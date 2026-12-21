@@ -57,6 +57,7 @@ DOWNLOAD_ERROR_IDS = {
     'MATRIX_DOWNLOAD_UNAVAILABLE': 'error.matrixUnavailable',
     'MATRIX_DOWNLOAD_LIMIT': 'error.matrixLimit',
     'MATRIX_DOWNLOAD_BUSY': 'error.downloadBusy',
+    'SCIENTIFIC_DOWNLOAD_FAILED': 'error.filePreparationFailed',
     'SCIENTIFIC_DOWNLOAD_UNAVAILABLE': 'error.fileUnavailable',
     'SCIENTIFIC_DOWNLOAD_LIMIT': 'error.fileLimit',
     'MODEL_DOWNLOAD_LIMIT': 'error.modelLimit',

@@ -309,11 +309,11 @@ def test_native_common_contract_scanpy_and_read_only_recovery(native, sample, ow
 
 
 @pytest.mark.parametrize('owner', [SNAPATAC2, EPISCANPY], ids=['snapatac2', 'episcanpy'])
-def test_native_accepted_source_prior_binding_and_download(native, sample, owner, monkeypatch):
+def test_native_accepted_source_prior_binding_and_download(native, sample, owner, monkeypatch, download_h5ad):
     from agent.application import ResearchAgentApplication, OutputSelection
     from agent.application.workspace import ManagedWorkspace
     from agent.orchestration import AgentPlan, AgentRequest, PlanStep, StepOutputRef
-    from agent.orchestration.prior_outputs import bind_output, accepted_step_digest
+    from agent.orchestration.prior_outputs import bind_output
     from agent.orchestration.verification_authority import _load_context
     from agent.schemas.prior_output import PriorOutputRef
     root = sample['root']/'workspace'
@@ -354,16 +354,8 @@ def test_native_accepted_source_prior_binding_and_download(native, sample, owner
     assert next_result.status.value == 'SUCCEEDED', next_result.run_result.errors
     np.testing.assert_allclose(values(next_result.run_result.steps[0].result), np.log1p(values(result)))
     # Delivery is the existing accepted H5AD export, with no numerical rerun.
-    import io
-    from agent.application.statistical_delivery import create_statistical_export
     monkeypatch.setattr(owner, 'native', lambda *a: pytest.fail('Delivery repeated science'))
-    target = io.BytesIO()
-    path = Path(result['matrix_path'])
-    with path.open('rb') as stream:
-        create_statistical_export(stream, target, dict(tool_name=owner.TOOL, accepted_step_sha256=accepted_step_digest(run.steps[1])),
-            source_sha256=result['matrix_sha256'], source_size_bytes=path.stat().st_size,
-            manifest_sha256=result['manifest_sha256'], max_bytes=1024**3)
-    delivered = ad.read_h5ad(target)
+    delivered = ad.read_h5ad(download_h5ad(owner.TOOL, result['matrix_path'], result['matrix_sha256']))
     assert delivered.obs_names.tolist() == ['A', 'B']
     assert delivered.var_names.tolist() == ['Alpha', 'Beta']
     assert delivered.uns['matrix_semantics'] == result['measurement']

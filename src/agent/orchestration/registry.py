@@ -174,6 +174,7 @@ class ArgumentPlanningSemantics:
     conversational_choice: bool = False
     planner_choice: bool = False
     conversational_exact_string: bool = False
+    conversational_count: bool = False
     conversational_percentage: bool = False
     conversational_json_object: bool = False
     conversational_members: tuple[tuple[str, str], ...] = ()
@@ -396,6 +397,11 @@ class SemanticConsumerPortSpec:
     upstream_member_names: tuple[tuple[str, str, str], ...] = ()
     accepted_producers: tuple[str, ...] = ()
 
+    def accepts_output(self, tool_name, output):
+        # A combined population has no single reference/query branch to inherit.
+        return self.accepts(tool_name, output.semantic_type) and not (
+            output.multiple_sources and self.required_lineage is not None)
+
     def accepts(self, producer, semantic_type):
         """A shared storage type may require a particular publication owner."""
         return semantic_type in self.accepted_upstream_types and (
@@ -451,6 +457,7 @@ class SemanticProducerPortSpec:
     identity_from_port: str | None = None
     observation_sha256_field: str | None = None
     publication_output_field: str | None = None
+    multiple_sources: bool = False
 
     def __post_init__(self) -> None:
         _planning_text(self.name, "producer port name", 128)
@@ -520,6 +527,9 @@ class ArgumentSpec:
             )
         if self.planning is not None and self.planning.conversational_json_object and dict not in self.accepted_types:
             raise ValueError('Conversational JSON object arguments must accept dict values.')
+        if self.planning is not None and self.planning.conversational_count and (
+                not self.planning.scientific_parameter or self.accepted_types != (int,)):
+            raise ValueError('Interpreted counts require an integer scientific argument.')
         if self.planning is not None and self.planning.conversational_percentage and (
                 not self.planning.scientific_parameter or float not in self.accepted_types):
             raise ValueError('Conversational percentages require a numeric scientific argument accepting fractions.')
@@ -1196,7 +1206,7 @@ def _validate_semantic_registry(specs: tuple[ToolSpec, ...]) -> None:
                 if not candidates:
                     continue
                 for producer_spec, producer in candidates:
-                    if not consumer.accepts(producer_spec.name, semantic_type):
+                    if not consumer.accepts_output(producer_spec.name, producer):
                         continue
                     if (
                         consumer.required_lineage is not None
@@ -1793,6 +1803,7 @@ def _planning_argument(
     conversational_choice: bool = False,
     planner_choice: bool = False,
     conversational_exact_string: bool = False,
+    conversational_count: bool = False,
     conversational_percentage: bool = False,
     conversational_json_object: bool = False,
     conversational_members: tuple[tuple[str, str], ...] = (),
@@ -1820,6 +1831,7 @@ def _planning_argument(
             conversational_choice=conversational_choice,
             planner_choice=planner_choice,
             conversational_exact_string=conversational_exact_string,
+            conversational_count=conversational_count,
             conversational_percentage=conversational_percentage,
             conversational_json_object=conversational_json_object,
             conversational_members=conversational_members,
@@ -2989,6 +3001,7 @@ def build_default_tool_registry() -> ToolRegistry:
     from .cicero_cds_registry import tool_spec as cicero_cds_tool_spec
     from .native_table_registry import tool_specs as native_table_tool_specs
     from .native_matrix_registry import tool_specs as native_matrix_tool_specs
+    from .concat_registry import tool_spec as concat_tool_spec
     from .subset_registry import tool_spec as subset_tool_spec
     from .partition_registry import tool_spec as partition_tool_spec
     from .observation_statistics_registry import tool_spec as observation_statistics_spec
@@ -3019,6 +3032,7 @@ def build_default_tool_registry() -> ToolRegistry:
         motifmatchr_tool_spec(),
         chromvar_native_tool_spec(),
         *native_matrix_tool_specs(),
+        concat_tool_spec(),
         subset_tool_spec(),
         partition_tool_spec(),
         observation_statistics_spec(),

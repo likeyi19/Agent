@@ -16,7 +16,7 @@ import numpy as np
 
 from agent.tools.analysis.sequence_optimization import RESULT_FIELDS as _DESIGN_FIELDS
 from agent.tools.analysis.sequence_generation import RESULT_FIELDS as _GENERATION_FIELDS
-from agent.tools.analysis import cell_subsetting, regulatory_motifs, sequence_attribution
+from agent.tools.analysis import cell_concatenation, cell_subsetting, regulatory_motifs, sequence_attribution
 from agent.tools.analysis import macs3 as _MACS3
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
@@ -330,6 +330,12 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
         observation_statistics.FACT_FIELDS, observation_statistics.POLICY, (
         _ArtifactProjection('manifest_path', 'observation_statistics_manifest', ('native_completion', 'artifact_integrity'),
                             digest_field='manifest_sha256'),)),
+    cell_concatenation.TOOL: _ToolProjection(frozenset(cell_concatenation.RESULT_FIELDS),
+        cell_concatenation.FACT_FIELDS, cell_concatenation.POLICY, (
+        _ArtifactProjection('manifest_path', 'cell_concatenation_manifest', ('native_completion', 'artifact_integrity'),
+                            digest_field='manifest_sha256'),
+        _ArtifactProjection('matrix_path', 'native_matrix_h5ad', ('native_concatenation', 'ordered_input_identity'),
+                            digest_field='matrix_sha256'))),
     cell_subsetting.TOOL: _ToolProjection(frozenset(cell_subsetting.RESULT_FIELDS),
         cell_subsetting.FACT_FIELDS, cell_subsetting.POLICY, (
         _ArtifactProjection('manifest_path', 'cell_subset_manifest', ('native_completion', 'artifact_integrity'),

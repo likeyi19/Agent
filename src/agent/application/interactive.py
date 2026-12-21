@@ -52,7 +52,6 @@ class _ScientificMatrixArtifact:
     contract: str
     manifest: Mapping
     role: str = 'matrix'
-    manifest_sha256: str | None = None
 
 
 def _selected_attachment_sources(admitted, members):
@@ -599,7 +598,7 @@ class InteractiveAgentApplication:
             approved_source_roots=approved_source_roots, registry=self._application.registry,
             scientific_resource_root=scientific_resource_root)
         from .matrix_delivery import MatrixDownloadPreparer
-        self._matrix_downloads = MatrixDownloadPreparer()
+        self._matrix_downloads = MatrixDownloadPreparer(registry=self._application.registry)
 
     def _profile(self, profile_id):
         profile = self._profiles.get(profile_id) if type(profile_id) is str else None

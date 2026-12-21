@@ -1,104 +1,14 @@
 """Shared bounded HDF5 download I/O; no scientific algorithm or authority."""
 
 from contextlib import contextmanager
-import re
-
 import h5py
-import numpy as np
 
 
-
-EXPORT_KEY = 'agent_scientific_export'
 DESTINATION_OVERHEAD_BYTES = 65_536
-MAX_EXPORT_BYTES = 1024 * 1024 * 1024
-_STRING_BYTES = 65_536
-_STRING_CHUNK = 16
-_PATH_TEXT = re.compile(r'(?:^|[\s\"\'=:(])(?:/|~/|[A-Za-z]:[\\/]|\\\\)|file://')
-
-
-class H5ADDeliveryError(ValueError):
-    """A safe failure, containing no scientific source locations."""
-
-    def __init__(self):
-        super().__init__('The accepted HDF5 file is ineligible for safe export.')
 
 
 class H5ADExportLimitError(ValueError):
     """The completed derivative exceeded its admitted delivery budget."""
-
-
-def _reject(condition):
-    if condition:
-        raise H5ADDeliveryError()
-
-
-def _attrs(item, expected):
-    _reject(set(item.attrs) != set(expected))
-    for key, value in expected.items():
-        actual = item.attrs[key]
-        if isinstance(value, (tuple, list)):
-            array = np.asarray(actual)
-            _reject(array.ndim != 1 or list(array) != list(value))
-        else:
-            _reject(not isinstance(actual, str) or actual != value)
-
-
-def _group(item, fields):
-    _reject(not isinstance(item, h5py.Group) or set(item) != set(fields))
-    _attrs(item, {'encoding-type': 'dict', 'encoding-version': '0.1.0'})
-
-
-def _strings(item, *, private=False):
-    _reject(not isinstance(item, h5py.Dataset) or h5py.check_string_dtype(item.dtype) is None)
-    reader = item.astype(f'S{_STRING_BYTES + 1}')
-    slices = ((),) if item.shape == () else (
-        slice(left, left + _STRING_CHUNK) for left in range(0, len(item), _STRING_CHUNK))
-    for selection in slices:
-        values = [reader[selection]] if selection == () else reader[selection]
-        for value in values:
-            raw = bytes(value)
-            _reject(len(raw) > _STRING_BYTES)
-            text = raw.decode('utf-8', errors='strict')
-            _reject(not text or any(ord(c) < 32 or ord(c) == 127 for c in text)
-                    or (not private and _PATH_TEXT.search(text) is not None))
-            yield text
-
-
-def _safe_objects(file, max_bytes, *, numeric_kinds=frozenset({'i', 'f'}), max_depth=5, max_objects=96):
-    """Reject indirect storage and unreviewed attrs before copying any values."""
-    seen = {h5py.h5o.get_info(file.id).addr}
-    count, numeric_bytes = 0, 0
-
-    def visit(group, depth):
-        nonlocal count, numeric_bytes
-        _reject(depth > max_depth)
-        for name in group:
-            count += 1
-            _reject(count > max_objects or not isinstance(group.get(name, getlink=True), h5py.HardLink))
-            item = group[name]
-            address = h5py.h5o.get_info(item.id).addr
-            _reject(address in seen)
-            seen.add(address)
-            if isinstance(item, h5py.Group):
-                visit(item, depth + 1)
-            else:
-                _reject(not isinstance(item, h5py.Dataset) or item.is_virtual or bool(item.external))
-                creation = item.id.get_create_plist()
-                # The reviewed neighbors writer uses ordinary uncompressed arrays.
-                _reject(creation.get_nfilters() != 0
-                        or creation.fill_value_defined() != h5py.h5d.FILL_VALUE_DEFAULT)
-                if h5py.check_string_dtype(item.dtype) is None:
-                    _reject(item.dtype.kind not in numeric_kinds)
-                    numeric_bytes += item.size * item.dtype.itemsize
-                    _reject(numeric_bytes > max_bytes)
-
-    visit(file, 0)
-
-
-
-
-
-
 
 
 @contextmanager
@@ -115,17 +25,3 @@ def export_destination(stream, max_bytes):
     if size > max_bytes:
         stream.truncate()
         raise H5ADExportLimitError('Prepared H5AD exceeds its admitted byte limit.')
-
-
-
-
-def _write_metadata(group, value):
-    group.attrs.update({'encoding-type': 'dict', 'encoding-version': '0.1.0'})
-    for name, item in value.items():
-        if isinstance(item, str):
-            dataset = group.create_dataset(name, data=item, dtype=h5py.string_dtype())
-            encoding = 'string'
-        else:
-            dataset = group.create_dataset(name, data=item, dtype='int64')
-            encoding = 'numeric-scalar'
-        dataset.attrs.update({'encoding-type': encoding, 'encoding-version': '0.2.0'})

@@ -25,13 +25,7 @@ def prepare_operation(args, context):
     if observed is not None:
         selected = dict(args, input_sha256=observed.sha256)
     if method != 'random' and observed is not None:
-        requested = selected.get('field')
-        proposed = any(row.get('tool') == owner.TOOL and row.get('argument') == 'field'
-            and row.get('mode') == 'offered' and row.get('value') == requested and row.get('literal') != requested
-            for row in context.admitted.get('arguments', ()))
-        if proposed and 'field' not in context.answers:
-            requested = None
-        field, choices = grouping_field(observed, requested=requested, include_numeric=True)
+        field, choices = grouping_field(observed, requested=selected.get('field'), include_numeric=True)
         if field is None and choices:
             raise ScientificInputRequired(ScientificInputRequirement('field', 'field', 'scalar',
                 choices=tuple(choices), dependencies=('source:bytes',),
@@ -43,6 +37,8 @@ def prepare_operation(args, context):
         raise ScientificInputRequired(ScientificInputRequirement('field', 'field', 'scalar',
             messages=('Select the exact observation field for partitioning.',)), bindings=selected)
     if not any(key in selected for key in ('proportions', 'counts', 'groups')):
+        if method == 'groupwise' and 'seed' not in selected:
+            return selected  # One output per observed value, resolved on the actual input.
         raise ScientificInputRequired(ScientificInputRequirement('proportions', 'proportions', 'scalar',
             messages=('Enter relative subset sizes, for example 2:1.',)), bindings=selected)
 
@@ -59,16 +55,13 @@ def prepare_operation(args, context):
         raise ScientificDiagnostic('CELL_PARTITION_INVALID_ASSIGNMENT', str(exc)) from exc
 
     if method == 'groupwise' and declared is not None and observed is not None:
-        import h5py
         from agent.application.dialogue_evidence import _unsafe_fact_value
         from agent.application.subset_preparation import _token
-        from agent.tools._file_identity import checked_file
-        from agent.tools.analysis.categorical import selected_observations
+        from agent.application.source_observations import observation_frame
         from agent.tools.analysis.cell_subsetting import observed_values
 
         field = selected['field']
-        with h5py.File(checked_file(observed.path, observed.sha256), 'r') as handle:
-            counts = observed_values(selected_observations(handle, (field,))[field])
+        counts = observed_values(observation_frame(observed, (field,))[field])
         options = {_token(label): (label, count) for label, count in counts}
         has_complement = None in declared
         taken = set()
@@ -118,6 +111,8 @@ def tool_spec():
                 choices=owner.METHODS, scientific_parameter=True, conversational_choice=True, planner_choice=True),
             field=arg((str,), 'Exact observation field for stratification or whole groups. Omit for random cells.',
                 scientific_parameter=True, conversational_exact_string=True, observation_source='dataset'),
+            n_subsets=arg((int,), 'Explicit number of output datasets, checked against the actual partition. Omit when unspecified.',
+                          scientific_parameter=True, conversational_count=True),
             proportions=arg(sizes, 'Relative subset sizes, such as 2:1, 2/3,1/3, or 67%,33%. For groupwise, sizes count groups.',
                 scientific_parameter=True, conversational_exact_string=True),
             counts=arg(sizes, 'Absolute sizes, as a list or comma-separated integers with optional remainder. For groupwise, counts are groups.',
@@ -150,7 +145,8 @@ def tool_spec():
             'subsets': _planning_result('Names, order, actual sizes and observed composition.', bindable=False)}),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Partition AnnData into disjoint, exhaustive cell datasets, declaring every explicit subset in groups including any requested complement (remainder_I).',
-            'Use method=stratified for stratified random cell splitting. Use method=groupwise to keep whole groups together. Select proportions or counts, or explicit observed groups for groupwise.',
+            'For one output per observed field value use groupwise with field alone. Omit groups, sizes and seed. Supply n_subsets only for an explicit output count.',
+            'For randomized whole groups use groupwise with proportions or counts. For stratified random cells use stratified.',
             'For explicit groups declare every subset in groups, including a requested complement as remainder_I. For example group_1_1 and remainder_2 partition one label versus all others. Keep names in matching order. Never enumerate inferred labels.',
             'Leave the exact field unresolved when the researcher identified a general grouping concept and several observed fields could materially change the result. Preparation offers observed fields.',
             'The resulting named datasets retain the source feature order. Select a published subset in a subsequent request to use it independently.'),
@@ -160,6 +156,6 @@ def tool_spec():
                 accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1',
                                          'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')),
             scalar('output_dir', required=True),
-            *(scalar(key, required=False) for key in ('method', 'field', 'proportions', 'counts', 'names', 'seed', 'groups', 'selections'))),
+            *(scalar(key, required=False) for key in ('method', 'field', 'n_subsets', 'proportions', 'counts', 'names', 'seed', 'groups', 'selections'))),
             producer_ports=(Producer('partition', owner.CONTRACT,
                 (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),)))

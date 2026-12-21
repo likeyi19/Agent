@@ -391,68 +391,38 @@ def accepted_matrix(service, session_id, revision, origin, output, *, step_id=No
         reference.size_bytes, manifest['contract_version'], manifest)
 
 
-def _string_block(item, left, right):
-    # Most canonical identifiers are short. Fixed-width probing bounds every
-    # allocation; a saturated probe is reread individually at the owner limit.
-    # This preserves long identifiers without padding every feature to 64 KiB.
-    block = item.astype('S256')[left:right]
-    values = []
-    for offset, value in enumerate(block):
-        raw = bytes(value)
-        if len(raw) == 256:
-            raw = bytes(item.astype('S65537')[left + offset])
-        _reject(len(raw) > 65536)
-        values.append(raw.decode('utf-8', errors='strict'))
-    return values
-
-
-def _private_metadata(item, *, recurse=True):
-    """Inspect metadata only; scientific arrays are never interpreted as text."""
-    from agent.tools.analysis.peak_h5ad import _PATH, strings, record_strings
-    def private(text):
-        return _PATH.search(text) or any(ord(c) < 32 for c in text)
-    # A typed provenance key such as dependencies/analysis_path is not itself
-    # a private locator. Inspect its values; omit explicit credential fields.
-    if private(item.name.rsplit('/', 1)[-1]) or item.name.rsplit('/', 1)[-1] in {'api_key', 'credentials'}:
-        return True
-    for key, value in item.attrs.items():
-        if key in {'api_key', 'credentials'}:
-            return True
-        if np.asarray(value).dtype.kind in 'OSU' and any(private(str(v)) for v in np.asarray(value).ravel()):
-            return True
-    if isinstance(item, h5py.Group):
-        return recurse and any(_private_metadata(child) for child in item.values())
-    if h5py.check_string_dtype(item.dtype) is not None:
-        selections = [()] if item.ndim == 0 else (
-            slice(i, min(i+16, len(item))) for i in range(0, len(item), 16))
-        return any(private(text) for selection in selections for text in strings(item, selection))
-    if item.dtype.names:
-        for field in item.dtype.names:
-            if private(field):
-                return True
-            if h5py.check_string_dtype(item.dtype.fields[field][0]) is not None:
-                if any(private(text) for text in record_strings(item, field)):
-                    return True
-    return False
-
-
-def _redactions(source, *, preserve_annotation=True):
+def _redactions(source, *, redact_columns=False, require_matrix=False):
+    """Inspect once. Omit complete encoded values, never parts of a categorical."""
+    from agent.tools.analysis.peak_h5ad import inspect
+    private = set()
+    inspect(source, privacy=True, private_items=private, require_matrix=require_matrix)
     omitted = set()
-    for name in ('obs', 'var', 'raw/var'):
-        if name not in source:
+    for path in private:
+        if path.startswith('/uns/'):
+            # Keep safe siblings in nested provenance dictionaries.
+            item = source['uns']
+            for part in path.split('/')[2:]:
+                item = item[part]
+                if item.attrs.get('encoding-type') != 'dict':
+                    break
+            omitted.add(item.name)
             continue
-        frame = source[name]
-        for column in frame.attrs.get('column-order', ()):
-            if _private_metadata(frame[column]):
-                omitted.add(frame[column].name)
-    if 'uns' in source:
-        for name, item in source['uns'].items():
-            if (not preserve_annotation or name != 'cell_type_annotation') and _private_metadata(item):
-                omitted.add(item.name)
+        if redact_columns:
+            for axis in ('/obs', '/var', '/raw/var'):
+                if path.startswith(axis + '/'):
+                    column = path[len(axis)+1:].split('/', 1)[0]
+                    if column in source[axis].attrs.get('column-order', ()):
+                        omitted.add(axis + '/' + column)
+                        break
+            else:
+                raise MatrixPrivacyError()
+        else:
+            # Standalone results must preserve all scientific columns and IDs.
+            raise MatrixPrivacyError()
     return omitted
 
 
-def _copy(source, destination, omitted=(), _references=None, *, long_string_columns=()):
+def _copy(source, destination, omitted=(), _references=None):
     root = _references is None
     if root:
         _references = []
@@ -470,9 +440,8 @@ def _copy(source, destination, omitted=(), _references=None, *, long_string_colu
     for name, item in source.items():
         if item.name in omitted:
             continue
-        if item.name in ('/uns/cell_type_annotation/matrix_manifest_path','/uns/cell_type_annotation/source_path'): continue
         if isinstance(item, h5py.Group):
-            _copy(item, destination.create_group(name), omitted, _references, long_string_columns=long_string_columns)
+            _copy(item, destination.create_group(name), omitted, _references)
             continue
         layout = dict(chunks=item.chunks, compression=item.compression, compression_opts=item.compression_opts,
             shuffle=item.shuffle, fletcher32=item.fletcher32)
@@ -496,15 +465,10 @@ def _copy(source, destination, omitted=(), _references=None, *, long_string_colu
                 target.attrs[key] = value
         if item.shape is None: continue  # AnnData's empty/null scalar encoding.
         if item.shape == (): target[()] = item[()]
-        elif h5py.check_string_dtype(item.dtype) is not None and item.name in long_string_columns:
-            # The source/storage and privacy inspections cover the complete string.
-            # Copy one native token sentence at a time without fixed-width truncation.
-            for row in range(len(item)):
-                target[row] = item.asstr()[row]
-        elif h5py.check_string_dtype(item.dtype) is not None:
+        elif item.dtype.hasobject:
+            # Bound batches of variable-length strings, including categories and records.
             for left in range(0, len(item), 16):
-                right = min(left + 16, len(item))
-                target[left:right] = _string_block(item, left, right)
+                target[left:left+16] = item[left:left+16]
         else:
             from itertools import product
             budget = max(1, 1024**2 // item.dtype.itemsize)
@@ -606,7 +570,8 @@ class MatrixDownloadPreparer:
     eligibility stays separate; copy, hashing, reservation and cleanup are reused.
     """
 
-    def __init__(self, policy=None):
+    def __init__(self, policy=None, *, registry=None):
+        self.registry = registry
         from .delivery_policy import DeliveryPolicy
         self.policy = policy or DeliveryPolicy.configured(source_default=MAX_MATRIX_BYTES)
         self._lock = Lock()
@@ -651,7 +616,7 @@ class MatrixDownloadPreparer:
         from agent.tools.analysis import h5ad_delivery
         from . import analysis_delivery, statistical_delivery
         from . import sequence_delivery, native_delivery
-        native = native_delivery.for_artifact(artifact)
+        native = native_delivery.for_artifact(artifact, self.registry)
         native_h5ad = native is not None and native.is_h5ad(artifact.role)
         native_projection = native is not None and artifact.role in native.projected_roles
         native_text = native_projection and artifact.role.endswith(('.tsv', '.xls'))
@@ -665,7 +630,8 @@ class MatrixDownloadPreparer:
                       and getattr(artifact, 'role', None) == analysis_delivery.INTEGRATED_ROLE)
         composed = (artifact.contract == analysis_delivery.COMPOSED_CONTRACT
                     and getattr(artifact, 'role', None) == analysis_delivery.COMPOSED_ROLE)
-        export = compact or integrated or composed or statistical or native_h5ad
+        h5ad = statistical or native_h5ad
+        export = compact or integrated or composed
         prefix = 'MATRIX' if matrix else 'SCIENTIFIC'
         if matrix:
             if getattr(artifact, 'role', 'matrix') != 'matrix':
@@ -676,7 +642,7 @@ class MatrixDownloadPreparer:
                 artifact.role, native.file_definitions(artifact.manifest)[artifact.role])
         elif sequence:
             filename, content_type = artifact.role, sequence[1]
-        elif export:
+        elif export or statistical:
             filename = (artifact.reference.filename if integrated or composed or statistical else
                         analysis_delivery.FILENAMES.get(artifact.manifest.get('stage', 'umap'))
                         if compact else None)
@@ -706,7 +672,7 @@ class MatrixDownloadPreparer:
         limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
         if size > limit:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
-        if not checkpoint and not export and not sequence_projection and not native_projection and size > self.policy.delivered_bytes:
+        if not checkpoint and not export and not h5ad and not sequence_projection and not native_projection and size > self.policy.delivered_bytes:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
         if type(artifact.sha256) is not str or re.fullmatch('[0-9a-f]{64}', artifact.sha256) is None:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
@@ -720,13 +686,6 @@ class MatrixDownloadPreparer:
                 raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_UNAVAILABLE')
             if original_size > self.policy.source_bytes:
                 raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
-        if statistical or native_h5ad or integrated:
-            # Logical copies can change compression and HDF5 heap allocation.
-            # The encoded source size only bounds the input reservation.
-            delivered_limit = min(self.policy.delivered_bytes,
-                                  self.policy.temporary_bytes - size - original_size)
-            if delivered_limit <= 0:
-                raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
         extra_sources = artifact.manifest['sources'] if composed else ()
         if (composed and (not 1 <= len(extra_sources) <= 32 or any(
                 type(s['size_bytes']) is not int or not 0 < s['size_bytes'] <= self.policy.source_bytes
@@ -734,16 +693,12 @@ class MatrixDownloadPreparer:
                 for s in extra_sources))):
             raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
         extra_size = sum(s['size_bytes'] for s in extra_sources)
-        if composed:
-            components = artifact.manifest['components']
-            if (not 1 <= len(components) <= 32 or any(type(c['logical_bytes']) is not int
-                    or not 0 <= c['logical_bytes'] <= self.policy.logical_bytes for c in components)):
-                raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
-            delivered_limit = (size + sum(c['logical_bytes'] for c in components)
-                + analysis_delivery.COMPOSED_METADATA_BYTES
-                + len(components) * analysis_delivery.COMPOSED_FIELD_OVERHEAD_BYTES)
-            if delivered_limit > self.policy.delivered_bytes:
-                raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
+        if integrated or composed:
+            # Compression and heap allocation can change in a logical copy.
+            delivered_limit = min(self.policy.delivered_bytes,
+                                  self.policy.temporary_bytes - size - original_size - extra_size)
+            if delivered_limit <= 0:
+                raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
         # A derivative temporarily owns both source and destination snapshots.
         # Reserve both under the same transfer slot and disk admission policy.
         reservation = size + delivered_limit if export else size
@@ -757,7 +712,21 @@ class MatrixDownloadPreparer:
             # Retaining this descriptor avoids reopening either source or temp.
             snapshot = tempfile.TemporaryFile(mode='w+b')
             _snapshot_source(artifact.path, artifact.managed_root, size, artifact.sha256, snapshot)
-            if matrix:
+            if h5ad:
+                with h5py.File(snapshot, 'r') as source:
+                    omitted = _redactions(source)
+                    if omitted:
+                        delivered_limit = min(self.policy.delivered_bytes, self.policy.temporary_bytes - size)
+                        if delivered_limit <= 0:
+                            raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
+                        self._reserve_growth(delivered_limit)
+                        reservation += delivered_limit
+                        derivative = tempfile.TemporaryFile(mode='w+b')
+                        with h5ad_delivery.export_destination(derivative, delivered_limit) as target:
+                            _copy(source, target, omitted)
+                    elif size > self.policy.delivered_bytes:
+                        raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
+            elif matrix:
                 validate_matrix_h5ad(snapshot, artifact.contract, artifact.manifest)
             elif export or native_text:
                 derivative = tempfile.TemporaryFile(mode='w+b')
@@ -789,22 +758,13 @@ class MatrixDownloadPreparer:
                         artifact.manifest, source_sha256=artifact.sha256, max_bytes=delivered_limit)
                     original_snapshot.close(); original_snapshot = None
                 else:
-                    create_export = (statistical_delivery.create_statistical_export if statistical or native_h5ad else
-                                     analysis_delivery.create_analysis_export if compact else
-                                     statistical_delivery.create_statistical_export)
-                    create_export(snapshot, derivative, artifact.manifest,
-                        source_sha256=artifact.sha256, source_size_bytes=size,
-                        manifest_sha256=artifact.manifest_sha256, max_bytes=delivered_limit)
-                derivative.flush()
+                    analysis_delivery.create_analysis_export(snapshot, derivative, artifact.manifest,
+                        source_sha256=artifact.sha256, max_bytes=delivered_limit)
+            delivered_size, delivered_sha = size, artifact.sha256
+            if derivative is not None:
+                delivered_size = derivative.seek(0, 2)
                 derivative.seek(0)
-                checksum, delivered_size = hashlib.sha256(), 0
-                while chunk := derivative.read(MATRIX_CHUNK_BYTES):
-                    delivered_size += len(chunk)
-                    if delivered_size > delivered_limit:
-                        raise ValueError('Export exceeds the delivery bound.')
-                    checksum.update(chunk)
-                if export and delivered_size < 1:
-                    raise ValueError('Empty scientific export.')
+                delivered_sha = hashlib.file_digest(derivative, 'sha256').hexdigest()
                 snapshot.close()
                 snapshot, derivative = derivative, None
             elif sequence_projection or native_projection:
@@ -820,16 +780,13 @@ class MatrixDownloadPreparer:
                         self._reserve_growth(growth)
                         reservation += growth
                 snapshot.seek(0); snapshot.truncate(); snapshot.write(data); snapshot.flush()
-                delivered_size = len(data); checksum = hashlib.sha256(data)
-            elif sequence or native is not None:
-                pass  # Exact accepted bytes are already pinned in the private snapshot.
-            else:
+                delivered_size, delivered_sha = len(data), hashlib.sha256(data).hexdigest()
+            elif not (matrix or statistical or sequence or native):
                 from .table_delivery import validate_scientific_table
                 validate_scientific_table(snapshot, artifact.contract, artifact.role, artifact.manifest)
             snapshot.seek(0)
             resource = VerifiedMatrixSnapshot(snapshot,
-                size_bytes=delivered_size if export or sequence_projection or native_projection else size,
-                sha256=checksum.hexdigest() if export or sequence_projection or native_projection else artifact.sha256,
+                size_bytes=delivered_size, sha256=delivered_sha,
                 source_sha256=artifact.sha256, release=lambda: self._release(reservation),
                 filename=filename, content_type=content_type)
             snapshot, reserved = None, False
@@ -840,8 +797,10 @@ class MatrixDownloadPreparer:
             raise
         except h5ad_delivery.H5ADExportLimitError as exc:
             raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT') from exc
-        except (ValueError, TypeError, RuntimeError, OSError, ImportError, KeyError, SystemError) as exc:
+        except FileNotFoundError as exc:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE') from exc
+        except (ValueError, TypeError, RuntimeError, OSError, ImportError, KeyError, SystemError) as exc:
+            raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_FAILED') from exc
         finally:
             try:
                 try:

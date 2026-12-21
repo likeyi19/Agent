@@ -77,7 +77,7 @@ def test_rank_records_storage_and_download_privacy(tmp_path, private):
         'scores':np.array([(float('nan'),float('inf'))],dtype=[('a','f8'),('b','f8')])}
     path=tmp_path/'rank.h5ad';a.write_h5ad(path);peak_h5ad.inspect(path)
     with h5py.File(path) as h:
-        assert ('/uns/rank_genes_groups' in _redactions(h)) is private
+        assert ('/uns/rank_genes_groups/names' in _redactions(h)) is private
     if private:
         with pytest.raises(ValueError,match='Private'):peak_h5ad.inspect(path,privacy=True)
     else:peak_h5ad.inspect(path,privacy=True)
@@ -92,7 +92,7 @@ def test_compound_reference_objects_are_not_scientific_records(tmp_path):
 
 @pytest.mark.parametrize('size', [256, 257, 65536, 65537])
 def test_complete_record_strings_are_shared_by_storage_and_privacy(tmp_path, size):
-    from agent.application.matrix_delivery import _private_metadata
+    from agent.application.matrix_delivery import _redactions
     a = ad.AnnData(np.ones((2, 2)))
     a.uns['names'] = np.array([('x' * size,)], dtype=[('group', 'O')])
     path = tmp_path / 'record.h5ad'
@@ -100,7 +100,7 @@ def test_complete_record_strings_are_shared_by_storage_and_privacy(tmp_path, siz
     peak_h5ad.inspect(path, privacy=True)
     with h5py.File(path) as handle:
         assert list(peak_h5ad.record_strings(handle['uns/names'], 'group')) == ['x' * size]
-        assert not _private_metadata(handle['uns/names'])
+        assert not _redactions(handle)
 
 
 @pytest.mark.parametrize('function', [
@@ -146,20 +146,18 @@ def test_bed_strands_survive_delivery_without_admitting_formulas():
 
 
 @pytest.mark.parametrize('has_x', [False,True])
-def test_reuploaded_native_export_delivers_again_without_science(tmp_path,has_x):
+def test_reuploaded_native_export_delivers_again_without_science(tmp_path,has_x, download_h5ad):
     import hashlib
-    from agent.application.statistical_delivery import create_statistical_export
-    from agent.tools.analysis.h5ad_delivery import EXPORT_KEY
     a=ad.AnnData(X=np.ones((3,2)) if has_x else None,obs=pd.DataFrame(index=['a','b','c']),var=pd.DataFrame(index=['p','q']))
     a.obsm['X_pca']=np.arange(6).reshape(3,2)
+    # Historical delivery markers remain ordinary data, never authority.
+    a.uns['agent_scientific_export'] = dict(source_sha256='c' * 64)
     paths=[tmp_path/(str(i)+'.h5ad') for i in range(3)];a.write_h5ad(paths[0])
     for source,dest in zip(paths,paths[1:]):
         before=source.read_bytes();sha=hashlib.sha256(before).hexdigest()
-        with source.open('rb') as inp,dest.open('w+b') as out:
-            create_statistical_export(inp,out,dict(tool_name='run_scanpy',accepted_step_sha256='a'*64),
-                source_sha256=sha,source_size_bytes=len(before),manifest_sha256='b'*64,max_bytes=1024**2)
-        result=ad.read_h5ad(dest);assert result.uns[EXPORT_KEY]['source_sha256']==sha
-        assert source.read_bytes()==before
+        dest.write_bytes(download_h5ad('run_scanpy', source, sha).getvalue())
+        result = ad.read_h5ad(dest)
+        assert result.uns == a.uns
+        assert dest.read_bytes() == source.read_bytes() == before
         np.testing.assert_array_equal(result.obsm['X_pca'],a.obsm['X_pca'])
         assert (result.X is not None)==has_x
-    assert result.uns[EXPORT_KEY]['supersedes_supplied_export_marker']

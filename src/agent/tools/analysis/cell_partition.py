@@ -8,7 +8,8 @@ import re
 
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools.data.authority_context import current
-from .native_matrix import NativeInvocationError, _pins, arguments, slice_cells
+from agent.tools._file_identity import pins, snapshots, unchanged
+from .native_matrix import NativeInvocationError, arguments, slice_cells
 from .native_publication import NativePublication
 from .sequence_prediction import write
 
@@ -121,7 +122,7 @@ def names_for(names, n):
 
 
 def partition(obs, *, method='random', proportions=None, counts=None, names=None, seed=None, field=None,
-              groups=None):
+              groups=None, n_subsets=None):
     import numpy as np
     import pandas as pd
     from sklearn.model_selection import GroupShuffleSplit, train_test_split
@@ -133,15 +134,23 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
         raise ValueError('Select an exact observation field for stratified or groupwise partitioning.')
     if groups is not None and (method != 'groupwise' or proportions is not None or counts is not None or seed is not None):
         raise ValueError('Explicit groups require groupwise partitioning without sizes or a seed.')
-    if not obs.index.is_unique:
-        raise ValueError('A cell assignment table requires unique source observation identities.')
+    # Membership and assignments use exact source positions even when barcodes repeat.
     labels = obs[field] if field is not None else None
     codes = None
     if labels is not None:
-        if labels.isna().any():
-            raise ValueError(f'{field} has missing values. Every partitioned cell needs an observed group or stratum.')
         codes, uniques = pd.factorize(labels, sort=False)
-    if groups is not None:
+        if (codes < 0).any():
+            raise ValueError(f'{field} has missing values. Every partitioned cell needs an observed group or stratum.')
+    per_value = method == 'groupwise' and groups is None and proportions is None and counts is None
+    if per_value:
+        if seed is not None:
+            raise ValueError('A randomized whole-group split needs proportions or counts.')
+        if not len(uniques):
+            raise ValueError('There are no observed groups to partition.')
+        # Factorization numbers only observed levels, in first-appearance order.
+        memberships = np.split(np.argsort(codes, kind='stable'), np.cumsum(np.bincount(codes))[:-1])
+        sizes = [1] * len(uniques)
+    elif groups is not None:
         if len(groups) < 2:
             raise ValueError('Assign observed groups to at least two subsets.')
         lookup = {typed(label): code for code, label in enumerate(uniques)}
@@ -167,14 +176,12 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
             raise ValueError('Assign every observed group exactly once across all subsets.')
         memberships = [np.flatnonzero(np.isin(codes, row)) for row in chosen]
         sizes = [len(row) for row in chosen]
-        subset_names = names_for(names, len(sizes))
     else:
         seed = 42 if seed is None else seed
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError('Seed must be an integer in [0, 2³²).')
         rng = np.random.RandomState(seed)
         sizes = requested_sizes(len(uniques) if method == 'groupwise' else len(obs), proportions, counts)
-        subset_names = names_for(names, len(sizes))
         remaining = np.arange(len(obs))
         memberships = []
         for size in sizes[:-1]:
@@ -188,10 +195,14 @@ def partition(obs, *, method='random', proportions=None, counts=None, names=None
                         stratify=codes[remaining] if method == 'stratified' else None)
             except ValueError as exc:
                 raise ValueError(f'{method} split cannot allocate subset {len(memberships) + 1}: {exc}') from exc
-            memberships.append(selected)
-        memberships.append(remaining)
+            memberships.append(np.sort(selected))
+        memberships.append(np.sort(remaining))
 
-    positions = [np.sort(indices).tolist() for indices in memberships]
+    if n_subsets is not None and len(sizes) != n_subsets:
+        allocation = 'One output per observed group' if per_value else 'The selected partition'
+        raise ValueError(f'{allocation} yields {len(sizes)} subsets, but {n_subsets} were requested.')
+    subset_names = names_for(names, len(sizes))
+    positions = [indices.tolist() for indices in memberships]
     observed_sizes = [len(set(codes[indices])) if method == 'groupwise' else len(indices) for indices in positions]
     if (sorted(position for indices in positions for position in indices) != list(range(len(obs)))
             or sizes != observed_sizes or method == 'groupwise' and sum(observed_sizes) != len(uniques)):
@@ -261,16 +272,17 @@ def _execute(values, execution_identity):
     if any(root.iterdir()):
         raise ValueError('Cell partition destination must be empty.')
     path = args['input_path']
-    sources = _pins([path])
+    before = snapshots([path])
+    sources = pins([path])
     source, = sources
     if args.get('input_sha256', source['sha256']) != source['sha256']:
         raise AuthorityError('Selected cell partition source changed.')
-    peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=None)
     with h5py.File(path, 'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         backed = 'X' in handle and handle['X'].attrs.get('encoding-type') != 'null'
     matrix = anndata.read_h5ad(path, backed='r' if backed else None)
     try:
-        options = {key: args[key] for key in ('method', 'proportions', 'counts', 'names', 'seed', 'field') if key in args}
+        options = {key: args[key] for key in ('method', 'proportions', 'counts', 'names', 'seed', 'field', 'n_subsets') if key in args}
         groups = _explicit_groups(args)
         if groups is not None:
             options['groups'] = groups
@@ -281,6 +293,12 @@ def _execute(values, execution_identity):
             memberships, subsets = partition(matrix.obs, **options)
         except ValueError as exc:
             raise NativeInvocationError(str(exc)) from exc
+        if 'counts' in options or 'proportions' in options:
+            options.setdefault('seed', 42)
+        else:
+            options['seed'] = None
+            if groups is None:
+                options['allocation'] = 'per_value'
         membership = np.empty(matrix.n_obs, dtype=int)
         for indices, row in zip(memberships, subsets):
             subset = slice_cells(matrix, indices)
@@ -304,7 +322,7 @@ def _execute(values, execution_identity):
                 proportion=True)
         summary = dict(status='success', contract_version=CONTRACT, n_cells=matrix.n_obs,
             n_features=matrix.n_vars, output_collection=subset_names, subsets=subsets,
-            parameters=dict(options, seed=None if groups is not None else args.get('seed', 42),
+            parameters=dict(options,
                 allocation_unit='groups' if args.get('method') == 'groupwise' else 'cells',
                 inherited_graphs=list(matrix.obsp), inherited_representations=list(matrix.obsm)),
             source_identity=dict(sha256=source['sha256'], size_bytes=source['size_bytes']),
@@ -314,19 +332,20 @@ def _execute(values, execution_identity):
         if matrix.isbacked:
             matrix.file.close()
     write(root / 'metadata.json', dict(summary=summary))
-    if _pins([path]) != sources:
-        raise AuthorityError('Cell partition source changed during execution.')
+    unchanged(before)
     manifest = root / 'manifest.json'
     value = dict(contract=CONTRACT, profile=publication.profile, arguments=args, execution_identity=execution_identity,
                  native_completion='succeeded', result=summary, sources=sources)
-    sha = write(manifest, dict(value, files=_pins(root / name for name in _files(value))))
+    value['files'] = pins(root / name for name in _files(value))
+    sha = write(manifest, value)
     if current() is not None:
         current().register_execution(KIND, root, execution_identity)
-    return publication.verify_publication(manifest, expected_sha256=sha)
+        return publication.verify_publication(manifest, expected_sha256=sha)
+    return publication.result(value, manifest, sha)
 
 
 def split_cells(input_path, output_dir, method=None, proportions=None, counts=None, names=None,
-                seed=None, field=None, groups=None, selections=None, input_sha256=None):
+                seed=None, field=None, groups=None, selections=None, input_sha256=None, n_subsets=None):
     input_path, output_dir = str(input_path), str(output_dir)
     if names is None and isinstance(groups, dict) and groups and all(isinstance(v, (list, tuple)) for v in groups.values()):
         names = list(groups)

@@ -351,7 +351,7 @@ class RegisteredInputGroup:
 
 
 def _group_roles(values, member_count):
-    if not isinstance(values, (tuple, list)) or len(values) > MAX_GROUP_MEMBERS:
+    if not isinstance(values, (tuple, list)) or len(values) > max(member_count, MAX_GROUP_MEMBERS):
         raise ValueError('Invalid roles.')
     roles = []
     for role in values:

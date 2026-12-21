@@ -381,7 +381,7 @@ class InputRole:
 
 
 def _validate_roles(roles):
-    if (type(roles) is not tuple or len(roles) > 8
+    if (type(roles) is not tuple or len(roles) > 16
             or any(not isinstance(item, InputRole) for item in roles)
             or len({(item.tool, item.port, item.source) for item in roles}) != len(roles)):
         raise ValueError('Invalid bounded scientific input roles.')
@@ -1534,7 +1534,7 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
         delivery=ref('delivery_intentions'),
         unfulfilled=ref('unfulfilled'), visualization=optional(ref('visualization')),
         comparison=optional(ref('comparison')), retain_parameters=ref('retained_parameters'))
-    execution = dict(target=text(), arguments=declarations, roles=array(ref('role'), 8),
+    execution = dict(target=text(), arguments=declarations, roles=array(ref('role'), 16),
                      context=enum(('none', 'current', 'new')), **delivery)
     variants = [
         _object(dict(kind=enum(('clarify',)), reason=enum(PARAMETER_CLARIFICATION_REASONS),
@@ -1666,7 +1666,7 @@ def _offered_schema(schema, public, *, utterance=None):
     implementation_names = [word for word in re.findall(r'[A-Za-z][A-Za-z0-9_]*', utterance or '')
                             if word.casefold() in names]
     ports = exact('offered_port', [r['port'] for r in d.get('input_roles', ())])
-    parameter_rows = [row | {'argument': name} for cap in metadata.values()
+    parameter_rows = [row | {'tool': owner, 'argument': name} for owner, cap in metadata.items()
                       for name, row in cap.get('parameters', {}).items()]
     argument = exact('offered_argument', [r['argument'] for r in parameter_rows])
     functions = exact('offered_function', [fn for cap in metadata.values()
@@ -1723,6 +1723,11 @@ def _offered_schema(schema, public, *, utterance=None):
                 continue
             props['argument'] = exact('offered_boolean_argument', booleans)
         elif 'value' in props and 'mode' not in props:
+            if 'source' not in props:
+                for row in parameter_rows:
+                    if row.get('count'):
+                        declaration_forms.append(_object(dict(props, tool=finite([row['tool']]),
+                            argument=finite([row['argument']]), value=dict(type='string', pattern='^[0-9]+$'))))
             if value == {'type': 'null'}:
                 continue
             props['value'] = value
@@ -1999,6 +2004,8 @@ def _intent_instructions():
         'arguments contains only explicit tool/argument declarations. Capture settings for every explicitly constrained operation in a composed objective, including prerequisites with a tool or function different from the execute_plan target. Copy literal verbatim and quote a uniquely locating exact current-utterance evidence clause containing it once. For an explicit assignment such as steps=8, use an argument with literal="8", evidence="steps=8", native_function=null. An explicitly quantified training budget belongs in arguments. Numeric literal is the numeric token alone; preserve exact decimal/rational text. Where the offered parameter accepts percentages, keep the percent sign in the literal. Values and members keep their explicit types, including invalid scientific values; never repair them or manufacture defaults. Repeated numeric values require distinct evidence clauses. Conflicting values require clarification unless explicitly corrected.',
         'Native function keywords belong in argument=kwargs with the keyword as a member. Use the exact registered native function if known. If the composition must establish which operation consumes the keyword, leave native_function=null and keep the grounded member so the Planner and Preparation can resolve its consumer.',
         'For EpiAgent PT, use train_pt_model directly on the selected reference. For named perturbations held out from supervision, supply held_out_genes as ordered_list and leave the complement to Preparation. For a positive supervised list use training_genes. For explicit all-gene supervision use supervision=all. Holding out preserves the measured graph. Use subset_cells only for a separate request to physically remove rows before graph construction.',
+        'For one H5AD per observed group use split_cells, method=groupwise and the exact field. Bind a unique semantic match with mode=offered. Leave ambiguous fields unresolved. Do not enumerate groups or assign sizes or seeds. Capture an explicit number of output datasets as n_subsets. For digits use the numeric literal alone. For a count written in words in any language, quote the count words as literal, include the exact evidence clause and supply value as the corresponding decimal string. Omit n_subsets when no total is stated. The counts parameter denotes allocation sizes.',
+        'For a requested joint population use concat_cells, assigning only the selected inputs to dataset_1, dataset_2, ... in requested order. Include accepted operands in input_results. Do not combine unrelated uploads. For joint reference integration combine separate reference files only, never queries. Use existing batch fields or request a source label when files identify batches. A merged reference goes straight to integrate_reference_data.',
         'For filtering cells by observation metadata, target subset_cells with the exact selected dataset or context=current. '
         'For prose, emit one arguments entry {tool:subset_cells, argument:criteria, native_function:null, members:[...]} holding every requested criterion. '
         'Each member has name, kind, literal and evidence. A prose sentence belongs in member evidence. The criteria-level literal form requires an actual JSON object quoted from the request. '
@@ -2325,6 +2332,7 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
     if isinstance(declaration, ScalarChoiceArgument):
         if not _choice_token_span(utterance, start, end):
             raise IntentError('ungrounded_operand')
+        count = argument_spec.planning is not None and argument_spec.planning.conversational_count
         column = argument_spec.planning is not None and argument_spec.planning.observation_source is not None
         if isinstance(declaration, SourceFieldArgument) and not column:
             raise IntentError('invalid_reference', diagnostic_reason='unoffered_source_field',
@@ -2341,11 +2349,19 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             if observation_fields is None or declaration.value not in observation_fields:
                 raise IntentError('invalid_reference', diagnostic_reason='unoffered_source_field',
                                   operand='parameter.field')
+        elif count:
+            # Only a quoted verbal count can carry an interpreted decimal value.
+            # Digit literals must use normal numeric grounding.
+            if (any(c.isdecimal() for c in literal) or not any(c.isalpha() for c in literal)
+                    or not re.fullmatch('[0-9]+', declaration.value)):
+                raise IntentError('ungrounded_operand')
         elif (not argument_spec.planning or not argument_spec.planning.conversational_choice
                 or str not in argument_spec.accepted_types or not argument_spec.choices):
             raise IntentError('unsupported_intent')
         try:
             value = literal if literal in argument_spec.choices else declaration.value
+            if count:
+                value = int(value)
             argument_spec.validate(declaration.argument, value)
         except (ValueError, TypeError) as exc:
             raise IntentError('invalid_parameter_value') from exc

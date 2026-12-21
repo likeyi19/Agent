@@ -20,15 +20,24 @@ def definitions(registry=None):
                  if registry.get(name).scientific_delivery is not None)
 
 
-def for_artifact(artifact):
+def for_artifact(artifact, registry=None):
     from agent.tools.analysis import macs3
-    # Current contracts may use compact private metadata. The sole historical
-    # exception is MACS3 v1, already admitted by its publication owner.
-    matches = [spec for name, spec in definitions() if (spec.contract == artifact.contract
-               or name == macs3.TOOL and artifact.contract == macs3.LEGACY_CONTRACT
-               and artifact.manifest.get('contract') == macs3.LEGACY_CONTRACT)
-               and name == artifact.manifest.get('tool_name') and artifact.role in spec.file_definitions(artifact.manifest)]
-    return matches[0] if len(matches) == 1 else None
+    name = artifact.manifest.get('tool_name')
+    if not name:
+        return None
+    if registry is None:
+        from agent.orchestration import build_default_tool_registry
+        registry = build_default_tool_registry()
+    if name not in registry.names():
+        return None
+    spec = registry.get(name).scientific_delivery
+    # MACS3 v1 remains readable under its original publication contract.
+    legacy = (name == macs3.TOOL and artifact.contract == macs3.LEGACY_CONTRACT
+              and artifact.manifest.get('contract') == macs3.LEGACY_CONTRACT)
+    if (spec is not None and (spec.contract == artifact.contract or legacy)
+            and artifact.role in spec.file_definitions(artifact.manifest)):
+        return spec
+    return None
 
 
 def download_format(role, definition):
@@ -41,7 +50,7 @@ def _publication(app, revision, origin, output, step_id=None):
     store = app._application.run_store
     run_id = revision.run_id if output is None else output.run_id
     step_id = step_id if output is None else output.step_id
-    step, authority, execution, anchor = _accepted(store, run_id, step_id)
+    step, authority, execution, anchor = _accepted(store, run_id, step_id, registry=app._application.registry)
     spec = app._application.registry.get(step.tool_name).scientific_delivery
     if spec is None:
         raise ValueError('No reviewed scientific delivery declaration')
@@ -68,6 +77,7 @@ def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=Non
     authority_digest = authority.identity_sha256
     items = []
     definitions = spec.file_definitions(manifest)
+    delivery = dict(manifest, tool_name=step.tool_name)
     figure_order = {name: index for index, (name, _) in enumerate(spec.figures)}
     for pin in sorted(manifest['files'], key=lambda row: figure_order.get(Path(row['path']).name, -1)):
         path = Path(pin['path']); name = path.name; path.relative_to(root)
@@ -83,9 +93,8 @@ def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=Non
         filename, description, _ = download_format(name, definitions[name])
         ref = ScientificArtifactHandle(digest(identity), spec.artifact_type, pin['sha256'], revision.revision_id,
             origin.turn_id, pin['size_bytes'], filename, _label(step, name, description))
-        delivery = dict(manifest, tool_name=step.tool_name, accepted_step_sha256=step_digest)
-        items.append(_ScientificMatrixArtifact(ref, path, root, pin['sha256'], pin['size_bytes'], manifest['contract'], delivery, name, sha))
-    if _accepted(store, run_id, step_id)[3] != anchor:
+        items.append(_ScientificMatrixArtifact(ref, path, root, pin['sha256'], pin['size_bytes'], manifest['contract'], delivery, name))
+    if _accepted(store, run_id, step_id, registry=app._application.registry)[3] != anchor:
         raise ValueError('Scientific accepted anchor changed')
     return items
 
@@ -202,6 +211,6 @@ def accepted_figures(app, turn, revision):
                 **coordinates.get(figure_name, {}),
                 manifest_sha256=sha, revision_id=revision.revision_id, run_id=run_id, step_ids=[step_id],
                 output_names=[o.name for o in revision.outputs if (o.run_id, o.step_id) == key], sources=[source])))
-        if _accepted(store, run_id, step_id)[3] != anchor:
+        if _accepted(store, run_id, step_id, registry=app._application.registry)[3] != anchor:
             raise ValueError('Scientific figure anchor changed')
     return tuple(figures)

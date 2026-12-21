@@ -1650,7 +1650,7 @@ def build_semantic_compiler_contract(
         for consumer in semantic.consumer_ports:
             for semantic_type in consumer.accepted_upstream_types:
                 for producer_tool_name, producer in producers[semantic_type]:
-                    if consumer.accepts(producer_tool_name, semantic_type):
+                    if consumer.accepts_output(producer_tool_name, producer):
                         channels.append(StepOutputChannelRule.from_ports(
                             producer_tool_name, producer, consumer_tool_name, consumer))
 

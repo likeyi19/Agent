@@ -130,7 +130,7 @@ def accepted_sequences(app, session_id, revision, origin, output, *, step_id=Non
             authority_sha256=authority.identity_sha256, manifest_sha256=sha, payload=pin)
         ref = ScientificArtifactHandle(digest(identity), 'scientific_sequence', pin['sha256'],
             revision.revision_id, origin.turn_id, pin['size_bytes'], name, file_definition(name)[0])
-        items.append(_ScientificMatrixArtifact(ref,payload,root,pin['sha256'],pin['size_bytes'],manifest['contract'],manifest,name,sha))
+        items.append(_ScientificMatrixArtifact(ref,payload,root,pin['sha256'],pin['size_bytes'],manifest['contract'],manifest,name))
     if _accepted(store,run_id,step_id)[3] != anchor:
         raise ValueError('Accepted sequence anchor changed during inventory')
     return items

@@ -67,9 +67,21 @@ def run(path, task, branch, *, logging=False):
     model = Network(4, 2)
     model.trace = []
     parent = discover([attempt(path/'partial')], 'latest') if branch == 'resume' else None
+    if branch == 'continue':
+        parent = discover([attempt(path/'early')], 'latest')
     state = TrainingState(attempt(root), task, parent)
     model._agent_resume = state
     model._history_observer = TrainingHistory(root, attempt(root))
+    if branch == 'early':
+        from agent.tools import training_progress
+        with training_progress.scope(attempt(root)):
+            training_progress.observe_trainer(model)
+        save = state.complete
+        def request(step, counters):
+            save(step, counters)
+            if step == 4:
+                training_progress._finish_path(attempt(root)).touch()
+        state.complete = request
     if branch == 'partial':
         save = state.complete
         def stop(step, counters):
@@ -91,7 +103,13 @@ def run(path, task, branch, *, logging=False):
     except InterruptedError:
         assert branch == 'partial'
     else:
-        assert model.training_observations['executed_iterations'] == 8
+        if branch == 'early':
+            assert model.training_observations['completion_reason'] == 'user_requested'
+            assert model.training_observations['executed_iterations'] == 5
+            equal(model.state_dict(), torch.load(root/'model.pth', weights_only=True))
+        else:
+            assert model.training_observations['executed_iterations'] == 8
+            assert 'completion_reason' not in model.training_observations
     observer.remove()
     (root/'trace.json').write_text(json.dumps(model.trace))
 
@@ -109,6 +127,29 @@ def equal(left, right):
             equal(a,b)
     else:
         assert left == right
+
+
+@pytest.mark.parametrize('task', ['UFE', 'SCA', 'RDI', 'OSP'])
+def test_finish_between_saves_and_continue(tmp_path, task):
+    for branch in ('full', 'early', 'continue'):
+        run(tmp_path, task, branch)
+    root = tmp_path / 'early'
+    receipt = json.loads((root / 'resume.json').read_text())
+    assert receipt['completion_reason'] == 'user_requested'
+    assert receipt['step'] == receipt['counters']['optimizer_updates'] == 5
+    assert receipt['horizon'] == 8 and receipt['save_steps'] == 3
+    if task == 'RDI':
+        assert receipt['counters']['classifier_optimizer_updates'] == 5
+    assert attempt_path(attempt(root)).read_text().splitlines()[-1].startswith('5\t')
+    def trace(branch):
+        return json.loads((tmp_path / branch / 'trace.json').read_text())
+    assert trace('full') == trace('early') + trace('continue')
+    for filename in ('model.pth', 'optimizer.pt'):
+        full, resumed = (torch.load(tmp_path/branch/filename, weights_only=True) for branch in ('full','continue'))
+        if filename == 'optimizer.pt':
+            # The deliberate partial log at step five adds a history row.
+            full, resumed = full['parts'], resumed['parts']
+        equal(full, resumed)
 
 
 def test_fresh_process(tmp_path):

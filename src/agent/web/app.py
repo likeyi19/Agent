@@ -550,6 +550,21 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         except (ValueError, KeyError) as exc:
             return _error('NATIVE_INPUT_INVALID', str(exc), 422)
 
+    @app.post('/api/v1/native/sessions/{session_id}/calls/{turn_id}/finish-training')
+    @app.post('/api/v1/sessions/{session_id}/turns/{turn_id}/finish-training')
+    def finish_training(session_id: str, turn_id: str, token: str):
+        from agent.tools.training_progress import request_finish
+        service = application._application
+        try:
+            turn = service.sessions.load(session_id).turn(turn_id)
+        except ValueError:
+            raise HTTPException(status_code=404) from None
+        if (not turn.run_id or not service.sessions._store.is_processing(session_id, turn_id)
+                or service.run_store.load_cancellation(turn.run_id)
+                or not request_finish(service.run_store.load(turn.run_id), token)):
+            raise HTTPException(status_code=409)
+        return dict(finishing=True)
+
     @app.post('/api/v1/native/sessions/{session_id}/calls/{call_id}/cancel')
     def native_cancel(session_id: str, call_id: str):
         state = application._application.sessions.load(session_id)
@@ -566,7 +581,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         from agent.tools.models.training_checkpoint import session_checkpoints
         try:
             return [dict(record, checkpoint=pointer['checkpoint'],
-                         training_complete=record['step'] == record['horizon'])
+                         training_complete=record['step'] == record['horizon'] or 'completion_reason' in record)
                     for pointer, record in session_checkpoints(application._application, session_id)]
         except (OSError, ValueError):
             raise HTTPException(status_code=404) from None

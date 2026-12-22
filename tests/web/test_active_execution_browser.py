@@ -185,7 +185,8 @@ def test_firefox_busy_controls_after_reopening_active_result_edit(tmp_path, monk
 
 
 @pytest.mark.parametrize('language,dark', [('en', False), ('zh-CN', True)])
-def test_firefox_measured_progress_survives_operation_handoffs(tmp_path, monkeypatch, firefox, language, dark):
+@pytest.mark.parametrize('training', [False, True])
+def test_firefox_measured_progress_survives_operation_handoffs(tmp_path, monkeypatch, firefox, language, dark, training):
     profile = PlanningModelProfile('progress', 'scripted', 'fixture')
     app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(profile,),
         default_profile_id=profile.profile_id,
@@ -234,6 +235,48 @@ def test_firefox_measured_progress_survives_operation_handoffs(tmp_path, monkeyp
             return script('return performance.getEntriesByName(arguments[0]).length', path)
 
         eventually(count_polls)
+
+        if training:
+            # Script browser responses. The Native Functions test covers the real endpoint and checkpoint.
+            script("""
+                const send = window.fetch;
+                window.fetch = (path, options) => {
+                    if (path.endsWith('/native/packages')) return Promise.resolve(Response.json({packages:[]}));
+                    if (path.endsWith('/native/sessions') || path.includes('/native/sessions/workflow?'))
+                        return Promise.resolve(Response.json({session_id:'workflow', calls:[
+                            {call_id:'first', status:'running', function:'train.EpiZooFinetuneTrainer.train',
+                            training_progress:{phase:'training',completed:1,total:5,finish_token:'native'}}]}));
+                    if (!path.includes('/finish-training?')) return send(path, options);
+                    window.finish = [path, options.method];
+                    return Promise.resolve(new Response('{"finishing":true}'));
+                };
+            """)
+            for phase in ('preparing_ot', 'training', 'validation', 'saving_checkpoint', 'embedding_inference'):
+                observation = dict(phase=phase, completed=2, total=8)
+                if phase == 'training':
+                    observation.update(finish_token='attempt', finishing=False)
+                step = StepView('train', 'train_rdi_model', 'RUNNING', 1, training_progress=observation)
+                current = replace(current, steps=(step,))
+                eventually(lambda: delivered is current and script(
+                    "return document.querySelector('#finish-training').hidden") == (phase != 'training'))
+                if phase == 'training':
+                    assert script("return document.querySelector('#finish-training').textContent") == message(language, 'action.finishTraining')
+                    firefox.screenshot(tmp_path / 'training.png')
+                    firefox.click('#finish-training')
+                    assert script("return window.finish") == ['/api/v1/sessions/workflow/turns/turn/finish-training?token=attempt', 'POST']
+                    assert script("""return document.querySelector('#finish-training').disabled &&
+                        !document.querySelector('#cancel-turn').disabled""")
+                    assert script("return document.querySelector('#finish-training').textContent") == message(language, 'progress.finishingTraining')
+                    firefox.screenshot(tmp_path / 'finishing.png')
+            firefox.click('#mode-native')
+            if dark:
+                firefox.click('#native-show-outputs')
+            eventually(lambda: script("return !document.querySelector('#native-finish-training').hidden"))
+            firefox.screenshot(tmp_path / 'native-training.png')
+            firefox.click('#native-finish-training')
+            assert script("return window.finish") == ['/api/v1/native/sessions/workflow/calls/first/finish-training?token=native', 'POST']
+            assert script("return document.querySelector('#native-finish-training').disabled")
+            return
 
         # A fused checkpoint owner can be RUNNING with executing=false before
         # the worker reports a member and again while the unit is published.

@@ -16,7 +16,7 @@ TRAINING_FUNCTIONS = {
 }
 _INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction',
                      'resting_embeddings', 'conditional_response', 'stimulated_embeddings'}
-_PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'iterations_complete',
+_PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'validation', 'iterations_complete',
                               'saving_checkpoint', 'joint_states', 'response_metrics',
                               'prediction_summary', 'verifying_publication', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
@@ -90,6 +90,10 @@ def _path(value):
     return Path(value['root']).parent / ('.training-' + key + '.json')
 
 
+def _finish_path(value):
+    return _path(value).with_suffix('.finish')
+
+
 def _write(value, observation):
     from agent.tools.analysis.native_matrix_worker import write_json
     path = _path(value)
@@ -135,15 +139,32 @@ def observe_trainer(owner, root=None, *, record=True, history=None):
             owner._history_observer = history
     if value is None:
         return
+    owner._training_completion = history.completion
     last = 0.
     displayed = False
+    marker = _finish_path(value)
+
+    def finish_requested(done):
+        # Check every completed iteration, independently of display sampling.
+        if history.step_offset + done < history.requested_iterations and marker.exists():
+            history.completion['completion_reason'] = 'user_requested'
+            return True
+        return False
+
+    def validation():
+        nonlocal last
+        last = 0.
+        _set_phase(value, 'validation')
 
     def iteration(done, total, updates):
         nonlocal last, displayed
         now = time.monotonic()
-        if not _due(done, total, now, last) and (displayed or not history.curves):
+        final = done == total or bool(history.completion)
+        if history.requested_iterations is None:
+            history.requested_iterations = total
+        elif not final and not _due(done, total, now, last) and (displayed or not history.curves):
             return
-        observation = dict(phase='iterations_complete' if done == total else 'training',
+        observation = dict(phase='iterations_complete' if final else 'training',
                            completed=done, total=total)
         if updates is not None:
             observation.update(updates=updates, skipped=done - updates)
@@ -154,8 +175,17 @@ def observe_trainer(owner, root=None, *, record=True, history=None):
         _write(value, observation)
         last = now
 
+    owner._finish_requested = finish_requested
+    owner._validation_observer = validation
     owner._iteration_observer = iteration
     owner._checkpoint_observer = lambda: _set_phase(value, 'saving_checkpoint')
+    return history
+
+
+def trainer_observations(trainer):
+    return dict(executed_iterations=trainer.global_step, optimizer_updates=trainer.optimizer_updates,
+                amp_skipped_updates=trainer.global_step - trainer.optimizer_updates,
+                **getattr(trainer, '_training_completion', {}))
 
 
 def observe_inference(loader, *, cell_count=len, phase='inference'):
@@ -228,6 +258,9 @@ def view(run, step):
         done, total = obs.get('completed'), obs.get('total')
         if type(done) is int and type(total) is int and total > 0 and 0 <= done <= total:
             result.update(completed=done, total=total)
+            if obs['phase'] == 'training' and done < total:
+                marker = _finish_path(value)
+                result.update(finish_token=marker.stem, finishing=marker.exists())
             updates, skipped = obs.get('updates'), obs.get('skipped')
             if type(updates) is int and type(skipped) is int and 0 <= updates <= done and updates + skipped == done:
                 result.update(updates=updates, skipped=skipped)
@@ -244,6 +277,17 @@ def view(run, step):
         return result
     except (OSError, KeyError, TypeError, ValueError):
         return None
+
+
+def request_finish(run, token):
+    """Resolve the attempt from the running step, never from a client-supplied path."""
+    for step in run.steps:
+        progress = view(run, step)
+        if progress and token and progress.get('finish_token') == token:
+            value = identity(run.run_id, step.step_id, step.attempt_count, step.resolved_arguments['output_dir'])
+            _finish_path(value).touch()
+            return True
+    return False
 
 
 def ot_summary(run, step):

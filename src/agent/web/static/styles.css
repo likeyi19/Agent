@@ -469,6 +469,8 @@ summary::-webkit-details-marker { display: none; }
 #upload-status { margin: 8px 0 0; overflow-wrap: anywhere; }
 #upload-status.upload-error { color: var(--error); }
 .execution-state { font-size: 13px; font-weight: 600; min-height: 30px; padding-block-end: 6px; }
+.execution-state, .native-results .native-pane-heading { flex-wrap: wrap; gap: 8px; }
+.execution-state > span, .native-results .native-pane-heading h2 { margin-inline-end: auto; }
 .execution-state > span { min-width: 0; overflow-wrap: anywhere; }
 .composer-actions { margin-top: 12px; }
 .composer-actions > div { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }

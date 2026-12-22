@@ -132,14 +132,32 @@ def test_training_attempt_and_terminal_state(tmp_path,monkeypatch):
         progress.phase('preparing_data')
         assert 'total' not in progress.view(run,step)
         progress.observe_trainer(owner)
+    run.steps = [step]
     owner._iteration_observer(1,4,0)
+    token = progress.view(run, step)['finish_token']
     owner._iteration_observer(2,4,1)
     assert progress.view(run,step)['completed']==1
+    owner._validation_observer()
+    assert not progress.request_finish(run, token)
+    owner._iteration_observer(3,4,2)
+    assert progress.view(run, step)['finish_token'] == token
     owner._iteration_observer(4,4,3)
+    assert not progress.request_finish(run, token)
     owner._checkpoint_observer()
     assert progress.view(run,step)==dict(phase='saving_checkpoint',completed=4,total=4,updates=3,skipped=1,elapsed_seconds=0)
     step.attempt_count=2
     assert progress.view(run,step) is None
+    second = SimpleNamespace()
+    with progress.scope(dict(value, attempt=2)):
+        progress.observe_trainer(second)
+    second._iteration_observer(0,4,0)
+    assert not progress.request_finish(run, token)
+    assert progress.request_finish(run, progress.view(run, step)['finish_token'])
+    assert second._finish_requested(1)
+    second._iteration_observer(1,4,0)
+    final = progress.view(run, step)
+    assert final['phase'] == 'iterations_complete' and 'finish_token' not in final
+    assert final['completed'] == final['skipped'] == 1 and final['updates'] == 0
     step.attempt_count=1
     step.step_id='other'
     assert progress.view(run,step) is None

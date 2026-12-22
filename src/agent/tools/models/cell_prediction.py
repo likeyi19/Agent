@@ -67,12 +67,10 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
         def observed(*args):
             trainer.optimizer_updates += 1
         trainer.optimizer.register_step_post_hook(observed)
-        from agent.tools.training_progress import observe_trainer
+        from agent.tools.training_progress import observe_trainer, trainer_observations
         observe_trainer(trainer, root)
         model = trainer.train()
-        updates = trainer.optimizer_updates
-        model.training_observations = dict(executed_iterations=trainer.global_step,
-            optimizer_updates=updates, amp_skipped_updates=trainer.global_step-updates)
+        model.training_observations = trainer_observations(trainer)
     model._agent_training_config = training_config
     from agent.tools.training_progress import phase
     phase('saving_checkpoint')

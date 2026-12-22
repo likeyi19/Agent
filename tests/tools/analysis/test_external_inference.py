@@ -63,7 +63,8 @@ def test_attached_rdi_native_inference_and_query(tmp_path, monkeypatch):
     assert query.obsm['X_epiagent_qdm'].shape == (len(data),16)
 
 
-def test_trained_model_survives_failed_inference(tmp_path, monkeypatch):
+@pytest.mark.parametrize('finish', [False, True])
+def test_trained_model_and_planned_inference(tmp_path, monkeypatch, finish):
     from types import SimpleNamespace
     from agent.orchestration import (AgentPlan,AgentRequest,AgentRuntime,FileRunStore,PlanStep,
                                      RunStatus,StepOutputRef,build_default_tool_registry)
@@ -74,12 +75,32 @@ def test_trained_model_survives_failed_inference(tmp_path, monkeypatch):
     infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps')}
     infer.update(trained_model_path=StepOutputRef('train','manifest_path'),
                  trained_model_sha256=StepOutputRef('train','manifest_sha256'),
-                 output_dir=str(tmp_path/'reference'),batch_label='absent')
+                 output_dir=str(tmp_path/'reference'))
+    if finish:
+        from agent.tools import training_progress as progress
+        args.update(steps=6, save_steps=4, log_steps=3)
+        write = progress._write
+        def request(value, observation):
+            write(value, observation)
+            if observation['phase'] == 'training' and observation.get('completed') == 0:
+                run = store.load(value['run'])
+                token = progress.view(run, run.steps[0])['finish_token']
+                assert progress.request_finish(run, token)
+        monkeypatch.setattr(progress, '_write', request)
+    else:
+        infer['batch_label'] = 'absent'
     plan = AgentPlan('integration','request','fixture',(
         PlanStep('train',rep.RDI_TRAIN,args),PlanStep('infer',rep.RDI_INFER,infer,('train',))))
     runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request,registry:plan),registry=registry,run_store=store)
     run = runtime.run(AgentRequest('request','Integrate reference',{}))
-    assert run.status is RunStatus.FAILED
+    assert run.status is (RunStatus.SUCCEEDED if finish else RunStatus.FAILED), run.errors
+    if finish:
+        training = json.loads((Path(args['output_dir'])/'training.json').read_text())
+        assert training['completion_reason'] == 'user_requested' and training['requested_iterations'] == 6
+        assert training['executed_iterations'] == training['optimizer_updates'] == training['classifier_optimizer_updates'] == 1
+        reference = ad.read_h5ad(run.steps[1].result['analysis_path'])
+        assert reference.obs_names.equals(data.obs_names)
+        assert {'X_epiagent_rdi', 'X_epiagent_zero_shot'} <= set(reference.obsm)
     assert run.steps[0].verification.passed and len(run.steps)==2, run.errors
     model = bind_output(store,registry,run.run_id,'train','model')
     assert model.manifest_sha256 == run.steps[0].result['manifest_sha256']

@@ -44,6 +44,8 @@ class TrainingHistory:
         self.path = attempt_path(attempt) if attempt else Path(root) / TABLE
         self.curves = defaultdict(_Curve)
         self.step_offset = 0
+        self.completion = {}
+        self.requested_iterations = None
         self.columns = ()
         self.digest = hashlib.sha256()
         self.size = 0
@@ -118,8 +120,8 @@ def publish(root, observations):
     if not path.exists():
         path.write_text('\t'.join(COMMON) + '\n')
     data = pd.read_csv(path, sep='\t', float_precision='round_trip', dtype={'window_steps': 'Int64'})
-    summary = {k: observations[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates',
-               'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in observations}
+    summary = {k: observations[k] for k in ('requested_iterations', 'completion_reason', 'executed_iterations', 'optimizer_updates',
+               'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in observations}
     summary['records'] = len(data)
     for split, rows in data.groupby('split', sort=False):
         last = rows.iloc[-1].dropna().to_dict()

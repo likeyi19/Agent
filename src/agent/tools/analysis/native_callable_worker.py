@@ -701,10 +701,10 @@ def invoke(request):
     os.chdir(work)
     ot_call = attempt is not None and training_progress.native_ot(package, name)
     training = attempt is not None and not ot_call
-    if training and ('self' if package == 'epizoo' else 'model') in inputs:
+    if training:
         with training_progress.scope(attempt):
-            training_progress.observe_trainer(inputs['self'] if package == 'epizoo' else inputs['model'],
-                                              record=parameters.get('is_logging', True))
+            owner = inputs['self'] if package == 'epizoo' else inputs['model']
+            measurements = training_progress.observe_trainer(owner, record=parameters.get('is_logging', True))
             if 'checkpoint_parent' in request:
                 from agent.tools.models.training_checkpoint import TrainingState
                 parent = request['checkpoint_parent']
@@ -745,8 +745,12 @@ def invoke(request):
     if returned.get('architecture') in ('EpiAgent_OSP', 'EpiAgent_BC') and inspect.isclass(function):
         returned['config'] = {k:v for k,v in supplied.items() if not k.startswith('pos_weight')}
     if trainer is not None and result is getattr(trainer, 'model', None) and hasattr(trainer, 'optimizer_updates'):
-        returned['training_observations'] = dict(executed_iterations=trainer.global_step,
-            optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
+        from agent.tools.training_progress import trainer_observations
+        returned['training_observations'] = trainer_observations(trainer)
+    if training:
+        if trainer is None:
+            returned['training_observations'] = result.training_observations
+        returned['training_observations']['requested_iterations'] = measurements.requested_iterations
     saved = {}
     for index, key in enumerate(request.get('save_inputs', [])):
         value = supplied[key]
@@ -768,10 +772,7 @@ def invoke(request):
     if training:
         from agent.tools.training_history import FILES, publish
         with training_progress.scope(attempt):
-            observations = returned.get('training_observations') or {}
-            if trainer is not None:
-                observations = dict(observations, executed_iterations=trainer.global_step)
-            summary = publish(output, observations)
+            summary = publish(output, returned['training_observations'])
         produced.extend(dict(name=file, file=file) for file in FILES if (output / file).exists())
     def display(value, label):
         try:

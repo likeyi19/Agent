@@ -246,14 +246,8 @@ def _train_phase(model, loader, stage, name, options, measurements=None):
     phase_counts = {}
 
     class ObservedTrainer(EpiZooSeqTrainer):
-        def _setup_phase(self, epoch):
-            original = self.optimizer
-            super()._setup_phase(epoch)
-            if self.optimizer is not original:
-                self.optimizer.register_step_post_hook(self._updated)
-
         def _updated(self, optimizer, args, kwargs):
-            self.optimizer_updates += 1
+            super()._updated(optimizer, args, kwargs)
             phase_counts[self.phase_name]['updates'] += 1
 
         def train_step(self, batch):
@@ -278,13 +272,13 @@ def _train_phase(model, loader, stage, name, options, measurements=None):
         raise ValueError('Invalid EpiZooSeq epoch or checkpoint-retention settings')
     trainer = ObservedTrainer(model, loader, config, CosineMSELogLoss(
         max_weight=config.loss_max_weight, multiplier=config.loss_multiplier))
-    trainer.optimizer_updates = 0
     observe_trainer(trainer, stage, history=measurements)
     model = trainer.train()
     if measurements is not None:
         # Specialization restarts the native step counter.
         measurements.step_offset += trainer.global_step
-    checkpoint = stage / name / f'epoch_{config.epochs}.pth'
+    filename = f'step_{trainer.global_step}.pth' if trainer.finished_early else f'epoch_{config.epochs}.pth'
+    checkpoint = stage / name / filename
     if not checkpoint.exists():
         trainer.save_checkpoint(checkpoint.name)
     with open(trainer.log_path, encoding='utf-8') as stream:
@@ -390,9 +384,14 @@ def _train(args, stage):
                        dict(settings, epochs=args['specialization_epochs'], warmup_epochs=0)))
     measurements = training_history.TrainingHistory(stage, attempt())
     histories, phase_summaries, effective, native_logs = [], [], {}, {}
+    batch_size = _batch(args, device, max_tokens)
+    # Specialization uses its own loader and restarts the native step counter.
+    measurements.requested_iterations = sum(
+        ((len(seqs) + batch_size - 1) // batch_size) * opts.get('epochs', EpiZooSeqTrainConfig.epochs)
+        for _, seqs, _, opts in phases)
     for name, phase_sequences, phase_targets, options in phases:
         loader = native.loader(phase_sequences, targets=phase_targets, max_tokens=max_tokens,
-                               batch_size=_batch(args, device, max_tokens),
+                               batch_size=batch_size,
                                shuffle=args.get('shuffle', False), seed=seed)
         model, checkpoint, history, counts, log, config = _train_phase(model, loader, stage, name, options, measurements)
         histories.extend(history)
@@ -400,6 +399,8 @@ def _train(args, stage):
             phase_summaries.append(dict(phase=subphase, skipped=counter['attempted'] - counter['updates'], **counter))
         effective[name] = config
         native_logs[name] = log
+        if measurements.completion:
+            break
     phase('saving_checkpoint')
     species = previous['cell_context_species'] if previous else evidence['embedding_context'].get('species', args.get('species'))
     metadata = native.save_bundle(stage / 'model.zip', model, checkpoint, groups, measurement, species, max_tokens)
@@ -411,11 +412,13 @@ def _train(args, stage):
     table(stage / 'training-regions.tsv',
           ('region_id', 'chrom', 'start', 'end', 'split', 'specialization', 'source', 'sequence_sha256'),
           (*primary_rows, *specialization_rows))
-    training_summary = training_history.publish(stage, dict(executed_iterations=sum(p['attempted'] for p in phase_summaries),
+    training_summary = training_history.publish(stage, dict(
+        requested_iterations=measurements.requested_iterations, **measurements.completion,
+        executed_iterations=sum(p['attempted'] for p in phase_summaries),
         optimizer_updates=sum(p['updates'] for p in phase_summaries),
         amp_skipped_updates=sum(p['skipped'] for p in phase_summaries)))
     evidence.update(model=metadata, training=effective, native_training_logs=native_logs,
-                    phases=phase_summaries, batch_size=_batch(args, device, max_tokens),
+                    phases=phase_summaries, batch_size=batch_size,
                     seed=seed, shuffle=args.get('shuffle', False),
                     reference=dict(assembly=genome['assembly'], species=genome['species'],
                                    fasta_sha256=genome['genome']['fasta']['sha256']),

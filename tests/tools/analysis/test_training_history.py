@@ -15,7 +15,8 @@ from agent.tools.analysis.native_model_objects import build_trainer
 
 
 @pytest.mark.parametrize('task', ['fine_tune', 'imputation', 'cancer', 'posttrain', 'annotation'])
-def test_epizoo_history_matches_native_csv(tmp_path, task):
+@pytest.mark.parametrize('finish', [False, True])
+def test_epizoo_history_matches_native_csv(tmp_path, task, finish):
     from epizoo.data import datasets
     from epizoo.models.epizoo import EpiZoo, EpiZooConfig
     from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
@@ -61,11 +62,20 @@ def test_epizoo_history_matches_native_csv(tmp_path, task):
     attempt = progress.identity('run', task, 1, tmp_path)
     with progress.scope(attempt):
         progress.observe_trainer(trainer)
+        if finish:
+            progress._finish_path(attempt).touch()
         trainer.train()
-        summary = history.publish(tmp_path, dict(optimizer_updates=trainer.optimizer_updates, executed_iterations=5))
+        summary = history.publish(tmp_path, dict(requested_iterations=trainer.cfg.max_steps,
+                                                **progress.trainer_observations(trainer)))
     table = pd.read_csv(tmp_path / history.TABLE, sep='\t')
     assert summary == json.loads((tmp_path / history.SUMMARY).read_text())
     assert (tmp_path / history.FIGURE).read_bytes().startswith(b'\x89PNG')
+    if finish:
+        assert summary['requested_iterations'] == 5
+        assert summary['completion_reason'] == 'user_requested'
+        assert summary['train']['step'] == summary['executed_iterations'] == summary['optimizer_updates'] == 1
+        assert list(table.window_steps) == [1]
+        return
     assert summary['train']['step'] == 5
     train = table.loc[table.split == 'train']
     assert list(train.step) == [2, 4, 5]
@@ -88,7 +98,8 @@ def test_epizoo_history_matches_native_csv(tmp_path, task):
         np.testing.assert_allclose(train.loss, .8*train.sr_loss + .2*train.cca_loss, rtol=1e-6)
 
 
-def test_sequence_epoch_means_and_specialization(tmp_path):
+@pytest.mark.parametrize('finish', [False, True])
+def test_sequence_epoch_means_and_specialization(tmp_path, monkeypatch, finish):
     class Network(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -101,6 +112,35 @@ def test_sequence_epoch_means_and_specialization(tmp_path):
     model = Network()
     batch = dict(input_ids=torch.ones(2, 2), attention_mask=torch.ones(2, 2), signal=torch.ones(2, 2))
     measurements = history.TrainingHistory(tmp_path, None)
+    if finish:
+        from agent.tools.analysis import epizoo_sequence as sequence
+        attempt = progress.identity('run', 'sequence', 1, tmp_path)
+        var = pd.DataFrame(dict(special=[True, True, False]), index=['a', 'b', 'c'])
+        genome = dict(assembly='test', species='test', genome=dict(fasta=dict(sha256='fixture')))
+        monkeypatch.setattr(sequence, 'selected_model', lambda *a, **kw: ('source', []))
+        monkeypatch.setattr(sequence.native, 'bundle_metadata', lambda _: dict(max_tokens=8, cell_context_species='test'))
+        monkeypatch.setattr(sequence.native, 'load_bundle', lambda *a: model)
+        monkeypatch.setattr(sequence.native, 'loader', lambda seqs, **kw: [batch] * len(seqs))
+        monkeypatch.setattr(sequence.native, 'save_bundle', lambda *a: {})
+        monkeypatch.setattr(sequence.inputs, 'training_data', lambda *a: (
+            var, np.ones((3,2)), ['a', 'b'], None, 'signal', dict(source_assembly='test'), []))
+        monkeypatch.setattr(sequence.inputs, 'regions', lambda *a: (
+            ['A']*3, [('chr1', i, i+1) for i in range(3)], genome, []))
+        monkeypatch.setattr(sequence.inputs, 'split_regions', lambda *a: np.array(['train']*3))
+        progress._finish_path(attempt).touch()
+        with progress.scope(attempt):
+            result, _, provenance = sequence._train(dict(device='cpu', batch_size=1, epochs=3, warmup_epochs=1,
+                specialization_epochs=2, specialization_key='special'), tmp_path)
+        assert result['phases'] == [dict(phase='warmup', attempted=1, updates=1, skipped=0)]
+        summary = provenance['training_summary']
+        assert summary['completion_reason'] == 'user_requested'
+        assert summary['requested_iterations'] == 13 and summary['executed_iterations'] == 1
+        assert not (tmp_path / 'specialization').exists()
+        checkpoint, = (tmp_path / 'standard').glob('*.pth')
+        assert checkpoint.name == 'step_1.pth'
+        for key, value in torch.load(checkpoint, weights_only=True).items():
+            assert torch.equal(value, model.state_dict()[key])
+        return
     for phase, warmup in [('standard', 1), ('specialization', 0)]:
         _, _, epochs, counts, native, _ = _train_phase(model, [batch]*3, tmp_path, phase,
             dict(epochs=1+warmup, warmup_epochs=warmup, device='cpu', logging_steps=2), measurements)

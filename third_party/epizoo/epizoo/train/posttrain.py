@@ -110,9 +110,11 @@ class EpiZooXPostTrainer:
         self.model.train()
 
         observer = getattr(self, '_iteration_observer', None)
+        finish_requested = getattr(self, '_finish_requested', lambda done: False)
+        finish = False
         if observer is not None:
             observer(self.global_step, self.cfg.max_steps, self.optimizer_updates)
-        while self.global_step < self.cfg.max_steps:
+        while not finish and self.global_step < self.cfg.max_steps:
             epoch = self.global_step // max(1, len(self.train_loader))
             running = self._empty_running()
 
@@ -123,11 +125,12 @@ class EpiZooXPostTrainer:
                 step_out = self.train_step(batch)
                 self.global_step += 1
                 self._update_running(running, step_out)
+                finish = finish_requested(self.global_step)
 
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_step(running)
                     running = self._empty_running()
-                elif self.global_step == self.cfg.max_steps and hasattr(self, "_history_observer"):
+                elif (finish or self.global_step == self.cfg.max_steps) and hasattr(self, "_history_observer"):
                     self._log_step(running, partial=True)
 
                 if observer is not None:
@@ -135,6 +138,8 @@ class EpiZooXPostTrainer:
 
                 if self.global_step % self.cfg.save_steps == 0:
                     self.save_checkpoint()
+                if finish:
+                    break
 
             print(f"Epoch {epoch + 1} finished.")
 

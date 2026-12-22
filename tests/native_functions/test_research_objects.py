@@ -14,7 +14,9 @@ from agent.tools.analysis import archr, monalisa
 from agent.tools.data.authority_context import VerificationContext, authority_operation
 
 
-def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch):
+@pytest.mark.parametrize('finish', [False, True])
+def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch, finish):
+    from agent.tools import training_progress
     import torch
     from epizoo.models.epizoo_cancer import EpiZooCancer, EpiZooCancerConfig
     from agent.tools.analysis import native_callable_worker as worker
@@ -38,18 +40,26 @@ def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch):
     stage = tmp_path / 'training'
     stage.mkdir()
     lora = dict(use_embedding=True, use_transformer=True, use_decoder=True, r=2, alpha=4, dropout=0.1)
+    attempt = training_progress.identity('run', 'train', 1, stage)
+    if finish:
+        training_progress._finish_path(attempt).touch()
     worker.invoke(dict(stage=str(stage), package='epizoo', function='train.EpiZooCancerTrainer.train', parameters={},
+        training_attempt=attempt if finish else None,
         inputs={'self': dict(adapter='trainer', cancer=True, lora=lora,
             model=dict(adapter='model', package='epizoo', path=str(checkpoint),
                        architecture='EpiZooCancer', config=original['config'], from_backbone=False, cancer_labels=list(mapping)),
             loader=dict(adapter='cell_loader', package='epizoo', path=str(source),
                         options=dict(dataset='CellDatasetCancer',dataset_kwargs=dict(human_num_ccres=4, mouse_num_ccres=4),
                                      **{k:v for k,v in options.items() if k!='package'})),
-            config=dict(mode='sr', freeze_seq_emb=False, max_steps=1, warmup_steps=0, log_steps=1, device='cpu'))}))
+            config=dict(mode='sr', freeze_seq_emb=False, max_steps=4 if finish else 1, warmup_steps=0, log_steps=1, device='cpu'))}))
     saved_model = json.loads((stage / 'result.json').read_text())['return_value']
     assert saved_model['lora'] == lora
     assert saved_model['cancer_label_mapping'] == mapping
     assert saved_model['training_observations']['optimizer_updates'] == 1
+    if finish:
+        summary = json.loads((stage / 'objects' / 'training_summary.json').read_text())
+        assert summary['completion_reason'] == 'user_requested'
+        assert summary['requested_iterations'] == 4 and summary['executed_iterations'] == 1
     from agent.tools.models.epizoo import load_trained_model
     from epizoo.train.finetune import LoRAConfig
     restored_model = load_trained_model(stage/'objects'/saved_model['file'], saved_model['config'],

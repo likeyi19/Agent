@@ -260,9 +260,11 @@ class TrainingState:
 
     def complete(self, step, counters):
         import torch
-        if step != self.steps and step % self.cadence:
+        completion = getattr(self.parts['model'], '_training_completion', {})
+        final = step == self.steps or bool(completion)
+        if not final and step % self.cadence:
             return
-        split = self.split and step == self.steps
+        split = self.split and final
         epoch, offset = divmod(step-1, len(self.loader))
         counters = dict(counters, optimizer_updates=step-counters['skips'])
         if 'classifier_skips' in counters:
@@ -272,6 +274,8 @@ class TrainingState:
             step=step, horizon=self.steps, epoch=epoch, position=offset+1, split=split,
             continuation=self.continuation, axes=self.axes, provenance=self.provenance, files={},
             counters={k:v for k,v in counters.items() if k not in ('losses', 'window')})
+        if completion:
+            record['completion_reason'] = completion['completion_reason']
         data = dict(counters=counters, parts={}, rng=_random_state(self.loader), epoch_rng=self.epoch_rng,
                     position=offset+1)
         history = getattr(self.parts['model'], '_history_observer', None)
@@ -294,7 +298,7 @@ class TrainingState:
         if split:
             summary = json.dumps(dict(record, checkpoint=key), sort_keys=True).encode()
             atomic(Path(self.attempt['root'])/'resume.json', lambda f:f.write(summary))
-        if step == self.steps:
+        if final:
             del self.parts, self.loader
         # Keep the two latest complete boundaries of this attempt only.
         for old in sorted(self.folder.glob('*.json'), reverse=True)[2:]:

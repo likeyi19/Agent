@@ -101,17 +101,25 @@ class EpiZooSeqTrainer:
 
     def train(self):
         self._observer = getattr(self, "_iteration_observer", None)
+        self.finished_early = False
+        self.optimizer_updates = 0
         if self._observer is not None:
             self._total = self.cfg.epochs * len(self.train_loader)
             self._observer(0, self._total, None)
         for epoch in range(self.cfg.epochs):
+            previous = self.optimizer
             self._setup_phase(epoch)
+            if previous is not self.optimizer:
+                self.optimizer.register_step_post_hook(self._updated)
+            del previous
 
             out = self._train_epoch(epoch)
             self._log_epoch(epoch, out)
             if self._observer is not None:
-                self._observer(self.global_step, self._total, getattr(self, "optimizer_updates", None))
+                self._observer(self.global_step, self._total, self.optimizer_updates)
 
+            if self.finished_early:
+                break
             if (epoch + 1) % self.cfg.save_epochs == 0:
                 self.save_checkpoint(
                     name=f"epoch_{epoch + 1}.pth",
@@ -122,6 +130,9 @@ class EpiZooSeqTrainer:
 
         print("EpiZooSeq training finished.")
         return self.model
+
+    def _updated(self, optimizer, args, kwargs):
+        self.optimizer_updates += 1
 
     def _train_epoch(
         self,
@@ -137,6 +148,7 @@ class EpiZooSeqTrainer:
             desc=f"Epoch {epoch + 1}/{self.cfg.epochs}",
         )
 
+        finish_requested = getattr(self, "_finish_requested", lambda done: False)
         for batch in iterator:
             step_out = self.train_step(batch)
 
@@ -160,8 +172,11 @@ class EpiZooSeqTrainer:
                     loss=total_loss / max(1, num_steps),
                 )
 
+            if finish_requested(self.global_step):
+                self.finished_early = True
+                break
             if self._observer is not None and num_steps < len(self.train_loader):
-                self._observer(self.global_step, self._total, getattr(self, "optimizer_updates", None))
+                self._observer(self.global_step, self._total, self.optimizer_updates)
 
         return {
             "loss": total_loss / max(1, num_steps),

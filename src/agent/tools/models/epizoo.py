@@ -856,12 +856,11 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     for group in trainer.optimizer.param_groups:
         group['foreach'] = False
         group['fused'] = trainer.device.type == 'cuda'
-    from agent.tools.training_progress import observe_trainer, phase
+    from agent.tools.training_progress import observe_trainer, phase, trainer_observations
     observe_trainer(trainer, output_dir)
     trainer.train()
     phase('saving_checkpoint')
-    trainer.model.training_observations = dict(executed_iterations=trainer.global_step,
-        optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates)
+    trainer.model.training_observations = trainer_observations(trainer)
     trainer.save_checkpoint('model.pth')
     from dataclasses import asdict
     trainer.model._agent_training_config = dict(asdict(config), output_dir='.', log_file='training.csv',

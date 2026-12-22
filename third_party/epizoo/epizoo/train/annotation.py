@@ -95,9 +95,11 @@ class EpiZooAnnotationTrainer:
         self.model.train()
 
         observer = getattr(self, '_iteration_observer', None)
+        finish_requested = getattr(self, '_finish_requested', lambda done: False)
+        finish = False
         if observer is not None:
             observer(self.global_step, self.cfg.max_steps, getattr(self,'optimizer_updates',None))
-        while self.global_step < self.cfg.max_steps:
+        while not finish and self.global_step < self.cfg.max_steps:
             epoch = self.global_step // max(1, len(self.train_loader))
             start_time = time.time()
 
@@ -110,14 +112,17 @@ class EpiZooAnnotationTrainer:
                 step_out = self.train_step(batch)
                 self.global_step += 1
                 self._update_running(running, step_out)
+                finish = finish_requested(self.global_step)
 
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_train(running)
                     running = self._empty_running()
-                elif self.global_step == self.cfg.max_steps and hasattr(self, "_history_observer"):
+                elif (finish or self.global_step == self.cfg.max_steps) and hasattr(self, "_history_observer"):
                     self._observe("train", running["loss"] / running["steps"], running["steps"])
 
                 if self.val_loader is not None and self.global_step % self.cfg.eval_steps == 0:
+                    if hasattr(self, "_validation_observer"):
+                        self._validation_observer()
                     self.evaluate_and_save_best()
 
                 if observer is not None:
@@ -125,6 +130,8 @@ class EpiZooAnnotationTrainer:
 
                 if self.global_step % self.cfg.save_steps == 0:
                     self.save_checkpoint()
+                if finish:
+                    break
 
             epoch_time = time.time() - start_time
             print(f"Epoch {epoch + 1} finished. Time: {epoch_time:.2f}s")

@@ -108,8 +108,8 @@ def fine_tune_epiagent_for_UFE(
     # Training variables
     skipped_updates = 0
     observer = getattr(model, '_iteration_observer', None)
-    if observer is not None:
-        observer(0,num_steps,0)
+    finish_requested = getattr(model, '_finish_requested', lambda done: False)
+    finish = False
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -140,8 +140,8 @@ def fine_tune_epiagent_for_UFE(
              cell_ccre_accessibility_list, predicted_ccre_accessibility_list) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
-        if global_step and observer is not None:
-            observer(global_step, num_steps, global_step-skipped_updates)
+    if observer is not None:
+        observer(global_step, num_steps, global_step-skipped_updates)
     for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
         for step, batch in enumerate(state.batches() if state else train_dataloader):
             if global_step >= num_steps:
@@ -186,8 +186,9 @@ def fine_tune_epiagent_for_UFE(
             lr_scheduler.step()
 
             global_step += 1
+            finish = finish_requested(global_step)
             due = collect and global_step % log_steps == 0
-            report = due or (history is not None and global_step == num_steps)
+            report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
                 cca_value = cca_loss.item() if is_logging else cca_loss.detach()
@@ -283,6 +284,8 @@ def fine_tune_epiagent_for_UFE(
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
                     logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
+            if finish:
+                break
 
         # End of epoch logging
         if is_logging:
@@ -294,8 +297,10 @@ def fine_tune_epiagent_for_UFE(
             # Reset epoch losses
             total_cca_loss = 0.0
             total_sr_loss = 0.0
+        if finish:
+            break
 
-    model.training_observations = dict(executed_iterations=global_step,
+    model.training_observations = dict(executed_iterations=global_step, **getattr(model, "_training_completion", {}),
         optimizer_updates=global_step - skipped_updates, amp_skipped_updates=skipped_updates)
     final_lrs = [group['lr'] for group in optimizer.param_groups]
     model._agent_training_config = dict(
@@ -382,8 +387,8 @@ def fine_tune_epiagent_for_SCA(
 
     # Training variables
     observer = getattr(model, '_iteration_observer', None)
-    if observer is not None:
-        observer(0,num_steps,0)
+    finish_requested = getattr(model, '_finish_requested', lambda done: False)
+    finish = False
     global_step = 0
     skipped_updates = 0
     if num_steps and not len(train_dataloader):
@@ -413,9 +418,9 @@ def fine_tune_epiagent_for_SCA(
              cell_type_labels_list, predicted_cell_type_list) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
-        if global_step and observer is not None:
-            observer(global_step, num_steps, global_step-skipped_updates)
-    while global_step < total_steps:
+    if observer is not None:
+        observer(global_step, num_steps, global_step-skipped_updates)
+    while not finish and global_step < total_steps:
         for batch in (state.batches() if state else train_dataloader):
             if global_step >= total_steps:
                 break  # Exit loop if we've reached the desired number of steps
@@ -446,8 +451,9 @@ def fine_tune_epiagent_for_SCA(
             scheduler.step()
 
             global_step += 1
+            finish = finish_requested(global_step)
             due = collect and global_step % log_steps == 0
-            report = due or (history is not None and global_step == num_steps)
+            report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
                 step_classification_loss += classification_loss.item()
@@ -504,8 +510,10 @@ def fine_tune_epiagent_for_SCA(
                 torch.save(model.state_dict(), checkpoint_path)
                 if is_logging:
                     logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
+            if finish:
+                break
 
-    model.training_observations = dict(executed_iterations=global_step,
+    model.training_observations = dict(executed_iterations=global_step, **getattr(model, "_training_completion", {}),
         optimizer_updates=global_step - skipped_updates, amp_skipped_updates=skipped_updates)
     return model
 
@@ -627,8 +635,8 @@ def fine_tune_epiagent_for_OSP(
 
     # Training variables.
     observer = getattr(model, '_iteration_observer', None)
-    if observer is not None:
-        observer(0,num_steps,0)
+    finish_requested = getattr(model, '_finish_requested', lambda done: False)
+    finish = False
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -673,8 +681,8 @@ def fine_tune_epiagent_for_OSP(
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
         losses = counters.get('losses', [])
-        if global_step and observer is not None:
-            observer(global_step, num_steps, global_step-skipped_updates)
+    if observer is not None:
+        observer(global_step, num_steps, global_step-skipped_updates)
     for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
         for step, batch in enumerate(state.batches() if state else train_dataloader):
             optimizer.zero_grad()
@@ -731,8 +739,9 @@ def fine_tune_epiagent_for_OSP(
             losses.append(dict(cca=cca_loss.item(), sr=sr_loss.item(), classification=loss_classification.item(), total=loss.item()))
 
             global_step += 1
+            finish = finish_requested(global_step)
             due = collect and global_step % log_steps == 0
-            report = due or (history is not None and global_step == num_steps)
+            report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
                 cca_value = losses[-1]['cca']
@@ -844,7 +853,7 @@ def fine_tune_epiagent_for_OSP(
                 if is_logging:
                     logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
 
-            if global_step == num_steps:
+            if finish or global_step == num_steps:
                 break
 
         # End-of-epoch logging.
@@ -859,10 +868,14 @@ def fine_tune_epiagent_for_OSP(
             total_sr_loss = 0.0
             total_class_loss = 0.0
 
-    if global_step != num_steps:
+        if finish:
+            break
+
+    if not finish and global_step != num_steps:
         raise ValueError("OSP dataloader did not yield the requested number of iterations")
     import json
-    model.training_observations = dict(executed_iterations=global_step, optimizer_updates=global_step-skipped_updates,
+    model.training_observations = dict(executed_iterations=global_step, **getattr(model, "_training_completion", {}),
+                                       optimizer_updates=global_step-skipped_updates,
                                        amp_skipped_updates=skipped_updates)
     saving = getattr(model, '_checkpoint_observer', None)
     if saving is not None:
@@ -954,8 +967,8 @@ def fine_tune_epiagent_for_RDI(
 
     # Training variables
     observer = getattr(model, '_iteration_observer', None)
-    if observer is not None:
-        observer(0,num_steps,0)
+    finish_requested = getattr(model, '_finish_requested', lambda done: False)
+    finish = False
     global_step = 0
     steps_in_epoch = len(train_dataloader)
     model.train()
@@ -999,8 +1012,8 @@ def fine_tune_epiagent_for_RDI(
         global_step = state.step
         model_skips = counters.get('skips', 0)
         classifier_skips = counters.get('classifier_skips', 0)
-        if global_step and observer is not None:
-            observer(global_step, num_steps, global_step-model_skips)
+    if observer is not None:
+        observer(global_step, num_steps, global_step-model_skips)
     for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
         for step, batch in enumerate(state.batches() if state else train_dataloader):
             optimizer.zero_grad()
@@ -1084,8 +1097,9 @@ def fine_tune_epiagent_for_RDI(
             scheduler.step()
 
             global_step += 1
+            finish = finish_requested(global_step)
             due = collect and global_step % log_steps == 0
-            report = due or (history is not None and global_step == num_steps)
+            report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
                 cca_value = cca_loss.item()
@@ -1185,7 +1199,7 @@ def fine_tune_epiagent_for_RDI(
                 torch.save(model.state_dict(), checkpoint_path)
                 logging.info(f"Model checkpoint saved at step {global_step} to {checkpoint_path}")
 
-            if global_step == num_steps:
+            if finish or global_step == num_steps:
                 break
 
         # End of epoch logging
@@ -1200,9 +1214,13 @@ def fine_tune_epiagent_for_RDI(
             total_sr_loss = 0.0
             total_class_loss = 0.0
 
-    if global_step != num_steps:
+        if finish:
+            break
+
+    if not finish and global_step != num_steps:
         raise RuntimeError(f"RDI DataLoader supplied {global_step} of {num_steps} requested iterations")
-    model.training_observations = dict(executed_iterations=global_step, optimizer_updates=global_step-model_skips,
+    model.training_observations = dict(executed_iterations=global_step, **getattr(model, "_training_completion", {}),
+                                       optimizer_updates=global_step-model_skips,
                                        amp_skipped_updates=model_skips, classifier_optimizer_updates=global_step-classifier_skips,
                                        classifier_amp_skipped_updates=classifier_skips)
     return model

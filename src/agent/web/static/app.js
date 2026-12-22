@@ -2342,6 +2342,7 @@ const UI_CATALOG = {
   "de": {
     "action.cancel": "Abbrechen",
     "action.done": "Fertig",
+    "action.finishTraining": "Training beenden und fortfahren",
     "action.send": "Senden",
     "attachment.aR1R2BarcodeR3": "A: R1 + R2-Barcode + R3",
     "attachment.addAReferenceGenome": "Referenzgenom hinzufügen",
@@ -3254,6 +3255,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "Epoche {epoch}",
     "progress.failed": "Fehlgeschlagen",
     "progress.figuresDelivered": "Abbildungen bereitgestellt",
+    "progress.finishingTraining": "Training wird beendet…",
     "progress.inferenceCells": "{completed}/{total} Zellen",
     "progress.interruptedNoAutomaticRetry": "Unterbrochen. Keine automatische Wiederholung.",
     "progress.iterationRate": "Lernrate für diesen Schritt",
@@ -3808,6 +3810,7 @@ const UI_CATALOG = {
   "en": {
     "action.cancel": "Cancel",
     "action.done": "Done",
+    "action.finishTraining": "Finish training and continue",
     "action.send": "Send",
     "attachment.aR1R2BarcodeR3": "A: R1 + R2 barcode + R3",
     "attachment.addAReferenceGenome": "Add a reference genome",
@@ -4720,6 +4723,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "Epoch {epoch}",
     "progress.failed": "Failed",
     "progress.figuresDelivered": "Figures delivered",
+    "progress.finishingTraining": "Finishing training…",
     "progress.inferenceCells": "{completed}/{total} cells",
     "progress.interruptedNoAutomaticRetry": "Interrupted. No automatic retry.",
     "progress.iterationRate": "Learning rate for this step",
@@ -5274,6 +5278,7 @@ const UI_CATALOG = {
   "es": {
     "action.cancel": "Cancelar",
     "action.done": "Listo",
+    "action.finishTraining": "Finalizar el entrenamiento y continuar",
     "action.send": "Enviar",
     "attachment.aR1R2BarcodeR3": "A: R1 + código de barras R2 + R3",
     "attachment.addAReferenceGenome": "Añadir un genoma de referencia",
@@ -6186,6 +6191,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "Época {epoch}",
     "progress.failed": "Fallido",
     "progress.figuresDelivered": "Figuras entregadas",
+    "progress.finishingTraining": "Finalizando el entrenamiento…",
     "progress.inferenceCells": "{completed}/{total} células",
     "progress.interruptedNoAutomaticRetry": "Interrumpido. No se reintentará automáticamente.",
     "progress.iterationRate": "Tasa de aprendizaje del paso",
@@ -6740,6 +6746,7 @@ const UI_CATALOG = {
   "fr": {
     "action.cancel": "Annuler",
     "action.done": "Terminé",
+    "action.finishTraining": "Terminer l’entraînement et continuer",
     "action.send": "Envoyer",
     "attachment.aR1R2BarcodeR3": "A : R1 + code-barres R2 + R3",
     "attachment.addAReferenceGenome": "Ajouter un génome de référence",
@@ -7652,6 +7659,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "Époque {epoch}",
     "progress.failed": "Échec",
     "progress.figuresDelivered": "Figures livrées",
+    "progress.finishingTraining": "Fin de l’entraînement en cours…",
     "progress.inferenceCells": "{completed}/{total} cellules",
     "progress.interruptedNoAutomaticRetry": "Interruption. Aucun nouvel essai automatique.",
     "progress.iterationRate": "Taux d’apprentissage de ce pas",
@@ -8206,6 +8214,7 @@ const UI_CATALOG = {
   "ja": {
     "action.cancel": "キャンセル",
     "action.done": "完了",
+    "action.finishTraining": "学習を終了して続行",
     "action.send": "送信",
     "attachment.aR1R2BarcodeR3": "A：R1 + R2 バーコード + R3",
     "attachment.addAReferenceGenome": "参照ゲノムを追加",
@@ -9118,6 +9127,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "エポック {epoch}",
     "progress.failed": "失敗",
     "progress.figuresDelivered": "図を提供済み",
+    "progress.finishingTraining": "学習を終了しています…",
     "progress.inferenceCells": "{completed}/{total} 細胞",
     "progress.interruptedNoAutomaticRetry": "中断されました。自動再試行は行いません。",
     "progress.iterationRate": "このステップの学習率",
@@ -9672,6 +9682,7 @@ const UI_CATALOG = {
   "ko": {
     "action.cancel": "취소",
     "action.done": "완료",
+    "action.finishTraining": "학습을 종료하고 계속",
     "action.send": "보내기",
     "attachment.aR1R2BarcodeR3": "A: R1 + R2 바코드 + R3",
     "attachment.addAReferenceGenome": "참조 유전체 추가",
@@ -10584,6 +10595,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "에포크 {epoch}",
     "progress.failed": "실패",
     "progress.figuresDelivered": "그림 제공 완료",
+    "progress.finishingTraining": "학습 종료 중…",
     "progress.inferenceCells": "{completed}/{total}개 세포",
     "progress.interruptedNoAutomaticRetry": "중단되었습니다. 자동으로 다시 시도하지 않습니다.",
     "progress.iterationRate": "이 단계의 학습률",
@@ -11138,6 +11150,7 @@ const UI_CATALOG = {
   "zh-CN": {
     "action.cancel": "取消",
     "action.done": "完成",
+    "action.finishTraining": "结束训练并继续",
     "action.send": "发送",
     "attachment.aR1R2BarcodeR3": "A：R1 + R2 条形码 + R3",
     "attachment.addAReferenceGenome": "添加参考基因组",
@@ -12050,6 +12063,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "第 {epoch} 轮",
     "progress.failed": "失败",
     "progress.figuresDelivered": "已交付图件",
+    "progress.finishingTraining": "正在结束训练…",
     "progress.inferenceCells": "{completed}/{total} 个细胞",
     "progress.interruptedNoAutomaticRetry": "已中断。不会自动重试。",
     "progress.iterationRate": "本步学习率",
@@ -12604,6 +12618,7 @@ const UI_CATALOG = {
   "zh-TW": {
     "action.cancel": "取消",
     "action.done": "完成",
+    "action.finishTraining": "結束訓練並繼續",
     "action.send": "傳送",
     "attachment.aR1R2BarcodeR3": "A：R1 + R2 條碼 + R3",
     "attachment.addAReferenceGenome": "新增參考基因組",
@@ -13516,6 +13531,7 @@ const UI_CATALOG = {
     "progress.epochNumber": "第 {epoch} 輪",
     "progress.failed": "失敗",
     "progress.figuresDelivered": "已交付圖件",
+    "progress.finishingTraining": "正在結束訓練…",
     "progress.inferenceCells": "{completed}/{total} 個細胞",
     "progress.interruptedNoAutomaticRetry": "已中斷，不會自動重試。",
     "progress.iterationRate": "這一步的學習率",
@@ -15403,7 +15419,7 @@ function scientificProgress(progress, language, operation, key) {
   const phases = {
     preparing_data: "progress.preparingData", loading_model: "progress.loadingModel",
     iterations_complete: "progress.trainingFinalizing", prediction_summary: "progress.predictionSummary",
-    preparing_ot: "progress.preparingOptimalTransport", training: "progress.training",
+    preparing_ot: "progress.preparingOptimalTransport", training: "progress.training", validation: "progress.validation",
     saving_checkpoint: "progress.savingCheckpoint",
     verifying_publication: "progress.verifyingPublication", saving_result: "progress.savingResult",
     joint_states: "progress.jointStates", response_metrics: "progress.responseMetrics",
@@ -15549,6 +15565,36 @@ function placeActivity() {
   inlineActivity.hidden = !live && !state.posting;
   if (inlineActivity.parentElement !== target || turn && target.lastElementChild !== inlineActivity) target.append(inlineActivity);
 }
+function trainingControl(button, progress, path, language) {
+  const token = progress?.phase === "training" && progress.finish_token;
+  button.hidden = !token;
+  if (!token) return;
+  button.disabled = progress.finishing || (button.finishToken === token && button.disabled);
+  button.finishToken = token;
+  button.onclick = async () => {
+    button.disabled = true;
+    updateProgressText(button, uiMessage(language, "progress.finishingTraining"));
+    try {
+      await api(`${path}/finish-training?token=${encodeURIComponent(token)}`, "POST", {});
+    } catch (error) {
+      if (button.finishToken !== token) return;
+      button.disabled = false;
+      if (button.hidden) return;
+      updateProgressText(button, uiMessage(language, "action.finishTraining"));
+      if (button.id === "native-finish-training") {
+        element("native-progress-error").textContent = publicErrorMessage(error, language);
+      } else showError(error);
+    }
+  };
+  updateProgressText(button, uiMessage(language, button.disabled ? "progress.finishingTraining" : "action.finishTraining"));
+}
+
+function turnTrainingControl(turn) {
+  const operation = turn?.status === "running" && turn.steps?.findLast(step => step.executing ?? step.status === "RUNNING");
+  trainingControl(element("finish-training"), operation?.training_progress,
+    turn && turnPath(turn.session_id, turn.turn_id), turn?.language || state.session?.language);
+}
+
 function renderExecution() {
   const language = state.session?.language;
   placeActivity();
@@ -15556,6 +15602,7 @@ function renderExecution() {
   updateProgressText(status, state.posting || turn?.status === "submitting" ? uiMessage(language, "progress.submittingRequest") : turn
     ? statusLabel(id => uiMessage(language, id), turn.status, turn.response?.kind, turn.revision_id, turn.run_id, turn.steps)
     : uiMessage(language, "progress.ready"));
+  turnTrainingControl(turn);
   updateProgressText(element("cancel-turn"), uiMessage(turn?.language || language, "workspace.cancelTurn"));
   status.classList.toggle("operation-running", Boolean(turn && !terminal(turn)));
   updateControls();
@@ -15591,6 +15638,7 @@ function mergeTurn(turn) {
       && (!turn.steps?.length || progress?.isConnected
         && progress.dataset.interaction === JSON.stringify([turn.session_id, turn.turn_id]));
   if (progressOnly) {
+    turnTrainingControl(turn);
     if (turn.steps?.length) {
       const history = element("conversation-history");
       const followLatest = followingConversation(history);
@@ -19601,6 +19649,7 @@ async function nativePoll() {
     if (call && ['succeeded','failed','cancelled','interrupted','awaiting_acceptance'].includes(call.status)) {
       nativeView.active = null; nativeView.submittedAt = null;
       element('native-cancel').hidden = true;
+      element('native-finish-training').hidden = true;
       status.replaceChildren();
       nativeRenderResults(); nativeAvailability();
       return;
@@ -19610,6 +19659,8 @@ async function nativePoll() {
     const panel = status.querySelector('.execution-progress') || executionProgressPanel();
     if (!panel.isConnected) status.replaceChildren(panel);
     const language = nativeLanguage();
+    trainingControl(element('native-finish-training'), call?.training_progress,
+      `/native/sessions/${sessionId}/calls/${callId}`, language);
     const name = call?.function || nativeCallStatus(call?.status || 'submitted', language);
     const detail = call?.training_progress
       ? scientificProgress(call.training_progress, language, name, callId)

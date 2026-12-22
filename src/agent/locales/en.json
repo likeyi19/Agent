@@ -1,5 +1,6 @@
 {
   "action.cancel": "Cancel",
+  "action.finishTraining": "Finish training and continue",
   "action.done": "Done",
   "action.send": "Send",
   "attachment.aR1R2BarcodeR3": "A: R1 + R2 barcode + R3",
@@ -898,6 +899,7 @@
   "progress.stimulatedEmbeddings": "Encoding observed stimulated cells",
   "progress.submittingRequest": "Submitting request…",
   "progress.succeeded": "Succeeded",
+  "progress.finishingTraining": "Finishing training…",
   "progress.training": "Training",
   "progress.trainingFinalizing": "Iterations complete · finalizing training",
   "progress.trainingIterations": "Training iterations",

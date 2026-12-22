@@ -113,6 +113,7 @@
             <p class="muted small" data-presentation-text="native.getStarted">Select a package and function to get started.</p>
           </div>
           <header class="native-pane-heading"><h2 id="native-output-heading" data-presentation-text="results.title">Results</h2>
+            <button id="native-finish-training" class="secondary" type="button" hidden data-default-text="action.finishTraining">Finish training and continue</button>
             <button id="native-cancel" type="button" class="secondary" hidden data-presentation-text="action.cancel">Cancel</button>
           </header>
           <div class="native-inner">
@@ -200,6 +201,7 @@
         <div class="message-label" lang="en">Agent</div>
         <div class="execution-state">
           <span id="turn-status" data-default-text="progress.ready">Ready</span>
+          <button id="finish-training" class="secondary" type="button" hidden data-default-text="action.finishTraining">Finish training and continue</button>
           <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="workspace.cancelTurn">Cancel turn</button>
         </div>
         <div class="activity-stages"></div>

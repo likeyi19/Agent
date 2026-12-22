@@ -3,6 +3,7 @@
   "locale": "ja",
   "messages": {
     "action.cancel": "キャンセル",
+    "action.finishTraining": "学習を終了して続行",
     "action.done": "完了",
     "action.send": "送信",
     "attachment.aR1R2BarcodeR3": "A：R1 + R2 バーコード + R3",
@@ -901,6 +902,7 @@
     "progress.stimulatedEmbeddings": "実測刺激細胞を埋め込み中",
     "progress.submittingRequest": "要求を送信しています…",
     "progress.succeeded": "成功",
+    "progress.finishingTraining": "学習を終了しています…",
     "progress.training": "学習中",
     "progress.trainingFinalizing": "反復完了 · 学習の完了処理中",
     "progress.trainingIterations": "学習の反復回数",
@@ -1469,6 +1471,7 @@
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
+    "action.finishTraining": "6d664402403a59a0acced66b2c2f33407ba9bca50004b360105560a158e0134e",
     "action.done": "11a6767d5674c7e45f7e00dc525762275b3a48491ad6045427d2609cc496c516",
     "action.send": "f6f4688ff23d50c67053963c251fa0ce64a925cf283537cf066b1f362cb9b778",
     "attachment.aR1R2BarcodeR3": "be662c14329540eba002f87a3bfdd29904744282bd506d9ef130899db7190f56",
@@ -2351,6 +2354,7 @@
     "progress.stimulatedEmbeddings": "dcde87ce0b14821dfc05ace52ceb1a335f438acc7537533ee3dcfee509486d51",
     "progress.submittingRequest": "874584a5a6e9364c25acbbcea3d86321863e34984765d3593858ee8cd109e8ca",
     "progress.succeeded": "6d9a6f97a5fdaf3b90a0cf02e0b43d8b7ec1d05c0e4718e02ddd1c5b450e5b39",
+    "progress.finishingTraining": "30205115daf2105a69a978f743546ef8333eba2b5e168ddb066b1c4a7d455ba9",
     "progress.training": "36a798e3f39239ccdec697ee348d2ce0a7b8d2d9087940496e2ca5d0853399f2",
     "progress.trainingFinalizing": "0f7e456d09173dc03c3b17fb1e1f267d9b0e81ea71d6f620af4f8f64e9ed79b5",
     "progress.trainingIterations": "0708aadb5fa62e4410a6431285ff98b9ef1435c57d3c4383cfe1e71a9eae0ebe",

@@ -498,8 +498,8 @@ def test_native_http_only_offers_installed_packages(tmp_path):
         assert client.get(path).json() == session
 
 
-@pytest.mark.parametrize('logging', [False, True])
-def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
+@pytest.mark.parametrize('logging,finish', [(False,False), (True,False), (True,True)])
+def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging, finish):
     """Native binding, worker and publication. Substitute only tiny object construction and process isolation."""
     from epiagent.model import EpiAgent
     from epiagent.dataset import CellDatasetForUFE, collate_fn_for_UFE
@@ -535,6 +535,24 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
         dataset=CellDatasetForUFE(cells,cells.obs.cell_sentences.tolist(),num_cCRE=6)
         return torch.utils.data.DataLoader(dataset,batch_size=2,shuffle=True,collate_fn=collate_fn_for_UFE)
     monkeypatch.setattr(worker,'construct',construct)
+    if finish:
+        from fastapi.testclient import TestClient
+        from agent.tools import training_progress as progress
+        from agent.web.app import create_app
+        write = progress._write
+        def request(value, observation):
+            write(value, observation)
+            if generation == 0 and observation.get('completed') == 1 and observation['phase'] == 'training':
+                with TestClient(create_app(app)) as client:
+                    path = '/api/v1/native/sessions/native/calls/native-0/finish-training'
+                    def status():
+                        return history(app, 'native')['calls'][-1]['training_progress']
+                    token = status()['finish_token']
+                    assert client.post(path, params=dict(token='stale')).status_code == 409
+                    assert not status()['finishing']
+                    assert client.post(path, params=dict(token=token)).status_code == 200
+                    assert status()['finishing']
+        monkeypatch.setattr(progress, '_write', request)
     inputs=dict(model=dict(adapter='model',model_resource_id=model['id']),
                 train_dataloader=dict(adapter='cell_loader',resource_id=data.resource_id,options={}))
     for generation in (0,1):
@@ -546,7 +564,8 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
             inputs['train_dataloader']['resource_id'] = uploaded.resource_id
         payload=dict(call_id='native-'+str(generation),expected_generation=generation,
             package='epiagent',function=name,inputs=inputs,outputs={},
-            parameters=dict(num_steps=2+generation,save_steps=1,is_logging=logging,log_steps=1,optimizer_fused=False,
+            parameters=dict(num_steps=3 if finish else 2+generation,save_steps=4 if finish else 1,
+                is_logging=logging,log_steps=1,optimizer_fused=False,
                 device='cpu',warmup_steps=1,**(dict(resume_checkpoint=parent,extra_steps=1) if generation else {})))
         execute(app,'native',payload,bind(app,'native',payload))
         state=app._application.sessions.load('native')
@@ -559,6 +578,13 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging):
         assert {'training_history.tsv', 'training_summary.json'} <= files
         assert ('training.png' in files) == logging
         assert preview['training_summary']['records'] == (2+generation if logging else 0)
+        if finish and generation == 0:
+            summary = preview['training_summary']
+            assert summary['requested_iterations'] == record['horizon'] == 3
+            assert summary['completion_reason'] == record['completion_reason'] == 'user_requested'
+            assert summary['optimizer_updates'] == summary['executed_iterations'] == 2
+        else:
+            assert 'completion_reason' not in record
         if generation:
             assert record['parent']['checkpoint']==parent
         parent=pointer['checkpoint']

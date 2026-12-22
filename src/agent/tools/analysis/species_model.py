@@ -468,6 +468,8 @@ def execute(tool, args, identity, external=None):
                 raise ValueError('Select an EpiZooX model.')
             manifest,_ = selected.publication.selected(parent,pin)
             record = dict(manifest['training'])
+            if tool == POSTTRAIN:
+                record.pop('completion_reason', None)
             pins = {Path(f['path']).name:f for f in manifest['files']}
             bound_digests[str(parent)] = pin
         for key in (() if record.get('vocabulary_kind') == 'joint' else ('method','species','assembly')):

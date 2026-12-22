@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
-from agent.tools.training_progress import observe_inference, observe_trainer, phase
+from agent.tools.training_progress import observe_inference, observe_trainer, phase, trainer_observations
 from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, _unwrap_state_dict
 from .scientific_figures import panels, save
 
@@ -245,8 +245,7 @@ def train(model, ranked, root, options, *, joint=None):
     observe_trainer(trainer, root)
     trainer.train()
     phase('saving_checkpoint')
-    return dict(native_config=asdict(config), requested_iterations=steps, executed_iterations=trainer.global_step,
-                optimizer_updates=trainer.optimizer_updates, amp_skipped_updates=trainer.global_step-trainer.optimizer_updates,
+    return dict(native_config=asdict(config), requested_iterations=steps, **trainer_observations(trainer),
                 batch_size=options['batch_size'], max_length=options['max_length'], cca_alpha=options['cca_alpha'])
 
 

@@ -1,0 +1,327 @@
+"""CPU fixtures for attached native files and independently reusable trained models."""
+import json
+from pathlib import Path
+
+import anndata as ad
+import numpy as np
+import pytest
+import torch
+
+from agent.tools.analysis import cell_representation as rep
+from agent.tools.models import epiagent, epiagent_rdi, epizoo, epizoox
+from agent.tools._file_identity import file_sha256
+from agent.orchestration.scientific_inputs import ScientificInputRequired
+from test_epiagent_rdi import controlled_reference
+
+
+def attached(path, role='weights'):
+    return {role+'_path':str(path),role+'_sha256':file_sha256(path)}
+
+
+def test_attached_rdi_native_inference_and_query(tmp_path, monkeypatch):
+    from epiagent.model import EpiAgent_BC
+    from epiagent.dataset import TestCellDatasetForRDI, collate_fn_for_RDI_test
+    from epiagent.inference import infer_cell_embeddings_for_RDI
+    from epiagent import utils
+    from torch.utils.data import DataLoader
+    with monkeypatch.context() as patch:
+        data, args = controlled_reference(tmp_path, patch, True)
+        catalog = rep.library()
+    monkeypatch.setattr(rep,'library',lambda:catalog)
+    monkeypatch.setattr(utils,'generate_adata_for_RDI',lambda *a,**kw:pytest.fail('unexpected OT'))
+    model = EpiAgent_BC(batch_num=2, vocab_size=11, num_layers=1, embedding_dim=16,
+                        num_attention_heads=2,max_rank_embeddings=16,use_flash_attn=False)
+    weights = tmp_path/'upload'
+    torch.save(model.state_dict(), weights)
+    batches = list(reversed(data.obs.study.unique().tolist()))
+    config = tmp_path/'settings.json'
+    config.write_text(json.dumps(dict(batches=batches,architecture=dict(num_attention_heads=2,use_flash_attn=False))))
+    for key in ('steps','warmup_steps','log_steps'):
+        args.pop(key)
+    args.update(attached(weights),max_length=12,batch_size=3)
+    with pytest.raises(ScientificInputRequired) as needed:
+        rep._external(rep.RDI_INFER,args)
+    assert needed.value.requirements[0].argument == 'model_labels'
+    args.update(attached(config,'model_config'))
+    result = rep._execute(rep.RDI_INFER,args,None)
+    ref = ad.read_h5ad(result['analysis_path'])
+    test = TestCellDatasetForRDI(data.obs.cell_sentences.tolist(),max_length=12,is_random=True,
+                                batch_ids=[batches.index(v) for v in data.obs.study])
+    expected = infer_cell_embeddings_for_RDI(model,'cpu',DataLoader(test,batch_size=3,collate_fn=collate_fn_for_RDI_test))
+    np.testing.assert_allclose(ref.obsm['X_epiagent_rdi'],expected)
+    assert 'X_epiagent_zero_shot' not in ref.obsm
+    manifest,_ = rep.OWNERS[rep.RDI_INFER].load(result['manifest_path'],result['manifest_sha256'])
+    assert 'training' not in manifest and manifest['reference']['model_path'] == str(weights)
+    assert not any(row['path']==str(tmp_path/'checkpoint') for row in manifest['sources'])
+    data.obs_names = ['query'+str(i) for i in range(len(data))]
+    data.write_h5ad(tmp_path/'query.h5ad')
+    mapped = rep._execute(rep.QDM,dict(input_path=str(tmp_path/'query.h5ad'),output_dir=str(tmp_path/'mapped'),
+        species='human',method='epiagent',assembly='hg38',matrix_semantics='native_tfidf',
+        trained_model_path=result['manifest_path'],trained_model_sha256=result['manifest_sha256'],k=2),None)
+    query = ad.read_h5ad(mapped['analysis_path'])
+    assert query.uns['epiagent_qdm']['model_sha256'] == file_sha256(weights)
+    assert query.obsm['X_epiagent_qdm'].shape == (len(data),16)
+
+
+def test_trained_model_survives_failed_inference(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.orchestration import (AgentPlan,AgentRequest,AgentRuntime,FileRunStore,PlanStep,
+                                     RunStatus,StepOutputRef,build_default_tool_registry)
+    from agent.orchestration.prior_outputs import bind_output
+    data,args = controlled_reference(tmp_path,monkeypatch,True)
+    registry = build_default_tool_registry()
+    store = FileRunStore(tmp_path/'store')
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps')}
+    infer.update(trained_model_path=StepOutputRef('train','manifest_path'),
+                 trained_model_sha256=StepOutputRef('train','manifest_sha256'),
+                 output_dir=str(tmp_path/'reference'),batch_label='absent')
+    plan = AgentPlan('integration','request','fixture',(
+        PlanStep('train',rep.RDI_TRAIN,args),PlanStep('infer',rep.RDI_INFER,infer,('train',))))
+    runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request,registry:plan),registry=registry,run_store=store)
+    run = runtime.run(AgentRequest('request','Integrate reference',{}))
+    assert run.status is RunStatus.FAILED
+    assert run.steps[0].verification.passed and len(run.steps)==2, run.errors
+    model = bind_output(store,registry,run.run_id,'train','model')
+    assert model.manifest_sha256 == run.steps[0].result['manifest_sha256']
+    assert 'X_epiagent_zero_shot' in ad.read_h5ad(Path(args['output_dir'])/'matching.h5ad').obsm
+    assert not (Path(args['output_dir'])/'reference.h5ad').exists()
+
+
+@pytest.mark.parametrize('family',['base','annotation','x','cancer','di'])
+def test_native_zoo_round_trip(tmp_path,family):
+    from epizoo.models.epizoo import EpiZoo,EpiZooConfig
+    from epizoo.models.epizoo_di import EpiZooDI
+    from epizoo.models.epizoo_anno import EpiZooAnno,EpiZooAnnoConfig
+    from epizoo.models.epizoo_x import EpiZooX,EpiZooXConfig
+    from epizoo.models.epizoo_cancer import EpiZooCancer,EpiZooCancerConfig
+    cfg = dict(emb_dim=16,vocab_size=24,num_layers=1,max_rank=16,use_flash_attn=False)
+    if family == 'annotation':
+        source = EpiZooAnno(EpiZooAnnoConfig(**cfg,num_classes=2,classifier_hidden_dim=9,classifier_mid_dim=7))
+    elif family == 'x':
+        source = EpiZooX(EpiZooXConfig(**cfg))
+    else:
+        cfg.update(human_vocab_size=8,mouse_vocab_size=12)
+        if family=='cancer':
+            source = EpiZooCancer(EpiZooCancerConfig(**cfg,num_cancer_types=2))
+        else:
+            source = (EpiZooDI if family=='di' else EpiZoo)(EpiZooConfig(**cfg))
+    path = tmp_path/'model.pt'
+    torch.save(dict(state_dict=source.state_dict()),path)
+    options = dict(use_flash_attn=False)
+    if family == 'annotation':
+        restored = epizoo.load_classifier(path,options,['T','B'],'cpu')
+    elif family == 'x':
+        restored = epizoox.reload(path,options)
+    else:
+        restored = epizoo.load_trained_model(path,options,None,'cpu',continuous=family=='di',cancer=family=='cancer')
+    assert source.cfg == restored.cfg
+    torch.testing.assert_close(source.state_dict(),restored.state_dict())
+
+
+def test_ufe_portable_configuration_and_classes(tmp_path):
+    from epiagent.model import EpiAgent, EpiAgent_supervised
+    cfg = dict(vocab_size=15,num_layers=1,embedding_dim=16,max_rank_embeddings=32,
+               num_attention_heads=2,use_flash_attn=False)
+    for factory in (EpiAgent,EpiAgent_supervised):
+        model = factory(**cfg)
+        path = tmp_path/'upload.pth'
+        torch.save(model.state_dict(),path,_use_new_zipfile_serialization=False)
+        config = tmp_path/'training.json'
+        classes = list('ABCDEFGHIJ')
+        config.write_text(json.dumps(dict(architecture=model.config.to_dict(),classes=classes)))
+        saved = rep._external(rep.PREDICT,dict(**attached(path),**attached(config,'model_config')))
+        restored = (epiagent.load_model(path,'cpu',config=saved['architecture']) if factory == EpiAgent else
+                    epiagent.load_classifier(path,saved['classes'],'cpu',config=saved['architecture']))
+        torch.testing.assert_close(model.state_dict(),restored.state_dict())
+
+
+def test_matching_cache_and_fresh_conversation_round_trip(tmp_path,monkeypatch):
+    data, args = controlled_reference(tmp_path,monkeypatch,True)
+    trained = rep._execute(rep.RDI_TRAIN,args,None)
+    folder = Path(args['output_dir'])
+    assert not (folder/'reference.h5ad').exists()
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps')}
+    original = epiagent_rdi.prepare_sentences
+    monkeypatch.setattr(epiagent_rdi,'prepare_sentences',lambda *_:pytest.fail('recomputed matching inputs'))
+    first = rep._execute(rep.RDI_INFER,dict(infer,output_dir=str(tmp_path/'same'),
+        trained_model_path=trained['manifest_path'],trained_model_sha256=trained['manifest_sha256']),None)
+    accepted = ad.read_h5ad(first['analysis_path'])
+    assert accepted.uns['epiagent_rdi']['zero_shot_source']=='matching'
+    monkeypatch.setattr(epiagent_rdi,'prepare_sentences',original)
+    import shutil
+    # No training publication is available to the attachment consumer.
+    model = shutil.copyfile(folder/'model.pth',tmp_path/'parameters')
+    config = shutil.copyfile(folder/'training.json',tmp_path/'configuration')
+    assert 'cell_type' in data.obs
+    del data.obs['cell_type']
+    data.write_h5ad(tmp_path/'unannotated.h5ad')
+    infer['input_path'] = str(tmp_path/'unannotated.h5ad')
+    with pytest.raises(ValueError, match='label column'):
+        rep._execute(rep.RDI_INFER,dict(infer,output_dir=str(tmp_path/'explicit'),label_column='cell_type',
+            **attached(model),**attached(config,'model_config')),None)
+    second = rep._execute(rep.RDI_INFER,dict(infer,output_dir=str(tmp_path/'fresh'),
+        **attached(model),**attached(config,'model_config')),None)
+    reloaded = ad.read_h5ad(second['analysis_path'])
+    np.testing.assert_array_equal(reloaded.obsm['X_epiagent_rdi'],accepted.obsm['X_epiagent_rdi'])
+    assert reloaded.uns['epiagent_rdi']['model_source']=='external'
+    manifest = json.loads(Path(second['manifest_path']).read_text())
+    assert 'training' not in manifest and manifest['reference']['label_column'] is None
+
+
+def test_pt_native_graph_from_weights(tmp_path):
+    from epiagent.model import EpiAgent_PT
+    from agent.tools.models import epiagent_pt
+    model = EpiAgent_PT(gene_count=2,decoder_features=4,edge_index=torch.tensor([[0,1],[0,1]]),
+                        edge_weight=torch.ones(2),vocab_size=11,embedding_dim=16,num_layers=1,
+                        num_layers_GNN=2,max_rank_embeddings=16,num_attention_heads=2,use_flash_attn=False)
+    checkpoint = tmp_path/'pt.pth'
+    torch.save(model.state_dict(),checkpoint)
+    restored = epiagent_pt.load_model(checkpoint,dict(genes=['A','B']),4,'cpu',from_backbone=False,
+                                       config=dict(num_attention_heads=2,use_flash_attn=False))
+    torch.testing.assert_close(model.state_dict(),restored.state_dict())
+
+
+def test_osp_without_training_history(tmp_path,monkeypatch):
+    from epiagent.model import EpiAgent_OSP
+    data, args = controlled_reference(tmp_path,monkeypatch,True)
+    for key in ('batch_label','steps','warmup_steps','log_steps'):
+        args.pop(key)
+    model = EpiAgent_OSP(vocab_size=11,embedding_dim=16,num_layers=1,max_rank_embeddings=16,
+                         num_attention_heads=2,use_flash_attn=False)
+    path = tmp_path/'weights.pth'
+    torch.save(model.state_dict(),path)
+    config = tmp_path/'config.json'
+    config.write_text(json.dumps(dict(num_attention_heads=2,use_flash_attn=False)))
+    result = rep._execute(rep.OSP_PREDICT,dict(args,query_population='resting_only',batch_size=2,max_length=12,
+                          **attached(path),**attached(config,'model_config')),None)
+    manifest = json.loads(Path(result['manifest_path']).read_text())
+    assert manifest['provenance']['baseline_unavailable']=='missing_external_tfidf_frequency'
+    assert manifest['provenance']['reference_type_relationship']['status']=='unavailable'
+    assert not manifest['provenance'].get('parent_optimizer_updates')
+    assert ad.read_h5ad(result['analysis_path']).shape == data.shape
+
+
+def test_sequence_bundle_and_raw_weights_share_model_inputs(tmp_path, monkeypatch):
+    from agent.tools.analysis import epizoo_sequence as seq
+    weights = tmp_path/'weights'
+    groups = ['B','A']
+    embeddings = np.arange(6).reshape(2,3)
+    matrix = tmp_path/'groups.npy'
+    np.save(matrix, embeddings)
+    torch.save({'parameter':torch.ones(1)},weights)
+    archive = tmp_path/'bundle'
+    seq.native.write_bundle(archive, weights, embeddings, groups=groups, measurement='counts', species='human')
+
+    def receive(matrix, architecture, *, checkpoint):
+        np.testing.assert_array_equal(matrix, embeddings)
+        assert not architecture
+        return torch.load(checkpoint,weights_only=True)['parameter']
+
+    monkeypatch.setattr(seq.native,'build_model',receive)
+    raw = dict(**attached(weights),**attached(matrix,'group_embeddings'),model_labels=groups,model_measurement='counts')
+    for args in (raw,attached(archive)):
+        _, sources, metadata, value = seq.inference_model(args,tmp_path)
+        assert metadata['groups'] == groups and metadata['measurement'] == 'counts'
+        assert value.item() == 1 and len(sources) == (2 if args is raw else 1)
+    assert not (tmp_path/'reload.pth').exists()
+
+
+@pytest.mark.parametrize('legacy',[True, False])
+def test_opaque_keras_attachment_uses_weight_loader_suffix(tmp_path,legacy):
+    import h5py
+    from agent.tools.analysis import sequence_prediction as prediction
+    template = tmp_path/'template'
+    template.write_bytes(b'managed')
+    weights = tmp_path/'upload'
+    with h5py.File(weights,'w') as handle:
+        if legacy:
+            handle.attrs['layer_names'] = ['input']
+    resource = dict(family='DHS64',conditions=['installed'],
+                    checkpoints=[dict(path=str(template),sha256=file_sha256(template))])
+    external, _ = prediction.external_sequence(dict(**attached(weights),model_labels=['selected']),resource)
+    alias, = prediction.keras_checkpoints(external,tmp_path)
+    assert Path(alias).samefile(weights)
+    assert alias.endswith('.weights.h5') == (not legacy)
+    assert external['conditions'] == ['selected'] and external['template'] == str(template)
+
+
+def test_joint_token_axis_follows_original_indices():
+    import pandas as pd
+    from agent.tools.analysis.joint_cells import check_member_axis
+    members = pd.DataFrame(dict(role=['partner']*2,original_index=[1,0],region=['b','a']))
+    check_member_axis(members,'partner',['a','b'])
+    with pytest.raises(ValueError,match='vocabulary'):
+        check_member_axis(members,'partner',['b','a'])
+
+
+def test_native_config_forms_and_ordered_axis(tmp_path):
+    from epiagent.model import EpiAgent_BC
+    native = dict(vocab_size=11,num_layers=1,embedding_dim=16,max_rank_embeddings=16,
+                  num_attention_heads=2,use_flash_attn=False,batch_num=2)
+    weights = tmp_path/'checkpoint'
+    model = EpiAgent_BC(**native)
+    torch.save(model.state_dict(),weights)
+    config = tmp_path/'settings'
+    for form in (native,dict(architecture=native),dict(architecture='EpiAgent_BC',config=native)):
+        config.write_text(json.dumps(dict(form,batch_mapping={'one':1,'two':0})))
+        args = dict(**attached(weights),**attached(config,'model_config'),model_labels='two,one')
+        saved = rep._external(rep.RDI_INFER,args)
+        restored = epiagent_rdi.load_model(weights,saved['architecture'],'cpu',from_backbone=False)
+        torch.testing.assert_close(restored.state_dict(),model.state_dict())
+        assert saved['batches'] == ['two','one']
+        with pytest.raises(ValueError,match='Conflicting'):
+            rep._external(rep.RDI_INFER,dict(args,model_labels=['one','two']))
+
+
+def test_identity_uses_existing_pin_without_opening_checkpoint(tmp_path):
+    from agent.tools.analysis.model_inputs import configuration
+    config = tmp_path/'config.json'
+    for identity in (dict(files={'model.pth':'a'*64}),dict(checkpoint=dict(sha256='a'*64)),
+                     dict(model_sha256='a'*64)):
+        config.write_text(json.dumps(dict(identity,checkpoint_sha256='c'*64)))
+        args = dict(weights_path='not-opened',weights_sha256='a'*64,**attached(config,'model_config'))
+        configuration(args)
+        with pytest.raises(ValueError,match='different weights'):
+            configuration(dict(args,weights_sha256='b'*64))
+
+
+@pytest.mark.parametrize('state',['initialized','posttrained'])
+def test_uploaded_species_model_preserves_token_selection(tmp_path,state):
+    from epizoo.models.epizoo_x import EpiZooX,EpiZooXConfig
+    from agent.tools.analysis import species_model
+    from agent.orchestration import build_default_tool_registry
+    from types import SimpleNamespace
+    from scipy.sparse import csr_matrix
+    cfg = dict(emb_dim=16,vocab_size=7,num_layers=1,max_rank=16,use_flash_attn=False)
+    model = EpiZooX(EpiZooXConfig(**cfg))
+    weights, config, bed, mapping = [tmp_path/name for name in ('weights','config','regions','map')]
+    torch.save(model.state_dict(), weights)
+    config.write_text(json.dumps(dict(architecture=cfg,method='epizoo',species='zebrafish',assembly='danRer11',
+                                      strategy='mapped',mapped_features=1,model_state=state)))
+    bed.write_text('chr1\t0\t1\nchr1\t1\t2\nchr1\t2\t3\n')
+    mapping.write_text('target_index\ttarget_region\treference_index\treference_region\n1\tchr1:1-2\t0\tchr1:2-3\n')
+    data = ad.AnnData(csr_matrix([[1,1,0],[0,0,1]],dtype='float32'))
+    data.var_names = ['chr1:0-1','chr1:1-2','chr1:2-3']
+    data.write_h5ad(tmp_path/'input.h5ad')
+    args = dict(input_path=str(tmp_path/'input.h5ad'),output_dir=str(tmp_path/'out'),device='cpu',
+                max_length=12,batch_size=2,matrix_semantics='peak_counts',**attached(weights),
+                **attached(config,'model_config'),**attached(bed,'model_vocabulary'))
+    context = SimpleNamespace(tool=build_default_tool_registry().get(rep.EMBED))
+    if state=='initialized':
+        with pytest.raises(ScientificInputRequired) as error:
+            species_model.require_axes(args,rep._external(rep.EMBED,args),context)
+        assert error.value.requirements[0].argument=='model_mapping_path'
+        args.update(attached(mapping,'model_mapping'))
+    species_model.require_axes(args,rep._external(rep.EMBED,args),context)
+    result = rep._execute(rep.EMBED,args,None)
+    output = ad.read_h5ad(result['analysis_path'])
+    metadata = output.uns['representation']
+    assert metadata['model_source']=='external' and metadata['model_state']==state
+    ranks,_,_ = epizoox.sentences(data)
+    expected,sizes = epizoox.embed(model,ranks,mapped_indices=[1] if state=='initialized' else None,
+                                   device='cpu',batch_size=2,max_length=12)
+    np.testing.assert_allclose(output.obsm['X_epizoo'],expected)
+    if state=='initialized':
+        np.testing.assert_array_equal(output.obs.epizoo_mapped_accessible_features,sizes)
+    else:
+        assert metadata['token_selection']=='full_vocabulary'

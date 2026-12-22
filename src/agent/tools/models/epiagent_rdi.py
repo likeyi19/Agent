@@ -6,10 +6,11 @@ from importlib import metadata
 import anndata as ad
 import numpy as np
 import torch
+from .weights import state_dict, human_config
 from scipy import sparse
 from torch.utils.data import DataLoader
 
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins
 from agent.tools.analysis.sequence_prediction import write
 from . import epiagent
 
@@ -17,17 +18,17 @@ from . import epiagent
 def load_model(checkpoint, config, device, *, from_backbone):
     from epiagent.model import EpiAgent_BC
     weight = torch.tensor(1.)
-    state = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
-    losses = {arg:state.get(name+'.pos_weight', False) for arg,name in
-              [('pos_weight_for_RLM','criterion_RLM'), ('pos_weight_for_CCA','criterion_CCA')]}
+    state = state_dict(checkpoint)
+    options = human_config(state, config)
+    options['batch_num'] = config['batch_num'] if 'batch_num' in config else state['batch_embedding.weight'].shape[0]
     if not from_backbone:
-        losses['pos_weight_signals'] = state.get('criterion_SR.pos_weight')
+        options['pos_weight_signals'] = state.get('criterion_SR.pos_weight')
     if from_backbone:
-        losses = dict(pos_weight_for_CCA=weight, pos_weight_for_RLM=weight)
+        options.update(pos_weight_for_CCA=weight, pos_weight_for_RLM=weight)
     with torch.device('meta'):
-        model = EpiAgent_BC(**config, **losses)
+        model = EpiAgent_BC(**options)
     transfer = model.load_state_dict(state, strict=not from_backbone, assign=True)
-    model._agent_rdi_config = config
+    model._agent_rdi_config = {k:v for k,v in options.items() if not k.startswith('pos_weight')}
     if from_backbone:
         if transfer.missing_keys != ['batch_embedding.weight'] or transfer.unexpected_keys:
             raise ValueError(f'Invalid pretrained EpiAgent_BC transfer: {transfer}')
@@ -47,8 +48,8 @@ def preprocessed_input(path, vocabulary, resource, assembly):
         raise ValueError('Preprocessed RDI input requires a floating-point native TF-IDF matrix')
     if not data.var_names.equals(_vocabulary(vocabulary['path'])[1]):
         raise ValueError('Preprocessed RDI input requires the exact ordered human cCRE vocabulary')
-    if data.uns.get('model_resource', resource.get('id')) != resource.get('id'):
-        raise ValueError('Preprocessed reference identifies a different resource')
+    if data.uns.get('vocabulary_sha256', vocabulary['sha256']) != vocabulary['sha256']:
+        raise ValueError('Preprocessed reference identifies a different feature vocabulary')
     return data
 
 
@@ -63,7 +64,7 @@ def prepare_sentences(data, frequency, provenance):
             # Verify the supplied sequence against the entire row and preserve its tie ordering.
             for i, encoded in enumerate(sentences):
                 tokens = json.loads(encoded) if isinstance(encoded, str) else encoded
-                if not isinstance(tokens, list) or not all(type(t) is int and 4 <= t < 1355449 for t in tokens):
+                if not isinstance(tokens, list) or not all(type(t) is int and 4 <= t < data.n_vars + 4 for t in tokens):
                     raise ValueError('Invalid cCRE IDs in preprocessed input')
                 indices = np.asarray(tokens, dtype=np.int64) - 4
                 row = tfidf.X.getrow(i)
@@ -93,10 +94,74 @@ def original_input(data, options, provenance):
     return original
 
 
-def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
-    from epiagent.dataset import (CellDatasetForRDI, TestCellDatasetForRDI, collate_fn_for_RDI,
-                                  collate_fn_for_RDI_test)
+def _infer(model, sentences, ids, options):
+    from epiagent.dataset import TestCellDatasetForRDI, collate_fn_for_RDI_test
     from epiagent.inference import infer_cell_embeddings_for_RDI
+    from agent.tools.training_progress import phase
+    phase('embedding_inference')
+    test = TestCellDatasetForRDI(sentences, max_length=options['max_length'],
+        is_random=options.get('is_random',True), batch_ids=ids)
+    loader = DataLoader(test, batch_size=options.get('inference_batch_size',options['batch_size']),
+                        collate_fn=collate_fn_for_RDI_test)
+    np.random.seed(options['seed'])
+    integrated = infer_cell_embeddings_for_RDI(model, options['device'], loader)
+    if integrated.ndim != 2 or len(integrated) != len(ids) or not np.isfinite(integrated).all():
+        raise ValueError('Invalid integrated reference embeddings')
+    return integrated
+
+
+def reference_embeddings(data, checkpoint, frequency, root, options, provenance, bindings, saved):
+    batch, classes = options['batch_label'], saved['batches']
+    label = options['label_column']
+    if label is None and saved.get('label_column') in data.obs:
+        label = saved['label_column']
+    if label is None and 'cell_type' in data.obs:
+        label = 'cell_type'
+    if label is not None and label not in data.obs:
+        raise ValueError('Missing selected reference label column')
+    mapping = {value:i for i,value in enumerate(classes)}
+    if not data.obs[batch].isin(classes).all():
+        raise ValueError('Reference batches differ from the model batch mapping')
+    ids = [mapping[v] for v in data.obs[batch]]
+    original = original_input(data, options, provenance)
+    slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
+    if 'epiagent_rdi' in original.uns or set(original.obsm) & {'X_epiagent_rdi','X_epiagent_zero_shot',slot}:
+        raise ValueError('Input already contains RDI output representations or provenance')
+    matching = options.get('trained_model_path') and saved['source_sha256'] == provenance['source_sha256']
+    if matching and saved['preparation'] == provenance['preparation']:
+        prepared = ad.read_h5ad(Path(options['trained_model_path']).parent/'matching.h5ad')
+        if not prepared.obs_names.equals(original.obs_names):
+            raise ValueError('RDI matching and reference cell order differ')
+        sentences = prepared.obs['cell_sentences'].tolist()
+        provenance['tfidf_frequency_usage'] = saved['tfidf_frequency_usage']
+        if all(saved[k] == options[k] for k in ('seed','max_length','is_random')):
+            original.obsm['X_epiagent_zero_shot'] = prepared.obsm['X_epiagent_zero_shot']
+            provenance['zero_shot_source'] = 'matching'
+    else:
+        prepared, sentences = prepare_sentences(data, frequency, provenance)
+    if slot != 'X':
+        original.obsm[slot] = prepared.X
+    if options['zero_shot'] and 'X_epiagent_zero_shot' not in original.obsm:
+        base = epiagent.load_model(bindings['checkpoint']['path'], options['device'])
+        original.obsm['X_epiagent_zero_shot'] = epiagent.embed(base, sentences,
+            **{k:options[k] for k in ('device','max_length','batch_size','is_random')})
+        provenance['zero_shot_source'] = bindings['checkpoint']['sha256']
+        del base
+    model = load_model(checkpoint, saved['architecture'], options['device'], from_backbone=False)
+    if len(classes) != model.batch_embedding.num_embeddings:
+        raise ValueError('Batch labels must cover the model batch embedding axis')
+    original.obsm['X_epiagent_rdi'] = _infer(model, sentences, ids, options)
+    provenance.update(batch_label=batch, inference_batch_size=options['batch_size'], is_random=options['is_random'],
+                      tfidf_slot=slot, vocabulary_sha256=bindings['vocabulary']['sha256'],
+                      embedding_dim=original.obsm['X_epiagent_rdi'].shape[1])
+    original.uns['epiagent_rdi'] = dict(provenance, model_sha256=provenance['checkpoint_sha256'],batch_values=classes)
+    original.write_h5ad(root/'reference.h5ad')
+    return dict(provenance, label_column=label, architecture=model._agent_rdi_config, model_path=str(checkpoint),
+                resources={k:{'sha256':bindings[k]['sha256']} for k in ('vocabulary','frequency')})
+
+
+def integrate(data, checkpoint, frequency, root, options, provenance, bindings, *, train_only=False):
+    from epiagent.dataset import CellDatasetForRDI, collate_fn_for_RDI
     from epiagent.model import classifier
     from epiagent.train import fine_tune_epiagent_for_RDI
     from epiagent.utils import _rdi_batch_encoder, generate_adata_for_RDI
@@ -108,19 +173,12 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     if batch not in data.obs or label is not None and label not in data.obs:
         raise ValueError('Selected batch or cell type observation column is missing')
     encoder = _rdi_batch_encoder(data.obs[batch])
-    ids = encoder.transform(data.obs[batch].to_numpy())
     classes = encoder.classes_.tolist()
     if any(isinstance(v, str) and not v.strip() or isinstance(v, float) and not np.isfinite(v) for v in classes):
         raise ValueError('RDI batch labels must be finite and nonempty')
     if options['max_length'] > 8192 or options['max_length'] < 3:
         raise ValueError('RDI sequence length must be between 3 and 8192')
-    original = original_input(data, options, provenance)
     keys = ('X_epiagent_zero_shot', 'X_epiagent_rdi')
-    # Retain native TF-IDF only where X contains a different measurement or axis.
-    tfidf_slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
-    slots = keys if tfidf_slot == 'X' else (*keys, tfidf_slot)
-    if set(slots) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
-        raise ValueError('Input already contains RDI output representations or provenance')
     tfidf, sentences = prepare_sentences(data, frequency, provenance)
     tfidf.obs = data.obs[[batch]].copy()
     tfidf.obs['cell_sentences'] = sentences
@@ -130,7 +188,7 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     model = load_model(checkpoint, config, device, from_backbone=True)
     common = dict(batch_size=options['inference_batch_size'], device=device, max_length=options['max_length'])
     zero = epiagent.embed(model, sentences, **common)
-    if zero.shape != (data.n_obs, 512):
+    if zero.ndim != 2 or len(zero) != data.n_obs:
         raise ValueError('Unexpected zero-shot embedding dimensions')
     tfidf.obsm[keys[0]] = zero
     from agent.tools.training_progress import phase, observe_trainer, observe_ot
@@ -144,13 +202,13 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         max_length=common['max_length'], alpha_for_CCA=1, is_random=True,
         batch_ids=encoder.transform(matched.obs[batch]).tolist())
     loader = DataLoader(dataset, batch_size=options['batch_size'], shuffle=True, collate_fn=collate_fn_for_RDI)
-    batch_classifier = classifier(512, len(classes))
+    batch_classifier = classifier(zero.shape[1], len(classes))
     cuda = torch.device(device).type == 'cuda'
     training = {key:options[key] for key in ('learning_rate','classifier_learning_rate','weight_decay','warmup_steps','save_steps','log_steps')}
     training.update(num_steps=options['steps'], optimizer_fused=cuda)
     from .training_checkpoint import attach
-    from agent.tools._file_identity import file_sha256
-    attach(model, options, axes=classes, pairs=file_sha256(root/'matching.tsv'))
+    matching, = pins([root/'matching.tsv'])
+    attach(model, options, axes=classes, pairs=matching['sha256'])
     fine_tune_epiagent_for_RDI(model, batch_classifier, loader, device=device, save_dir=str(root),
                                **training)
     model.zero_grad(set_to_none=True)
@@ -158,18 +216,9 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
     if not hasattr(model, '_agent_resume'):
         torch.save(model.state_dict(), root/'model.pth')
         torch.save(batch_classifier.state_dict(), root/'classifier.pth')
-    phase('embedding_inference')
-    test = TestCellDatasetForRDI(sentences, max_length=common['max_length'], is_random=True, batch_ids=ids.tolist())
-    inference_loader = DataLoader(test, batch_size=common['batch_size'], collate_fn=collate_fn_for_RDI_test)
-    # Start the final inference from its recorded seed so it can be replayed independently.
-    np.random.seed(options['seed'])
-    integrated = infer_cell_embeddings_for_RDI(model, device, inference_loader)
-    if integrated.shape != (data.n_obs, 512) or not np.isfinite(integrated).all():
-        raise ValueError('Invalid integrated reference embeddings')
-    original.obsm[keys[0]], original.obsm[keys[1]] = zero, integrated
     record = dict(provenance, architecture=config, batch_label=batch, batches=classes,
         batch_mapping=[dict(value=v, index=i) for i,v in enumerate(classes)], label_column=label,
-        task='integrate_reference_data', initialized_parameters=['batch_embedding.weight'],
+        task='train_rdi_model' if train_only else 'integrate_reference_data', initialized_parameters=['batch_embedding.weight'],
         versions={name:metadata.version(name) for name in ('epiagent','torch','numpy','POT','scikit-learn')},
         training_config=training, inference_batch_size=common['batch_size'],
         training_dataset='CellDatasetForRDI', classifier='epiagent.model.classifier',
@@ -179,13 +228,26 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings):
         matching=dict(cost='cosine', mass='uniform', method='ot.emd', numItermax=budget, selection='row_argmax',
                       gmm_components=2, random_state=0, retained_component='smaller_mean'),
         resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()},
-        files={Path(v['path']).name:v['sha256'] for v in file_closure([root/'model.pth',root/'classifier.pth',root/'matching.tsv'])},
+        files={Path(v['path']).name:v['sha256'] for v in pins([root/'model.pth',root/'classifier.pth',root/'matching.tsv'])},
         **model.training_observations)
     if cuda:
         record.update(cuda_device=torch.cuda.get_device_name(device),
                       cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                       cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
-    del model, batch_classifier, dataset, loader, matched
+    del batch_classifier, dataset, loader, matched
+    if train_only:
+        if provenance['preparation'] == 'ordered_native_tfidf':
+            tfidf.X = None
+        tfidf.write_h5ad(root/'matching.h5ad')
+        write(root/'training.json',record)
+        return record
+    original = original_input(data, options, provenance)
+    tfidf_slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
+    if set((*keys,tfidf_slot)) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
+        raise ValueError('Input already contains RDI output representations or provenance')
+    original.obsm[keys[0]] = zero
+    original.obsm[keys[1]] = _infer(model, sentences, encoder.transform(data.obs[batch].to_numpy()).tolist(), options)
+    del model
     if cuda:
         torch.cuda.empty_cache()
     manifest_sha = write(root/'training.json', record)

@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import torch
+from .weights import state_dict, human_config
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import selected_genes
@@ -41,16 +42,20 @@ def observed_graph(observed, resources, vocab):
                        threshold=.1, k=20, gnn_layers=1)
 
 
-def load_model(checkpoint, graph, width, device, *, from_backbone):
+def load_model(checkpoint, graph, width, device, *, from_backbone, config=None):
     from epiagent.model import EpiAgent_PT
-    state = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
-    unit_weight = torch.tensor(1.)
+    state = state_dict(checkpoint)
+    options = human_config(state, ARCHITECTURE if config is None else config)
+    if from_backbone:
+        options['pos_weight_for_CCA'] = torch.tensor(1.)
+    else:
+        from .weights import layer_count
+        options['num_layers_GNN'] = (config or {}).get('num_layers_GNN', layer_count(state, 'sim_layers.'))
+    edges = torch.as_tensor(graph['edge_index'], dtype=torch.long) if 'edge_index' in graph else state['edge_index']
+    weights = torch.as_tensor(graph['edge_weight'], dtype=torch.float32) if 'edge_weight' in graph else state['edge_weight']
     with torch.device('meta'):
-        model = EpiAgent_PT(**ARCHITECTURE, gene_count=len(graph['genes']), decoder_features=width,
-            edge_index=graph['edge_index'], edge_weight=graph['edge_weight'],
-            pos_weight_for_RLM=state.get('criterion_RLM.pos_weight', False), pos_weight_for_CCA=unit_weight)
-    edges = torch.tensor(graph['edge_index'], dtype=torch.long)
-    weights = torch.tensor(graph['edge_weight'], dtype=torch.float32)
+        model = EpiAgent_PT(**options, gene_count=len(graph['genes']), decoder_features=width,
+                            edge_index=edges, edge_weight=weights)
     if from_backbone:
         if 'criterion_SR.pos_weight' not in state:
             raise ValueError('PT training requires an original pretrained EpiAgent model')
@@ -65,7 +70,8 @@ def load_model(checkpoint, graph, width, device, *, from_backbone):
             state.update({layer+'.'+key: value for key,value in module.state_dict().items()})
         state.update(edge_index=edges, edge_weight=weights)
         state['criterion_CCA.pos_weight'] = torch.tensor(1.)
-    elif not torch.equal(state['edge_index'], edges) or not torch.equal(state['edge_weight'], weights):
+    elif (edges is not state['edge_index'] and not torch.equal(state['edge_index'], edges)
+          or weights is not state['edge_weight'] and not torch.equal(state['edge_weight'], weights)):
         raise ValueError('Checkpoint topology differs from the accepted panel graph')
     model.load_state_dict(state, strict=True, assign=True)
     return model.to(device)
@@ -265,8 +271,13 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     from epiagent.dataset import CellDataset, collate_fn
     from anndata.io import write_elem
     original = selected_genes(options['target_genes'])
-    resolved, _ = identities(original, vocabulary(hgnc_path))
+    vocab = vocabulary(hgnc_path)
+    resolved, _ = identities(original, vocab)
     graph = saved['graph']
+    if 'hgnc' not in graph:
+        graph['hgnc'], _ = identities(graph['genes'], vocab)
+    if len(set(graph['hgnc'].values())) != len(graph['genes']):
+        raise ValueError('The gene panel contains ambiguous perturbation identities')
     nodes = {graph['hgnc'][gene]: gene for gene in graph['genes']}
     target_ids = list(dict.fromkeys(resolved.values()))
     if not set(target_ids).issubset(nodes):
@@ -274,24 +285,32 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     requested = [nodes[key] for key in target_ids]
     condition = options['condition_column']
     if condition or options['control_label'] or options['query_population'] == 'by_condition':
-        condition = condition or saved['condition_column']
-        mask = data.obs[condition].eq(options['control_label'] or saved['control_label'])
+        condition = condition or saved.get('condition_column')
+        mask = data.obs[condition].eq(options['control_label'] or saved.get('control_label'))
         data = data[mask].copy()
     elif options['query_population'] != 'control_only':
         raise ValueError('Declare control_only or identify the Query control population')
-    elif saved['condition_column'] in data.obs and not data.obs[saved['condition_column']].eq(saved['control_label']).all():
+    elif saved.get('condition_column') in data.obs and not data.obs[saved.get('condition_column')].eq(saved.get('control_label')).all():
         raise ValueError('Control-only declaration conflicts with recorded Query conditions')
     if not data.n_obs or not data.obs_names.is_unique:
         raise ValueError('PT requires selected control cells with unique identities')
     tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
     from .response_summary import verify_scale
     comparable = verify_scale(data, provenance, saved, bindings)
-    frozen = pd.read_csv(checkpoint.parent/'decoder.tsv.gz', sep='\t')
-    axis = frozen.canonical_index.to_numpy()
-    if not np.array_equal(tfidf.var_names[axis], frozen.ccre) or len(axis) != saved['decoder_features']:
+    if options.get('decoder_path') or not options.get('weights_path'):
+        path = options.get('decoder_path') or checkpoint.parent/'decoder.tsv.gz'
+        from agent.tools.analysis.model_inputs import compressed_table
+        frozen = compressed_table(path,sep='\t')
+        if saved.get('decoder_ccres') and not np.array_equal(frozen.ccre, saved['decoder_ccres']):
+            raise ValueError('Supplied decoder differs from the recorded cCRE order.')
+    else:
+        frozen = pd.DataFrame({'ccre':tfidf.var_names if saved.get('feature_mode')=='all' else saved['decoder_ccres']})
+    axis = tfidf.var_names.get_indexer(frozen.ccre)
+    if ((axis < 0).any() or not frozen.ccre.is_unique or len(axis) != saved.get('decoder_features',len(axis))
+            or 'canonical_index' in frozen and not np.array_equal(axis, frozen.canonical_index)):
         raise ValueError('Frozen decoder feature identities differ from Query preprocessing')
     device = options['device']
-    model = load_model(checkpoint, graph, len(axis), device, from_backbone=False).eval()
+    model = load_model(checkpoint, graph, len(axis), device, from_backbone=False, config=saved.get('architecture')).eval()
     common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
     resting = epiagent.embed(model, sentences, phase='resting_embeddings', **common).astype('f4')
     rows = []
@@ -300,7 +319,8 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         obs['query_cell_id'] = data.obs_names
         obs['target_gene'] = gene
         obs['target_hgnc_id'] = graph['hgnc'][gene]
-        obs['training_role'] = 'supervised' if gene in saved['supervised'] else 'held_out'
+        if 'supervised' in saved and 'held_out' in saved:
+            obs['training_role'] = 'supervised' if gene in saved['supervised'] else 'held_out'
         obs.index = [f'{gene}:{cell}' for cell in data.obs_names]
         rows.append(obs)
     obs = pd.concat(rows)
@@ -348,16 +368,16 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         write_elem(h['obsm'],'X_epiagent_pt',conditioned)
         write_elem(h['obsm'],'X_epiagent_control',np.tile(resting,(len(requested),1)))
         query_contexts = sorted(set(map(str, groups))) if context else []
-        known_contexts = set(saved['training_contexts']) if context and context == saved['context_column'] else set()
-        provenance.update(condition_column=condition or saved['condition_column'],
-            control_label=options['control_label'] or saved['control_label'], context_column=context, analysis_scope='grouped' if context else 'pooled',
+        known_contexts = set(saved.get('training_contexts', [])) if context and context == saved.get('context_column') else set()
+        provenance.update(condition_column=condition or saved.get('condition_column'),
+            control_label=options['control_label'] or saved.get('control_label'), context_column=context, analysis_scope='grouped' if context else 'pooled',
             query_metadata=experimental_metadata(data.obs, context), requested_labels=original, target_hgnc_ids=target_ids,
             observed_query_modalities=sorted(set(data.obs['perturbation_type'].dropna().astype(str))) if 'perturbation_type' in data.obs else [],
             seen_query_contexts=sorted(set(query_contexts) & known_contexts),
-            unseen_query_contexts=sorted(set(query_contexts) - known_contexts) if known_contexts else [], target_genes=requested, supervised=saved['supervised'],held_out=saved['held_out'],
-            predicted_cells=len(obs), query_controls=data.n_obs, decoder_features=len(axis), modality=saved['modality'],
+            unseen_query_contexts=sorted(set(query_contexts) - known_contexts) if known_contexts else [], target_genes=requested, supervised=saved.get('supervised', []),held_out=saved.get('held_out', []),
+            predicted_cells=len(obs), query_controls=data.n_obs, decoder_features=len(axis), modality=saved.get('modality'),
             observed_training_modalities=saved.get('observed_modalities', []),
-            query_contexts=query_contexts, training_contexts=saved['training_contexts'], state_projection='Not requested',
+            query_contexts=query_contexts, training_contexts=saved.get('training_contexts', []), state_projection='Not requested',
             measurement='pt_predicted_tfidf',trained_model_sha256=options['trained_model_sha256'])
         write_elem(h['uns'],'pt_prediction',{k:v for k,v in provenance.items() if v is not None})
     return len(obs)

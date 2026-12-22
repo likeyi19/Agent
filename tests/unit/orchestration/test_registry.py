@@ -26,6 +26,8 @@ def registry():
 
 def test_default_registry_contains_exact_allowlist(registry) -> None:
     assert registry.names() == (
+        "train_rdi_model",
+        "infer_reference_embeddings",
         "train_pt_model",
         "predict_pt_response",
         "train_osp_model",
@@ -292,6 +294,8 @@ def test_label_transfer_addition_preserves_existing_recovery_identities(registry
         "predict_osp_response": "epiagent_osp_prediction.v1",
         "map_query_data": "epiagent_query_mapping.v1",
         "integrate_reference_data": "epiagent_rdi_reference.v1",
+        "train_rdi_model": "epiagent_rdi_model.v1",
+        "infer_reference_embeddings": "epiagent_reference_embeddings.v1",
         "evaluate_cell_clustering": "evaluate-cell-clustering-v1",
         "transfer_cell_labels": "transfer-cell-labels-v1",
 

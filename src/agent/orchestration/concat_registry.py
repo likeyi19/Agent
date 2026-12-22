@@ -11,14 +11,14 @@ def prepare_operation(arguments, context):
     import h5py
 
     from agent.schemas import StepOutputRef
-    from agent.tools.analysis.cell_representation import RDI
+    from agent.tools.analysis.cell_representation import RDI_REFERENCES
     from agent.tools.analysis.categorical import selected_observations
 
     check_join = 'join' not in arguments
-    references = [args for name, args in context.selected.values() if name == RDI
+    references = [args for name, args in context.selected.values() if name in RDI_REFERENCES
                   and isinstance(source := args.get('input_path'), StepOutputRef)
                   and source.step_id == context.step_id]
-    automatic = any(not ref.get('batch_label') for ref in references)
+    automatic = bool(references) and not any(ref.get('batch_label') for ref in references)
     proposed = arguments.get('source_label') if 'label' not in arguments else None
     if not context.observe_existing or not (check_join or proposed or references):
         return arguments
@@ -58,6 +58,12 @@ def prepare_operation(arguments, context):
             raise ScientificInputRequired(ScientificInputRequirement('label', 'label', 'scalar',
                 dependencies=('source:bytes',), messages=('Choose a new column to preserve existing annotations.',)))
         if not automatic:
+            return result
+        # A supplied batch column that survives the join already resolves
+        # how to group the reference, even when files contain several batches.
+        from agent.tools.analysis.model_inputs import configuration
+        if any(ref.get('weights_path') and ref.get('model_config_path')
+               and configuration(ref).get('batch_label') in common for ref in references):
             return result
         if not batches:
             return result if label else dict(result, source_label='dataset')
@@ -147,8 +153,8 @@ def _output_properties(port, context, *, seen, names):
         choice = context.admitted.get('operation_answers', {}).get(context.step_id, {}).get('source_label', {})
         if 'batch_label' in choice:
             result['reference_batch'] = choice['batch_label']
-        elif not has_dataset or choice.get('handle') == 'batch.files':
-            result['reference_batch'] = arguments.get('label')
+        elif arguments.get('source_label') or not has_dataset or choice.get('handle') == 'batch.files':
+            result['reference_batch'] = arguments.get('label') or arguments.get('source_label')
     return result
 
 

@@ -111,6 +111,8 @@ def _resource(args, catalog, key, entries, message):
         raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=options,
                                       messages=(message,)), bindings=args)
     identity = _select(args, key, offers, message, default_single=True)
+    if key == 'model_resource_id' and args.get('weights_path'):
+        return offers[identity]['resource']
     return catalog.check(offers[identity])
 
 
@@ -216,6 +218,8 @@ def _model_options(args, catalog, entries, training, adapted):
 
     if training:
         for key in ('species', 'assembly'):
+            if not training.get(key):
+                continue
             if key == 'assembly' and _matches_assembly(args.get(key), training[key], entries):
                 args[key] = args.get(key) or training[key]
                 continue
@@ -234,7 +238,7 @@ def _model_options(args, catalog, entries, training, adapted):
                    and 'classes' not in entry['resource']['files']
                    and args.get('species') in (None, entry['resource']['species'])
                    and _matches_assembly(args.get('assembly'), entry['resource']['assembly'], entries)]
-        if training:
+        if training and not args.get('weights_path'):
             if args.get('model_resource_id') not in (None, training['model_resource']):
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                            'The selected trained model binds its preprocessing resource.')
@@ -248,13 +252,17 @@ def _model_options(args, catalog, entries, training, adapted):
                 choices = [entry for entry in choices if entry['resource']['species'] == species]
         resource = _resource(args, catalog, 'model_resource_id', choices, 'Select the compatible EpiZoo model.')
         args.update(species=resource['species'], assembly=args.get('assembly') or resource['assembly'])
-    if adapted:
+    if adapted and not args.get('weights_path'):
         for key, recorded in (('seam_resource_id', 'seam_resource'), ('genome_resource_id', 'genome_resource')):
             if training.get(recorded) and (key != 'genome_resource_id' or args.get(key) is not None):
                 if args.get(key) not in (None, training[recorded]):
                     raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                                'Selected resource differs from the accepted model resource.')
                 args[key] = training[recorded]
+    if args.get('seam_weights_path'):
+        if args.get('seam_resource_id'):
+            raise ValueError('Select one SEAM checkpoint')
+        return resource, dict(checkpoint=dict(path=args['seam_weights_path'],sha256=args['seam_weights_sha256']))
     seam = _resource(args, catalog, 'seam_resource_id', [e for e in entries if e['kind'] == 'seam'],
                      'Select the compatible SEAM checkpoint.')
     return resource, seam
@@ -305,7 +313,17 @@ def prepare_operation(arguments, context):
     variant_source = context.existing(args['variant_path']) if args.get('variant_path') else None
     observations = _variant_assembly_observations(variant_source.path, entries) if variant_source else []
     _reconcile_assembly(args, entries, (source.path, source.sha256) if source else None, observations)
-    training, adapted = None, False
+    training = representation._external(representation.EMBED,args)
+    adapted = species_model.is_species_model(args, training)
+    if adapted:
+        if training.get('model_state') == 'initialized':
+            raise ValueError('Variant scoring requires a trained signal decoder.')
+        if training.get('vocabulary_kind') == 'joint':
+            raise ValueError('Variant scoring uses a single-species decoder.')
+        species_model.require_axes(args,training,context)
+        for key in ('species','assembly'):
+            if not (args.get(key) or training.get(key)):
+                raise ScientificInputRequired(*parameter_requirements(context.tool,(key,)),bindings=args)
     if args.get('trained_model_path'):
         model = context.existing(args['trained_model_path'])
         if model:
@@ -379,6 +397,9 @@ def _require_cancer_model(args):
 
 
 def score_dna_variants(input_path, output_dir, *, variants=None, variant_path=None, variant_sha256=None,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None,
+        seam_weights_path=None, seam_weights_sha256=None, model_vocabulary_path=None, model_vocabulary_sha256=None,
+        document_frequency_path=None, document_frequency_sha256=None, df_corpus_cells=None,
         trained_model_path=None, trained_model_sha256=None, species=None, assembly=None, model_resource_id=None,
         genome_resource_id=None, seam_resource_id=None, matrix_semantics=None, population_scope=None,
         group_column=None, groups=None, cancer_column=None, cancer_label=None,
@@ -422,7 +443,6 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
     from epizoo.inference.mutations import score_mutations_loa
     from epizoo.inference.utils import get_device
     from epizoo.models.seam import SEAM, SEAMConfig
-    from epizoo.train.finetune import LoRAConfig
     from agent.tools.data.model_ccre_matrix import _vocabulary, measured_input
     from agent.tools.models import epizoo, epizoo_sequence, epizoox
 
@@ -461,18 +481,19 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
     torch.manual_seed(options['seed'])
     if adapted:
         model = epizoox.reload(saved['model.pth']['path'], training['architecture'])
-        sentences, _, _ = epizoox.sentences(data, np.load(saved['df.npy']['path'], allow_pickle=False),
-                                           training['df_corpus_cells'])
+        sentences, _, _ = epizoox.sentences(data, np.load(saved['df.npy']['path'], allow_pickle=False) if 'df.npy' in saved else None,
+                                           options.get('df_corpus_cells') or training.get('df_corpus_cells'))
         dataset = InferenceCellDatasetX([sentences[i] for i in indices], max_length=options['cell_max_length'])
         collate = inference_collate_fn_x
         decoder_size = model.signal_decoder.out_features
     else:
         if training:
             model = epizoo.load_trained_model(Path(saved['model.pth']['path']), training['architecture'],
-                                             LoRAConfig(**training['lora']), device, cancer=cancer.is_cancer(training))
+                                             training.get('lora'), device, cancer=cancer.is_cancer(training), sha256=saved['model.pth']['sha256'])
         else:
-            model = epizoo.load_model(bindings['checkpoint']['path'], device=device)
-        sentences, _ = epizoo.prepare_sentences(data, species_cfg, bindings)
+            model = epizoo.load_model(bindings['checkpoint']['path'], device=device,
+                                      verified_sha256=bindings['checkpoint']['sha256'])
+        sentences, _ = epizoo.prepare_sentences(data, species_cfg, retained)
         dataset, collate = epizoo.inference_dataset(sentences[indices], species_cfg, options['cell_max_length'],
                                                     cancer_type_ids=cancer_ids)
         decoder_size = model.signal_decoder.vocab_sizes[species]
@@ -481,7 +502,8 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
     loader = torch.utils.data.DataLoader(dataset, batch_size=options['batch_size'], shuffle=False, collate_fn=collate)
     config = epizoo_sequence.config_directory()
     seam_model = SEAM(SEAMConfig(cfg_path=str(config)))
-    seam_model.load_state_dict(torch.load(seam['checkpoint']['path'], map_location='cpu', weights_only=True))
+    from agent.tools.models.weights import state_dict
+    seam_model.load_state_dict(state_dict(seam['checkpoint']['path']))
     scores = score_mutations_loa(model, seam_model, loader, matches, str(config), device=device,
         **{key: options[key] for key in ('max_length', 'window_size', 'top_k', 'eps', 'use_amp', 'return_predictions')},
         show_progress=False, populations=populations, return_encoding=True)
@@ -602,7 +624,10 @@ def _execute(args, identity):
         return _replot(root, args, options, identity, start, render)
     catalog = library()
     entries = catalog.entries()
-    training, adapted, model_files = None, False, ()
+    training = representation._external(representation.EMBED,options)
+    adapted = species_model.is_species_model(options,training)
+    saved = species_model.model_files(options)
+    model_files = saved.values()
     saved_path = options['trained_model_path']
     if saved_path:
         training, adapted, model_files = _model_record(saved_path, options['trained_model_sha256'], verify=True)
@@ -631,7 +656,10 @@ def _execute(args, identity):
         selected[saved_path] = options['trained_model_sha256']
     for key in ('model_resource_id', 'genome_resource_id', 'seam_resource_id'):
         if options[key] and (key != 'genome_resource_id' or genome):
-            selected.update((row['path'], row['sha256']) for row in catalog.get(options[key])['files'])
+            selected.update((row['path'], row['sha256']) for row in catalog.get(options[key])['files']
+                            if not (training and key=='model_resource_id' and row['path']==resource['files']['checkpoint']['path']))
+    if options.get('seam_weights_path'):
+        selected[options['seam_weights_path']] = options['seam_weights_sha256']
     selected.update((row['path'], row['sha256']) for row in model_files)
     config = epizoo_sequence.config_directory()
     selected.update((str(config/name), None) for name in epizoo_sequence.CONFIG_FILES)
@@ -640,17 +668,20 @@ def _execute(args, identity):
     pins = {row['path']: row['sha256'] for row in sources}
     if any(sha and pins[path] != sha for path, sha in selected.items()):
         raise ValueError('A bound variant, model or reference resource changed.')
-    saved = {Path(row['path']).name: row for row in model_files}
+    if saved_path:
+        saved = {Path(row['path']).name: row for row in model_files}
     checkpoint = saved['model.pth'] if training else resource['files']['checkpoint']
     provenance = dict(assembly=options['assembly'], species=options['species'], checkpoint_sha256=checkpoint['sha256'],
         model='EpiZooCancer' if cancer_model else 'EpiZooX' if adapted else 'EpiZoo',
-        model_state='posttrained' if adapted else 'fine_tuned' if training else 'pretrained',
+        model_state=training.get('model_state','unknown') if options.get('weights_path') else 'posttrained' if adapted else 'fine_tuned' if training else 'pretrained',
         seam_resource=options['seam_resource_id'], model_resource=options['model_resource_id'],
         genome_resource=options['genome_resource_id'] if genome else None,
         population_scope=options['population_scope'], group_column=options['group_column'], groups=options['groups'],
         reference_cells_sha256=pins[options['input_path']],
         **{key: options[key] for key in ('batch_size', 'cell_max_length', 'max_length', 'top_k', 'window_size', 'eps',
                                          'seed', 'use_amp', 'return_predictions', *sorted(PLOT_PARAMETERS))})
+    if options.get('weights_path'):
+        provenance['model_source'] = 'external'
     if cancer_model:
         provenance.update(model_publication_sha256=options['trained_model_sha256'],
                           cancer_label_mapping=training['cancer_label_mapping'],

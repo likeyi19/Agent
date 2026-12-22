@@ -181,10 +181,11 @@ def initialize(checkpoint, sequences, strategy, mapping, reference_species):
 
 def reload(checkpoint, config):
     from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
+    from .weights import state_dict, zoo_config, native_config
+    state = state_dict(checkpoint)
     with torch.device('meta'):
-        model = EpiZooX(EpiZooXConfig(**config))
-    model.load_state_dict(torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True),
-                          strict=True, assign=True)
+        model = EpiZooX(native_config(EpiZooXConfig,zoo_config(state, config)))
+    model.load_state_dict(state, assign=True)
     return model
 
 

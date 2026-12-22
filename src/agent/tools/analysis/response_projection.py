@@ -76,16 +76,8 @@ def measured(pred, path, checksum, args, parent, pins, pt):
     from . import cell_representation as rep
     info = parent['provenance']
     catalog = library()
-    model_path = parent['arguments']['trained_model_path']
-    model_sha = parent['arguments']['trained_model_sha256']
-    owner = rep.OWNERS[rep.PT_TRAIN if pt else rep.OSP_TRAIN]
-    manifest, trained = owner.publication.selected(model_path, model_sha)
-    training = manifest['training']
-    checked_file(trained['model_path'], trained['model_sha256'])
-    if (info['checkpoint_sha256'] != trained['model_sha256'] or
-            info['trained_model_sha256' if pt else 'trained_manifest_sha256'] != model_sha):
-        raise ValueError('Changed prediction encoder')
-    pins.update({model_path:model_sha, trained['model_path']:trained['model_sha256']})
+    from .model_inputs import prediction_encoder
+    checkpoint, training = prediction_encoder(parent,pins,pt=pt)
     reference = ad.read_h5ad(path, backed='r')
     try:
         original = checksum == info['source_sha256']
@@ -131,9 +123,9 @@ def measured(pred, path, checksum, args, parent, pins, pt):
         reference.file.close()
     _, sentences = prepare_sentences(selected, None, dict(preparation='ordered_native_tfidf'))
     device = info['device']
-    model = (epiagent_pt.load_model(Path(trained['model_path']), training['graph'], training['decoder_features'],
-                                    device, from_backbone=False) if pt else
-             epiagent_osp.load_model(trained['model_path'], training['architecture'], device, from_backbone=False))
+    model = (epiagent_pt.load_model(Path(checkpoint), training['graph'], training['decoder_features'],
+                                    device, from_backbone=False, config=training.get('architecture')) if pt else
+             epiagent_osp.load_model(checkpoint, training['architecture'], device, from_backbone=False))
     vectors = epiagent.embed(model, sentences, device=device, batch_size=info['batch_size'],
         max_length=info['max_length'], is_random=True, phase='stimulated_embeddings')
     return selected.obs_names, labels.iloc[rows].to_numpy(), vectors.astype('f4'), checksum

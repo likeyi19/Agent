@@ -221,6 +221,8 @@ def controlled_reference(tmp_path, monkeypatch, annotated):
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(get=lambda _: entry, entries=lambda: [entry]))
     def load_encoder(checkpoint, config, device, *, from_backbone):
         model = Encoder()
+        model._agent_rdi_config = config
+        model.batch_embedding = SimpleNamespace(num_embeddings=config['batch_num'])
         if not from_backbone:
             model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
         return model
@@ -318,6 +320,9 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     from agent.tools._file_identity import file_sha256
 
     data, args = controlled_reference(tmp_path, monkeypatch, True)
+    # Settings are already fixed for this failure-recovery fixture. Interactive
+    # review of these settings is exercised in test_training_review.
+    monkeypatch.setattr(owner,'training_review',lambda *_:{})
     del args['output_dir']
     data.obs_names = [f'q{i}' for i in range(len(data))]
     data.write_h5ad(tmp_path/'query.h5ad')

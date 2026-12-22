@@ -84,12 +84,19 @@ def test_rdi_pair_is_a_required_semantic_channel():
     registry = build_default_tool_registry()
     spec = registry.get('map_query_data')
     port = next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
-    assert port.required and port.accepted_upstream_types == ('epiagent_rdi_reference.v1',)
+    assert port.required and port.accepted_upstream_types == ('epiagent_rdi_reference.v1','epiagent_reference_embeddings.v1')
     channels = build_semantic_compiler_contract(registry).step_output_channels
-    paired, = (c for c in channels if c.consumer_tool_name==spec.name and c.target_port=='model')
-    assert paired.producer_tool_name=='integrate_reference_data'
-    assert [(m.output_key,m.argument_name) for m in paired.members] == [
-        ('manifest_path','trained_model_path'),('manifest_sha256','trained_model_sha256')]
+    trained, = (c for c in channels if c.consumer_tool_name=='infer_reference_embeddings' and c.target_port=='model')
+    assert trained.producer_tool_name == 'train_rdi_model'
+    assert [m.output_key for m in trained.members] == ['manifest_path','manifest_sha256']
+    assert any(c.producer_tool_name=='infer_reference_embeddings' and c.source_port=='dataset'
+               and c.consumer_tool_name=='evaluate_reference_integration' and c.target_port=='dataset'
+               for c in channels)
+    pairs = [c for c in channels if c.consumer_tool_name==spec.name and c.target_port=='model']
+    assert {p.producer_tool_name for p in pairs} == {'integrate_reference_data','infer_reference_embeddings'}
+    for paired in pairs:
+        assert [(m.output_key,m.argument_name) for m in paired.members] == [
+            ('manifest_path','trained_model_path'),('manifest_sha256','trained_model_sha256')]
 
 
 @pytest.mark.parametrize('fault', ['none','model_hash','reference_model','training_hash','training_content'])
@@ -249,6 +256,7 @@ def test_preparation_rejects_k_above_selected_rdi_population(monkeypatch):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     from agent.tools.analysis import cell_representation as owner
     monkeypatch.setattr(owner,'library',lambda: SimpleNamespace(entries=lambda: ()))
+    monkeypatch.setattr(owner,'_model_owner',lambda *_:owner.OWNERS[owner.RDI])
     monkeypatch.setattr(owner.OWNERS[owner.RDI],'load',lambda *a:({'result':{'n_cells':8}},'pin'))
     args=dict(method='epiagent',species='human',assembly='hg38',trained_model_path='manifest.json',trained_model_sha256='pin')
     with pytest.raises(ScientificDiagnostic,match='between 1 and 8'):

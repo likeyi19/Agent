@@ -1,16 +1,17 @@
 """Human EpiAgent representation learning with the upstream UFE implementations."""
 import numpy as np
 import torch
+from .weights import state_dict, human_config
 from scipy import sparse
 from torch.utils.data import DataLoader
 
 
-def load_model(checkpoint, device, *, continuous=False):
+def load_model(checkpoint, device, *, continuous=False, config=None):
     from epiagent.model import EpiAgent
-    state = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
-    unit_weight = torch.tensor(1.)
+    state = state_dict(checkpoint)
+    options = human_config(state, config)
     with torch.device('meta'):
-        model = EpiAgent(pos_weight_for_RLM=unit_weight, pos_weight_for_CCA=unit_weight)
+        model = EpiAgent(**options, pos_weight_signals=state.get('criterion_SR.pos_weight'))
     if continuous:
         model.criterion_SR = torch.nn.MSELoss()
     model.load_state_dict(state, strict=True, assign=True)
@@ -72,13 +73,14 @@ def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size
     return trained
 
 
-def load_classifier(checkpoint, classes, device, *, from_backbone=False):
+def load_classifier(checkpoint, classes, device, *, from_backbone=False, config=None):
     """Restore an exact classifier or initialize its shared encoder from UFE weights."""
     from epiagent.model import EpiAgent_supervised, classifier
     state = (load_model(checkpoint, 'cpu').state_dict() if from_backbone else
-             torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True))
+             state_dict(checkpoint))
     with torch.device('meta'):
-        model = EpiAgent_supervised(num_classes=len(classes))
+        options = {} if from_backbone else human_config(state, config, supervised=True)
+        model = EpiAgent_supervised(num_classes=len(classes), **options)
     if from_backbone:
         # Only the classifier is new. Strict loading checks every shared tensor.
         model.classifier = classifier(model.config.hidden_size, len(classes))

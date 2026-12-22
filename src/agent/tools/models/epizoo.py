@@ -7,7 +7,7 @@ does not reimplement the backend's scientific transformations or model logic.
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -267,7 +267,7 @@ def _unwrap_state_dict(checkpoint: Any) -> OrderedDict[str, torch.Tensor]:
 
 
 def _add_fixed_loss_buffers(
-    state_dict: OrderedDict[str, torch.Tensor], cfg: Any
+    state_dict: OrderedDict[str, torch.Tensor], cfg: Any, *, check_existing=True
 ) -> tuple[str, ...]:
     """Add only deterministic loss buffers absent from the inference checkpoint.
 
@@ -283,6 +283,8 @@ def _add_fixed_loss_buffers(
     added: list[str] = []
     for key, value in expected.items():
         if key in state_dict:
+            if not check_existing:
+                continue
             tensor = state_dict[key]
             if tensor.numel() != 1 or float(tensor.detach().cpu().item()) != value:
                 raise ValueError(
@@ -314,7 +316,6 @@ def _validate_loaded_model(model: Any) -> None:
             "`model` must be created by agent.tools.models.epizoo.load_model() "
             "so strict checkpoint compatibility is guaranteed."
         )
-    _validate_config_values(model.cfg)
 
 
 def load_model(
@@ -323,6 +324,7 @@ def load_model(
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
     cancer_config=None,
+    verified_sha256=None,
 ) -> Any:
     """Load the fixed pretrained EpiZoo architecture with strict validation."""
 
@@ -338,7 +340,11 @@ def load_model(
     _validate_config_values(cfg)
 
     checkpoint_snapshot = _resource_file_snapshot(checkpoint_path)
-    with _checkpoint_bytes_snapshot(checkpoint_path) as (snapshot_path, checkpoint_sha256):
+    # Managed execution already pins and watches these bytes. Standalone callers
+    # still need the original private snapshot through model construction.
+    source = (nullcontext((checkpoint_path,verified_sha256)) if verified_sha256
+              else _checkpoint_bytes_snapshot(checkpoint_path))
+    with source as (snapshot_path, checkpoint_sha256):
         checkpoint = torch.load(
             snapshot_path,
             map_location="cpu",
@@ -457,10 +463,19 @@ def _load_resources(
 
     frequency_snapshot = _resource_file_snapshot(frequency_path)
     filter_snapshot = _resource_file_snapshot(filter_path)
-    frequency_bytes = frequency_path.read_bytes()
-    frequency_sha256 = sha256(frequency_bytes).hexdigest()
-    frequencies = np.load(BytesIO(frequency_bytes), allow_pickle=False)
-    del frequency_bytes
+    from agent.tools.data.authority_context import current
+    authority = current()
+
+    def source(path):
+        if authority is not None:
+            pin, = authority.files([path])
+            return path, pin['sha256']
+        payload = path.read_bytes()
+        return BytesIO(payload), sha256(payload).hexdigest()
+
+    frequency_source, frequency_sha256 = source(frequency_path)
+    frequencies = np.load(frequency_source, allow_pickle=False)
+    del frequency_source
     if frequencies.ndim != 1 or frequencies.shape[0] != species_cfg.raw_dimension:
         raise ValueError(
             f"{species_cfg.name} frequency resource must have shape "
@@ -469,10 +484,9 @@ def _load_resources(
     if not np.all(np.isfinite(frequencies)) or np.any(frequencies < 0):
         raise ValueError("EpiZoo frequency resource must be finite and nonnegative.")
 
-    filter_bytes = filter_path.read_bytes()
-    filter_sha256 = sha256(filter_bytes).hexdigest()
-    frame = pd.read_csv(BytesIO(filter_bytes), index_col=0)
-    del filter_bytes
+    filter_source, filter_sha256 = source(filter_path)
+    frame = pd.read_csv(filter_source, index_col=0)
+    del filter_source
     required_columns = {"cCRE", "idx"}
     if not required_columns.issubset(frame.columns):
         raise ValueError(
@@ -587,7 +601,8 @@ def _package_version(name: str) -> str | None:
 def prepare_tfidf(adata, species_cfg, resources_dir):
     validated_adata = _validate_adata(adata, species_cfg)
     input_obs_names = _obs_names_tuple(validated_adata)
-    resources = _load_resources(species_cfg, resources_dir)
+    resources = (resources_dir if isinstance(resources_dir, _Resources)
+                 else _load_resources(species_cfg, resources_dir))
     _validate_retained_feature_order(validated_adata, resources)
     prepared = _prepare_sparse_adata(validated_adata)
 
@@ -662,8 +677,9 @@ def embed_cells(
     batch_size = int(batch_size)
     if isinstance(max_length, bool) or not isinstance(max_length, (int, np.integer)):
         raise TypeError("`max_length` must be an integer.")
-    if not 2 <= int(max_length) <= 8192:
-        raise ValueError("`max_length` must be between 2 and 8192 inclusive.")
+    capacity = getattr(getattr(model, 'cfg', None), 'max_rank', MODEL_CONFIG['max_rank'])
+    if not 2 <= int(max_length) <= capacity:
+        raise ValueError(f"`max_length` must be between 2 and {capacity} inclusive.")
     max_length = int(max_length)
     if num_workers != 0:
         raise ValueError("EpiZoo wrapper v1 requires `num_workers=0`.")
@@ -709,7 +725,7 @@ def embed_cells(
         )
 
     embeddings = np.ascontiguousarray(np.asarray(embeddings), dtype=np.float32)
-    expected_shape = (len(input_obs_names), int(MODEL_CONFIG["emb_dim"]))
+    expected_shape = (len(input_obs_names), getattr(getattr(model, 'cfg', None), 'emb_dim', MODEL_CONFIG['emb_dim']))
     if embeddings.shape != expected_shape:
         raise RuntimeError(
             f"EpiZoo returned embeddings with shape {embeddings.shape}; "
@@ -728,7 +744,7 @@ def embed_cells(
                 model._agent_synthesized_checkpoint_buffers
             ),
         },
-        "model_config": dict(MODEL_CONFIG),
+        "model_config": vars(model.cfg) if hasattr(model, "cfg") else dict(MODEL_CONFIG),
         "resources": {
             "frequencies": {
                 "path": str(resources.frequency_path),
@@ -853,19 +869,43 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     return trainer.model
 
 
-def load_trained_model(checkpoint, config, lora, device, *, continuous=False, cancer=False):
+def load_classifier(checkpoint, config, classes, device):
+    from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
+    from .weights import state_dict, zoo_config, native_config
+    state = state_dict(checkpoint)
+    options = zoo_config(state, config)
+    options.setdefault('num_classes', len(classes))
+    if options['num_classes'] != len(classes):
+        raise ValueError('Class vocabulary and checkpoint head dimensions differ')
+    with torch.device('meta'):
+        model = EpiZooAnno(native_config(EpiZooAnnoConfig,options))
+    model.load_state_dict(state, assign=True)
+    return model.to(device).eval()
+
+
+def load_trained_model(checkpoint, config, lora, device, *, continuous=False, cancer=False, sha256=None):
     from epizoo.models.epizoo import EpiZoo, EpiZooConfig
     from epizoo.models.lora import apply_lora_to_embedding, apply_lora_to_transformer, apply_lora_to_decoder
-    state = torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True)
+    from .weights import state_dict, zoo_config, native_config
+    from epizoo.train.finetune import LoRAConfig
+    state = state_dict(checkpoint)
+    config = zoo_config(state, config)
+    if not isinstance(lora, LoRAConfig):
+        inferred = {}
+        for key in state:
+            if key.endswith('.lora_A'):
+                group = {'encoder': 'transformer', 'signal_decoder': 'decoder'}.get(key.split('.')[0], 'embedding')
+                inferred['use_'+group] = True
+                inferred['r'] = state[key].shape[1 if group == 'embedding' else 0]
+        lora = LoRAConfig(**(inferred | (lora or {})))
     options = dict(r=lora.r, alpha=lora.alpha, dropout=lora.dropout)
     with torch.device('meta'):
         from epizoo.models.epizoo_di import EpiZooDI
         if cancer:
             from epizoo.models.epizoo_cancer import EpiZooCancer, EpiZooCancerConfig
-            model = EpiZooCancer(EpiZooCancerConfig(**dict(config,
-                use_flash_attn=torch.device(device).type == 'cuda')))
+            model = EpiZooCancer(native_config(EpiZooCancerConfig,config))
         else:
-            model = (EpiZooDI if continuous else EpiZoo)(EpiZooConfig(**config))
+            model = (EpiZooDI if continuous else EpiZoo)(native_config(EpiZooConfig,config))
         if lora.use_embedding:
             model = apply_lora_to_embedding(model, **options)
         if lora.use_transformer:
@@ -873,11 +913,13 @@ def load_trained_model(checkpoint, config, lora, device, *, continuous=False, ca
         if lora.use_decoder:
             model.signal_decoder = apply_lora_to_decoder(model.signal_decoder, **options)
             _expose_decoder_dimensions(model)
+    synthesized = () if continuous else _add_fixed_loss_buffers(state, model.cfg, check_existing=False)
     model.load_state_dict(state, strict=True, assign=True)
+    model._agent_lora = vars(lora)
     model._agent_checkpoint_validated = True
     model._agent_checkpoint_path = str(checkpoint)
-    model._agent_checkpoint_sha256 = _sha256_file(checkpoint)
-    model._agent_synthesized_checkpoint_buffers = ()
+    model._agent_checkpoint_sha256 = sha256 or _sha256_file(checkpoint)
+    model._agent_synthesized_checkpoint_buffers = synthesized
     return model.to(device).eval()
 
 

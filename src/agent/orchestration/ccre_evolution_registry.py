@@ -71,11 +71,20 @@ def tool_specs():
         pub = owner.publication
         producer = Producer({evo.EXTRACT: 'embeddings', evo.LANDSCAPE: 'landscape', evo.MACRO: 'candidates', evo.MERGE: 'landscape'}[tool],
             pub.contract, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')))
-        consumers = (Consumer(port, tuple(member(k, f) for k, f in operands), True,
+        consumers = (Consumer(port, tuple(member(k, f) for k, f in operands), tool != evo.EXTRACT,
             request_sources=(request(prefix + '_path', *(rm(k, f) for k, f in operands)),),
             accepted_upstream_types=(contract, evo.OWNERS[evo.MERGE].CONTRACT)
                 if tool in (evo.MERGE, evo.MACRO) else (contract,)), *(scalar(k, required=k in required) for k in ('output_dir', *(['mapping'] if tool == evo.MERGE else []), *optional)))
-        yield ToolSpec(name=tool, function=getattr(evo, tool), required_arguments=required, optional_arguments=optional,
+        uploads = {}
+        if tool == evo.EXTRACT:
+            from .model_inputs import model_inputs
+            from agent.tools.analysis.species_model import FORMATS
+            consumers = list(consumers)
+            for _,field in operands:
+                optional[field] = required.pop(field)
+            uploads = model_inputs(optional,consumers,**{key:FORMATS[key] for key in
+                                   ('model_vocabulary','anchor_vocabulary','joint_members')})
+        yield ToolSpec(name=tool,source_input_types=dict.fromkeys(uploads,('attachment',)),source_encodings=uploads, function=getattr(evo, tool), required_arguments=required, optional_arguments=optional,
             preparation_owner=partial(evo.prepare, tool), application_inputs=frozenset([*(['mapping'] if tool == evo.MERGE else []), *(field for _, field in operands),
                                          *(key for key in optional if key.endswith('_id') or key in (*evo.ANALYSIS_CHOICES, 'mapping', 'proposal'))]),
             result_contract=ResultContract(tool, owner.RESULT_FIELDS, planning_fields={key: _planning_result(
@@ -83,7 +92,7 @@ def tool_specs():
                 for key in ('manifest_path', 'manifest_sha256')}),
             planning=_tool_planning(PlanningToolRole.OPERATION, DESCRIPTIONS[tool], INSTRUCTIONS[tool],
                 capability_ids=('embedding_analysis',)),
-            semantic_planning=SemanticToolSpec(consumer_ports=consumers, producer_ports=(producer,)),
+            semantic_planning=SemanticToolSpec(consumer_ports=tuple(consumers), producer_ports=(producer,)),
             scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=owner.FIGURES,
                 h5ad_roles=tuple(name for name in owner.DELIVERY_FILES if name.endswith('.h5ad'))),
             durable_hooks=DurableToolHooks(owner.execute, pub.recover), recovery_policy_version=pub.contract,

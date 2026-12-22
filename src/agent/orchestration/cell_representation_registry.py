@@ -27,6 +27,9 @@ def embedding_contract(args):
 
 def matrix_contract(name, args, *, inherited=()):
     contract = _matrix_contract(name, args)
+    if name in (owner.IMPUTE,owner.PT_PREDICT,owner.OSP_PREDICT,owner.RDI_INFER) and not args.get('weights_path'):
+        from dataclasses import replace
+        return replace(contract, parameters=dict(contract.parameters, required_ports=('model',)))
     if inherited and any(args.get(k) for k in ('resume_checkpoint', 'checkpoint_selection',
                                                'checkpoint_step', 'warm_start', 'extra_steps')):
         from dataclasses import replace
@@ -52,9 +55,9 @@ def _matrix_contract(name, args):
     if name == species_models.POSTTRAIN or name in owner.TRAINERS and name != owner.RDI:
         return ScientificContract(inputs=inputs)
     dataset = {'format':'h5ad'}
-    if name in (owner.RDI, owner.QDM):
+    if name in (owner.RDI, owner.RDI_INFER, owner.QDM):
         keys = (('X_epiagent_rdi', 'X_epiagent_zero_shot')
-                if name == owner.RDI else ('X_epiagent_qdm',))
+                if name == owner.RDI or args.get('zero_shot') else ('X_epiagent_rdi',) if name == owner.RDI_INFER else ('X_epiagent_qdm',))
         dataset.update(representations=keys, produced_representation=keys[0])
         dataset.update({'obsm.' + key: True for key in keys})
         if name == owner.QDM:
@@ -323,15 +326,14 @@ def tool_specs():
                     optional['warmup_steps'] = arg((int,), 'Native warmup iterations.',scientific_parameter=True,minimum=0)
             if name in (owner.OSP_TRAIN, owner.PT_TRAIN):
                 del optional['strategy']
-            if name == owner.RDI:
+            if name in (owner.RDI,owner.RDI_TRAIN):
                 optional['steps'] = required.pop('steps')
                 del optional['strategy']
                 for field, description in (('batch_label','Reference batch observation column (default dataset).'),
                                            ('label_column','Optional reference annotation for later label transfer. Defaults to cell_type when present.')):
                     optional[field] = arg((str,), description, observation_source='dataset', scientific_parameter=True,
                                           conversational_exact_string=True)
-                for field in ('inference_batch_size',):
-                    optional[field] = arg((int,), field.replace('_',' '), minimum=1, scientific_parameter=True)
+                optional['inference_batch_size'] = arg((int,), 'Batch size for zero-shot embeddings used in matching.', minimum=1, scientific_parameter=True)
                 optional['weight_decay'] = arg((float,int), 'AdamW weight decay for both optimizers.', minimum=0, scientific_parameter=True)
                 optional['classifier_learning_rate'] = arg((float,int), 'Batch classifier AdamW learning rate.', scientific_parameter=True)
             if name == owner.CLASSIFIER:
@@ -358,10 +360,16 @@ def tool_specs():
         else:
             if name not in (ko.SHIFT,ko.EVALUATE):
                 for key in ('trained_model_path','trained_model_sha256'):
-                    (required if name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT) else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name in (owner.IMPUTE,owner.QDM,owner.OSP_PREDICT,owner.PT_PREDICT),
+                    (required if name == owner.QDM else optional)[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),name == owner.QDM,
                                       request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
-                                      accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT, *(tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS) if name == owner.EMBED else ()))))
+                                      accepted_upstream_types=(owner.OWNERS[owner.MODEL_SOURCE[name]].CONTRACT, *( (owner.OWNERS[owner.RDI_INFER].CONTRACT,) if name == owner.QDM else ()), *(tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS) if name == owner.EMBED else ()))))
+            if name == owner.RDI_INFER:
+                for field in ('batch_label','label_column'):
+                    optional[field] = arg((str,), field.replace('_',' '), observation_source='dataset',
+                                          scientific_parameter=True, conversational_exact_string=True)
+                optional['zero_shot'] = arg((bool,), 'Also compute a pretrained baseline for comparison when unavailable.', operand_message='preparation.modelZeroShot', scientific_parameter=True)
+                optional['is_random'] = arg((bool,), 'Sample tokens randomly.', scientific_parameter=True, operand_message='preparation.isRandom')
             if name == owner.QDM:
                 optional.update(k=arg((int,), 'Number of reference neighbors per metric (default 20).', minimum=1, scientific_parameter=True),
                     reference_label=arg((str,), 'Label column in the selected RDI reference.', scientific_parameter=True, conversational_exact_string=True),
@@ -393,6 +401,8 @@ def tool_specs():
                     (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset')
             outputs = ('analysis_path','analysis_sha256')
         producers = (port,)
+        if name == owner.RDI_INFER:
+            producers += (Producer('model',operation.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256'))),)
         if name == owner.RDI:
             producers += (Producer('dataset','native_matrix_h5ad.v1',
                 (member('dataset','analysis_path'), member('sha256','analysis_sha256')), lineage_from_port='dataset'),)
@@ -401,8 +411,20 @@ def tool_specs():
             optional['ot_max_iterations'] = arg((int,),
                 'Maximum iterations per exact POT solve (numItermax, default 2000000). Independent of training steps.',
                 minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations')
+        if name == owner.EMBED:
+            optional['df_corpus_cells'] = arg((int,), 'Number of cells underlying document frequencies.',minimum=1,scientific_parameter=True)
         ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
                      if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
+        attachments = {}
+        if name in (owner.RDI_INFER, owner.PREDICT, owner.IMPUTE, owner.EMBED, owner.OSP_PREDICT,
+                    owner.PT_PREDICT, ko.SIMULATE, ko.REFERENCE):
+            from .model_inputs import model_inputs
+            labels = {owner.RDI_INFER:'Batch values in embedding index order.', owner.PREDICT:'Class labels in classifier order.',
+                      owner.PT_PREDICT:'Genes in perturbation embedding order.',owner.EMBED:'Cancer labels in embedding order.'}
+            companions = {'decoder':('tsv','gz','tsv.gz')} if name == owner.PT_PREDICT else {}
+            if name == owner.EMBED:
+                companions = species_models.FORMATS
+            attachments = model_inputs(optional, ports, labels=labels.get(name), **companions)
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
@@ -416,8 +438,8 @@ def tool_specs():
                 *(('feature_mode',) if name == owner.IMPUTE else ()),
                 *(('validation_matrix_semantics',) if name == owner.CLASSIFIER else ()))) & frozenset(required.keys() | optional.keys()),
             source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
-            source_encodings={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
-            source_input_types={} if name==ko.SHIFT else {'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
+            source_encodings={} if name==ko.SHIFT else {**attachments, 'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
+            source_input_types={} if name==ko.SHIFT else {**dict.fromkeys(attachments, ('attachment',)), 'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
             scientific_contract=partial(matrix_contract, name, inherited=tuple(
                 k for k, spec in {**required, **optional}.items()
                 if name in owner.TRAINERS and spec.planning and spec.planning.scientific_parameter)),
@@ -441,11 +463,13 @@ def tool_specs():
                  ko.SHIFT:'Score accepted knockout scenarios against a selected continuous reference and quantify paired shifts toward state A or B.',
                  ko.EVALUATE:'Compare an accepted knockout with measured perturbation populations by exact Euclidean Wasserstein distance.',
                  owner.PT_TRAIN:'Train human EpiAgent PT on a measured genetic perturbation panel. Use the selected Reference directly for supervision splits. held_out_genes remain graph targets. Only compose subset_cells for separately requested physical row filtering.',
-                 owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an accepted EpiAgent PT panel. No measured perturbation truth is needed.',
+                 owner.PT_PREDICT:'Predict independent single-gene responses from Query controls with an attached or accepted EpiAgent PT panel. No measured perturbation truth is needed.',
                  owner.OSP_TRAIN:'Train an OSP stimulation-response model from original human hg38 EpiAgent. Use one resting and stimulated Reference contrast, stratified by reference cell type unless global OT is explicitly selected.',
-                 owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an accepted OSP model. Only resting cells enter inference. For requested evaluation compose evaluate_cell_predictions with perturbation_response and the measured mixed Query or another selected reference.',
+                 owner.OSP_PREDICT:'Predict stimulated continuous TF-IDF for resting Query cells with optional cell-type annotations using an attached or accepted OSP model. Only resting cells enter inference. For requested evaluation compose evaluate_cell_predictions with perturbation_response and the measured mixed Query or another selected reference.',
                  owner.QDM:'Map human hg38 query cells to a selected EpiAgent RDI model and its linked integrated reference. Transfer reference labels by L2 and cosine neighbors when available. For requested accuracy compose evaluate_cell_predictions classification with the original query annotation and one step per requested method.',
-                 owner.RDI:'Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Publish the model and both integrated and zero-shot embeddings. Only for requested comparisons or metrics compose evaluate_reference_integration on the dataset output.',
+                 owner.RDI_TRAIN:'Fine-tune EpiAgent_BC on merged human hg38 reference batches. For integration compose infer_reference_embeddings on this model and the same dataset.',
+                 owner.RDI_INFER:'Infer integrated reference embeddings using an attached EpiAgent_BC or train_rdi_model output. Use the model output for map_query_data and dataset for evaluate_reference_integration.',
+                 owner.RDI:'Legacy combined operation for replay only. For new integration use train_rdi_model then infer_reference_embeddings. Integrate human hg38 reference scATAC batches in one merged H5AD using EpiAgent RDI. Publish the model and both integrated and zero-shot embeddings. Only for requested comparisons or metrics compose evaluate_reference_integration on the dataset output.',
                  owner.TRAIN:'Fine-tune on observed accessibility. For EpiZooCancer select model_type=epizoo_cancer and human hg38 cells. Use an actual cancer observation field and selected labels. Start from official pretrained EpiZoo or reuse a selected accepted EpiZooCancer checkpoint and its label mapping. Leave unknown selections to Preparation.',
                  owner.EMBED:'Extract cell embeddings using EpiAgent, EpiZoo or a selected EpiZooCancer or EpiZooX model. EpiZooCancer uses an observed cancer field or an explicitly shared trained label. EpiZooX inherits its target species and assembly. Mapped initialization uses mapped accessible tokens only. Post-trained models use the full target vocabulary.',
                  owner.CLASSIFIER:'Train a supervised cell type classifier on labeled reference scATAC cells.',
@@ -566,7 +590,7 @@ def integration_evaluation_spec():
         seed=arg((int,), 'Scanpy seed. Defaults to the recorded reference seed.', scientific_parameter=True))
     ports = (Consumer('dataset', (member('dataset', 'input_path'),), True,
                       request_sources=(request('input_path', rm('dataset', 'input_path')),),
-                      accepted_upstream_types=('native_matrix_h5ad.v1',), accepted_producers=(owner.RDI, ev.TOOL)),
+                      accepted_upstream_types=('native_matrix_h5ad.v1',), accepted_producers=(owner.RDI, owner.RDI_INFER, ev.TOOL)),
              *(scalar(k, required=k in required) for k in ('output_dir', 'metrics', *optional)))
     outputs = (Producer('evaluation', ev.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')),
                         publication_output_field='metrics_path'),
@@ -586,7 +610,7 @@ def integration_evaluation_spec():
             producer_ports=('evaluation', 'dataset'), describe=pub.describe, publication_record=pub.publication_record,
             reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
         planning=_tool_planning(PlanningToolRole.OPERATION,
-            'Only on request evaluate or compare fixed EpiAgent RDI embeddings. Reuse an accepted reference or the dataset output of integrate_reference_data. Never repeat training for evaluation.',
+            'Only on request evaluate or compare fixed EpiAgent RDI embeddings. Reuse an accepted reference or the dataset output of infer_reference_embeddings. For a new pretrained comparison set zero_shot on inference. Never repeat training for evaluation.',
             'Use metrics for requested analyses only. NMI, ARI, AMI and homogeneity compare Leiden clusters to label_key. Native scIB kBET needs label_key, iLISI only uses recorded batches. UMAP compares selected representations by batch and optionally annotation.',
             'For ordinary PCA, neighbors, Leiden or UMAP use native analysis. For an existing fixed partition use evaluate_cell_clustering.'),
         semantic_planning=SemanticToolSpec(consumer_ports=ports, producer_ports=outputs))

@@ -97,6 +97,8 @@ def native_generate(resource,effective,stage):
     from agent.tools.models import diffusion_runtime
     request=stage/'native.json'
     shared.write(request,dict(model_directory=str(Path(resource['checkpoint']['path']).parent),
+        weights=resource['checkpoint']['path'] if resource.get('source')=='external' else None,
+        architecture=resource.get('architecture'),
         settings=resource['runtime']['settings'],sampling=effective,schedule=resource['schedule'],condition_mapping=resource['condition_mapping']))
     environment=dict(os.environ,PYTHONNOUSERSITE='1',PYTHONDONTWRITEBYTECODE='1',HF_HUB_OFFLINE='1')
     environment.pop('PYTHONPATH',None);environment.pop('PYTHONHOME',None)
@@ -145,7 +147,10 @@ def characteristics(sequences,condition,expected_count):
 
 
 def execute(values,execution_identity=None):
-    args=shared.arguments(values);resource,entry=resolve_model();effective,condition=parameters(args,resource)
+    args=shared.arguments(values)
+    resource,entry = (shared.external_sequence(args,shared.preparation_model('DNA-Diffusion','sequence_generator'))
+                      if args.get('weights_path') else resolve_model())
+    effective,condition=parameters(args,resource)
     root=Path(args['output_dir']);root.mkdir(parents=True,exist_ok=True)
     if any(root.iterdir()):raise ValueError('Generation output is not empty; no overwrite or automatic retry')
     sources=entry['files']
@@ -161,11 +166,11 @@ def execute(values,execution_identity=None):
         summary=dict(status='success',contract_version=CONTRACT,n_sequences=len(rows),requested_sequences=effective['number_of_sequences'],
             condition=condition['condition'],checkpoint_label=condition['label'],condition_index=condition['index'],sequence_length=200,
             valid_alphabet=True,**stats,seed=effective['seed'],guidance_scale=effective['guidance_scale'],sampling_schedule=resource['schedule'],
-            candidate_examples=rows[:12],examples_omitted=max(0,len(rows)-12),model_release=resource['release'],limitations=LIMITATIONS)
+            candidate_examples=rows[:12],examples_omitted=max(0,len(rows)-12),model_release=resource['release'],limitations='External conditional model. Synthetic candidates have no measured activity.' if args.get('weights_path') else LIMITATIONS)
         shared.write(stage/'metadata.json',dict(summary,candidates=rows,
             model={k:resource[k] for k in ('family','release','conditions','condition_mapping','sequence_length','training_domain','license','source')},
             checkpoint={k:v for k,v in resource['checkpoint'].items() if k!='path'},
-            label_provenance=shared.read(resource['metadata']['path']),
+            label_provenance=resource['condition_mapping'] if args.get('weights_path') else shared.read(resource['metadata']['path']),
             software={k:v for k,v in resource['software'].items() if k!='source_root'},runtime=native['receipt']))
         import matplotlib
         matplotlib.use('Agg')
@@ -186,13 +191,14 @@ def verify_generation(path,*,expected_sha256):
     return shared._verify(path,expected_sha256,KIND)
 
 
-def generate_regulatory_sequences(output_dir,condition,number_of_sequences=None,seed=None,guidance_scale=None):
+def generate_regulatory_sequences(output_dir,condition,number_of_sequences=None,seed=None,guidance_scale=None,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None):
     return execute({k:v for k,v in locals().items() if v is not None})
 
 
 def prepare_operation(arguments, context):
     from agent.orchestration.scientific_inputs import ScientificInputRequired,ScientificInputRequirement,ScientificDiagnostic
-    model=shared.preparation_model('DNA-Diffusion','sequence_generator')
+    model=dict(conditions=shared.external_conditions(arguments)[0]) if arguments.get('weights_path') else shared.preparation_model('DNA-Diffusion','sequence_generator')
     if not arguments.get('condition'):
         raise ScientificInputRequired(ScientificInputRequirement('condition','condition','scalar',choices=tuple(model['conditions'])))
     if arguments['condition'] not in model['conditions']:

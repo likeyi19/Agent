@@ -34,7 +34,7 @@ def target(tool, args):
     if tool == 'evaluate_cell_predictions':
         return args.get('evaluation') == 'perturbation_response'
     return tool in _INFERENCE or tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
-                    'integrate_reference_data', 'train_osp_model', 'predict_osp_response', 'predict_pt_response',
+                    'integrate_reference_data', 'train_rdi_model', 'infer_reference_embeddings', 'train_osp_model', 'predict_osp_response', 'predict_pt_response',
                     'build_cell_state_reference', 'evaluate_ccre_knockout', 'train_pt_model', 'train_regulatory_sequence_model')
 
 

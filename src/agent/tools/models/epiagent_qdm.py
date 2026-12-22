@@ -19,25 +19,26 @@ METHODS = {'L2': ('indices_l2', 'squared_l2_distance'), 'cosine': ('indices_cosi
 
 
 def _reference(manifest, result, label=None):
-    training = manifest['training']
-    pins = {Path(row['path']).name: row for row in manifest['files']}
-    training_pin = pins['training.json']
-    if (read(training_pin['path'], training_pin['sha256']) != training
-            or training['files']['model.pth'] != result['model_sha256']):
-        raise ValueError('RDI training manifest or recorded model hash differs')
+    training_sha = None
+    if 'training' in manifest:
+        training = manifest['training']
+        pin = next(row for row in manifest['files'] if Path(row['path']).name == 'training.json')
+        training_sha = pin['sha256']
+        if read(pin['path'], training_sha) != training or training['files']['model.pth'] != result['model_sha256']:
+            raise ValueError('RDI training manifest or recorded model hash differs')
     import h5py
     from anndata.io import read_elem
     with h5py.File(result['analysis_path'], 'r') as handle:
         link = read_elem(handle['uns/epiagent_rdi'])
         if (link['model_sha256'] != result['model_sha256']
-                or link['model_manifest_sha256'] != training_pin['sha256']):
+                or link.get('model_manifest_sha256') != training_sha):
             raise ValueError('Integrated reference does not belong to the selected RDI model and training manifest')
         fields = [label] if label in handle['obs'].attrs['column-order'] else []
         obs = selected_observations(handle, fields)
         embedding = read_elem(handle['obsm'][REFERENCE_KEY])
-        if embedding.shape != (len(obs), 512):
+        if embedding.ndim != 2 or len(embedding) != len(obs):
             raise ValueError('Invalid integrated RDI embedding dimensions')
-        return ad.AnnData(obs=obs, obsm={REFERENCE_KEY: embedding}), training_pin['sha256']
+        return ad.AnnData(obs=obs, obsm={REFERENCE_KEY: embedding}), training_sha
 
 
 def _valid_label(value):
@@ -84,19 +85,17 @@ def _figure(joint, reference, query, columns, root, seed):
         composition({metric:query.obs[col] for metric,col in columns.items()},root,
                     'qdm-composition.png','Query label-transfer composition')
     return dict(method='Scanpy joint UMAP' if neighbors >= 2 else 'Unavailable: fewer than three cells',
-                representation='concatenated 512-dimensional reference and query embeddings',
+                representation='concatenated reference and query embeddings',
                 n_neighbors=neighbors, seed=seed)
 
 
 def map_query(data, frequency, root, options, provenance, manifest, result):
     from epiagent.utils import label_transfer_for_QDM
 
-    training = manifest['training']
+    training = manifest.get('reference',manifest.get('training'))
     label = options['reference_label'] if options['reference_label'] is not None else training['label_column']
     reference, training_sha = _reference(manifest, result, label)
     k = options['k']
-    if not 3 <= options['max_length'] <= training['architecture']['max_rank_embeddings']:
-        raise ValueError('Query sequence length exceeds the supported RDI sequence range')
     original = epiagent_rdi.original_input(data, options, provenance)
     usable = label in reference.obs and all(_valid_label(v) for v in reference.obs[label])
     if options['reference_label'] is not None and not usable:
@@ -110,7 +109,7 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
     inference = {key:options[key] for key in ('batch_size','max_length','is_random','device')}
     values = epiagent.embed(model, sentences, **inference)
     del model
-    if values.shape != (original.n_obs, 512) or not np.isfinite(values).all():
+    if values.shape != (original.n_obs, reference.obsm[REFERENCE_KEY].shape[1]) or not np.isfinite(values).all():
         raise ValueError('Invalid ordered query embeddings')
     original.obsm[QUERY_KEY] = values
     # Each population retains its own ID namespace. The combined object carries no accessibility matrix.
@@ -151,8 +150,8 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
     reference_frequency = training.get('tfidf_frequency_usage',
         'precomputed_input_frequency_unverified' if training['preparation']=='ordered_native_tfidf' else 'applied_managed_frequency')
     provenance.update(rdi_manifest_sha256=result['manifest_sha256'], reference_sha256=result['analysis_sha256'],
-        model_sha256=result['model_sha256'], training_sha256=training_sha, reference_embedding=REFERENCE_KEY,
-        query_embedding=QUERY_KEY, architecture=training['architecture'], training_iterations=training['executed_iterations'],
+        model_sha256=result['model_sha256'], embedding_dim=values.shape[1], reference_embedding=REFERENCE_KEY,
+        query_embedding=QUERY_KEY, architecture=training['architecture'],
         reference_frequency_usage=reference_frequency, vocabulary_sha256=training['resources']['vocabulary']['sha256'],
         managed_frequency_sha256=training['resources']['frequency']['sha256'], n_reference=reference.n_obs,
         n_query=original.n_obs, k=k, methods=methods, reference_label=label or '', transfer_status=metrics['transfer_status'],
@@ -160,6 +159,10 @@ def map_query(data, frequency, root, options, provenance, manifest, result):
         reference_inference={key:training[key] for key in ('max_length','is_random','seed','inference_batch_size')},
         inference_overrides=options['explicit_inference'],
         inference=dict(inference, seed=options['seed'], batch_ids_supplied=False))
+    if training_sha:
+        provenance.update(training_sha256=training_sha,training_iterations=training['executed_iterations'])
+    if training.get('model_source'):
+        provenance['model_source'] = training['model_source']
     original.uns['epiagent_qdm'] = provenance
     original.write_h5ad(root/'query.h5ad')
     write(root/'metrics.json', metrics)

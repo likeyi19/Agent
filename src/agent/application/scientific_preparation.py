@@ -147,7 +147,7 @@ def _field_object(tool, port, arguments, selected, registry, store, *, retained_
         producer, values = selected.get(source.step_id, (None, {}))
         if ((producer == 'extract_cell_embeddings' and tool.name in
                 ('compare_cross_species_cells', 'transfer_cross_species_cell_labels'))
-                or (producer == 'integrate_reference_data' and tool.name == 'evaluate_reference_integration')
+                or (producer in ('integrate_reference_data','infer_reference_embeddings') and tool.name == 'evaluate_reference_integration')
                 or (producer == 'map_query_data' and retained_obs and tool.name == 'evaluate_cell_predictions')):
             source = values.get('input_path')
     observed = observation_source(source, selected, registry, store=store)

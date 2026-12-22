@@ -21,21 +21,20 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
                 architecture=None, classes=None, from_backbone=True, cancer_labels=None):
     from agent.tools.models import epiagent, epizoo
     from agent.tools.models.epizoo_sequence import config_directory
+    from agent.tools.models.weights import state_dict
 
     def load_weights(factory, *args, **options):
         with torch.device('meta'):
             model = factory(*args, **options)
-        model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True), assign=True)
+        model.load_state_dict(state_dict(checkpoint), assign=True)
         return model.to(device)
 
     if package == 'epizoo' and not from_backbone and (
-            architecture in ('EpiZooCancer', 'EpiZooDI') or architecture is None and (config or lora)):
-        from epizoo.train.finetune import LoRAConfig
-        adapters = LoRAConfig(**(lora or {}))
-        model = epizoo.load_trained_model(checkpoint, config, adapters, device,
+            architecture in ('EpiZooCancer', 'EpiZooDI') or architecture is None):
+        model = epizoo.load_trained_model(checkpoint, config, lora, device,
             continuous=architecture == 'EpiZooDI', cancer=architecture == 'EpiZooCancer')
         if lora is not None:
-            model._agent_native_lora = asdict(adapters)
+            model._agent_native_lora = model._agent_lora
         if architecture == 'EpiZooCancer' and cancer_labels is not None:
             from epizoo.data.datasets import encode_cancer_labels
             _, mapping = encode_cancer_labels(cancer_labels, {label:i for i,label in enumerate(cancer_labels)})
@@ -44,8 +43,8 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
             model._agent_cancer_label_mapping = mapping
         return model
     if package == 'epizoo' and architecture == 'EpiZooX':
-        from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
-        return load_weights(EpiZooX, EpiZooXConfig(**config))
+        from agent.tools.models.epizoox import reload
+        return reload(checkpoint, config).to(device)
     if package == 'epizoo' and architecture == 'EpiZooCancer':
         from epizoo.data.datasets import encode_cancer_labels
         _, mapping = encode_cancer_labels(cancer_labels)
@@ -55,7 +54,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
     if package=='epizoo' and architecture=='SEAM':
         from epizoo.models.seam import SEAM, SEAMConfig
         model = SEAM(SEAMConfig(str(config_directory())))
-        model.load_state_dict(torch.load(checkpoint,map_location='cpu',mmap=True,weights_only=True))
+        model.load_state_dict(state_dict(checkpoint))
         return model.to(device)
     if architecture == 'EpiAgent_OSP':
         if package != 'epiagent':
@@ -64,9 +63,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
         return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
     if architecture == 'EpiAgent_BC' and package == 'epiagent':
         from agent.tools.models.epiagent_rdi import load_model
-        if not config or 'batch_num' not in config:
-            raise ValueError('Select the number of reference batches')
-        return load_model(checkpoint, config, device, from_backbone=from_backbone)
+        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
     if architecture == 'classifier' and package == 'epiagent' and not from_backbone:
         from epiagent.model import classifier
         return load_weights(classifier, **config)
@@ -76,18 +73,15 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
         if (architecture == 'EpiAgent_supervised') != (package == 'epiagent'):
             raise ValueError('Classifier model family differs')
         if package == 'epiagent':
-            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=from_backbone)
+            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=from_backbone, config=config)
         elif from_backbone:
             model = epizoo.supervised_from_backbone(epizoo.load_model(checkpoint), len(classes)).to(device)
         else:
-            from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
-            if config['num_classes'] != len(classes):
-                raise ValueError('Class vocabulary and checkpoint head dimensions differ')
-            model = load_weights(EpiZooAnno, EpiZooAnnoConfig(**config))
+            model = epizoo.load_classifier(checkpoint, config, classes, device)
         model._agent_classes = list(classes)
         return model
     if architecture == 'EpiAgent_MSE' and package == 'epiagent':
-        model = epiagent.load_model(checkpoint, device, continuous=not from_backbone)
+        model = epiagent.load_model(checkpoint, device, continuous=not from_backbone, config=config)
         if from_backbone:
             model.criterion_SR = torch.nn.MSELoss()
         return model
@@ -98,10 +92,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
     if package == 'epiagent':
         if lora:
             raise ValueError('EpiAgent has no LoRA constructor')
-        if config and not from_backbone:
-            from epiagent.model import EpiAgent
-            return load_weights(EpiAgent, **config)
-        return epiagent.load_model(checkpoint, device)
+        return epiagent.load_model(checkpoint, device, config=config)
     return epizoo.load_model(checkpoint, device=device)
 
 

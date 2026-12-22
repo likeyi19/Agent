@@ -75,6 +75,22 @@ def tool_specs():
 
     def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract):
         from agent.tools.analysis import sequence_attribution, regulatory_motifs
+        from agent.tools.analysis import sequence_optimization, sequence_generation
+        if name in (sequence_optimization.TOOL,sequence_generation.TOOL):
+            from .model_inputs import model_inputs
+            optional = dict(optional)
+            extension = 'h5' if name == sequence_optimization.TOOL else 'safetensors'
+            files = model_inputs(optional,ports,labels='Conditions in model index order.',weights=(extension,))
+            source_encodings = {**(source_encodings or {}),**files}
+            source_input_types = {**(source_input_types or {}),**dict.fromkeys(files,('attachment',))}
+        if name in (owner.TOOL, sequence_attribution.TOOL):
+            from .model_inputs import model_inputs
+            optional = dict(optional, model_measurement=exact('Measurement predicted by the supplied sequence model.'))
+            ports.append(scalar('model_measurement',required=False))
+            files = model_inputs(optional,ports,labels='Group names in embedding order.',
+                                 weights=('pt','pth','bin','zip','h5') if name == owner.TOOL else ('pt','pth','bin','zip'),group_embeddings=('npy',))
+            source_encodings = {**source_encodings,**files}
+            source_input_types = {**source_input_types,**dict.fromkeys(files,('attachment',))}
         result_artifact = (A.SCATAC_REGULATORY_REGIONS if kind == 'scatac_regulatory_sequences' else
                            A.SEQUENCE_GENERATION if kind == 'regulatory_sequence_generation' else
                            A.SEQUENCE_ATTRIBUTION if kind == sequence_attribution.KIND else
@@ -219,7 +235,7 @@ def tool_specs():
         ('edit_end',(int,), 'Exclusive end of editable interval, default 2114. No edits outside the interval.'),
         ('comparison_weight',(int,float), 'Nonnegative penalty for comparison-cell score increases, default 1. Native objective is target score minus one seventh weighted comparison scores; decreases improve it. Zero maximizes target alone.')):
         options[key] = argument(types,description,scientific_parameter=True)
-    target = argument((str,), 'Exact supported DeepPBMC target condition from the installed model, required. Never substitute unsupported cell types.',scientific_parameter=True,conversational_exact_string=True)
+    target = argument((str,), 'Exact supported DeepPBMC target condition from the selected model, required. Never substitute unsupported cell types.',scientific_parameter=True,conversational_exact_string=True)
     optimize = spec(design.TOOL,design.optimize_regulatory_sequences,dict(output_dir=output,condition=target),options,
         design.RESULT_FIELDS,[source,scalar('output_dir',required=True),scalar('condition',required=True),
             *(scalar(k,required=False) for k in options if k not in sequences)],
@@ -236,13 +252,13 @@ def tool_specs():
         'guidance_scale': argument((int,float), 'Native nonnegative classifier-free guidance weight; default 1. Not predicted activity. Fixed pretrained 50-step schedule.', scientific_parameter=True),
     }
     generate = spec(generation.TOOL,generation.generate_regulatory_sequences,
-        dict(output_dir=output,condition=argument((str,), 'Required exact released DNA-Diffusion condition: GM12878, HepG2, K562 or hESCT0. No arbitrary tissue substitution.', scientific_parameter=True, conversational_exact_string=True)),
+        dict(output_dir=output,condition=argument((str,), 'Exact DNA-Diffusion condition from the selected model. No arbitrary tissue substitution.', scientific_parameter=True, conversational_exact_string=True)),
         generation_options,generation.RESULT_FIELDS,
         [scalar('output_dir',required=True),scalar('condition',required=True),*(scalar(k,required=False) for k in generation_options)],
         [Producer('sequences','dna_sequences.v1',(member('path','sequences_path'),member('sha256','sequences_sha256'))),
          Producer('generation','regulatory_sequence_generation.v1',(member('path','manifest_path'),member('sha256','manifest_sha256')))],
         generation.KIND,generation.execute,'Generate de novo 200-base synthetic regulatory DNA candidates using pretrained native DNA-Diffusion.',
-        ('No DNA upload, scATAC input or genomic reference is required. Use the installed qualified model. A new batch or changed supported condition is an independent generation request.',
+        ('No DNA upload, scATAC input or genomic reference is required. Use the selected model. A new batch or changed supported condition is an independent generation request.',
          'Return exact count, GC, entropy, homopolymers, duplicates, pairwise Hamming diversity, model/condition/sampling provenance, FASTA and figure. These descriptors do not establish biological function or training-set novelty.',
          'Retain sequences and generation results for later comparison and reuse. Optional explicitly requested DHS64 prediction can consume these 200-base sequences with its own native 500-position padding and actual conditions. Never invent 2114-base context for DeepPBMC.'), scientific_contract=generation.scientific_contract, policy=generation.POLICY, preparation_owner=generation.prepare_operation)
     from agent.tools.analysis import sequence_attribution as attribution, regulatory_motifs as motifs

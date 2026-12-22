@@ -89,11 +89,12 @@ def test_observed_osp_sampling_uses_prediction_seed(tmp_path, monkeypatch):
     checkpoint.touch()
     (tmp_path/'manifest.json').write_text('{}')
     pin = file_sha256(checkpoint)
-    parent = dict(arguments=dict(trained_model_path='trained', trained_model_sha256='parent'))
+    parent = dict(arguments=dict(trained_model_path='trained', trained_model_sha256='parent'),
+                  provenance=dict(trained_manifest_sha256='parent',checkpoint_sha256=pin))
     monkeypatch.setattr(rep.OWNERS[rep.OSP_PREDICT].publication, 'selected',
                         lambda *_: (parent, dict(analysis_path=path, analysis_sha256='prediction')))
     monkeypatch.setattr(rep.OWNERS[rep.OSP_TRAIN].publication, 'selected',
-                        lambda *_: ({}, dict(model_path=str(checkpoint), model_sha256=pin)))
+                        lambda *_: ({'training':{'architecture':epiagent_osp.ARCHITECTURE}}, dict(model_path=str(checkpoint), model_sha256=pin)))
     monkeypatch.setattr(epiagent_osp, 'load_model', lambda *a, **kw: None)
     monkeypatch.setattr(inference, 'infer_cell_embeddings', lambda m, d, loader: next(iter(loader)).numpy())
     pred = ad.AnnData(uns=dict(osp_prediction=dict(trained_manifest_sha256='parent', checkpoint_sha256=pin,

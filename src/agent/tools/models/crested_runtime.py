@@ -26,7 +26,9 @@ def main():
     device = settings['device']
     if device != 'cpu' and not torch.cuda.is_available():
         raise RuntimeError('Configured CUDA device is unavailable')
-    model = crested.utils.load_model(config['checkpoint'])
+    model = crested.utils.load_model(config.get('template') or config['checkpoint'])
+    if config.get('template'):
+        model.load_weights(config['checkpoint'])
     model.to(device)
     if model.input_shape != (None, 2114, 4) or model.output_shape != (None, 7):
         raise ValueError('DeepPBMC model shape differs')

@@ -50,7 +50,7 @@ def joint(tmp_path):
         training[role] = dict(identity=dict(scientific_name=species, taxonomy_id=taxonomy), species=species,
                               assembly=assembly, n_features=count)
     record = dict(contract=pub.contract, profile=pub.profile, native_completion='succeeded',
-                  arguments=dict(output_dir=str(root)), training=training)
+                  arguments=dict(output_dir=str(root)), training=training, output_files=[])
     for name in pub.files(record):
         if not (root / name).exists():
             (root / name).write_text(name)
@@ -328,8 +328,33 @@ def test_refinement_confirmation_uses_the_session_ui_locale():
     from agent.application.cluster_refinement import _confirmation_text
 
     assert _confirmation_text('ja-JP', applied=True, paired=True, before=8, after=5) == (
-        'Published the confirmed grouping (8 → 5 groups). Macro-cCRE pairs were published.')
+        '確認済みのグループ分けを公開しました（8 → 5 グループ）。macro-cCRE ペアも公開しました。')
     assert _confirmation_text('en', applied=False, paired=False, before=8, after=8) == (
         'Retained the selected grouping (8 groups).')
     assert _confirmation_text('zh-CN', applied=True, paired=False, before=8, after=5) == (
         '已发布确认的分组（8 → 5 组）。')
+
+
+def test_attached_joint_parameters_and_members_without_training(tmp_path, joint):
+    import anndata as ad
+    from agent.tools._file_identity import file_sha256
+    expected, _ = joint
+    source = tmp_path/'model'
+    config = tmp_path/'species.json'
+    write(config,dict(anchor=dict(species='human',assembly='hg38'),partner=dict(species='zebrafish',assembly='danRer11'),
+                      ccre_offset=6))
+    members = pd.read_csv(source/'joint-members.tsv.gz',sep='\t')
+    files = dict(weights=source/'model.pth', joint_members=source/'joint-members.tsv.gz',model_config=config)
+    for role,key in [('anchor','anchor_vocabulary'),('partner','model_vocabulary')]:
+        regions = members[members.role==role].sort_values('original_index').region
+        files[key] = tmp_path/(role+'.bed')
+        regions.str.split('[:-]',expand=True).to_csv(files[key],sep='\t',header=False,index=False)
+    args = dict(output_dir=str(tmp_path/'attached'))
+    for key, path in files.items():
+        args[key+'_path'] = str(path)
+        args[key+'_sha256'] = file_sha256(path)
+    result = evo.execute(evo.EXTRACT,args,{'fixture':'attached'})
+    evo.OWNERS[evo.EXTRACT].verify_result(args,result)
+    data = ad.read_h5ad(tmp_path/'attached/ccre-embeddings.h5ad')
+    np.testing.assert_array_equal(data.obsm[evo.REPRESENTATION],expected)
+    assert 'model_manifest_sha256' not in data.uns

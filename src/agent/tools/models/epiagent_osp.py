@@ -5,6 +5,7 @@ import anndata as ad
 import h5py
 import numpy as np
 import torch
+from .weights import state_dict, human_config
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import OSP_MEASUREMENT as MEASUREMENT
@@ -19,11 +20,10 @@ ARCHITECTURE = dict(vocab_size=1355449, embedding_dim=512, num_layers=18,
 
 def load_model(checkpoint, config, device, *, from_backbone):
     from epiagent.model import EpiAgent_OSP
-    state = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
-    losses = {arg: state.get(name+'.pos_weight', False) for arg, name in
-              [('pos_weight_for_RLM', 'criterion_RLM'), ('pos_weight_for_CCA', 'criterion_CCA')]}
+    state = state_dict(checkpoint)
+    options = human_config(state, config)
     with torch.device('meta'):
-        model = EpiAgent_OSP(**config, **losses)
+        model = EpiAgent_OSP(**options)
     if from_backbone:
         # Only BCE SR has a weight buffer. DI lacks it, RDI has an extra batch embedding.
         if 'criterion_SR.pos_weight' not in state or 'per_embedding.weight' in state:
@@ -43,8 +43,6 @@ def _annotations(obs, column):
 
 
 def _signals(data, frequency, options, provenance, bindings):
-    if not 2 <= options['max_length'] <= ARCHITECTURE['max_rank_embeddings']:
-        raise ValueError('OSP sequence length must include CLS and SEP and fit the rank embedding')
     external = provenance['preparation'] == 'ordered_native_tfidf'
     method = 'epiagent.preprocessing.global_TFIDF'
     if external:
@@ -154,14 +152,12 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     from agent.tools.training_progress import observe_batch_writes, phase
     from epiagent.dataset import TestCellDatasetForOSP, collate_fn_for_OSP_test
     from epiagent.inference import infer_reconstructed_signals
-    if saved['model_class'] != 'EpiAgent_OSP' or saved['architecture'] != ARCHITECTURE:
-        raise ValueError('Prediction requires the accepted human OSP model architecture')
     if not data.obs_names.is_unique:
         raise ValueError('OSP needs unique Query cell identities')
-    column = options['condition_column'] or saved['condition_column']
-    reference_labels = [saved['resting_label'], saved['stimulated_label']]
-    labels = [options['query_resting_label'] or reference_labels[0],
-              options['query_stimulated_label'] or reference_labels[1]]
+    column = options['condition_column'] or saved.get('condition_column')
+    reference_labels = [saved.get('resting_label'), saved.get('stimulated_label')]
+    labels = [options['query_resting_label'] or reference_labels[0] or 'resting',
+              options['query_stimulated_label'] or reference_labels[1] or 'stimulated']
     if len(set(labels)) != 2:
         raise ValueError('Select distinct resting and stimulated Query labels for the trained contrast')
     population = options['query_population'] or 'by_condition'
@@ -187,10 +183,10 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     type_column = options['cell_type_column'] or saved.get('cell_type_column') or 'cell_type'
     types, annotated = _annotations(data.obs, type_column)
     prediction_types, prediction_annotated = _annotations(query.obs, type_column)
-    reference_complete = saved.get('reference_annotated_cells', saved['reference_cells']) == saved['reference_cells']
-    seen = sorted(set(types).intersection(saved['reference_cell_types']))
+    reference_complete = 'reference_cells' in saved and saved.get('reference_annotated_cells', saved['reference_cells']) == saved['reference_cells']
+    seen = sorted(set(types).intersection(saved.get('reference_cell_types', ())))
     others = sorted(set(types).difference(seen))
-    relationship_status = ('unavailable' if not annotated or not saved['reference_cell_types'] else
+    relationship_status = ('unavailable' if not annotated or not saved.get('reference_cell_types', ()) else
                            'partial' if annotated != data.n_obs or (others and not reference_complete) else 'known')
     relationship = dict(status=relationship_status, prediction_types=prediction_types,
                         annotated_prediction_cells=prediction_annotated, unannotated_prediction_cells=query.n_obs-prediction_annotated,
@@ -205,8 +201,8 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         query_cell_type_column=type_column if type_column in data.obs else None,
         reference_type_relationship=relationship, query_resting_label=labels[0], query_stimulated_label=labels[1],
         resting_label=reference_labels[0], stimulated_label=reference_labels[1],
-        trained_manifest_sha256=options['trained_model_sha256'], base_checkpoint_sha256=saved['checkpoint_sha256'],
-        parent_optimizer_updates=saved['optimizer_updates'], representation='X_epiagent_osp',
+        trained_manifest_sha256=options['trained_model_sha256'], base_checkpoint_sha256=saved.get('checkpoint_sha256'),
+        parent_optimizer_updates=saved.get('optimizer_updates'), representation='X_epiagent_osp',
         embedding_semantics='Trained OSP encoder CLS for resting sentences with additive PER',
         predicted_cells=query.n_obs, observed_stimulated_cells=int((~resting).sum()), measurement=MEASUREMENT)
     path = root/'predicted.h5ad'

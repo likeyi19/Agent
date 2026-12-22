@@ -778,6 +778,8 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.OSP_TRAIN: "OSP stimulation model",
     representation.OSP_PREDICT: "Predicted stimulated TF-IDF",
     representation.QDM: "Query mapped to the integrated RDI reference",
+    representation.RDI_TRAIN: "Fine-tuned EpiAgent batch correction model",
+    representation.RDI_INFER: "Integrated reference embeddings",
     representation.RDI: "Integrated reference and RDI model",
     representation.TRAIN: "Model training checkpoint",
     **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
@@ -1230,7 +1232,7 @@ def report_fact_fields(tool_name, raw_facts):
     if tool_name == 'evaluate_regulatory_predictions' and 'evaluation_level' in raw_facts:
         fields = (*fields, 'evaluation_level')
     if tool_name in representation.OWNERS:
-        fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
+        fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_source', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
                                          'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'batch_label', 'label_column', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
         fields += tuple(key for key in ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping',
                                         'cancer_label_counts', 'parent_model_sha256') if key in raw_facts)
@@ -1860,6 +1862,8 @@ def _render_summary(
         representation.OSP_TRAIN: "Stimulation model and reference matches saved",
         representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
         representation.QDM: "Ordered query mapping and neighbor evidence saved",
+        representation.RDI_TRAIN: "Fine-tuned EpiAgent batch correction model",
+        representation.RDI_INFER: "Integrated reference embeddings",
         representation.RDI: "Integrated reference and batch-correction model saved",
         ccre_evolution.EXTRACT: "Complete cCRE identity parameters and genomic membership saved",
         ccre_evolution.LANDSCAPE: "Louvain assignments, UMAP and joint token composition saved",

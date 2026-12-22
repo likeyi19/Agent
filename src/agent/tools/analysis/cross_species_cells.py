@@ -203,9 +203,9 @@ def execute(tool, args, identity):
         prov = manifest['provenance']
         if prov.get('vocabulary_kind') != 'joint' or prov.get('dataset_role') != role:
             raise ValueError('Select a joint-model embedding for the '+role+' role.')
-        model_ids.add((prov['parent_manifest_sha256'],prov['checkpoint_sha256']))
+        model_ids.add((prov.get('parent_manifest_sha256'),prov.get('joint_members_sha256'),prov['checkpoint_sha256']))
         item = ad.read_h5ad(path)
-        lineage[role] = {k:prov[k] for k in ('species','assembly','source_sha256','df_sha256')}
+        lineage[role] = {k:prov[k] for k in ('species','assembly','source_sha256','df_sha256','df_source') if k in prov}
         col = opts.get(role+'_label')
         if tool == COMPARE and col is None and 'cell_type' in item.obs:
             col = 'cell_type'
@@ -241,9 +241,15 @@ def execute(tool, args, identity):
     if any(v is not None for v in colors):
         palette['labels'] = colors
     info = compare(data,root,opts,palette) if tool==COMPARE else transfer(data,groups,root,opts)
-    parent, checkpoint = model_ids.pop()
-    info.update(parent_manifest_sha256=parent, checkpoint_sha256=checkpoint, populations=lineage)
-    data.uns['joint_model'] = dict(manifest_sha256=parent, checkpoint_sha256=checkpoint, populations=lineage)
+    parent, members, checkpoint = model_ids.pop()
+    common = dict(checkpoint_sha256=checkpoint,populations=lineage)
+    if members:
+        common['joint_members_sha256'] = members
+    info.update(**common)
+    data.uns['joint_model'] = dict(common)
+    if parent:
+        info['parent_manifest_sha256'] = parent
+        data.uns['joint_model']['manifest_sha256'] = parent
     data.write_h5ad(root/'cells.h5ad')
     write(root/'metrics.json', info)
     names = sorted(p.name for p in root.iterdir())

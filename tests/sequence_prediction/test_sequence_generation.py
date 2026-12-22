@@ -127,13 +127,15 @@ def test_generation_publication_reuse_downloads_and_restart(tmp_path,native,monk
     with pytest.raises(ValueError):owner.verify_generation(result['manifest_path'],expected_sha256=result['manifest_sha256'])
 
 
-@pytest.mark.parametrize('bad_loading',[False,True])
-def test_native_batch_remainder_calls_no_discard(tmp_path,monkeypatch,bad_loading):
+@pytest.mark.parametrize('bad_loading,external',[(False,False),(True,False),(False,True)])
+def test_native_batch_remainder_calls_no_discard(tmp_path,monkeypatch,bad_loading,external):
     """Exercise real adapter control flow with a fake native API, including strict loading."""
     import sys,types,json
     from agent.tools.models import diffusion_runtime
     calls=[]
     class Pretrained:
+        def __init__(self,config):
+            self.model = SimpleNamespace(load_state_dict=lambda state: loaded.append(state))
         @staticmethod
         def from_pretrained(*a,**k):return SimpleNamespace(model=None),dict(missing_keys=['unloaded.weight'] if bad_loading else [],unexpected_keys=[],mismatched_keys=[],error_msgs=[])
     class Diffusion:
@@ -143,14 +145,18 @@ def test_native_batch_remainder_calls_no_discard(tmp_path,monkeypatch,bad_loadin
         def parameters(self):return ()
     def sample(model,**kw):
         calls.append((kw['number_of_samples'],kw['sample_bs']))
-        Path('data/outputs/K562_ENCLB843GMH.txt').write_text('\n'.join(['ACGT'*50]*kw['number_of_samples']))
-    for module,values in [('dnadiffusion.models.pretrained_unet',{'PretrainedUNet':Pretrained}),('dnadiffusion.models.diffusion',{'Diffusion':Diffusion}),('dnadiffusion.utils.sample_util',{'create_sample':sample})]:
+        label = kw['conditional_numeric_to_tag'][kw['cell_type']]
+        Path(f'data/outputs/{label}.txt').write_text('\n'.join(['ACGT'*50]*kw['number_of_samples']))
+    loaded = []
+    for module,values in [('dnadiffusion.models.pretrained_unet',{'PretrainedUNet':Pretrained,'UNetConfig':dict}),
+                          ('safetensors.torch',dict(load_file=lambda path:{'layer':path})),('dnadiffusion.models.diffusion',{'Diffusion':Diffusion}),('dnadiffusion.utils.sample_util',{'create_sample':sample})]:
         m=types.ModuleType(module);m.__dict__.update(values);monkeypatch.setitem(sys.modules,module,m)
     monkeypatch.setattr(diffusion_runtime.importlib.metadata,'version',lambda _: 'simulated')
     request=tmp_path/'native.json'
     request.write_text(json.dumps(dict(settings=dict(threads=1,device='cpu',batch_size=4),
         sampling=dict(seed=1,condition_index=3,number_of_sequences=7,guidance_scale=1.),
-        schedule=owner.SCHEDULE,condition_mapping=owner.MAPPING,model_directory='simulated')))
+        schedule=owner.SCHEDULE,condition_mapping=owner.MAPPING,model_directory='simulated',
+        weights='model.safetensors' if external else None,architecture={})))
     if bad_loading:
         with pytest.raises(ValueError,match='did not load exactly'):diffusion_runtime.main(request)
         assert not calls and not request.with_suffix('.result.json').exists()
@@ -158,6 +164,10 @@ def test_native_batch_remainder_calls_no_discard(tmp_path,monkeypatch,bad_loadin
     diffusion_runtime.main(request)
     result=json.loads(request.with_suffix('.result.json').read_text())
     assert calls==[(4,4),(3,3)] and len(result['sequences'])==7
+    if external:
+        assert loaded == [{'layer':'model.safetensors'}]
+        assert result['receipt']['loading'] == dict(source='external',format='safetensors',strict=True)
+        assert 'from_pretrained' not in result['receipt']['native_api']
 
 
 def test_cancellation_terminates_native_process_without_publication(tmp_path,monkeypatch):

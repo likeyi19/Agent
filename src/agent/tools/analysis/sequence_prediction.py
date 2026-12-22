@@ -95,6 +95,49 @@ def library():
     return value
 
 
+def external_conditions(args):
+    from .model_inputs import configuration, need, ordered
+    info = configuration(args)
+    mapping = info.get('condition_mapping',())
+    values = ordered(args.get('model_labels'), info.get('conditions'), info.get('classes'),
+                     [item['condition'] for item in sorted(mapping,key=lambda row:row['index'])])
+    if not values:
+        need(args,'model_labels','Supply the ordered conditions predicted by these weights.')
+    return values, info
+
+
+def external_sequence(args, resource):
+    """Keep the operator's runtime and trusted implementation. Only read uploaded parameters."""
+    from .model_inputs import attachments
+    from agent.tools._file_identity import pins
+    labels, info = external_conditions(args)
+    expected = attachments(args)
+    if resource['family'] != 'DNA-Diffusion':
+        template = resource['checkpoints'][0]
+        expected[template['path']] = template['sha256']
+    sources = pins(expected)
+    if any(row['sha256'] != expected[row['path']] for row in sources):
+        raise ValueError('Sequence model source changed')
+    weights = next(row for row in sources if row['path'] == args['weights_path'])
+    model = dict(resource, source='external',release='external',training_domain='unknown',
+                 training_assembly='unknown',license='unknown',conditions=labels)
+    if resource['family'] == 'DNA-Diffusion':
+        indices = sorted(row['index'] for row in info.get('condition_mapping',())) or range(1,len(labels)+1)
+        if len(indices) != len(labels) or len(set(indices)) != len(indices):
+            raise ValueError('Conditional indices differ from the selected label axis.')
+        model.update(checkpoint=weights, architecture=info['architecture'],
+            condition_mapping=[dict(index=i,condition=c,label=c) for i,c in zip(indices,labels)])
+    else:
+        # Instantiate only the managed architecture, never deserialize a user Keras model.
+        import h5py
+        with h5py.File(weights['path'], 'r') as handle:
+            legacy = 'layer_names' in handle.attrs or 'model_weights' in handle
+        if len(labels) != len(resource['conditions']):
+            raise ValueError('Label count differs from the native model output axis.')
+        model.update(template=template['path'], checkpoints=[weights], legacy_hdf5=legacy)
+    return model, dict(files=sources)
+
+
 def resolve_model():
     lib = library()
     choices = [r for r in lib.entries() if r['kind'] == 'sequence_predictor' and r['resource']['family'] == 'DHS64']
@@ -261,6 +304,16 @@ def records(args, *, context_bases=500, exact_length=False, max_records=10000, e
     return rows, sorted(sources, key=lambda r: r['path']), reference
 
 
+def keras_checkpoints(resource, stage):
+    paths = [row['path'] for row in resource['checkpoints']]
+    if not resource.get('template'):
+        return paths
+    # Keras chooses the HDF5 loader by suffix. Managed uploads may have opaque names.
+    alias = stage / ('external.h5' if resource['legacy_hdf5'] else 'external.weights.h5')
+    alias.symlink_to(Path(paths[0]).resolve())
+    return [str(alias)]
+
+
 def native_predict(resource, rows, stage):
     from agent.tools.models import dhs64_runtime
     settings = resource['runtime']['settings']
@@ -269,7 +322,7 @@ def native_predict(resource, rows, stage):
         raise ValueError('Invalid configured execution settings')
     request = stage / 'native.json'
     write(request, dict(source_root=resource['software']['source_root'], settings=settings,
-        checkpoints=[r['path'] for r in resource['checkpoints']], sequences=[r['sequence'] for r in rows]))
+        template=resource.get('template'), checkpoints=keras_checkpoints(resource, stage), sequences=[r['sequence'] for r in rows]))
     environment = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
                        TF_CPP_MIN_LOG_LEVEL='2')
     environment.pop('PYTHONPATH', None); environment.pop('PYTHONHOME', None)
@@ -292,7 +345,7 @@ def native_predict(resource, rows, stage):
         raise RuntimeError('Native DHS64 runtime failed; no model, device or objective was substituted')
     with np.load(request.with_suffix('.npz'), allow_pickle=False) as data:
         folds = data['folds']
-    if (folds.shape != (3, 2, len(rows), 64) or not np.isfinite(folds).all()
+    if (folds.shape != (len(resource['checkpoints']), 2, len(rows), len(resource['conditions'])) or not np.isfinite(folds).all()
             or np.any(folds[:, 1] < 0) or np.any(folds[:, 1] > 1)):
         raise ValueError('Native DHS64 head dimensions, finite values or sigmoid bounds differ')
     receipt = read(request.with_suffix('.receipt.json'))
@@ -310,15 +363,17 @@ def execute(values, execution_identity=None):
             'sequence_model_path', 'sequence_model_resource', 'region', 'groups', 'window_size', 'step_size',
             'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius')):
         raise ValueError('The supplied sequence-model settings require EpiZooSeq')
-    resource, entry = resolve_model()
+    resource,entry = (external_sequence(args,preparation_model('DHS64','sequence_predictor'))
+                      if args.get('weights_path') else resolve_model())
     head = args.get('head', 'continuous')
     if head not in MEASUREMENTS:
         raise ValueError('Choose continuous DNase signal or binary peak-call head')
     condition = args.get('condition')
     labels = resource['conditions']
+    folds_used = [0] if args.get('weights_path') else [0,1,3]
     if condition is not None and condition not in labels:
         raise ValueError('Requested condition is not an exact DHS64 biosample; no substitute was selected')
-    indices = [labels.index(condition)] if condition is not None else list(range(64))
+    indices = [labels.index(condition)] if condition is not None else list(range(len(labels)))
     rows, sources, reference = records(args)
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
@@ -334,8 +389,8 @@ def execute(values, execution_identity=None):
             for j, index in enumerate(indices):
                 scores.append(dict(sequence_id=row['sequence_id'], original_header=row['original_header'],
                     sequence_sha256=row['sequence_sha256'], condition_index=index, condition=labels[index],
-                    measurement=MEASUREMENTS[head], mean=float(mean[i, j]), fold_std=float(std[i, j]),
-                    **{f'fold_{fold}':float(selected[f, i, j]) for f, fold in enumerate((0, 1, 3))}))
+                    measurement=MEASUREMENTS[head], mean=float(mean[i, j]), fold_std=float(std[i, j]) if len(folds_used)>1 else None,
+                    **{f'fold_{fold}':float(selected[f, i, j]) for f, fold in enumerate(folds_used)}))
         write(stage / 'sequence-records.json', rows)
         with (stage / 'sequences.fasta').open('x') as stream:
             for row in rows: stream.write(f">{row['original_header']}\n{row['sequence']}\n")
@@ -345,15 +400,15 @@ def execute(values, execution_identity=None):
         np.savez(stage / 'predictions.npz', folds=folds)
         summary = dict(status='success', contract_version=CONTRACT, n_sequences=len(rows),
             n_conditions=len(indices), conditions=[labels[i] for i in indices], head=head,
-            measurement=MEASUREMENTS[head], folds=[0, 1, 3], score_min=float(mean.min()),
+            measurement=MEASUREMENTS[head], folds=folds_used, score_min=float(mean.min()),
             score_max=float(mean.max()), score_examples=[{k:v for k,v in s.items() if k != 'original_header'} for s in scores[:12]],
             examples_omitted=max(0, len(scores)-12), model_release=resource['release'],
             normalization='Uppercase ACGT; native left placement followed by zero vectors to 500 positions; no truncation',
-            limitations=LIMITATIONS)
+            limitations='Single external DHS64 model. Fold dispersion is unavailable.' if args.get('weights_path') else LIMITATIONS)
         metadata = dict(summary, model={k:resource[k] for k in ('family', 'release', 'conditions', 'measurements',
             'context_bases', 'padding', 'training_assembly', 'training_domain', 'license', 'source')},
             checkpoints=[{k:v for k,v in r.items() if k != 'path'} for r in resource['checkpoints']],
-            condition_metadata_sha256=resource['metadata']['sha256'],
+            condition_metadata_sha256=args.get('model_config_sha256') if args.get('weights_path') else resource['metadata']['sha256'],
             sequence_records=[dict(sequence_id=r['sequence_id'],sequence_sha256=r['sequence_sha256'],
                 length=len(r['sequence']),native_zero_padding=r['native_zero_padding'],
                 **({'interval':r['interval']} if 'interval' in r else {})) for r in rows],
@@ -370,7 +425,7 @@ def execute(values, execution_identity=None):
         ax = fig.subplots(); plot = ax.imshow(mean[:30], aspect='auto', cmap='viridis')
         ax.set_yticks(range(min(len(rows),30)), [r['sequence_id'] for r in rows[:30]])
         ax.set_xticks(range(len(indices)), [labels[i] for i in indices], rotation=90, fontsize=7)
-        ax.set_title(f'DHS64 {head}: fold mean; first {min(len(rows),30)} sequences')
+        ax.set_title(f'DHS64 {head} · {min(len(rows),30)} sequences')
         fig.colorbar(plot, ax=ax, label=MEASUREMENTS[head]); fig.tight_layout()
         fig.savefig(stage / 'scores.png', dpi=120)
         cancellation_checkpoint()
@@ -506,7 +561,9 @@ def predict_regulatory_sequences(output_dir, sequence_path=None, sequence_sha256
                                   condition=None, head=None, assembly=None, sequence_index=None, method=None,
                                   sequence_model_path=None, sequence_model_sha256=None, sequence_model_resource=None,
                                   species=None, region=None, window_size=None, step_size=None, groups=None, genome_resource=None,
-                                  max_tokens=None, batch_size=None, device=None, use_amp=None, coverage_radius=None):
+                                  max_tokens=None, batch_size=None, device=None, use_amp=None, coverage_radius=None, weights_path=None, weights_sha256=None,
+        group_embeddings_path=None, group_embeddings_sha256=None, model_config_path=None,
+        model_config_sha256=None, model_labels=None, model_measurement=None):
     return execute({k: v for k, v in locals().items() if v is not None})
 
 
@@ -671,8 +728,11 @@ def prepare_sequence_input(arguments, context, *, epizoo=False):
 
 
 def epizoo_selected(arguments):
+    if arguments.get('weights_path') and not arguments.get('method'):
+        import h5py
+        return not h5py.is_hdf5(arguments['weights_path'])
     return arguments.get('method') == 'epizooseq' or (arguments.get('method') is None and
-                any(arguments.get(field) is not None for field in ('sequence_model_path', 'sequence_model_resource')))
+                any(arguments.get(field) is not None for field in ('sequence_model_path', 'sequence_model_resource','weights_path')))
 
 
 def prepare_operation(arguments, context):
@@ -680,7 +740,7 @@ def prepare_operation(arguments, context):
         from .epizoo_sequence import prepare_prediction
         return prepare_prediction(arguments, context)
     values=prepare_sequence_input(arguments,context)
-    model=preparation_model('DHS64','sequence_predictor')
+    model=dict(conditions=external_conditions(arguments)[0]) if arguments.get('weights_path') else preparation_model('DHS64','sequence_predictor')
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     if values.get('condition') is not None and values['condition'] not in model['conditions']:
         raise ScientificDiagnostic('SEQUENCE_CONDITION_UNSUPPORTED','The supplied condition is not an exact qualified DHS64 condition.')

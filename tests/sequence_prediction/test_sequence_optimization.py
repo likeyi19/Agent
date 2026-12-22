@@ -177,7 +177,8 @@ def test_native_figure_inventory_and_completion_relationship(tmp_path,native):
     views=[SimpleNamespace(source=SimpleNamespace(output_locator=dict(run_id=locator.run_id,
         step_id=locator.step_id,accepted_step_sha256=locator.accepted_step_sha256)))]
     figures,matching=_presentation_context(app.sessions,'design',dict(completion_run_id=turn.run_id,
-        completion_delivery=dict(visualization='delivered',requested=['visualization'])),views,[])
+        completion_delivery=dict(visualization='delivered',requested=['visualization'],
+            figure_relationships=_figure_relationships(state,figures,figures))),views,[])
     assert len(matching)==1
     relationship=_figure_relationships(state,figures,matching)[0]
     assert relationship['satisfies_request'] and relationship['download']['status']=='available_with_response'

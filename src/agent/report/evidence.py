@@ -1205,7 +1205,7 @@ def _prepare_evidence(
                     overlap = measured.get('mapping_overlap') or {}
                     facts.update({k: overlap[k] for k in ('lifted_targets','selected_overlap_bp_median')
                                   if overlap.get(k) is not None})
-                facts.update({k: measured[k] for k in ('assembly','model_state','strategy','n_features','embedding_dim','mapped_features','mapped_fraction','unique_reference_features','vocabulary_origin','requested_iterations','optimizer_updates','executed_iterations','amp_skipped_updates','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens','preparation') if measured.get(k) is not None})
+                facts.update({k: measured[k] for k in ('assembly','model_source','model_state','strategy','n_features','embedding_dim','mapped_features','mapped_fraction','unique_reference_features','vocabulary_origin','requested_iterations','optimizer_updates','executed_iterations','amp_skipped_updates','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens','preparation') if measured.get(k) is not None})
             if step.tool_name in representation.cross.KINDS:
                 info = manifest['provenance']
                 if step.tool_name == representation.cross.COMPARE:
@@ -1274,7 +1274,13 @@ def _prepare_evidence(
                     pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
                     scores = read(pin['path'], pin['sha256'])
                     facts['mapping_metrics'] = {k:v for k,v in scores.items() if k not in ('provenance','versions')}
-                    facts['embedding_dim'] = 512
+                    facts['embedding_dim'] = manifest['provenance'].get('embedding_dim',512)
+                elif step.tool_name == representation.RDI_INFER:
+                    reference = manifest['reference']
+                    facts.update({k:reference[k] for k in ('batch_label','label_column','embedding_dim')})
+                    facts['representations'] = ['X_epiagent_rdi']
+                    if 'zero_shot_source' in reference:
+                        facts['representations'].append('X_epiagent_zero_shot')
                 else:
                     import h5py
                     with h5py.File(step_result.result['analysis_path'], 'r') as handle:
@@ -1291,8 +1297,10 @@ def _prepare_evidence(
                         facts['model_state'] = _checkpoint_training_state(training)
                         if 'optimizer_updates' in training:
                             facts['checkpoint_optimizer_updates'] = training['optimizer_updates']
-                    else:
+                    elif not arguments.get('weights_path'):
                         facts['model_state'] = ('training_completed_updates_unrecorded' if manifest['provenance'].get('classifier') == 'external_classifier' else 'pretrained')
+                if manifest['provenance'].get('model_source') == 'external':
+                    facts.update(model_source='external',checkpoint_sha256=manifest['provenance']['checkpoint_sha256'])
                 if representation.cancer.is_cancer(manifest['provenance']):
                     facts.update({key: manifest['provenance'][key] for key in
                         ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping', 'cancer_label_counts',

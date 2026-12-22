@@ -214,6 +214,7 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
                                                                    check=lambda entry: entry['resource']))
     training = dict(model_resource='base', method='epiagent', species='human', resources=dict(checkpoint=checkpoint),
                     annotation_resources=dict(hgnc='c'*64), supervised=['ATF1'], graph=dict(genes=['ATF1'], hgnc=dict(ATF1='HGNC:783')))
+    monkeypatch.setattr(owner,'_model_owner',lambda *_:owner.OWNERS[owner.MODEL_SOURCE[consumer]])
     monkeypatch.setitem(owner.OWNERS, owner.MODEL_SOURCE[consumer], SimpleNamespace(
         load=lambda path, pin: (dict(training=training, result=dict(n_cells=64)), pin)))
     context = SimpleNamespace(tool=SimpleNamespace(name=consumer), step_id='query',

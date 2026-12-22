@@ -139,6 +139,8 @@ def bind_output(store, registry, run_id, step_id, port_name):
 
 # Additional views of the same publication, with their own Registry ports.
 _COMPANION_PORTS = {
+    ('infer_reference_embeddings','model'): 'dataset',
+    ('infer_reference_embeddings','dataset'): 'model',
     ('integrate_reference_data', 'model'): 'dataset',
     ('integrate_reference_data', 'dataset'): 'model',
     ('evaluate_reference_integration', 'evaluation'): 'dataset',
@@ -158,9 +160,11 @@ def failed_step_inputs(state, registry):
         return {}
     steps = {s.step_id: s for s in state.steps}
     inputs = {}
-    for planned in state.plan.steps:
+    # Follow only actual verified dependencies, including a trainer behind inference.
+    upstream = set()
+    for planned in reversed(state.plan.steps):
         failed = steps.get(planned.step_id)
-        if (failed is None or failed.status is not StepStatus.FAILED
+        if (failed is None or (failed.status is not StepStatus.FAILED and planned.step_id not in upstream)
                 or failed.tool_name != planned.tool_name or not failed.resolved_arguments):
             continue
         for key, ref in planned.arguments.items():
@@ -175,6 +179,7 @@ def failed_step_inputs(state, registry):
             if (not verification or not verification.passed
                     or (verification.artifact_authority or {}).get('schema_version') != 2):
                 continue
+            upstream.add(source.step_id)
             spec = registry.get(source.tool_name)
             hooks = spec.scientific_authority
             if hooks is None or not hooks.independent_active_publications:

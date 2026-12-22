@@ -3,7 +3,6 @@ from dataclasses import asdict
 from pathlib import Path
 from zipfile import ZipFile
 import json
-import shutil
 
 from agent.tools._file_identity import file_closure
 
@@ -45,7 +44,7 @@ def bundle_metadata(path):
 
 def build_model(embeddings, architecture, *, checkpoint=None, seam=None):
     import numpy as np
-    import torch
+    from .weights import state_dict
     from epizoo.models.epizoo_seq import EpiZooSeq, EpiZooSeqConfig
 
     if (checkpoint is not None) == (seam is not None):
@@ -53,10 +52,16 @@ def build_model(embeddings, architecture, *, checkpoint=None, seam=None):
     embeddings = np.asarray(embeddings, dtype=np.float32)
     if embeddings.ndim != 2 or not min(embeddings.shape) or not np.isfinite(embeddings).all():
         raise ValueError('Cell-group embeddings must be a finite, nonempty two-dimensional matrix')
-    cfg = EpiZooSeqConfig(cfg_path=str(config_directory()), **architecture)
+    state = state_dict(checkpoint or seam)
+    options = {k:architecture[k] for k in ('seq_emb_dim','hidden_dim','dropout','trust_remote_code') if k in architecture}
+    if checkpoint is not None and 'head.0.weight' in state:
+        width, inputs = state['head.0.weight'].shape
+        options.setdefault('hidden_dim',width)
+        options.setdefault('seq_emb_dim',inputs-embeddings.shape[1])
+    cfg = EpiZooSeqConfig(cfg_path=str(config_directory()), **options)
     model = EpiZooSeq(embeddings, cfg)
     receiver = model if checkpoint is not None else model.seam
-    receiver.load_state_dict(torch.load(checkpoint or seam, map_location='cpu', weights_only=True))
+    receiver.load_state_dict(state)
     return model
 
 
@@ -67,21 +72,16 @@ def load_bundle(path, directory, metadata):
     identity = config_identity(config_directory())
     if metadata['tokenizer'] != identity:
         raise ValueError('This model requires the matching pinned SEAM configuration and tokenizer')
-    checkpoint = directory / 'reload.pth'
     with ZipFile(path) as bundle:
         for name, sha in identity.items():
             if hashlib.sha256(bundle.read('SEAM_config/' + name)).hexdigest() != sha:
                 raise ValueError('Bundled SEAM configuration differs from the declared identity')
         with bundle.open('group-embeddings.npy') as stream:
             embeddings = np.load(stream, allow_pickle=False)
-        with bundle.open('checkpoint.pth') as source, checkpoint.open('xb') as destination:
-            shutil.copyfileobj(source, destination)
-    try:
         if len(embeddings) != len(metadata['groups']):
             raise ValueError('Fixed embedding rows differ from the model group axis')
-        return build_model(embeddings, metadata['architecture'], checkpoint=checkpoint)
-    finally:
-        checkpoint.unlink()
+        with bundle.open('checkpoint.pth') as source:
+            return build_model(embeddings, metadata['architecture'], checkpoint=source)
 
 
 def save_bundle(path, model, checkpoint, groups, measurement, species, max_tokens):

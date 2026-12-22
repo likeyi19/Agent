@@ -22,16 +22,32 @@ def main(request_path):
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
-    pretrained, loading = PretrainedUNet.from_pretrained(request['model_directory'],
-        local_files_only=True, output_loading_info=True)
-    if any(loading.get(k) for k in ('missing_keys','unexpected_keys','mismatched_keys','error_msgs')):
-        raise ValueError('Pretrained checkpoint did not load exactly')
+    if request.get('weights'):
+        from dnadiffusion.models.pretrained_unet import UNetConfig
+        from safetensors.torch import load_file
+        config = UNetConfig(**{k:v for k,v in request['architecture'].items()
+            if k in ('dim','dim_mults','init_dim','resnet_block_groups','num_classes','channels')})
+        pretrained = PretrainedUNet(config)
+        state = load_file(request['weights'])
+        receiver = pretrained if any(k.startswith('model.') for k in state) else pretrained.model
+        receiver.load_state_dict(state)
+        loading = dict(source='external', format='safetensors', strict=True)
+        loader = 'PretrainedUNet + load_state_dict'
+    else:
+        loader = 'PretrainedUNet.from_pretrained'
+        pretrained, loading = PretrainedUNet.from_pretrained(request['model_directory'],
+            local_files_only=True, output_loading_info=True)
+        if any(loading.get(k) for k in ('missing_keys','unexpected_keys','mismatched_keys','error_msgs')):
+            raise ValueError('Pretrained checkpoint did not load exactly')
     model = Diffusion(pretrained.model, **request['schedule']).to(settings['device']).eval()
     if any(p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError('Qualified sampling requires float32 pretrained parameters')
     random.seed(sampling['seed']); np.random.seed(sampling['seed']); torch.manual_seed(sampling['seed'])
     mapping = {r['index']:r['label'] for r in request['condition_mapping']}
     label = mapping[sampling['condition_index']]
+    if request.get('weights'):
+        # The native sampler writes a file named after its tag. Never use user text as a path.
+        label = mapping[sampling['condition_index']] = 'sample'
     count, batch = sampling['number_of_sequences'], settings['batch_size']
     full, remainder = divmod(count, batch)
     # Each native call receives an exactly divisible count. No oversampling,
@@ -58,7 +74,7 @@ def main(request_path):
                   ('dnadiffusion','torch','transformers','safetensors','numpy')},
         device=str(model.device),device_name=torch.cuda.get_device_name(model.device) if model.device.type=='cuda' else platform.processor(),
         precision='float32; TF32 disabled; no autocast',
-        native_api='PretrainedUNet.from_pretrained -> Diffusion -> create_sample')
+        native_api=loader + ' -> Diffusion -> create_sample')
     path.with_suffix('.result.json').write_text(json.dumps(dict(sequences=sequences,receipt=receipt),allow_nan=False))
 
 

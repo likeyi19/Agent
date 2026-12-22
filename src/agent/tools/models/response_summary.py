@@ -7,9 +7,9 @@ def verify_scale(data, provenance, saved, bindings):
     """Measured baseline and learned targets must use the same native IDF."""
     for key in ('frequency','vocabulary'):
         expected = bindings[key]['sha256']
-        if saved[key+'_sha256'] != expected or data.uns.get(key+'_sha256',expected) != expected:
+        if saved.get(key+'_sha256',expected) != expected or data.uns.get(key+'_sha256',expected) != expected:
             raise ValueError('Prediction and training TF-IDF resources differ')
-    comparable = True
+    comparable = 'frequency_sha256' in saved or 'frequency' in saved.get('resources', {})
     for metadata in (saved, provenance):
         if metadata.get('preparation') == 'ordered_native_tfidf':
             supplied = metadata.get('supplied_preprocessing_identity', {})

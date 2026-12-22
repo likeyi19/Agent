@@ -301,17 +301,12 @@ def _observed_embeddings(predicted, truth, args, original, pins):
     manifest, output = owner.selected(path, sha)
     if output['analysis_path'] != args['input_path'] or output['analysis_sha256'] != pins[args['input_path']]:
         raise ValueError('Joint projection requires the accepted OSP prediction')
-    parent = manifest['arguments']['trained_model_path']
-    pin = manifest['arguments']['trained_model_sha256']
-    from agent.tools._file_identity import checked_file
-    _, trained = OWNERS[OSP_TRAIN].publication.selected(parent, pin)
-    checked_file(trained['model_path'], trained['model_sha256'])
-    if pin != provenance['trained_manifest_sha256'] or trained['model_sha256'] != provenance['checkpoint_sha256']:
-        raise ValueError('Observed embeddings require the exact trained prediction encoder')
-    pins.update({str(path): sha, parent: pin, trained['model_path']: trained['model_sha256']})
+    from .model_inputs import prediction_encoder
+    checkpoint, model_info = prediction_encoder(manifest,pins)
+    pins[str(path)] = sha
     _, sentences = prepare_sentences(truth, None, dict(preparation='ordered_native_tfidf'))
     device = provenance['device']
-    model = epiagent_osp.load_model(trained['model_path'], epiagent_osp.ARCHITECTURE, device, from_backbone=False)
+    model = epiagent_osp.load_model(checkpoint, model_info['architecture'], device, from_backbone=False)
     np.random.seed(int(provenance['seed']))
     values = epiagent.embed(model, sentences, device=device, batch_size=int(provenance['batch_size']),
         max_length=int(provenance['max_length']), is_random=True, phase='stimulated_embeddings')

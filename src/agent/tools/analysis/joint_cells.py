@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 import pandas as pd
 
-from agent.tools._file_identity import file_closure, snapshots
+from agent.tools._file_identity import pins as file_pins, snapshots
 from agent.tools.data.authority_context import current
 from agent.tools.data.model_ccre_matrix import measured_input
 from agent.tools.models import epizoox
@@ -60,16 +60,23 @@ def compatible_roles(record, selected_role, *claims):
     return roles
 
 
+def check_member_axis(members, role, names):
+    rows = members.loc[members.role == role].set_index('original_index')
+    if (not rows.index.is_unique or len(rows) != len(names)
+            or not np.array_equal(rows.region.reindex(range(len(names))).to_numpy(), names)):
+        raise ValueError('Joint membership differs from the ordered ' + role + ' vocabulary.')
+
+
 def apply_model(tool, root, record, pins, opts, sources, digests):
     from epizoo.data.processing import compute_document_frequency
     from .peak_h5ad import scientific_properties
     training = tool == POSTTRAIN
-    if not training and record['model_state'] != 'posttrained':
+    if not training and record.get('model_state') == 'initialized':
         raise ValueError('Post-train the joint EpiZooX before extracting cell embeddings.')
     if training and not opts.get('partner_input_path'):
         raise ValueError('Provide anchor and partner populations for joint post-training.')
     primary = str(opts['input_path'])
-    primary_sha = file_closure([primary])[0]['sha256']
+    primary_sha = file_pins([primary])[0]['sha256']
     primary_scope = dataset_scope(primary, primary_sha)
     choices = compatible_roles(record, 'anchor' if training else opts.get('dataset_role'), primary_scope, opts)
     if len(choices) != 1:
@@ -84,7 +91,11 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
         raise ValueError('A dataset was selected more than once.')
     sources.update(paths)
     before = snapshots(sources)
-    members = pd.read_csv(pins['joint-members.tsv.gz']['path'], sep='\t', usecols=['role','original_index','joint_token'])
+    from .model_inputs import compressed_table
+    columns = ['role','original_index','joint_token']
+    if opts.get('weights_path'):
+        columns.append('region')
+    members = compressed_table(pins['joint-members.tsv.gz']['path'], sep='\t', usecols=columns)
     maps = {key:group.set_index('original_index').joint_token.to_dict() for key,group in members.groupby('role')}
     sentences, roles, metadata, datasets = [], [], [], []
     for role, group in populations.items():
@@ -98,7 +109,7 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
         matrices = []
         for path, measurement in group:
             path = str(path)
-            checksum = primary_sha if path == primary else file_closure([path])[0]['sha256']
+            checksum = primary_sha if path == primary else file_pins([path])[0]['sha256']
             scope = primary_scope if path == primary else dataset_scope(path, checksum)
             if path != primary:
                 compatible_roles(record, role, scope)
@@ -109,6 +120,9 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
             digests[path] = checksum
             data, route, origin, origin_sha = measured_input(path,checksum,pins[vocab],context=current(),
                 assembly=species['assembly'],reference_assembly=species['assembly'],declared_measurement=declaration)
+            if opts.get('weights_path') and not matrices:
+                names = data.var_names if retained is None else data.var_names[retained]
+                check_member_axis(members, role, names)
             if origin not in sources:
                 sources.add(origin)
                 before.update(snapshots([origin]))
@@ -140,8 +154,13 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
     joint = dict(species=roles, ref_to_joint=maps['anchor'], new_to_joint=maps['partner'])
     phase('loading_model')
     model = epizoox.reload(pins['model.pth']['path'],record['architecture'])
-    provenance = dict(parent_manifest_sha256=opts['trained_model_sha256'], vocabulary_kind='joint',
+    provenance = dict(vocabulary_kind='joint',
                       species=', '.join(record[r]['species'] for r in populations), datasets=datasets)
+    if opts.get('trained_model_sha256'):
+        provenance['parent_manifest_sha256'] = opts['trained_model_sha256']
+    else:
+        provenance.update(joint_members_sha256=pins['joint-members.tsv.gz']['sha256'], model_source='external',
+                          model_state=record.get('model_state','unknown'))
     if training:
         for name in (*VOCABULARY_FILES, *OFFICIAL_FILES):
             if name in pins:
@@ -156,11 +175,13 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
         phase('saving_result')
         role, = populations
         source, = datasets
-        provenance.update(embedding_dim=values.shape[1], n_features=record['n_features'], dataset_role=role,
+        provenance.update(embedding_dim=values.shape[1], n_features=model.cfg.signal_vocab_size, dataset_role=role,
             token_selection='joint_vocabulary', species=record[role]['species'], assembly=record[role]['assembly'],
             source_sha256=source['source_sha256'], checkpoint_sha256=pins['model.pth']['sha256'],
-            df_sha256=pins[role+'-df.npy']['sha256'], df_corpus_cells=record[role]['df_corpus_cells'],
+            df_source='inherited' if inherited else 'current_data', df_corpus_cells=corpus,
             cells_without_informative_tokens=int((sizes==0).sum()))
+        if inherited:
+            provenance['df_sha256'] = pins[df_name]['sha256']
         ad.AnnData(obs=metadata[0], obsm={'X_epizoo':values},
             uns={'representation':{k:v for k,v in provenance.items() if k!='datasets'}}).write_h5ad(root/'embedding.h5ad')
     return model, len(sentences), provenance, before

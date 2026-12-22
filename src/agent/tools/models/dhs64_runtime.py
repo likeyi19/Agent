@@ -30,7 +30,9 @@ def main(request_path):
                                 padding='left').astype('float32')
     predictions = []
     for checkpoint in request['checkpoints']:
-        m = model.load_model(checkpoint)
+        m = model.load_model(request.get('template') or checkpoint)
+        if request.get('template'):
+            m.load_weights(checkpoint)
         predictions.append(np.stack(m.predict(x, batch_size=settings['batch_size'], verbose=0)))
         tf.keras.backend.clear_session()
     np.savez(Path(request_path).with_suffix('.npz'), folds=np.stack(predictions))

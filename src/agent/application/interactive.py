@@ -1863,7 +1863,7 @@ class InteractiveAgentApplication:
                     continue
                 run = self._application.run_store.load(output.run_id)
                 step = next(s for s in run.steps if s.step_id == output.step_id)
-                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data', 'train_osp_model', 'train_pt_model')
+                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data','train_rdi_model','infer_reference_embeddings', 'train_osp_model', 'train_pt_model')
                         and step.result['manifest_sha256'] in mapped_references):
                     continue
                 if (step.result or {}).get('execution_unit'):

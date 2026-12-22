@@ -117,7 +117,7 @@ def prepare_operation(arguments, context):
 
     source = arguments.get('sequence_model_path')
     selected = arguments.get('sequence_model_resource')
-    if source is None and selected is None:
+    if source is None and selected is None and not arguments.get('weights_path'):
         # Track DNA is already materialized, so model selection needs no DNA
         # preparation on this branch.
         from agent.tools._native_process import NativeExecutionError
@@ -132,7 +132,9 @@ def prepare_operation(arguments, context):
         return context.accepted_input('sequence_model', arguments)
     if arguments.get('groups') is not None or arguments.get('pairs') is not None or arguments.get('pair_choices'):
         return arguments
-    if selected:
+    if arguments.get('weights_path'):
+        groups = model_owner.external_metadata(arguments,context)['groups']
+    elif selected:
         entries = [entry for entry in sequence.library().entries()
                    if entry['kind'] == 'sequence_predictor' and entry['resource']['family'] == 'EpiZooSeq'
                    and selected in (entry['id'], entry['label'])]
@@ -478,8 +480,7 @@ def _attribution(args, stage):
     from epizoo.inference.seq import run_seq_attribution
     from transformers import AutoTokenizer
 
-    bundle, sources = model_owner.selected_model(args)
-    metadata = model_bundle.bundle_metadata(bundle)
+    bundle, sources, metadata, model = model_owner.inference_model(args, stage)
     rows, dna_sources, reference = records(args)
     resolved = combinations(args, rows, metadata['groups'])
     by_id = {row['sequence_id']: row for row in rows}
@@ -488,7 +489,6 @@ def _attribution(args, stage):
     device = model_owner._device(args)
     if device.startswith('cuda'):
         torch.cuda.reset_peak_memory_stats(device)
-    model = model_bundle.load_bundle(bundle, stage, metadata)
     tokenizer = AutoTokenizer.from_pretrained(str(model_bundle.config_directory()), trust_remote_code=True)
     settings = dict(max_length=args.get('max_tokens', metadata['max_tokens']), n_steps=args.get('n_steps', 50),
                     smooth_sigma=args.get('smooth_sigma', 1.0), device=device,
@@ -565,7 +565,9 @@ def interpret_regulatory_sequences(output_dir, sequence=None, sequence_path=None
         sequence_ids=None, pairs=None, pair_mode=None, pair_choices=None,
         region=None, strand=None, assembly=None, species=None, genome_resource=None,
         track_manifest_path=None, track_manifest_sha256=None, track_windows=None, crop=None, max_tokens=None,
-        n_steps=None, smooth_sigma=None, device=None, internal_batch_size=None):
+        n_steps=None, smooth_sigma=None, device=None, internal_batch_size=None, weights_path=None, weights_sha256=None,
+        group_embeddings_path=None, group_embeddings_sha256=None, model_config_path=None,
+        model_config_sha256=None, model_labels=None, model_measurement=None):
     return execute({key: value for key, value in locals().items() if value is not None})
 
 

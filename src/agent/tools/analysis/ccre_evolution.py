@@ -111,7 +111,10 @@ def analyze_ccre_evolution(embeddings_path, embeddings_sha256, output_dir, *, n_
     return isolated(LANDSCAPE, locals())
 
 
-def extract_ccre_embeddings(trained_model_path, trained_model_sha256, output_dir):
+def extract_ccre_embeddings(trained_model_path=None, trained_model_sha256=None, *, output_dir,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        joint_members_path=None, joint_members_sha256=None, anchor_vocabulary_path=None,
+        anchor_vocabulary_sha256=None, model_vocabulary_path=None, model_vocabulary_sha256=None):
     return isolated(EXTRACT, locals())
 
 
@@ -223,8 +226,8 @@ def _exact_sources(path, sha, pins):
 
 
 def _members(path):
-    import pandas as pd
-    return pd.read_csv(path, sep='\t', dtype={'role': 'category', 'category': 'category',
+    from .model_inputs import compressed_table
+    return compressed_table(path, sep='\t', dtype={'role': 'category', 'category': 'category',
         'original_index': 'int64', 'joint_token': 'int64', 'region': str})
 
 
@@ -233,17 +236,23 @@ def extract(lineage, pins, root):
     from epizoo.models.epizoo_x import EpiZooXConfig
     import numpy as np
     import pandas as pd
-    import torch
 
-    cfg = EpiZooXConfig(**lineage['architecture'])
+    from agent.tools.models.weights import state_dict, zoo_config, native_config
+    state = state_dict(pins['model.pth']['path'])
+    weight = state['ccre_emb.weight']
+    cfg = native_config(EpiZooXConfig,zoo_config(state,lineage['architecture']))
     offset, count = cfg.ccre_offset, cfg.signal_vocab_size
-    if (offset, count) != (lineage['token_offset'], lineage['n_tokens']):
+    if (offset, count) != (lineage.setdefault('token_offset',offset), lineage.setdefault('n_tokens',count)):
         raise ValueError('Model configuration and joint vocabulary disagree.')
-    weight = torch.load(pins['model.pth']['path'], map_location='cpu', mmap=True, weights_only=True)['ccre_emb.weight']
     if tuple(weight.shape) != (cfg.vocab_size, cfg.emb_dim):
         raise ValueError('The learned cCRE parameter table differs from the selected model configuration.')
     embeddings = weight[offset:].detach().numpy()
     members = _members(pins['joint-members.tsv.gz']['path'])
+    if 'model_config_sha256' in lineage:
+        from agent.tools.data.model_ccre_matrix import _vocabulary
+        from .joint_cells import check_member_axis
+        for role, file in [('anchor', 'anchor.bed'), ('partner', 'vocabulary.bed')]:
+            check_member_axis(members, role, _vocabulary(pins[file]['path'])[1])
     tokens = np.arange(offset, cfg.vocab_size, dtype=np.int64)
     unique = members.drop_duplicates('joint_token')
     if (not np.array_equal(unique.joint_token, tokens)
@@ -254,7 +263,7 @@ def extract(lineage, pins, root):
     obs = pd.DataFrame(dict(joint_token=tokens, category=unique.category.array), index=tokens.astype(str))
     data = ad.AnnData(obs=obs, obsm={REPRESENTATION: embeddings},
         uns=dict(entity_type='ccre_token', representation=REPRESENTATION,
-            model_manifest_sha256=lineage['model_manifest_sha256'], checkpoint_sha256=lineage['checkpoint_sha256'],
+            **{k:lineage[k] for k in ('model_manifest_sha256','model_config_sha256') if k in lineage}, checkpoint_sha256=lineage['checkpoint_sha256'],
             species={role: {key: lineage['species'][role][key] for key in ('species', 'assembly')} for role in ROLES}))
     data.write_h5ad(root / 'ccre-embeddings.h5ad')
     for name in ('joint-members.tsv.gz', 'anchor.bed', 'vocabulary.bed'):
@@ -379,17 +388,21 @@ def _resource_rows(opts, species):
     return result
 
 
-def _matches_resource(row, key, species):
+def species_names(record):
     from .sequence_reference import genome_species_names
+    return genome_species_names(record['identity']) if record.get('identity') else {record['species']}
+
+
+def _matches_resource(row, key, species):
     from agent.tools.data.gene_relationships import KIND
 
     resource = row['resource']
     if key == 'relationship':
         return row['kind'] == KIND and any(
-            all(resource['species_' + side] in genome_species_names(species[role]['identity'])
+            all(resource['species_' + side] in species_names(species[role])
                 for side, role in zip(('a', 'b'), order)) for order in (ROLES, ROLES[::-1]))
     return (row['kind'] == 'gene_annotation' and resource['assembly'] == species[key]['assembly']
-            and resource['species'] in genome_species_names(species[key]['identity']))
+            and resource['species'] in species_names(species[key]))
 
 
 def execute(tool, args, identity):
@@ -404,10 +417,24 @@ def execute(tool, args, identity):
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Select an empty scientific result directory.')
-    path, sha = _source_manifest(opts, tool)
-    value = _published_source(tool, path, sha)
+    external = opts.get('weights_path')
+    if external:
+        from . import species_model, model_inputs
+        config = model_inputs.configuration(opts)
+        pins = species_model.model_files(opts)
+        path, sha = opts['model_config_path'], opts['model_config_sha256']
+        lineage = dict(model_config_sha256=sha, checkpoint_sha256=opts['weights_sha256'],
+            joint_members_sha256=opts['joint_members_sha256'],anchor_vocabulary_sha256=opts['anchor_vocabulary_sha256'],
+            partner_vocabulary_sha256=opts['model_vocabulary_sha256'],architecture=config['architecture'],
+            species={role:{k:config[role][k] for k in ('identity','species','assembly','n_features')
+                           if k in config[role]} for role in ROLES})
+        opts.clear()
+    else:
+        path, sha = _source_manifest(opts, tool)
+        value = _published_source(tool, path, sha)
+        lineage = model_lineage(value, path, sha) if tool == EXTRACT else value['provenance']['model']
     for suffix in ('_path', '_sha256'):
-        opts.pop(PARENT[tool] + suffix)
+        opts.pop(PARENT[tool] + suffix,None)
     for key in ANALYSIS_CHOICES:
         if key in opts:
             if opts[key] not in (True, False, 'include', 'omit'):
@@ -415,7 +442,6 @@ def execute(tool, args, identity):
             opts[key] = included(opts[key])
     if tool == MACRO:
         opts['gene_association'] |= opts['homology_analysis']
-    lineage = model_lineage(value, path, sha) if tool == EXTRACT else value['provenance']['model']
     resource_rows = _resource_rows(opts, lineage['species'])
     if tool == MERGE:
         opts['promoter_analysis'] = value['parameters']['promoter_analysis']
@@ -423,13 +449,14 @@ def execute(tool, args, identity):
         if proposal is not None and (proposal['evidence']['source'] != dict(path=str(path), sha256=sha)
                 or proposal['evidence']['grouping_field'] != ccre_refinement.grouping(value)):
             raise ValueError('Proposal evidence differs from the selected accepted grouping.')
-    pins = _pins(value, {
-        EXTRACT: ('model.pth', 'joint-members.tsv.gz', 'anchor.bed', 'vocabulary.bed', 'mapping.tsv'),
-        LANDSCAPE: ('ccre-embeddings.h5ad', 'joint-members.tsv.gz'),
-        MACRO: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES)),
-        MERGE: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES),
-                *(['promoter-hits.tsv.gz'] if opts.get('promoter_analysis') else [])),
-    }[tool])
+    if not external:
+        pins = _pins(value, {
+            EXTRACT: ('model.pth', 'joint-members.tsv.gz', 'anchor.bed', 'vocabulary.bed', 'mapping.tsv'),
+            LANDSCAPE: ('ccre-embeddings.h5ad', 'joint-members.tsv.gz'),
+            MACRO: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES)),
+            MERGE: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES),
+                    *(['promoter-hits.tsv.gz'] if opts.get('promoter_analysis') else [])),
+        }[tool])
     extra = [pin for row in resource_rows.values() for pin in row['files']]
     if tool in (MACRO, MERGE):
         inherited = ccre_refinement.embeddings(value)
@@ -494,6 +521,11 @@ def prepare(tool, args, context):
 
     args = dict(args)
     parent = {EXTRACT: 'model', LANDSCAPE: 'embeddings', MACRO: 'landscape', MERGE: 'landscape'}[tool]
+    if tool == EXTRACT and args.get('weights_path'):
+        from .species_model import require_axes
+        from .model_inputs import configuration
+        require_axes(args, configuration(args), context, extract=True)
+        return args
     args = context.accepted_input(parent, args)
     try:
         value, lineage = _preparation_source(context, tool, args)

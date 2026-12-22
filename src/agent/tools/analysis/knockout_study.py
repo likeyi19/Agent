@@ -169,11 +169,11 @@ def run(
     def infer(rows):
         nonlocal model
         if model is None:
-            model = epiagent.load_model(checkpoint, options['device'])
+            model = epiagent.load_model(checkpoint, options['device'], config=options.get('architecture'))
         values = epiagent.embed(
             model, rows, **{k: options[k] for k in ('batch_size', 'max_length', 'device')}, is_random=True
         )
-        if values.shape != (len(rows), 512) or not np.isfinite(values).all():
+        if values.ndim != 2 or len(values) != len(rows) or not np.isfinite(values).all():
             raise ValueError('Invalid native CLS embeddings')
         return values.astype(np.float32)
 
@@ -689,7 +689,7 @@ def _previous_embeddings(population, baseline, bindings, manifest, provenance, o
             if not np.array_equal(actual, expected):
                 return None
         values = old_embedding.obsm['X_epiagent'][indices]
-        if values.shape != (len(indices), 512) or not np.isfinite(values).all():
+        if values.ndim != 2 or len(values) != len(indices) or not np.isfinite(values).all():
             return None
         return values.astype(np.float32)
     finally:

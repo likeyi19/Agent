@@ -664,7 +664,8 @@ class MatrixDownloadPreparer:
         if type(size) is not int or size < 1:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
         from agent.tools.analysis import native_callable
-        checkpoint = (artifact.contract in ('initialized_joint_model.v1','initialized_species_model.v1','posttrained_species_model.v1','epiagent_rdi_reference.v1','trained_foundation_model.v1','trained_cell_type_classifier.v1','trained_imputation_model.v1') and model_role == 'model.pth')
+        # The registered delivery owner has already resolved the exact artifact role.
+        checkpoint = (native is not None and model_role == 'model.pth') or (sequence and model_role == 'model.zip')
         if artifact.contract == native_callable.CONTRACT:
             preview = artifact.manifest['result']['preview']
             checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role

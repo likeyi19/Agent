@@ -138,6 +138,53 @@ def selected_model(args, required=True):
     return None, []
 
 
+def external_metadata(args, context=None):
+    from zipfile import ZipFile, is_zipfile
+    from .model_inputs import configuration, ordered, need
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
+    if args.get('sequence_model_path') or args.get('sequence_model_resource'):
+        raise ValueError('Select one sequence model source')
+    path = args['weights_path']
+    config = configuration(args)
+    if is_zipfile(path):
+        with ZipFile(path) as archive:
+            if 'model.json' in archive.namelist():
+                metadata = native.bundle_metadata(path)
+                ordered(args.get('model_labels'), config.get('groups'), metadata['groups'])
+                return metadata
+    if not args.get('group_embeddings_path') and context:
+        raise ScientificInputRequired(*parameter_requirements(context.tool,('group_embeddings_path',)),bindings=args)
+    groups = ordered(args.get('model_labels'), config.get('groups'))
+    if not groups:
+        need(args,'model_labels','Enter group labels in the order of the fixed embedding rows.')
+    measurement = args.get('model_measurement') or config.get('measurement')
+    if not measurement:
+        need(args,'model_measurement','What measurement does the model predict?')
+    return dict(groups=groups, measurement=measurement, cell_context_species=config.get('cell_context_species','unknown'),
+                architecture=config['architecture'], max_tokens=config.get('max_tokens',512))
+
+
+def inference_model(args, stage):
+    if not args.get('weights_path'):
+        path, sources = selected_model(args)
+        metadata = native.bundle_metadata(path)
+    else:
+        from .model_inputs import attachments
+        path = args['weights_path']
+        expected = attachments(args,'group_embeddings')
+        sources = file_pins(expected)
+        if any(row['sha256'] != expected[row['path']] for row in sources):
+            raise ValueError('Selected sequence model files changed')
+        metadata = external_metadata(args)
+        if 'tokenizer' not in metadata:
+            embeddings = np.load(args['group_embeddings_path'],allow_pickle=False)
+            if len(embeddings) != len(metadata['groups']):
+                raise ValueError('Fixed embedding rows differ from the model group axis')
+            model = native.build_model(embeddings,metadata['architecture'],checkpoint=path)
+            return path, sources, metadata, model
+    return path, sources, metadata, native.load_bundle(path, stage, metadata)
+
+
 def _device(args):
     from epizoo.inference.utils import get_device
 
@@ -460,15 +507,13 @@ def _predict(args, stage):
 
     if args.get('head') not in (None, 'continuous'):
         raise ValueError('EpiZooSeq has a continuous accessibility output')
-    model_path, model_sources = selected_model(args)
-    metadata = native.bundle_metadata(model_path)
+    model_path, model_sources, metadata, model = inference_model(args,stage)
     all_groups = metadata['groups']
     if args.get('condition') and args.get('groups') is not None:
         raise ValueError('Select either one condition or an ordered group subset')
     groups = inputs.groups_from(np.array(all_groups), args.get('groups') if 'groups' in args else
                                ([args['condition']] if args.get('condition') else None))
     indices = [all_groups.index(group) for group in groups]
-    model = native.load_bundle(model_path, stage, metadata)
     tokens = args.get('max_tokens', metadata['max_tokens'])
     device = _device(args)
     if device.startswith('cuda'):
@@ -885,7 +930,9 @@ def prepare_genome(arguments, context, species):
 def prepare_prediction(arguments, context):
     from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
 
-    if not arguments.get('sequence_model_path') and not arguments.get('sequence_model_resource'):
+    if arguments.get('weights_path'):
+        external_metadata(arguments,context)
+    elif not arguments.get('sequence_model_path') and not arguments.get('sequence_model_resource'):
         from agent.tools._native_process import NativeExecutionError
         try:
             available = shared.library().entries()

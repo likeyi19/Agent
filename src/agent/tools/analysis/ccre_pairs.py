@@ -98,14 +98,14 @@ def _gene_sets(records, namespace, mappings):
 
 def _relationships(root, members, resources, lineage):
     from agent.tools.data.gene_relationships import read
-    from .sequence_reference import genome_species_names
+    from .ccre_evolution import species_names
 
     annotations = {role: _annotate(root, role, members[role], resources[role]) for role in ('anchor', 'partner')}
     if 'relationship' not in resources:
         genes = {role: _gene_sets(records, 'annotation_gene', {}) for role, records in annotations.items()}
         return annotations, genes, None
     metadata, pairs, mappings = read(resources['relationship']['file']['path'])
-    anchor_names = genome_species_names(lineage['species']['anchor']['identity'])
+    anchor_names = species_names(lineage['species']['anchor'])
     order = ('a', 'b') if metadata['species_a'] in anchor_names else ('b', 'a')
     if order == ('b', 'a'):
         pairs = {(right, left) for left, right in pairs}

@@ -149,12 +149,12 @@ def test_selected_checkpoint_resolves_its_own_model_publication():
 
     registry = build_default_tool_registry()
     for operation in ('initialize_epizoo_joint_model', 'posttrain_epizoo_model'):
-        ports = registry.get(operation).semantic_planning
-        selected, = _publication_ports(ports, 'model_path')
-        manifest, = _publication_ports(ports, 'manifest_path')
+        spec = registry.get(operation)
+        selected, = _publication_ports(spec, {}, 'model_path')
+        manifest, = _publication_ports(spec, {}, 'manifest_path')
         assert selected == manifest
         assert selected.name == 'model'
-        assert _publication_ports(ports, 'analysis_path') == []
+        assert _publication_ports(spec, {}, 'analysis_path') == []
 
 
 def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):

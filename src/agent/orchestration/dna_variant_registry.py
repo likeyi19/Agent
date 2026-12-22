@@ -75,14 +75,21 @@ def tool_spec():
         ports.append(Consumer(role,(member('path',path),member('sha256',sha)),False,
                               request_sources=sources,accepted_upstream_types=upstream))
         path_fields.update((path, sha))
+    from .model_inputs import model_inputs
+    from agent.tools.analysis.species_model import FORMATS, SINGLE_FILES
+    uploads = model_inputs(options,ports,labels='Cancer labels in model index order.',
+                           seam_weights=('pt','pth','bin'), **{k:FORMATS[k] for k in SINGLE_FILES})
+    path_fields.update(k+'_'+suffix for k in uploads for suffix in ('path','sha256'))
+    path_fields.add('model_labels')
+    options['df_corpus_cells'] = arg((int,), 'Number of cells underlying document frequencies.',minimum=1,scientific_parameter=True)
     pub = owner.publication
     return ToolSpec(name=owner.TOOL, function=owner.score_dna_variants, required_arguments=required,
         optional_arguments=options, preparation_owner=owner.prepare_operation,
         scientific_contract=owner.scientific_contract,
         application_inputs=frozenset(('variant_sha256', 'species', 'assembly', 'model_resource_id',
             'genome_resource_id', 'seam_resource_id', 'matrix_semantics', *owner.PLOT_SOURCE)),
-        source_input_types={'dataset': ('h5ad',), 'variant_table': ('attachment',)},
-        source_encodings={'variant_table': ('vcf','tsv','csv','maf')},
+        source_input_types={**dict.fromkeys(uploads,('attachment',)),'dataset': ('h5ad',), 'variant_table': ('attachment',)},
+        source_encodings={**uploads,'variant_table': ('vcf','tsv','csv','maf')},
         result_contract=ResultContract(owner.TOOL, owner.RESULT_FIELDS, planning_fields={
             'manifest_path': _planning_result('Exact native variant-effect publication.', bindable=True, artifact=A.DNA_VARIANT_EFFECTS),
             'manifest_sha256': _planning_result('Exact variant-effect publication checksum.', bindable=True),

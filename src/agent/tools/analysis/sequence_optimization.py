@@ -106,7 +106,7 @@ def parameters(args, labels):
 def native_optimize(resource, rows, effective, stage):
     from agent.tools.models import crested_runtime
     request = stage/'native.json'
-    shared.write(request, dict(checkpoint=resource['checkpoints'][0]['path'],
+    shared.write(request, dict(template=resource.get('template'),checkpoint=shared.keras_checkpoints(resource, stage)[0],
         settings=resource['runtime']['settings'], optimization=effective, sequences=[r['sequence'] for r in rows]))
     environment = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1', KERAS_BACKEND='torch')
     environment.pop('PYTHONPATH',None); environment.pop('PYTHONHOME',None)
@@ -174,7 +174,9 @@ def validate_candidates(rows, native, effective, allowed):
 
 def execute(values, execution_identity=None):
     args = shared.arguments(values)
-    resource, entry = resolve_model(); labels = resource['conditions']
+    resource,entry = (shared.external_sequence(args,shared.preparation_model('DeepPBMC','sequence_predictor'))
+                      if args.get('weights_path') else resolve_model())
+    labels = resource['conditions']
     effective, allowed = parameters(args,labels)
     rows,sources,reference = shared.records(args,context_bases=2114,exact_length=True,max_records=32)
     root=Path(args['output_dir']); root.mkdir(parents=True,exist_ok=True)
@@ -232,14 +234,15 @@ def verify_optimization(path, *, expected_sha256):
 
 def optimize_regulatory_sequences(output_dir,condition,sequence_path=None,sequence_sha256=None,sequence=None,
         assembly=None,comparison_conditions=None,comparison_weight=None,max_changes=None,iterations=None,
-        edit_start=None,edit_end=None,protected_regions=None,sequence_index=None):
+        edit_start=None,edit_end=None,protected_regions=None,sequence_index=None,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None):
     return execute({k:v for k,v in locals().items() if v is not None})
 
 
 def prepare_operation(arguments, context):
     from agent.orchestration.scientific_inputs import ScientificInputRequired,ScientificInputRequirement,ScientificDiagnostic
     values=shared.prepare_sequence_input(arguments,context)
-    model=shared.preparation_model('DeepPBMC','sequence_predictor')
+    model=dict(conditions=shared.external_conditions(arguments)[0]) if arguments.get('weights_path') else shared.preparation_model('DeepPBMC','sequence_predictor')
     if not values.get('condition'):
         raise ScientificInputRequired(ScientificInputRequirement('condition','condition','scalar',choices=tuple(model['conditions'])))
     if values['condition'] not in model['conditions']:

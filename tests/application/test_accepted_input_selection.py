@@ -91,7 +91,6 @@ def captured_sources(monkeypatch):
         return PriorOutputBinding(output.run_id,output.step_id,'run_scanpy','dataset',
             'native_matrix_h5ad.v1','1'*64,'2'*64,'3'*64)
     monkeypatch.setattr(prior_outputs,'optional_binding_for_locator',binding)
-    monkeypatch.setattr(prior_outputs,'matrix_dataset_binding',lambda *a:None)
     monkeypatch.setattr(prior_outputs,'validate_binding',lambda *a,**k:None)
     monkeypatch.setattr(turn_context,'result_descriptions',lambda *a:descriptions)
     return sessions,reads,outputs

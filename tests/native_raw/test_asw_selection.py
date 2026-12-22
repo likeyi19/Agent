@@ -265,7 +265,8 @@ def test_representation_graph_and_dimensions_are_exact():
     assert r['dimensions'] == [3, 0] and r['metric'] == 'euclidean'
     assert asw.valid_graphs(a, [r]) == [r]
     np.testing.assert_array_equal(asw.representation(a, r), a.obsm['research_space'][:, [3, 0]])
-    assert asw.evaluation_input(a, 'scanpy', 'tl.leiden', {}, [r])[2] is not None
+    record, reason = asw.evaluation_record(a, 'scanpy', 'tl.leiden', {}, [r])
+    assert record is None and reason.kind == 'missing_prerequisite'
     a.obsm['research_space'][0, 3] += 1
     assert asw.valid_graphs(a, [r]) == []
 
@@ -582,6 +583,32 @@ def test_real_metric_dimensions_custom_key_copy_and_independent_score(tmp_path, 
     selected=next(row for row in selection['candidates'] if row['value']==selection['selected_value'])
     assert score==pytest.approx(selected['asw'],abs=1e-12)
     np.testing.assert_array_equal(out.obsm['custom_space'],a.obsm['custom_space'])
+
+
+def test_continuous_graph_tracks_changed_representation(tmp_path, monkeypatch):
+    from test_execution_consolidation import _scanpy_runtime
+    from agent.tools import _native_process
+    from agent.tools.analysis.native_matrix import SCANPY
+
+    _scanpy_runtime(monkeypatch)
+    monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+    data = fixture_data(24)
+    data.obsm['space'] = np.random.default_rng(3).random((24, 5))
+    source = tmp_path / 'source.h5ad'
+    data.write_h5ad(source)
+    result = SCANPY.execute(dict(input_path=str(source), output_dir=str(tmp_path / 'out'),
+        function_name='pp.neighbors', kwargs=dict(use_rep='space', n_pcs=3, n_neighbors=5),
+        continuous_operations=[
+            dict(step_id='scale', function_name='pp.log1p', kwargs=dict(obsm='space')),
+            dict(step_id='cluster', function_name='tl.leiden', kwargs=dict(resolution=0.5))]))
+    graph, changed, clustered = [op['parameters'] for op in result['scientific_operations']]
+    assert graph['graph_inputs'][0]['representation_qualified']
+    assert not changed['graph_inputs'][0]['representation_qualified']
+    assert clustered['parameter_selection']['input'] is None
+    out = ad.read_h5ad(result['matrix_path'])
+    assert out.obs_names.equals(data.obs_names) and out.var_names.equals(data.var_names)
+    assert (out.X != data.X).nnz == 0
+    np.testing.assert_allclose(out.obsm['space'], np.log1p(data.obsm['space']))
 
 
 def test_unqualified_or_sparse_precomputed_graph_does_not_invent_distances():

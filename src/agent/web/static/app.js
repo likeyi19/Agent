@@ -1540,7 +1540,7 @@ function primaryScientificFiles(artifacts, selectedOutputs = [], runId = null) {
       && other.source_step.run_id === a.source_step.run_id
       && other.source_step.ancestors?.includes(a.source_step.step_id));
     if (["scientific_annotation", "scientific_matrix", "scientific_composition", "scientific_statistics", "scientific_model"].includes(a.artifact_type)) return true;
-    if (a.source_step) return a.source_step.terminal;
+    if (a.source_step) return a.source_step.terminal || a.source_step.step_status === "SUCCEEDED";
     return a.artifact_type !== "scientific_analysis";
   }).map((a) => a.handle));
 }
@@ -1554,12 +1554,19 @@ function requestedArtifactKey(sessionId, turn) {
   return JSON.stringify([sessionId, turn.turn_id, turn.revision_id]);
 }
 
+function hasCompletedSteps(turn) {
+  return !turn.revision_id && turn.run_id
+    && (turn.status === "failed" || (turn.status === "finalizing" && turn.response?.error))
+    && turn.steps?.some(step => step.status === "SUCCEEDED");
+}
+
 async function readRequestedArtifacts(sessionId, turn) {
   const presentation = Boolean(turn.response?.artifacts?.length);
   const recipe = turn.export_requested === true;
-  if (!presentation && !recipe) return;
+  const inventoryNeeded = recipe || hasCompletedSteps(turn);
+  if (!presentation && !inventoryNeeded) return;
   const [inventory, figures] = await Promise.allSettled([
-    recipe ? api(`${turnPath(sessionId, turn.turn_id)}/scientific-artifacts`) : { artifacts: [] },
+    inventoryNeeded ? api(`${turnPath(sessionId, turn.turn_id)}/scientific-artifacts`) : { artifacts: [] },
     presentation ? api(`${turnPath(sessionId, turn.turn_id)}/artifacts`) : { artifacts: [] },
   ]);
   return {
@@ -1571,7 +1578,7 @@ async function readRequestedArtifacts(sessionId, turn) {
 }
 
 function loadRequestedArtifacts(turn) {
-  if (!turn.response.artifacts?.length && turn.export_requested !== true) return;
+  if (!turn.response?.artifacts?.length && turn.export_requested !== true && !hasCompletedSteps(turn)) return;
   const sessionId = state.session.session_id;
   const key = requestedArtifactKey(sessionId, turn);
   if (state.scientificFiles.has(key)) return;
@@ -14535,7 +14542,9 @@ function renderHistory({presentationOnly = false} = {}) {
     const continuation = state.continuationRevision && turn.result_actions?.continue === state.continuationRevision;
     const filesAffectQuestion = currentQuestion && (question.kind === "input_role"
       || turn.clarification_choices?.some(option => option.action === "upload_source"));
-    const key = JSON.stringify([turn, displayLocale(language), Boolean(currentQuestion), liveHere,
+    const partial = hasCompletedSteps(turn);
+    const completedFiles = partial && state.scientificFiles.get(requestedArtifactKey(state.session.session_id, turn))?.artifacts;
+    const key = JSON.stringify([turn, displayLocale(language), Boolean(currentQuestion), liveHere, completedFiles,
       accepted ? Array.from(accepted) : null,
       continuation ? [state.requestOptions?.results, state.selectedResults] : null,
       filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null]);
@@ -14807,7 +14816,13 @@ function renderHistory({presentationOnly = false} = {}) {
         if (controls) setClarificationHidden(controls, submittedClarification(turn.turn_id));
       }
       if (stagedSource) response.append(preparationButton(turn, "conversation.useUploadedFiles"));
-      if (turn.response && !presentationOnly) loadRequestedArtifacts(turn);
+    }
+    if (partial || (turn.response && !presentationOnly)) loadRequestedArtifacts(turn);
+    if (completedFiles?.length) {
+      const list = document.createElement("ul");
+      list.append(...scientificFileGroups(state.session.session_id, completedFiles, [], language,
+        file => file.filename, turn.run_id));
+      (response || article).append(list);
     }
     const status = document.createElement("p");
     status.className = "turn-status-note";

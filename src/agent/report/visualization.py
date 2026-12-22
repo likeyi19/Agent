@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 import colorsys
 import hashlib
 import importlib.metadata
@@ -34,11 +34,12 @@ from agent.schemas import (
 from agent.tools.analysis.figure_fonts import PRIMARY_MATPLOTLIB_FONT, matplotlib_fallback, matplotlib_fonts
 from agent.tools.models.scientific_figures import umap_point_size
 
+from ._bundle import _fsync_directory, _publish_bundle
 from .evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE,
     ANALYSIS_EVIDENCE_SCHEMA_VERSION,
     AnalysisEvidenceResult,
-    verify_analysis_evidence,
+    _EvidenceSnapshot, _read_evidence, _reject_constant, _reject_duplicate_keys,
 )
 
 
@@ -135,18 +136,6 @@ class AnalysisVisualizationError(ValueError):
 
 
 @dataclass(frozen=True)
-class _EvidenceSnapshot:
-    path: Path
-    sha256: str
-    payload: Mapping[str, object]
-    run_id: str
-    request_id: str
-    plan_id: str
-    cell_results: Mapping = field(default_factory=dict)
-    qc_inputs: tuple = ()
-
-
-@dataclass(frozen=True)
 class _UmapData:
     cell_ids: tuple[str, ...]
     coordinates: np.ndarray
@@ -187,23 +176,6 @@ class _FigureProjection:
     dpi: int
     presentation: Mapping[str, JsonValue]
     data: _UmapData | _MetricData | _ScientificPanelData
-
-
-class _DuplicateJsonKey(ValueError):
-    pass
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateJsonKey(f"Duplicate JSON key {key!r}.")
-        result[key] = value
-    return result
-
-
-def _reject_constant(value: str) -> object:
-    raise ValueError(f"Non-finite JSON constant {value!r} is not permitted.")
 
 
 def _plain_json(value: object) -> JsonValue:
@@ -321,85 +293,18 @@ def _umap_plot_digest(
     return digest.hexdigest()
 
 
-def _evidence_path(value: str | Path | AnalysisEvidenceResult) -> Path:
-    if isinstance(value, Mapping):
-        path = value.get("evidence_path")
-        if not isinstance(path, str) or not path:
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "AnalysisEvidenceResult lacks a valid evidence path.",
-            )
-        return Path(path).expanduser().resolve()
-    if not isinstance(value, (str, Path)):
-        raise TypeError("`evidence` must be a path or AnalysisEvidenceResult mapping.")
-    return Path(value).expanduser().resolve()
-
-
-def _verified_evidence_snapshot(
-    run_result: AgentRunResult,
-    evidence: str | Path | AnalysisEvidenceResult,
-    registry: ToolRegistry,
-) -> _EvidenceSnapshot:
-    verification = verify_analysis_evidence(run_result, evidence, registry=registry)
-    if not verification.passed:
-        code = (
-            verification.error.code
-            if verification.error is not None
-            else "VISUALIZATION_EVIDENCE_INVALID"
-        )
-        raise AnalysisVisualizationError(
-            code,
-            "Visualization requires valid freshly verified AnalysisEvidence.",
-        )
-    path = _evidence_path(evidence)
+def _verified_evidence_snapshot(run_result, evidence, registry):
     try:
-        payload_bytes = path.read_bytes()
-        parsed = json.loads(
-            payload_bytes.decode("utf-8"),
-            object_pairs_hook=_reject_duplicate_keys,
-            parse_constant=_reject_constant,
-        )
-    except Exception as exc:
+        return _with_plot_inputs(_read_evidence(run_result, evidence, registry), run_result)
+    except (ValueError, OSError) as exc:
         raise AnalysisVisualizationError(
-            "VISUALIZATION_EVIDENCE_INVALID",
-            "Verified analysis evidence could not be strictly loaded.",
+            getattr(exc, "code", "VISUALIZATION_EVIDENCE_INVALID"),
+            "Visualization requires valid freshly verified AnalysisEvidence.",
         ) from exc
-    if not isinstance(parsed, dict):
-        raise AnalysisVisualizationError(
-            "VISUALIZATION_EVIDENCE_INVALID",
-            "Verified analysis evidence must contain one JSON object.",
-        )
-    run = parsed.get("run")
-    if (
-        parsed.get("schema_version") != ANALYSIS_EVIDENCE_SCHEMA_VERSION
-        or parsed.get("artifact_type") != ANALYSIS_EVIDENCE_ARTIFACT_TYPE
-        or parsed.get("status") != "success"
-        or not isinstance(run, dict)
-        or run.get("run_id") != run_result.run_id
-        or run.get("request_id") != run_result.request_id
-        or run_result.plan is None
-        or run.get("plan_id") != run_result.plan.plan_id
-    ):
-        raise AnalysisVisualizationError(
-            "VISUALIZATION_EVIDENCE_INVALID",
-            "Verified analysis evidence has inconsistent source identity.",
-        )
-    digest = _sha256_bytes(payload_bytes)
-    if isinstance(evidence, Mapping) and digest != evidence.get("evidence_sha256"):
-        raise AnalysisVisualizationError(
-            "EVIDENCE_SHA256_MISMATCH",
-            "Verified analysis evidence differs from its authoritative digest.",
-        )
-    return _EvidenceSnapshot(
-        path=path,
-        sha256=digest,
-        payload=parsed,
-        run_id=run_result.run_id,
-        request_id=run_result.request_id,
-        plan_id=run_result.plan.plan_id,
-        cell_results=_cell_results(run_result),
-        qc_inputs=_run_qc_inputs(run_result),
-    )
+
+
+def _with_plot_inputs(snapshot, run_result):
+    return replace(snapshot, cell_results=_cell_results(run_result), qc_inputs=_run_qc_inputs(run_result))
 
 
 def _cell_results(run_result):
@@ -562,46 +467,10 @@ def _figure_identity(ordinal: int, kind: str, step_id: str) -> tuple[str, str]:
 def _supported_figure_sources(
     snapshot: _EvidenceSnapshot, *, automatic_coordinates=True,
 ) -> tuple[tuple[str, str, str, Mapping[str, object]], ...]:
-    workflow = snapshot.payload.get("workflow")
-    steps = snapshot.payload.get("steps")
-    if (
-        not isinstance(workflow, Mapping)
-        or not isinstance(workflow.get("ordered_steps"), list)
-        or not isinstance(steps, list)
-    ):
-        raise AnalysisVisualizationError(
-            "VISUALIZATION_EVIDENCE_INVALID",
-            "Verified evidence lacks its workflow projection.",
-        )
-    step_records: dict[str, Mapping[str, object]] = {}
-    for value in steps:
-        if not isinstance(value, Mapping) or not isinstance(value.get("step_id"), str):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence has invalid step metadata.",
-            )
-        step_id = str(value["step_id"])
-        if step_id in step_records:
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence has duplicate step metadata.",
-            )
-        step_records[step_id] = value
-
-    supported: list[tuple[str, str, str, Mapping[str, object]]] = []
-    for ordered_step in workflow["ordered_steps"]:
-        if not isinstance(ordered_step, Mapping):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence has invalid workflow metadata.",
-            )
-        step_id = ordered_step.get("step_id")
-        tool_name = ordered_step.get("tool_name")
-        if not isinstance(step_id, str) or not isinstance(tool_name, str):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence has invalid workflow identity.",
-            )
+    supported = []
+    by_id = {step["step_id"]: step for step in snapshot.payload["steps"]}
+    for ordered in snapshot.payload["workflow"]["ordered_steps"]:
+        step_id, tool_name = ordered["step_id"], ordered["tool_name"]
         kind = _FIGURE_KIND_BY_TOOL.get(tool_name)
         capability = snapshot.cell_results.get(step_id)
         if (automatic_coordinates and capability is not None and capability['coordinates']
@@ -609,19 +478,7 @@ def _supported_figure_sources(
             kind = 'umap_leiden' if capability['groups'] else 'umap_coordinates'
         if kind is None:
             continue
-        step = step_records.get(step_id)
-        if step is None or step.get("tool_name") != tool_name:
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence workflow and step metadata disagree.",
-            )
-        facts = step.get("facts")
-        if not isinstance(facts, Mapping):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_EVIDENCE_INVALID",
-                "Verified evidence lacks supported step facts.",
-            )
-        supported.append((step_id, tool_name, kind, step))
+        supported.append((step_id, tool_name, kind, by_id[step_id]))
     return tuple(supported)
 
 
@@ -766,11 +623,6 @@ def _derive_figure_projections(
             projections.extend(_qc_projection(lambda value=value: value))
         order = {s['step_id']: i for i, s in enumerate(snapshot.payload['workflow']['ordered_steps'])}
         projections.sort(key=lambda p: order[p.source_step_ids[0]])
-    if not projections:
-        raise AnalysisVisualizationError(
-            "VISUALIZATION_NO_SUPPORTED_FIGURES",
-            "Verified evidence contains no supported Milestone 7.2 figure source.",
-        )
     return tuple(projections)
 
 
@@ -1379,11 +1231,11 @@ def _verify_bundle_contents(
     bundle: Path,
     manifest: Mapping[str, object],
     projections: Sequence[_FigureProjection],
-    expected_manifest: Mapping[str, object],
+    expected_bytes: bytes,
     manifest_bytes: bytes,
+    *, rendered=False,
 ) -> None:
-    expected_bytes = _canonical_json_bytes(expected_manifest)
-    if manifest_bytes != expected_bytes or manifest != json.loads(expected_bytes):
+    if manifest_bytes != expected_bytes:
         raise AnalysisVisualizationError(
             "VISUALIZATION_MANIFEST_CONTENT_MISMATCH",
             "Visualization manifest differs from freshly derived plotting metadata.",
@@ -1402,8 +1254,9 @@ def _verify_bundle_contents(
         actual_names = {value.name for value in figures_dir.iterdir()}
         if actual_names != expected_names:
             raise ValueError("Invalid figure entries.")
+        if rendered:
+            return  # The renderer checked each PNG and publication checks the same file identities.
         records = manifest["figures"]
-        assert isinstance(records, list)
         by_id = {
             str(record["figure_id"]): record
             for record in records
@@ -1441,72 +1294,6 @@ def _resolve_output_dir(value: str | Path) -> Path:
         raise ValueError(f"Visualization output path is not a directory: {path}")
     path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _publish_bundle(
-    staging: Path, destination: Path, *, overwrite: bool
-) -> None:
-    if destination.exists() and not overwrite:
-        raise FileExistsError(
-            f"Visualization bundle already exists: {destination}. "
-            "Use overwrite=True to replace it."
-        )
-    backup: Path | None = None
-    parent = destination.parent
-    staged_installed = False
-    try:
-        if destination.exists():
-            backup = Path(
-                tempfile.mkdtemp(
-                    dir=parent,
-                    prefix=".analysis_visualizations.",
-                    suffix=".backup",
-                )
-            )
-            backup.rmdir()
-            os.replace(destination, backup)
-        try:
-            os.replace(staging, destination)
-            staged_installed = True
-            _fsync_directory(parent)
-        except Exception as publication_error:
-            try:
-                if backup is not None:
-                    if destination.exists():
-                        shutil.rmtree(destination)
-                    os.replace(backup, destination)
-                    backup = None
-                    _fsync_directory(parent)
-                elif staged_installed and destination.exists():
-                    shutil.rmtree(destination)
-                    _fsync_directory(parent)
-            except Exception as rollback_error:
-                raise AnalysisVisualizationError(
-                    "VISUALIZATION_ROLLBACK_FAILED",
-                    "Visualization publication failed and rollback requires manual recovery.",
-                ) from rollback_error
-            raise publication_error
-        if backup is not None:
-            shutil.rmtree(backup)
-            backup = None
-            _fsync_directory(parent)
-    except FileExistsError:
-        raise
-    except AnalysisVisualizationError:
-        raise
-    except Exception as exc:
-        raise AnalysisVisualizationError(
-            "VISUALIZATION_PUBLISH_FAILED",
-            "Visualization bundle could not be published safely.",
-        ) from exc
 
 
 def _visualization_reference(
@@ -1585,10 +1372,13 @@ def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwri
     try:
         figures_dir = staging / "figures"
         figures_dir.mkdir()
+        from agent.tools._file_identity import snapshots
+        checked = {}
         png_digests: dict[str, str] = {}
         for projection in projections:
             figure_path = figures_dir / projection.filename
             _render_figure(projection, figure_path)
+            checked.update(snapshots([figure_path]))
             if _png_dimensions(figure_path) != (
                 projection.width_px,
                 projection.height_px,
@@ -1602,33 +1392,7 @@ def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwri
                     'The requested PNG exceeds the supported delivery size.')
             png_digests[projection.figure_id] = _sha256_file(figure_path)
         _fsync_directory(figures_dir)
-        second_projections = recheck()
-        placeholder_digests = {
-            projection.figure_id: "0" * 64 for projection in projections
-        }
-        second_placeholder_digests = {
-            projection.figure_id: "0" * 64 for projection in second_projections
-        }
-        if _canonical_json_bytes(
-            tuple(
-                _figure_manifest_record(
-                    projection, placeholder_digests[projection.figure_id]
-                )
-                for projection in projections
-            )
-        ) != _canonical_json_bytes(
-            tuple(
-                _figure_manifest_record(
-                    projection,
-                    second_placeholder_digests[projection.figure_id],
-                )
-                for projection in second_projections
-            )
-        ):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_SOURCE_CHANGED",
-                "A visualization source changed during visualization preparation.",
-            )
+        recheck()
         manifest = manifest_builder(projections, png_digests, renderer)
         manifest_bytes = _canonical_json_bytes(manifest)
         manifest_path = staging / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
@@ -1636,19 +1400,18 @@ def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwri
             handle.write(manifest_bytes)
             handle.flush()
             os.fsync(handle.fileno())
-        loaded, loaded_bytes = _load_strict_manifest(manifest_path)
-        _verify_bundle_contents(
-            staging, loaded, projections, manifest, loaded_bytes
-        )
+        checked.update(snapshots([manifest_path]))
+        _verify_bundle_contents(staging, manifest, projections, manifest_bytes, manifest_path.read_bytes(),
+                                rendered=True)
         _fsync_directory(staging)
-        _publish_bundle(staging, destination, overwrite=overwrite)
+        _publish_bundle(staging, destination, checked, overwrite=overwrite,
+                        error=AnalysisVisualizationError, code="VISUALIZATION")
         published = True
     finally:
         if not published and staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
     final_manifest = destination / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
-    final_bytes = final_manifest.read_bytes()
     figure_results: list[VisualizationFigureResult] = []
     for projection in projections:
         path = destination / "figures" / projection.filename
@@ -1657,19 +1420,19 @@ def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwri
                 "figure_id": projection.figure_id,
                 "figure_kind": projection.figure_kind,
                 "figure_path": str(path),
-                "png_sha256": _sha256_file(path),
+                "png_sha256": png_digests[projection.figure_id],
             }
         )
     return {
         "status": "success",
         "manifest_path": str(final_manifest),
-        "manifest_sha256": _sha256_bytes(final_bytes),
+        "manifest_sha256": _sha256_bytes(manifest_bytes),
         "bundle_path": str(destination),
         "schema_version": manifest['schema_version'],
         "artifact_type": ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
         "n_figures": len(projections),
         "figures": figure_results,
-    }
+    }, manifest
 
 
 def build_analysis_visualizations(
@@ -1686,19 +1449,39 @@ def build_analysis_visualizations(
         raise TypeError('`run_result` must be an AgentRunResult.')
     if not isinstance(registry, ToolRegistry):
         raise TypeError('`registry` must be a ToolRegistry.')
-    first = _verified_evidence_snapshot(run_result, evidence, registry)
+    snapshot = _verified_evidence_snapshot(run_result, evidence, registry)
+    result = _publish_visualizations(snapshot, output_dir, automatic_coordinates, overwrite=overwrite)
+    if result is None:
+        raise AnalysisVisualizationError("VISUALIZATION_NO_SUPPORTED_FIGURES",
+                                         "Verified evidence contains no supported figure source.")
+    return result[0]
+
+
+def _publish_visualizations(snapshot, output_dir, automatic_coordinates, *, overwrite=False):
+    from agent.tools._file_identity import snapshots, unchanged
+    try:
+        before = snapshots([value["file"]["path"] for value in snapshot.cell_results.values()
+                            if value.get("file")])
+    except (ValueError, OSError) as exc:
+        raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Unavailable figure source.") from exc
+    projections = _derive_figure_projections(snapshot, automatic_coordinates=automatic_coordinates)
+    if not projections:
+        return None
+
     def recheck():
-        second = _verified_evidence_snapshot(run_result, evidence, registry)
-        if (first.path, first.sha256, first.payload) != (second.path, second.sha256, second.payload):
-            raise AnalysisVisualizationError('VISUALIZATION_EVIDENCE_CHANGED',
-                'Analysis evidence changed during visualization preparation.')
-        return _derive_figure_projections(second, automatic_coordinates=automatic_coordinates)
-    result = _build_bundle(output_dir, _derive_figure_projections(first, automatic_coordinates=automatic_coordinates), recheck,
-        lambda projections, pngs, renderer: _manifest_payload(first, projections, pngs, renderer,
-                                                               automatic_coordinates=automatic_coordinates),
+        try:
+            unchanged(before)
+            unchanged(snapshot.sources)
+        except (ValueError, OSError) as exc:
+            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_CHANGED",
+                "A visualization source changed during preparation.") from exc
+
+    result, manifest = _build_bundle(output_dir, projections, recheck,
+        lambda projections, pngs, renderer: _manifest_payload(snapshot, projections, pngs, renderer,
+                                                            automatic_coordinates=automatic_coordinates),
         overwrite=overwrite)
-    return dict(result, evidence_path=str(first.path), evidence_sha256=first.sha256,
-                run_id=first.run_id, request_id=first.request_id, plan_id=first.plan_id)
+    return dict(result, evidence_path=str(snapshot.path), evidence_sha256=snapshot.sha256,
+                run_id=snapshot.run_id, request_id=snapshot.request_id, plan_id=snapshot.plan_id), manifest
 
 
 def build_cell_overlay_visualizations(read_sources, output_dir, *, publisher, kind='cell_overlay'):
@@ -1718,10 +1501,109 @@ def build_cell_overlay_visualizations(read_sources, output_dir, *, publisher, ki
     project = {'qc': _qc_projection, 'cell_overlay': _cell_overlay_projection,
                'marker_activity_umap': marker_activity_projection,
                'coordinate_plot': _coordinate_plot_projections}[kind]
-    result = _build_bundle(output_dir, project(read_sources),
-        lambda: project(read_sources),
+    projections = project(read_sources)
+
+    def recheck():
+        def records(values):
+            return [_figure_manifest_record(value, "0" * 64) for value in values]
+        if records(projections) != records(project(read_sources)):
+            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_CHANGED",
+                                             "A visualization source changed during preparation.")
+
+    result, _ = _build_bundle(output_dir, projections, recheck,
         lambda projections, pngs, renderer: _interaction_manifest_payload(publisher, projections, pngs, renderer))
     return dict(result, publisher=dict(kind='interaction', **publisher))
+
+
+def _validate_visualizations(snapshot, visualization, cell_overlay=None):
+    manifest_path, expected_manifest_digest = _visualization_reference(visualization)
+    manifest, manifest_bytes = _load_strict_manifest(manifest_path)
+    figure_set = manifest.get("figure_set")
+    if not isinstance(figure_set, Mapping):
+        raise AnalysisVisualizationError("VISUALIZATION_MANIFEST_MALFORMED", "Figure set must be an object.")
+    version = figure_set.get("annotation_projection_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Unsupported annotation projection version.")
+    automatic_coordinates = figure_set.get('automatic_coordinates', True)
+    if type(automatic_coordinates) is not bool:
+        raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid figure selection.")
+    # Reconstruct historical sizes from cell counts, never from the stored marker area.
+    versions = {record['presentation'].get('projection_version', 3)
+                for record in manifest.get('figures', ())
+                if isinstance(record, Mapping) and isinstance(record.get('presentation'), Mapping)
+                and record.get('figure_kind') in ('umap_coordinates', 'umap_leiden', 'umap_categorical')}
+    if versions not in (set(), {3}, {4}):
+        raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid UMAP projection version.")
+    umap_version = 3 if 3 in versions else 4
+    if cell_overlay is None:
+        projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
+            automatic_coordinates=automatic_coordinates, umap_version=umap_version,
+            qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
+            marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1)
+    else:
+        projections = _cell_overlay_projection(cell_overlay, umap_version=umap_version)
+    if not projections:
+        raise AnalysisVisualizationError("VISUALIZATION_NO_SUPPORTED_FIGURES", "No supported figures.")
+    plotting = manifest.get('plotting')
+    recorded_renderer = plotting.get('renderer') if isinstance(plotting, Mapping) else None
+    renderer = _renderer_contract(include_fallback=(
+        isinstance(recorded_renderer, Mapping) and 'fallback_fonts' in recorded_renderer
+    ))
+    bundle = manifest_path.parent
+    if manifest_path.name != ANALYSIS_VISUALIZATION_MANIFEST_FILENAME:
+        raise AnalysisVisualizationError(
+            "VISUALIZATION_RESULT_INVALID",
+            "Visualization manifest has an unexpected filename.",
+        )
+    actual_manifest_digest = _sha256_bytes(manifest_bytes)
+    if (
+        expected_manifest_digest is not None
+        and actual_manifest_digest != expected_manifest_digest
+    ):
+        raise AnalysisVisualizationError(
+            "VISUALIZATION_MANIFEST_SHA256_MISMATCH",
+            "Visualization manifest differs from its authoritative digest.",
+        )
+    if isinstance(visualization, Mapping):
+        figures = visualization.get("figures")
+        if (
+            visualization.get("bundle_path") != str(bundle)
+            or visualization.get("evidence_path") != str(snapshot.path)
+            or visualization.get("evidence_sha256") != snapshot.sha256
+            or visualization.get("run_id") != snapshot.run_id
+            or visualization.get("request_id") != snapshot.request_id
+            or visualization.get("plan_id") != snapshot.plan_id
+            or visualization.get("n_figures") != len(projections)
+            or not isinstance(figures, list)
+            or len(figures) != len(projections)
+        ):
+            raise AnalysisVisualizationError(
+                "VISUALIZATION_RESULT_INVALID",
+                "AnalysisVisualizationResult does not match verified sources.",
+            )
+    png_digests = _manifest_png_digests(manifest, projections)
+    if isinstance(visualization, Mapping):
+        expected_figures = [
+            {
+                "figure_id": projection.figure_id,
+                "figure_kind": projection.figure_kind,
+                "figure_path": str(bundle / "figures" / projection.filename),
+                "png_sha256": png_digests[projection.figure_id],
+            }
+            for projection in projections
+        ]
+        if visualization.get("figures") != expected_figures:
+            raise AnalysisVisualizationError(
+                "VISUALIZATION_RESULT_INVALID",
+                "AnalysisVisualizationResult figure metadata is invalid.",
+            )
+    expected_manifest = _manifest_payload(
+        snapshot, projections, png_digests, renderer, automatic_coordinates=automatic_coordinates
+    )
+    _verify_bundle_contents(
+        bundle, manifest, projections, _canonical_json_bytes(expected_manifest), manifest_bytes
+    )
+    return manifest_path, actual_manifest_digest, manifest
 
 
 def verify_analysis_visualizations(
@@ -1746,37 +1628,6 @@ def verify_analysis_visualizations(
         if not isinstance(registry, ToolRegistry):
             raise TypeError("`registry` must be a ToolRegistry.")
         snapshot = _verified_evidence_snapshot(run_result, evidence, registry)
-        manifest_path, _ = _visualization_reference(visualization)
-        source_manifest, _ = _load_strict_manifest(manifest_path)
-        figure_set = source_manifest.get("figure_set")
-        if not isinstance(figure_set, Mapping):
-            raise AnalysisVisualizationError("VISUALIZATION_MANIFEST_MALFORMED", "Figure set must be an object.")
-        version = figure_set.get("annotation_projection_version", 1)
-        if type(version) is not int or version not in (1, 2):
-            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Unsupported annotation projection version.")
-        automatic_coordinates = figure_set.get('automatic_coordinates', True)
-        if type(automatic_coordinates) is not bool:
-            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid figure selection.")
-        # Reconstruct historical sizes from cell counts, never from the stored marker area.
-        versions = {record['presentation'].get('projection_version', 3)
-                    for record in source_manifest.get('figures', ())
-                    if isinstance(record, Mapping) and isinstance(record.get('presentation'), Mapping)
-                    and record.get('figure_kind') in ('umap_coordinates', 'umap_leiden', 'umap_categorical')}
-        if versions not in (set(), {3}, {4}):
-            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid UMAP projection version.")
-        umap_version = 3 if 3 in versions else 4
-        if cell_overlay is None:
-            projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
-                automatic_coordinates=automatic_coordinates, umap_version=umap_version,
-                qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
-                marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1)
-        else:
-            projections = _cell_overlay_projection(cell_overlay, umap_version=umap_version)
-        plotting = source_manifest.get('plotting')
-        recorded_renderer = plotting.get('renderer') if isinstance(plotting, Mapping) else None
-        renderer = _renderer_contract(include_fallback=(
-            isinstance(recorded_renderer, Mapping) and 'fallback_fonts' in recorded_renderer
-        ))
     except (AnalysisVisualizationError, TypeError) as exc:
         code = getattr(exc, "code", "VISUALIZATION_SOURCE_INVALID")
         checks.append(
@@ -1806,64 +1657,7 @@ def verify_analysis_visualizations(
     )
 
     try:
-        manifest_path, expected_manifest_digest = _visualization_reference(
-            visualization
-        )
-        bundle = manifest_path.parent
-        if manifest_path.name != ANALYSIS_VISUALIZATION_MANIFEST_FILENAME:
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_RESULT_INVALID",
-                "Visualization manifest has an unexpected filename.",
-            )
-        manifest, manifest_bytes = _load_strict_manifest(manifest_path)
-        actual_manifest_digest = _sha256_bytes(manifest_bytes)
-        if (
-            expected_manifest_digest is not None
-            and actual_manifest_digest != expected_manifest_digest
-        ):
-            raise AnalysisVisualizationError(
-                "VISUALIZATION_MANIFEST_SHA256_MISMATCH",
-                "Visualization manifest differs from its authoritative digest.",
-            )
-        if isinstance(visualization, Mapping):
-            figures = visualization.get("figures")
-            if (
-                visualization.get("bundle_path") != str(bundle)
-                or visualization.get("evidence_path") != str(snapshot.path)
-                or visualization.get("evidence_sha256") != snapshot.sha256
-                or visualization.get("run_id") != snapshot.run_id
-                or visualization.get("request_id") != snapshot.request_id
-                or visualization.get("plan_id") != snapshot.plan_id
-                or visualization.get("n_figures") != len(projections)
-                or not isinstance(figures, list)
-                or len(figures) != len(projections)
-            ):
-                raise AnalysisVisualizationError(
-                    "VISUALIZATION_RESULT_INVALID",
-                    "AnalysisVisualizationResult does not match verified sources.",
-                )
-        png_digests = _manifest_png_digests(manifest, projections)
-        if isinstance(visualization, Mapping):
-            expected_figures = [
-                {
-                    "figure_id": projection.figure_id,
-                    "figure_kind": projection.figure_kind,
-                    "figure_path": str(bundle / "figures" / projection.filename),
-                    "png_sha256": png_digests[projection.figure_id],
-                }
-                for projection in projections
-            ]
-            if visualization.get("figures") != expected_figures:
-                raise AnalysisVisualizationError(
-                    "VISUALIZATION_RESULT_INVALID",
-                    "AnalysisVisualizationResult figure metadata is invalid.",
-                )
-        expected_manifest = _manifest_payload(
-            snapshot, projections, png_digests, renderer, automatic_coordinates=automatic_coordinates
-        )
-        _verify_bundle_contents(
-            bundle, manifest, projections, expected_manifest, manifest_bytes
-        )
+        _validate_visualizations(snapshot, visualization, cell_overlay)
     except (AnalysisVisualizationError, OSError, TypeError) as exc:
         code = getattr(exc, "code", "VISUALIZATION_BUNDLE_INVALID")
         checks.append(
@@ -1891,7 +1685,7 @@ def verify_analysis_visualizations(
             "Manifest, plotting metadata, and all expected PNGs passed verification.",
         )
     )
-    if expected_manifest_digest is not None:
+    if isinstance(visualization, Mapping):
         checks.append(
             VerificationCheck(
                 "visualization_manifest_sha256_matches",

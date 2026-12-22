@@ -1297,12 +1297,25 @@ class PlanExecutor:
                 from .durable_tool_recovery import execution_identity
                 authority_options['authority_execution_identity'] = execution_identity(
                     durable_run_id, plan, step, self._registry.get(step.tool_name))
+            from agent.tools.data.authority_context import current
+            from .verifier import verification_files
+            context = current()
+            completed = context.completed_steps if context is not None else None
+            files = None
+            metadata = {}
+            if completed is not None and isinstance(returned_result, Mapping):
+                try:
+                    files = verification_files(step.tool_name, argument_snapshot, returned_result,
+                                               spec.result_contract.required_fields)
+                except (OSError, ValueError):
+                    pass  # Leave invalid inputs to the owning verifier.
             verification = verify_step(
                 step,
                 argument_snapshot,
                 returned_result,
                 self._registry,
                 dependency_results=dependency_results,
+                verified_metadata=metadata,
                 **authority_options,
             )
             trace.add(
@@ -1402,6 +1415,9 @@ class PlanExecutor:
                 finished_at=finished_at,
                 duration_seconds=duration,
             )
+            if completed is not None and (files is not None
+                    or (verification.artifact_authority or {}).get('schema_version') == 2):
+                completed[step.step_id] = (results_by_id[step.step_id], files, metadata)
             for member in self.unit_members(unit, results_by_id[step.step_id]):
                 results_by_id[member.step_id] = member
             trace.add(

@@ -18,7 +18,7 @@ def training_dataset_dimensions():
 
 
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
-                architecture=None, classes=None, from_backbone=True, cancer_labels=None):
+                architecture=None, classes=None, from_backbone=True, cancer_labels=None, verified_sha256=None):
     from agent.tools.models import epiagent, epizoo
     from agent.tools.models.epizoo_sequence import config_directory
     from agent.tools.models.weights import state_dict
@@ -32,7 +32,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
     if package == 'epizoo' and not from_backbone and (
             architecture in ('EpiZooCancer', 'EpiZooDI') or architecture is None):
         model = epizoo.load_trained_model(checkpoint, config, lora, device,
-            continuous=architecture == 'EpiZooDI', cancer=architecture == 'EpiZooCancer')
+            continuous=architecture == 'EpiZooDI', cancer=architecture == 'EpiZooCancer', sha256=verified_sha256)
         if lora is not None:
             model._agent_native_lora = model._agent_lora
         if architecture == 'EpiZooCancer' and cancer_labels is not None:
@@ -48,7 +48,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
     if package == 'epizoo' and architecture == 'EpiZooCancer':
         from epizoo.data.datasets import encode_cancer_labels
         _, mapping = encode_cancer_labels(cancer_labels)
-        model = epizoo.initialize_cancer_model(checkpoint, len(mapping), device).to(device)
+        model = epizoo.initialize_cancer_model(checkpoint, len(mapping), device, verified_sha256=verified_sha256).to(device)
         model._agent_cancer_label_mapping = mapping
         return model
     if package=='epizoo' and architecture=='SEAM':
@@ -75,7 +75,7 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
         if package == 'epiagent':
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=from_backbone, config=config)
         elif from_backbone:
-            model = epizoo.supervised_from_backbone(epizoo.load_model(checkpoint), len(classes)).to(device)
+            model = epizoo.supervised_from_backbone(epizoo.load_model(checkpoint, verified_sha256=verified_sha256), len(classes)).to(device)
         else:
             model = epizoo.load_classifier(checkpoint, config, classes, device)
         model._agent_classes = list(classes)
@@ -86,14 +86,17 @@ def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
             model.criterion_SR = torch.nn.MSELoss()
         return model
     if architecture == 'EpiZooDI' and package == 'epizoo':
-        return epizoo.imputation_from_backbone(epizoo.load_model(checkpoint)).to(device)
+        return epizoo.imputation_from_backbone(epizoo.load_model(checkpoint, verified_sha256=verified_sha256)).to(device)
     if architecture is not None:
         raise ValueError('Unsupported native model architecture')
     if package == 'epiagent':
         if lora:
             raise ValueError('EpiAgent has no LoRA constructor')
         return epiagent.load_model(checkpoint, device, config=config)
-    return epizoo.load_model(checkpoint, device=device)
+    return epizoo.load_model(checkpoint, device=device, verified_sha256=verified_sha256)
+
+
+SIGNAL_DATASETS = {'CellDatasetForUFE', 'CellDatasetForDI', 'CellDatasetDI', 'CellDatasetForOSP', 'CellDatasetForRDI'}
 
 
 def build_loader(data, *, package, dataset=None, sentence_key=None, species=None, dataset_kwargs=None, batch_size=1, label_column=None, classes=None,
@@ -139,12 +142,12 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
     if dataset == 'CellDatasetForOSP' or dataset == 'TestCellDatasetForOSP' and condition_column is not None:
         args['condition'] = data.obs[condition_column].tolist()
     if dataset == 'CellDatasetForOSP':
-        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_indices'].tolist(),
+        args.update(predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_indices'].tolist(),
                     label_for_classification=data.obs['label_for_classification'].tolist())
     if dataset in ('CellDatasetForRDI', 'TestCellDatasetForRDI') and batch_column:
         args['batch_ids'] = data.obs[batch_column].tolist()
     if dataset == 'CellDatasetForRDI':
-        args.update(adata=data, predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_sentences'].tolist())
+        args.update(predicted_cell_sentences=data.obs[predicted_sentence_key or 'predicted_cell_sentences'].tolist())
     if label_column is not None:
         labels = data.obs[label_column].tolist()
         if classes is not None:
@@ -153,7 +156,7 @@ def build_loader(data, *, package, dataset=None, sentence_key=None, species=None
             indices = {label:i for i,label in enumerate(classes)}
             labels = [indices[label] for label in labels]
         args['cell_types' if dataset == 'CellDatasetForSCA' else 'labels'] = labels
-    if dataset in ('CellDatasetForUFE','CellDatasetForDI','CellDatasetDI'):
+    if dataset in SIGNAL_DATASETS:
         args['adata'] = data
     if dataset == 'CellDatasetDI':
         args['species'] = species

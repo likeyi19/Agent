@@ -466,6 +466,16 @@ def test_revision_methods_bind_terminal_arguments_and_exclude_ancestor_outputs()
 
 
 def test_display_ack_failure_and_explicit_recovery_never_repeat_science(tmp_path,monkeypatch):
+    # A missing delivery acknowledgement and an unavailable explanation
+    # provider must both leave the accepted scientific result accessible.
+    complete = ScriptedModel.complete
+
+    def no_explanation(self, *, prompt, response_schema):
+        if "dialogue_schema_version" in json.loads(prompt):
+            raise RuntimeError("offline explanation provider")
+        return complete(self, prompt=prompt, response_schema=response_schema)
+
+    monkeypatch.setattr(ScriptedModel, "complete", no_explanation)
     source=_tiny_h5ad(tmp_path/'tiny.h5ad')
     calls=[]
     service,models=boundary(tmp_path,registry=_counting_registry(calls))
@@ -484,7 +494,10 @@ def test_display_ack_failure_and_explicit_recovery_never_repeat_science(tmp_path
     assert retry.status=='interrupted' and retry.response is None
     assert retry.error.code=='INTERACTIVE_PROCESSING_INTERRUPTED'
     recovered=service.recover_turn('session','first')
-    assert recovered.response.status=='activated' and recovered.response.text == 'Analysis accepted.'
+    assert recovered.response.status == 'activated' and recovered.response.error is not None
+    assert recovered.response.scientific is None
+    assert any(a.artifact_type == "analysis_report" for a in
+               service.artifact_handles("session", recovered.revision_id))
     assert service.revision('session',recovered.revision_id).is_active
     assert first(service,source)==recovered and len(models)==1 and calls==['inspect_scATAC']
     with pytest.raises(InteractiveBoundaryError) as caught:
@@ -554,7 +567,7 @@ def test_application_composition_failure_is_safe_and_explicit(tmp_path,monkeypat
     from agent.application import service as service_module
     def fail(*args,**kwargs):
         raise RuntimeError('/private/server/path API_KEY=secret')
-    monkeypatch.setattr(service_module,'build_analysis_report',fail)
+    monkeypatch.setattr(service_module,'_publish_report',fail)
     result=first(service,source)
     assert result.status=='finalizing'
     assert result.error.code=='APP_REPORT_FAILED' and result.response.error.code=='APP_REPORT_FAILED'

@@ -89,21 +89,20 @@ def _figure(joint, reference, query, columns, root, seed):
                 n_neighbors=neighbors, seed=seed)
 
 
-def map_query(data, frequency, root, options, provenance, manifest, result):
+def map_query(data, original, frequency, root, options, provenance, manifest, result):
     from epiagent.utils import label_transfer_for_QDM
 
     training = manifest.get('reference',manifest.get('training'))
     label = options['reference_label'] if options['reference_label'] is not None else training['label_column']
     reference, training_sha = _reference(manifest, result, label)
     k = options['k']
-    original = epiagent_rdi.original_input(data, options, provenance)
     usable = label in reference.obs and all(_valid_label(v) for v in reference.obs[label])
     if options['reference_label'] is not None and not usable:
         raise ValueError('Selected reference label column is missing or incomplete')
     columns = qdm_columns(k) if usable else {}
     if QUERY_KEY in original.obsm or 'epiagent_qdm' in original.uns or set(columns.values()) & set(original.obs):
         raise ValueError('Query already contains selected QDM output fields')
-    _, sentences = epiagent_rdi.prepare_sentences(data, frequency, provenance)
+    sentences = epiagent_rdi.prepare_sentences(data, frequency, provenance)[1]
     model = epiagent_rdi.load_model(result['model_path'], training['architecture'], options['device'], from_backbone=False)
     np.random.seed(options['seed'])
     inference = {key:options[key] for key in ('batch_size','max_length','is_random','device')}

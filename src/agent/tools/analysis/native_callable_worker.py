@@ -545,10 +545,18 @@ def construct(binding, work):
             return model.to(binding.get('device', 'cpu'))
         return model_objects().build_model(binding['package'], path, device=binding.get('device','cpu'),
             architecture=binding.get('architecture'), config=binding.get('config'), classes=binding.get('classes'),
-            lora=binding.get('lora'),
+            lora=binding.get('lora'), verified_sha256=binding.get('sha256'),
             from_backbone=binding.get('from_backbone',True), cancer_labels=binding.get('cancer_labels'))
     if adapter == 'cell_loader':
-        return model_objects().build_loader(ad.read_h5ad(path), package=binding['package'], **binding['options'])
+        import h5py
+        from anndata.io import read_elem
+        native = model_objects()
+        if binding['options'].get('dataset') in native.SIGNAL_DATASETS:
+            data = ad.read_h5ad(path)
+        else:
+            with h5py.File(path, 'r') as handle:
+                data = ad.AnnData(obs=read_elem(handle['obs']))
+        return native.build_loader(data, package=binding['package'], **binding['options'])
     if adapter == 'anndata': return ad.read_h5ad(path)
     if adapter in ('dataframe', 'column', 'matrix'):
         frame = pd.read_csv(path, sep=binding.get('separator', ','), **binding.get('options', {}))

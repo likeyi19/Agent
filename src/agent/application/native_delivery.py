@@ -21,36 +21,41 @@ def definitions(registry=None):
 
 
 def for_artifact(artifact, registry=None):
+    return _native_file(artifact, registry)[0]
+
+
+def _native_file(artifact, registry):
     from agent.tools.analysis import macs3
     name = artifact.manifest.get('tool_name')
     if not name:
-        return None
+        return None, None
     if registry is None:
         from agent.orchestration import build_default_tool_registry
         registry = build_default_tool_registry()
     if name not in registry.names():
-        return None
+        return None, None
     spec = registry.get(name).scientific_delivery
     # MACS3 v1 remains readable under its original publication contract.
     legacy = (name == macs3.TOOL and artifact.contract == macs3.LEGACY_CONTRACT
               and artifact.manifest.get('contract') == macs3.LEGACY_CONTRACT)
-    if (spec is not None and (spec.contract == artifact.contract or legacy)
-            and artifact.role in spec.file_definitions(artifact.manifest)):
-        return spec
-    return None
+    if spec is not None and (spec.contract == artifact.contract or legacy):
+        definition = spec.file_definitions(artifact.manifest).get(artifact.role)
+        if definition:
+            return spec, definition
+    return None, None
 
 
 def download_format(role, definition):
     return ('fragments.tsv.gz', 'Native BAM-derived fragments (gzip download)', 'application/gzip') if role == 'fragments.tsv' else (role, *definition)
 
 
-def _publication(app, revision, origin, output, step_id=None):
+def _publication(app, revision, origin, output, step_id=None, accepted=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     store = app._application.run_store
     run_id = revision.run_id if output is None else output.run_id
     step_id = step_id if output is None else output.step_id
-    step, authority, execution, anchor = _accepted(store, run_id, step_id, registry=app._application.registry)
+    step, authority, execution, anchor = accepted or _accepted(store, run_id, step_id, registry=app._application.registry)
     spec = app._application.registry.get(step.tool_name).scientific_delivery
     if spec is None:
         raise ValueError('No reviewed scientific delivery declaration')
@@ -58,61 +63,69 @@ def _publication(app, revision, origin, output, step_id=None):
     workspace = app._application._workspace
     root = workspace.runs / workspace.run_digest(run_id) / 'scientific'; path.relative_to(root)
     manifest, sha = spec.publication(step.resolved_arguments, result, record)
-    if (output is not None and accepted_step_digest(step) != output.accepted_step_sha256
+    if (accepted is None and output is not None and accepted_step_digest(step) != output.accepted_step_sha256
             or record['artifact_contract'] != manifest['contract'] or manifest['execution_identity'] != execution
             or record['resources']['result_metadata'] != result):
         raise ValueError('Scientific artifacts differ from accepted publication')
     return store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec
 
 
-def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None, publication=None):
+def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None, publication=None, accepted=None, binding=None, handle=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive import _ScientificMatrixArtifact
     from .interactive_schemas import ScientificArtifactHandle
     from .session_state import digest
     store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = publication or _publication(
-        app, revision, origin, output, step_id)
-    step_digest = accepted_step_digest(step)
-    authority_digest = authority.identity_sha256
+        app, revision, origin, output, step_id, accepted)
+    step_digest = (binding or output).accepted_step_sha256 if binding or output else accepted_step_digest(step)
+    authority_digest = binding.authority_sha256 if binding else authority.identity_sha256
     items = []
     definitions = spec.file_definitions(manifest)
     delivery = dict(manifest, tool_name=step.tool_name)
     figure_order = {name: index for index, (name, _) in enumerate(spec.figures)}
+    bound = {pin["path"]: pin for pin in record["files"]}
     for pin in sorted(manifest['files'], key=lambda row: figure_order.get(Path(row['path']).name, -1)):
         path = Path(pin['path']); name = path.name; path.relative_to(root)
         if name not in definitions:
             continue
-        if pin not in record['files']:
+        if bound.get(str(path)) != pin:
             raise ValueError('Unbound scientific artifact')
         if pin['size_bytes'] == 0:
             continue
         identity = dict(session_id=session_id, revision_id=revision.revision_id, turn_id=origin.turn_id, run_id=run_id,
             step_id=step_id, accepted_step_sha256=step_digest, authority_sha256=authority_digest,
             manifest_sha256=sha, payload=pin)
+        key = digest(identity)
+        if handle is not None and key != handle:
+            continue
         filename, description, _ = download_format(name, definitions[name])
-        ref = ScientificArtifactHandle(digest(identity), spec.artifact_type, pin['sha256'], revision.revision_id,
-            origin.turn_id, pin['size_bytes'], filename, _label(step, name, description))
-        items.append(_ScientificMatrixArtifact(ref, path, root, pin['sha256'], pin['size_bytes'], manifest['contract'], delivery, name))
-    if _accepted(store, run_id, step_id, registry=app._application.registry)[3] != anchor:
+        ref = ScientificArtifactHandle(key, spec.artifact_type, pin['sha256'], revision.revision_id,
+            origin.turn_id, pin['size_bytes'], filename, _label(step, name, description),
+            source_step=ScientificArtifactHandle.turn_source(revision, step))
+        items.append(_ScientificMatrixArtifact(ref, path, root, pin['sha256'], pin['size_bytes'], manifest['contract'], delivery, name, definitions[name][1]))
+        if handle is not None:
+            break
+    if accepted is None and _accepted(store, run_id, step_id, registry=app._application.registry)[3] != anchor:
         raise ValueError('Scientific accepted anchor changed')
     return items
 
 
 def _label(step, name, default):
     from agent.tools.analysis.cell_result import describe
+    if name != 'result.h5ad':
+        return default
     view = describe(step.tool_name, step.result)
     if view is None:
         return default
-    if name == 'result.h5ad':
-        if view['coordinates']:
-            return 'UMAP coordinates and retained matrix (H5AD)'
-        if view['grouping']:
-            return 'Native clustering groups and retained matrix (H5AD)'
-        measurement = step.result.get('measurement')
-        if measurement in ('fragment_counts', 'peak_counts', 'binary_accessibility'):
-            return {'fragment_counts': 'Region fragment counts', 'peak_counts': 'Peak counts',
-                    'binary_accessibility': 'Binary accessibility'}[measurement] + ' (H5AD)'
+    if view['coordinates']:
+        return 'UMAP coordinates and retained matrix (H5AD)'
+    if view['grouping']:
+        return 'Native clustering groups and retained matrix (H5AD)'
+    measurement = step.result.get('measurement')
+    if measurement in ('fragment_counts', 'peak_counts', 'binary_accessibility'):
+        return {'fragment_counts': 'Region fragment counts', 'peak_counts': 'Peak counts',
+                'binary_accessibility': 'Binary accessibility'}[measurement] + ' (H5AD)'
     return default
 
 
@@ -185,32 +198,46 @@ def accepted_figures(app, turn, revision):
     from agent.orchestration.prior_outputs import accepted_step_digest
     if revision is None:
         return ()
-    figures = []; seen = set()
+    from . import sequence_delivery
+    service = app._application
+    run = service.run_store.load(turn.run_id)
+    locators = {}
     for output in revision.outputs:
-        key = (output.run_id, output.step_id)
-        if output.run_id != turn.run_id or key in seen:
+        if output.run_id == turn.run_id:
+            locators.setdefault(output.step_id, []).append(output)
+    steps = {s.step_id: s for s in run.steps}
+    sequences, figures = [], []
+    for step_id, outputs in locators.items():
+        output = outputs[0]
+        step = steps[step_id]
+        spec = service.registry.get(step.tool_name).scientific_delivery
+        sequence = step.tool_name in sequence_delivery.SEQUENCE_TOOLS
+        if not sequence and (spec is None or not spec.figures):
             continue
-        seen.add(key); run = app._application.run_store.load(output.run_id)
-        step = next(s for s in run.steps if s.step_id == output.step_id)
-        spec = app._application.registry.get(step.tool_name).scientific_delivery
-        if spec is None or not spec.figures:
-            continue
-        store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = _publication(app, revision, turn, output)
+        accepted = _accepted(service.run_store, turn.run_id, step_id, state=run, registry=service.registry)
+        step_sha = accepted_step_digest(step)
+        if any(o.accepted_step_sha256 != step_sha for o in outputs):
+            raise ValueError('Scientific figure anchor changed')
+        if sequence:
+            publication = sequence_delivery._accepted_publication(app, revision, turn, output, accepted=accepted)
+        else:
+            publication = _publication(app, revision, turn, output, accepted=accepted)
+        root, manifest, sha, record = publication[6:10]
         pins = {Path(pin['path']).name: pin for pin in manifest['files']}
         coordinates = _coordinate_figures(step, manifest)
-        for figure_name, figure_kind in spec.figures:
-            pin = pins.get(figure_name)
-            if pin is None:
+        roles = sequence_delivery.figure_roles(manifest) if sequence else spec.figures
+        source = dict(tool_name=step.tool_name, role='native_scientific_figure', output=dict(name=output.name,
+            run_id=turn.run_id, step_id=step_id, accepted_step_sha256=step_sha, revision_id=revision.revision_id))
+        for name, kind in roles:
+            if name not in pins and not sequence:
                 continue
-            path = Path(pin['path']); path.relative_to(root)
+            pin = pins[name]
+            path = Path(pin['path'])
+            path.relative_to(root)
             if pin not in record['files']:
                 raise ValueError('Scientific figure integrity changed')
-            source = dict(tool_name=step.tool_name, role='native_scientific_figure', output=dict(name=output.name,
-                run_id=run_id, step_id=step_id, accepted_step_sha256=accepted_step_digest(step), revision_id=revision.revision_id))
-            figures.append(dict(path=str(path), sha256=pin['sha256'], metadata=dict(kind=figure_kind, figure_id=figure_name,
-                **coordinates.get(figure_name, {}),
-                manifest_sha256=sha, revision_id=revision.revision_id, run_id=run_id, step_ids=[step_id],
-                output_names=[o.name for o in revision.outputs if (o.run_id, o.step_id) == key], sources=[source])))
-        if _accepted(store, run_id, step_id, registry=app._application.registry)[3] != anchor:
-            raise ValueError('Scientific figure anchor changed')
-    return tuple(figures)
+            target = sequences if sequence else figures
+            target.append(dict(path=str(path), sha256=pin['sha256'], metadata=dict(kind=kind, figure_id=name,
+                **coordinates.get(name, {}), manifest_sha256=sha, revision_id=revision.revision_id,
+                run_id=turn.run_id, step_ids=[step_id], output_names=[o.name for o in outputs], sources=[source])))
+    return (*sequences, *figures)

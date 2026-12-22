@@ -29,18 +29,34 @@ def test_download_uses_server_descriptor_identity_and_normal_browser_attachment(
     assert 'scientific-artifacts/${encodeURIComponent(handle)}' in files
 
 
-def test_only_requested_presentations_are_cached_per_exact_turn_and_refreshed_on_reopen():
-    source = (STATIC / 'app.js').read_text()
-    files = source[source.index('function loadRequestedArtifacts'):source.index('function renderArtifacts')]
-    assert 'turn.response.artifacts?.length' in files
-    assert 'if (!presentation && !recipe) return' in files
-    assert 'JSON.stringify([sessionId, turn.turn_id, turn.revision_id])' in files
-    assert files.index('if (cached)') < files.index('api(`${turnPath')
-    assert 'epoch !== state.epoch' in files
-    assert 'setInterval' not in files and 'setTimeout' not in files
-    reopen = source[source.index('async function openSession'):source.index('function newTurnId')]
-    assert 'state.scientificFiles.clear()' in reopen
-    assert 'localStorage' not in files
+def test_completed_steps_use_turn_downloads_without_a_revision():
+    from test_static import _javascript_value
+    source = (STATIC / "app.js").read_text()
+    functions = (source[source.index("function hasCompletedSteps"):source.index("async function readRequestedArtifacts")]
+                 + source[source.index("function scientificArtifactPath"):source.index("function supportedScientificFile")])
+    observed = _javascript_value(functions + """
+        const turnPath = (s, t) => s + '/turns/' + t;
+        const step = {run_id:"r", revision_id:null, status:"failed", steps:[{status:"SUCCEEDED"}]};
+        const pending = {...step, status:"finalizing"};
+        [
+          [step, pending, {...pending, response:{error:{}}}, {...step, status:"cancelled"},
+           {...step, revision_id:"rev"}, {...step, steps:[{status:"FAILED"}]}].map(t => Boolean(hasCompletedSteps(t))),
+          scientificArtifactPath("session", null, "file", "turn")
+        ];
+    """)
+    assert observed == [[True, False, True, False, False, False], "session/turns/turn/scientific-artifacts/file"]
+
+
+def test_inventory_is_cached_per_exact_turn_and_refreshed_on_reopen():
+    source = (STATIC / "app.js").read_text()
+    files = source[source.index("function requestedArtifactKey"):source.index("function renderArtifacts")]
+    assert "JSON.stringify([sessionId, turn.turn_id, turn.revision_id])" in files
+    assert "if (state.scientificFiles.has(key)) return" in files
+    assert "epoch !== state.epoch" in files
+    assert "setInterval" not in files and "setTimeout" not in files
+    reopen = source[source.index("async function openSession"):source.index("function newTurnId")]
+    assert "state.scientificFiles.clear()" in reopen
+    assert "localStorage" not in files
 
 
 def test_details_report_and_figure_controls_remain_available():

@@ -9,13 +9,12 @@ import errno
 import os
 from functools import lru_cache
 from pathlib import Path
-import shutil
 import tempfile
 
 import anndata as ad
 import h5py
 import numpy as np
-from anndata.io import read_elem
+from anndata.io import read_elem, write_elem
 from scipy import sparse
 from scipy.io import mmwrite, mmread
 
@@ -110,26 +109,46 @@ def declarations(handle, args):
     slot = args.get('count_slot', 'X')
     if slot != 'X' and not slot.startswith('layers/'):
         slot = 'layers/' + slot
-    effective = metadata_declarations(handle, slot, args)
+    measurement = peak_h5ad.matrix_measurement(handle, slot.replace('/', '.'))
+    effective = metadata_declarations(handle, slot, args if measurement is None else dict(args, matrix_semantics=measurement))
     # A declaration is not reference qualification or permission to relabel X.
     uns = handle.get('uns', {})
     recorded = {}
     for key in ('species', 'assembly', 'coordinate_system', 'matrix_semantics', 'tissue_context'):
-        if key in uns and isinstance(value := read_elem(uns[key]), str):
+        if key == 'matrix_semantics' and slot == 'X' and measurement is not None:
+            recorded[key] = measurement
+        elif key in uns and isinstance(value := read_elem(uns[key]), str):
             recorded[key] = value
     effective['_source_declarations'] = recorded
-    measurement=peak_h5ad.matrix_measurement(handle,slot.replace('/','.'))
-    if measurement is not None:
-        effective['matrix_semantics']=measurement
     effective['count_slot'] = slot
     return effective
 
 
-def prepare_input(args, stage, *, source=None):
-    """AnnData owns encoding; only task-local objects can be mutated by packages."""
-    peak_h5ad.inspect(args['input_path'], require_matrix=False, max_logical_bytes=None)
+def input_declarations(args):
     with h5py.File(args['input_path'], 'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         effective = declarations(handle, args)
+    effective['matrix_semantics'] = effective.get('matrix_semantics') or 'unspecified_retained_measurement'
+    return effective
+
+
+def python_input(args, stage, source):
+    # Give the isolated reader the original operand unless the parent has
+    # to adapt it first. The worker owns its private in-memory AnnData.
+    if (args.get('input_orientation') in (None, 'cells_by_features') and args.get('count_slot') in (None, 'X')
+            and args.get('cell_subset') is None and args.get('grouping_path') is None
+            and args.get('root_cell') is None and args.get('root_group') is None
+            and args.get('function_name') not in ('tl.dpt', 'tl.geneactivity')):
+        effective = input_declarations(args)
+        return effective, dict(path=source['path'], measurement=effective['matrix_semantics'])
+    matrix, effective = prepare_input(args, source=source)
+    matrix.write_h5ad(stage / 'input.h5ad')
+    return effective, None
+
+
+def prepare_input(args, *, source=None):
+    """AnnData owns encoding; only task-local objects can be mutated by packages."""
+    effective = input_declarations(args)
     orientation = args.get('input_orientation', 'cells_by_features')
     subset = args.get('cell_subset') is not None
     backed_subset = (subset and orientation == 'cells_by_features' and args.get('grouping_path') is None
@@ -145,7 +164,7 @@ def prepare_input(args, stage, *, source=None):
     else:
         original = ad.read_h5ad(args['input_path'])
     if orientation == 'features_by_cells':
-        original = original.T.copy()
+        original = original.T
     elif orientation != 'cells_by_features':
         raise ValueError('Unknown explicit AnnData input orientation')
     slot = effective['count_slot']
@@ -155,8 +174,7 @@ def prepare_input(args, stage, *, source=None):
     # do; a retained reduction is not asserted to have been recomputed from X.
     matrix = original
     if slot != 'X':
-        matrix.X = x.copy()
-    effective['matrix_semantics'] = effective.get('matrix_semantics') or 'unspecified_retained_measurement'
+        matrix.X = x
     matrix.uns['matrix_semantics'] = effective['matrix_semantics']
     if args.get('grouping_path') is not None:
         from .native_gene_activity import project_grouping
@@ -179,7 +197,10 @@ def prepare_input(args, stage, *, source=None):
         if args.get('function_name')!='tl.dpt' or not matrix.obs_names.is_unique or args['root_cell'] not in matrix.obs_names:
             raise ValueError('DPT root_cell must name one exact input observation.')
         matrix.uns['iroot']=int(matrix.obs_names.get_loc(args['root_cell']))
-    matrix.write_h5ad(stage / 'input.h5ad')
+    if args.get('function_name') == 'tl.dpt' and '_root_selection' not in effective:
+        effective['_root_selection'] = dict(
+            method='explicit_observation' if args.get('root_cell') is not None else 'retained_native_root',
+            observation_id=matrix.obs_names[int(matrix.uns['iroot'])])
     return matrix, effective
 
 
@@ -190,7 +211,7 @@ def subset_input(matrix, args, source):
     source. Explicit positions may select part of a group or repeat observations.
     Hierarchical branch completeness/distinctness is not this adapter's policy.
     """
-    from .native_gene_activity import axis_identity
+    from .native_gene_activity import axes
     selection = args['cell_subset']
     if type(selection) is not dict or set(selection) - {'source_sha256', 'positions', 'cell_ids', 'population', 'groupby', 'groups'}:
         raise ValueError('Cell subset requires source positions or an actual source grouping')
@@ -208,7 +229,8 @@ def subset_input(matrix, args, source):
     if 'cell_ids' in selection and selection['cell_ids'] != identities:
         raise AuthorityError('Cell subset identities do not match exact source positions')
     membership = dict(selection, source_sha256=source['sha256'], positions=positions, cell_ids=identities,
-        source_axes=axis_identity(args['input_path']),
+        source_axes=(axes(matrix.var_names, matrix.obs) if args.get('input_orientation') == 'features_by_cells'
+                     else axes(matrix.obs_names, matrix.var)),
         position_axis='var' if args.get('input_orientation') == 'features_by_cells' else 'obs',
         provenance='exact source positions',
         inherited_slot_meaning='AnnData-sliced source slots; global graphs and coordinates are not newly computed local results')
@@ -222,7 +244,7 @@ def subset_input(matrix, args, source):
 
 def slice_cells(matrix, positions, orientation=None):
     selected = matrix[positions, :]
-    subset = selected.to_memory() if matrix.isbacked else selected.copy()
+    subset = selected.to_memory()
     if 'iroot' in subset.uns:
         # AnnData copies uns on row selection. A DPT root is a position on
         # the old axis, so retain it only when its exact observation survives.
@@ -293,6 +315,8 @@ class MatrixPackage:
         before = snapshots([observed.path])
         with h5py.File(observed.path,'r') as handle:
             from .peak_h5ad import metadata_item
+            contents = peak_h5ad.scientific_properties(handle,
+                ('x', 'fragment_storage', 'paired_fragments', 'native_values', 'storage_kind', 'representations'))
             graphs=[]
             uns=metadata_item(handle,'uns')
             if isinstance(uns,h5py.Group):
@@ -310,12 +334,9 @@ class MatrixPackage:
             valid_root=isinstance(root,h5py.Dataset) and root.shape==() and root.dtype.kind in 'iu' and 0<=int(root[()])<len(handle['obs'][handle['obs'].attrs['_index']])
             if metadata_item(handle,'obsp/distances') is not None:
                 graphs.append('snapatac2:distances')
-        if (arguments.get('cell_subset') is not None or arguments.get('input_orientation')=='features_by_cells'
-                or 'inherited_graphs' in observed.publication_parameters):
+        if 'inherited_graphs' in observed.publication_parameters:
             valid_root=False
             graphs=[]
-        contents=peak_h5ad.scientific_properties(observed.path,
-            ('x','fragment_storage','paired_fragments','native_values','storage_kind','representations'))
         unchanged(before)
         return dict(contents,graphs=tuple(graphs),root=valid_root,observed=True)
 
@@ -952,8 +973,8 @@ class MatrixPackage:
             request['gene_anno_path'] = args['gene_anno_path']
             request['activity_inputs'] = {k: args[k] for k in ('species', 'assembly', 'count_slot', 'matrix_semantics') if k in args}
         if not raw_call and not is_r:
-            source = _pins([args['input_path']])[0]
-            request.update(source_sha256=source['sha256'], parameter_selection=args.get('parameter_selection'),
+            source_sha = args['input_sha256']
+            request.update(source_sha256=source_sha, parameter_selection=args.get('parameter_selection'),
                            require_asw=args.get('require_asw',False),parameter_origin=args.get('parameter_origin'))
             if target_active(args):
                 request['parameter_selection'] = 'target_count'
@@ -969,7 +990,7 @@ class MatrixPackage:
                         raise AuthorityError('Select a trial from an exact accepted unmatched search Revision.')
                     old = self.verify_publication(path, expected_sha256=sha)
                     prior = old['parameters'].get('parameter_selection', {})
-                    if (old['source_identity']['sha256'] != source['sha256'] or prior.get('strategy') != 'target_count'
+                    if (old['source_identity']['sha256'] != source_sha or prior.get('strategy') != 'target_count'
                             or prior.get('status') != 'unmatched'):
                         raise ValueError('Candidate source is not the unmatched search on this exact input.')
                     request['retained_candidate'] = dict(path=old['matrix_path'], sha256=old['matrix_sha256'],
@@ -992,14 +1013,14 @@ class MatrixPackage:
                             continue
                         descriptor = describe(tool, result)
                         lineage[result.get('matrix_path'), result.get('matrix_sha256')] = (proof, descriptor)
-                        if result.get('matrix_path') == str(args['input_path']) and result.get('matrix_sha256') == source['sha256']:
+                        if result.get('matrix_path') == str(args['input_path']) and result.get('matrix_sha256') == source_sha:
                             request['graph_inputs'] = _serialize(result['parameters'].get('graph_inputs', []))
                             if 'diffusion_graph' in result['parameters']:
                                 request['diffusion_graph'] = _serialize(result['parameters']['diffusion_graph'])
                 # Only this source's accepted ancestry can identify a custom
                 # UMAP slot. The most recent writer owns an overwritten field.
                 visualizations, written, visited = set(), set(), set()
-                location = (str(args['input_path']), source['sha256'])
+                location = (str(args['input_path']), source_sha)
                 while location in lineage and location not in visited:
                     visited.add(location)
                     proof, descriptor = lineage[location]
@@ -1060,7 +1081,7 @@ class MatrixPackage:
                 raise
             raise self.runtime_error(f'Could not launch {executable}: {exc}') from exc
         if code:
-            shutil.copyfile(stage / 'native.log', stage.parent / 'native-failure.log')
+            os.replace(stage / 'native.log', stage.parent / 'native-failure.log')
             error = read(stage / 'native-error.json') if (stage / 'native-error.json').is_file() else {}
             if error.get('type') in ('ScientificRuntimeMismatch', 'ImportError', 'ModuleNotFoundError'):
                 raise self.runtime_error(f'{executable}: {error["message"]}')
@@ -1074,15 +1095,15 @@ class MatrixPackage:
                     and args.get('parameter_selection') == 'asw' and 'num_clusters' not in request['kwargs']
                     and error.get('request_sha256') == request_sha):
                 # Diagnostics survive staging cleanup, but confer no result authority.
-                write(stage.parent / 'native-error.json', dict(error, source_sha256=source['sha256']))
+                write(stage.parent / 'native-error.json', dict(error, source_sha256=source_sha))
                 raise NativeInvocationError(message, code='NATIVE_CLUSTER_COUNT_REQUIRED')
             if (error.get('type')=='ExplicitASWUnavailable' and args.get('require_asw')
                     and args.get('parameter_selection')=='asw' and error.get('request_sha256')==request_sha):
-                write(stage.parent / 'native-error.json', dict(error, source_sha256=source['sha256']))
+                write(stage.parent / 'native-error.json', dict(error, source_sha256=source_sha))
                 raise NativeInvocationError(message,code='NATIVE_ASW_UNAVAILABLE')
             raise NativeInvocationError(message)
         # Preserve warnings/progress privately; logs confer no publication authority.
-        shutil.copyfile(stage / 'native.log', stage.parent / 'native.log')
+        os.replace(stage / 'native.log', stage.parent / 'native.log')
         receipt = read(stage / 'native-receipt.json')
         requested = [args, *operations]
         completed = receipt.get('operations', [receipt])
@@ -1101,12 +1122,11 @@ class MatrixPackage:
         if is_r:
             if args.get('second_path'):
                 values = mmread(stage/'output.mtx').toarray()
-                import pandas as pd
-                other_cells = pd.read_csv(stage/'second-cells.tsv', sep='\t', dtype=str, keep_default_na=False).cell_id.tolist()
+                other_cells = args['_second_cells']
                 if values.shape != (matrix.n_obs, len(other_cells)):
                     raise AuthorityError('Native pairwise axes differ from the exact two inputs')
                 matrix.uns['Signac_pairwise'] = dict(values=values, row_cells=matrix.obs_names.to_numpy(dtype=str),
-                    column_cells=np.array(other_cells, dtype=str), function_name=args['function_name'])
+                    column_cells=other_cells, function_name=args['function_name'])
             elif args['function_name'] == 'corSparse':
                 matrix.obsp['Signac_corSparse'] = mmread(stage / 'output.mtx').tocsr()
             elif args['function_name'] == 'FindTopFeatures':
@@ -1132,7 +1152,6 @@ class MatrixPackage:
                 matrix.uns['Signac_svd'] = read(stage / 'svd.json')
             else:
                 matrix.X = mmread(stage / 'output.mtx').T.tocsr()
-            matrix.write_h5ad(stage / 'result.h5ad')
         return receipt
 
     def execute(self, values, execution_identity=None):
@@ -1157,7 +1176,7 @@ class MatrixPackage:
                 and kwargs.get('inplace', True) is not False and not kwargs.get('copy', False))
 
     def _execute_continuous(self, args, execution_identity):
-        from .native_gene_activity import axis_identity
+        from .native_gene_activity import axes as axis_identity
         from .peak_h5ad import metadata_item
         from .native_matrix_worker import operation_parameters
 
@@ -1203,36 +1222,30 @@ class MatrixPackage:
                             if selected not in paths:
                                 paths.append(selected)
                     paths += ['obsm/' + key for key in reps if metadata_item(handle, 'obsm/' + key) is not None]
-                    peak_h5ad.inspect(handle, metadata_paths=paths, max_logical_bytes=None)
+                    peak_h5ad.inspect(handle, metadata_paths=paths, max_logical_bytes=None, storage_only=True)
+                    source_axes = axis_identity(read_elem(handle['obs']).index, read_elem(handle['var']))
                 effective['matrix_semantics'] = effective.get('matrix_semantics') or 'unspecified_retained_measurement'
-                membership = dict(selection, source_sha256=source['sha256'], source_axes=axis_identity(source['path']),
+                membership = dict(selection, source_sha256=source['sha256'], source_axes=source_axes,
                     position_axis='obs', provenance='exact source positions')
                 effective['_cell_subset'] = membership
                 projection = dict(path=source['path'], positions=positions, cell_ids=selection['cell_ids'],
                     count_slot=effective['count_slot'], measurement=effective['matrix_semantics'],
                     representations=reps, layers=layers)
-            elif (args.get('input_orientation') in (None, 'cells_by_features')
-                  and args.get('count_slot') in (None, 'X') and args.get('cell_subset') is None):
-                with h5py.File(source['path'], 'r') as handle:
-                    peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None)
-                    effective = declarations(handle, args)
-                effective['matrix_semantics'] = effective.get('matrix_semantics') or 'unspecified_retained_measurement'
-                direct_input = dict(path=source['path'], measurement=effective['matrix_semantics'])
             else:
-                matrix, effective = prepare_input(args, stage, source=source)
-                del matrix
+                effective, direct_input = python_input(args, stage, source)
+            effective['input_sha256'] = source['sha256']
             receipt = self.native(effective, stage, None, operations=operations,
                                   projection=projection, direct_input=direct_input)
             result_path = stage / 'result.h5ad'
-            peak_h5ad.inspect(result_path, require_matrix=False)
-            axes = axis_identity(result_path)
-            if compact:
-                expected = membership['source_axes']
-                cells = digest(membership['cell_ids'])
-                with h5py.File(result_path, 'r') as handle:
-                    if ('X' in handle or digest(read_elem(handle['obs']).index.tolist()) != cells
-                            or axes['features_sha256'] != expected['features_sha256']):
-                        raise AuthorityError('Local evidence differs from the exact parent and peak axes')
+            with h5py.File(result_path, 'r') as handle:
+                peak_h5ad.inspect(handle, require_matrix=False)
+                cells = read_elem(handle['obs']).index
+                axes = axis_identity(cells, read_elem(handle['var']))
+                if compact and ('X' in handle or cells.tolist() != membership['cell_ids']
+                                or axes['features_sha256'] != source_axes['features_sha256']):
+                    raise AuthorityError('Local evidence differs from the exact parent and peak axes')
+                result_slots = sorted({slot for record in receipt['operations'] for slot in record['result_slots']
+                                       if slot.replace('.', '/', 1) in handle})
             records = []
             measurement = effective['matrix_semantics']
             peak_slot = effective['count_slot']
@@ -1263,9 +1276,7 @@ class MatrixPackage:
                     measurement=effective['matrix_semantics'], declarations=effective['_source_declarations'],
                     supplied_declarations={k: args[k] for k in ('species', 'assembly', 'coordinate_system', 'matrix_semantics') if k in args}),
                 scientific_operations=records)
-            with h5py.File(result_path, 'r') as handle:
-                summary['result_slots'] = sorted({slot for record in records for slot in record['result_slots']
-                    if slot.replace('.', '/', 1) in handle})
+            summary['result_slots'] = result_slots
             summary.pop('step_id', None)
             if compact:
                 summary['peak_storage_slot'] = peak_slot
@@ -1321,104 +1332,51 @@ class MatrixPackage:
             raise AuthorityError('Selected second matrix bytes changed')
         with tempfile.TemporaryDirectory(prefix='.native-matrix-', dir=root) as temp:
             stage = Path(temp)
-            matrix, effective = prepare_input(args, stage, source=source)
-            cells, features = matrix.obs_names.tolist(), matrix.var_names.tolist()
+            matrix = direct_input = None
             if self.package == 'Signac':
-                if any(any(c in s for c in '\t\r\n') for s in cells + features):
+                matrix, effective = prepare_input(args, source=source)
+                if any(any(c in s for c in '\t\r\n') for axis in (matrix.obs_names, matrix.var_names) for s in axis):
                     raise ValueError('R matrix exchange labels cannot contain TSV delimiters')
                 values = matrix.X.data if sparse.issparse(matrix.X) else np.asarray(matrix.X)
                 peak_h5ad.native_double_values(values)
+            else:
+                effective, direct_input = python_input(args, stage, source)
             if second_source:
-                other_stage = stage/'second'; other_stage.mkdir()
                 other, other_effective = prepare_input(dict(input_path=args['second_path'],
-                    **({'count_slot': args['second_count_slot']} if args.get('second_count_slot') is not None else {})), other_stage)
-                if features != other.var_names.tolist():
+                    **({'count_slot': args['second_count_slot']} if args.get('second_count_slot') is not None else {})))
+                if not matrix.var_names.equals(other.var_names):
                     raise ValueError('Two-matrix comparison requires identical ordered feature identities; no implicit alignment')
                 peak_h5ad.native_double_values(other.X.data if sparse.issparse(other.X) else np.asarray(other.X))
                 mmwrite(stage/'second.mtx', sparse.csc_matrix(other.X.T))
-                other.obs.to_csv(stage/'second-cells.tsv', sep='\t', columns=[], index_label='cell_id', quoting=csv.QUOTE_NONE)
-                effective['second_path'] = args['second_path']
-            from .native_clustering import array_sha
-            preserved = (not gene_activity and args['function_name'] not in (
-                'pp.binarize', 'pp.log1p', 'pp.normalize_total', 'RunTFIDF', 'BinarizeCounts', 'pp.scale')
-                and matrix.X is not None)
-            source_x = matrix.X if preserved else None
-            source_x_sha = array_sha(source_x) if preserved else None
-            receipt = self.native(effective, stage, matrix)
-            peak_h5ad.inspect(stage / 'result.h5ad', require_matrix=False)
-            output = ad.read_h5ad(stage / 'result.h5ad')
-            positions = receipt.get('source_axis_positions')
-            ci, fi = list(range(len(cells))), list(range(len(features)))
-            if positions is not None:
-                subset_features = (args['function_name'] == 'pp.highly_variable_genes' and kwargs.get('subset')
-                    or args['function_name'] == 'pp.filter_genes' and kwargs.get('inplace', True))
-                if self.package != 'scanpy' or not subset_features:
-                    raise AuthorityError('Unexpected native axis change')
-                ci, fi = positions['cells'], positions['features']
-                if ci != list(range(len(cells))) or any(type(i) is not int or not 0 <= i < len(features) for i in fi) or fi != sorted(set(fi)):
-                    raise AuthorityError('Invalid native subset source positions')
-            if output.obs_names.tolist() != [cells[i] for i in ci] or (not gene_activity and output.var_names.tolist() != [features[i] for i in fi]):
-                raise AuthorityError('Native result changed the exact ordered input axes')
-            if preserved and (positions is not None or output.X is None or array_sha(output.X) != source_x_sha):
-                if output.X is None or array_sha(source_x) != source_x_sha:
-                    raise AuthorityError('Native operation changed the retained source X')
-                original = source_x if positions is None else matrix[ci, fi].X
-                before, after = (sparse.csr_matrix(x, copy=False) for x in (original, output.X))
-                def canonical(retained):
-                    if retained.has_canonical_format and np.count_nonzero(retained.data) == retained.nnz:
-                        return retained
-                    copy = retained.copy()
-                    copy.sum_duplicates()
-                    copy.eliminate_zeros()
-                    copy.sort_indices()
-                    return copy
-                before, after = canonical(before), canonical(after)
-                if (before.shape != after.shape
-                        or not np.array_equal(before.indptr, after.indptr)
-                        or not np.array_equal(before.indices, after.indices)
-                        or not np.array_equal(before.data, after.data, equal_nan=True)):
-                    raise AuthorityError('Native annotation/embedding function changed source X')
-            for slot in receipt['result_slots']:
-                group, _, key = slot.partition('.')
-                value = output.X if group == 'X' else getattr(output, group)[key]
-                if group in ('X', 'layers', 'obsm', 'varm', 'obsp'):
-                    values = value.data if sparse.issparse(value) else np.asarray(value)
-                    if values.dtype.kind not in 'biufc':
-                        raise AuthorityError('Native numeric result changed representation')
+                effective['_second_cells'] = other.obs_names.to_numpy(dtype=str)
+                del other
+            effective['input_sha256'] = source['sha256']
+            staged = stage / 'result.h5ad'
+            if matrix is None:
+                receipt = self.native(effective, stage, None, direct_input=direct_input)
+                n_cells, n_features = receipt['n_cells'], receipt['n_features']
+            else:
+                from .native_matrix_worker import check_operation
+                # R receives Matrix Market values and cannot mutate this object.
+                obs, var = matrix.obs_names, matrix.var_names
+                receipt = self.native(effective, stage, matrix)
+                check_operation(matrix, receipt, obs, var)
+                n_cells, n_features = matrix.shape
+            from .native_matrix_worker import operation_parameters
             measurement = receipt.get('measurement') or effective['matrix_semantics']
-            output.uns['matrix_semantics'] = measurement
-            for slot, semantics in receipt.get('layer_semantics', {}).items():
-                output.uns.setdefault('layer_semantics', {})[slot] = semantics
             summary = dict(status='success', contract_version=self.CONTRACT,
                 function_name=self.package + ('::' if self.package == 'Signac' else '.') + args['function_name'],
-                n_cells=output.n_obs, n_features=output.n_vars, measurement=measurement,
-                parameters=dict(kwargs=kwargs, omitted_optional_arguments='native defaults', count_slot=effective['count_slot']),
+                n_cells=n_cells, n_features=n_features, measurement=measurement,
+                parameters=operation_parameters(dict(kwargs=kwargs), receipt, effective['count_slot']),
                 source_identity=dict(sha256=source['sha256'], size_bytes=source['size_bytes'], measurement=effective['matrix_semantics'],
                     declarations=effective['_source_declarations'],
                     supplied_declarations={k: args[k] for k in ('species', 'assembly', 'coordinate_system', 'matrix_semantics') if k in args}),
                 software_versions=receipt['versions'], native_output_type=receipt['native_output_type'],
                 result_slots=receipt['result_slots'], limitations=LIMITATIONS)
-            if 'effective_parameters' in receipt:
-                summary['parameters']['effective_native_parameters'] = receipt['effective_parameters']
-                summary['parameters']['result_shapes'] = receipt.get('result_shapes', {})
-            if 'input_adaptation' in receipt:
-                summary['parameters']['input_adaptation'] = receipt['input_adaptation']
-            for key in ('graph_inputs', 'parameter_selection', 'native_method_attribution', 'grouping_summary',
-                        'feature_selection'):
-                if key in receipt:
-                    summary['parameters'][key] = receipt[key]
             if receipt.get('native_method_attribution',{}).get('conflict'):
                 summary['limitations'] += ' The installed epiScanpy wrapper replaced the requested ranking method; see native_method_attribution.'
             if '_root_selection' in effective:
                 summary['parameters']['root_selection'] = effective['_root_selection']
-            elif args['function_name'] == 'tl.dpt':
-                summary['parameters']['root_selection'] = dict(
-                    method='explicit_observation' if args.get('root_cell') is not None else 'retained_native_root',
-                    observation_id=cells[int(output.uns['iroot'])])
-            for key in ('paga_layout', 'diffusion_map', 'diffusion_graph',
-                        'replaced_incompatible_diffusion_map'):
-                if key in receipt:
-                    summary['parameters'][key] = receipt[key]
             if '_cell_subset' in effective:
                 summary['parameters']['cell_subset'] = effective['_cell_subset']
             if '_grouping_projection' in effective:
@@ -1435,19 +1393,28 @@ class MatrixPackage:
                     summary['limitations'] = ('The bounded search found no exact match. A matching resolution may exist. '
                                               'Retained trials are available through the result parameter editor.')
             if selection and selection['origin'] == 'automatic':
-                summary['parameters']['kwargs'] = dict(kwargs, **{selection['parameter']: selection['selected_value']})
                 summary['limitations'] = LIMITATIONS + ' Bounded ASW selection is an internal separation criterion, not biological validation.'
             if second_source:
                 summary['source_identity']['second'] = dict(sha256=second_source['sha256'], size_bytes=second_source['size_bytes'],
-                    count_slot=other_effective['count_slot'], measurement=other_effective['matrix_semantics'], n_cells=other.n_obs)
-            output.uns['agent_native_invocation'] = dict(function=summary['function_name'], source_sha256=source['sha256'],
+                    count_slot=other_effective['count_slot'], measurement=other_effective['matrix_semantics'], n_cells=len(effective['_second_cells']))
+            invocation = dict(function=summary['function_name'], source_sha256=source['sha256'],
                 source_measurement=effective['matrix_semantics'], parameters_json=json.dumps(summary['parameters']),
                 annotation_policy='Retained source annotations and reductions are not recomputed; native-written slots replace existing values.')
-            if positions is not None:
-                output.uns['agent_native_invocation']['source_axis_positions'] = positions
-            output.write_h5ad(root / 'result.h5ad')
+            if 'source_axis_positions' in receipt:
+                invocation['source_axis_positions'] = receipt['source_axis_positions']
+            if matrix is not None:
+                matrix.uns['matrix_semantics'] = measurement
+                matrix.uns['agent_native_invocation'] = invocation
+                matrix.write_h5ad(staged)
+            else:
+                # Add parent-owned provenance without loading or rewriting the
+                # worker's scientific arrays. Only the private stage is mutable.
+                with h5py.File(staged, 'r+') as handle:
+                    peak_h5ad.inspect(handle, require_matrix=False)
+                    write_elem(handle['uns'], 'agent_native_invocation', invocation)
+            os.replace(staged, root / 'result.h5ad')
             if args['function_name'] == 'pl.paga':
-                shutil.copyfile(stage / 'paga.png', root / 'paga.png')
+                os.replace(stage / 'paga.png', root / 'paga.png')
                 summary['limitations'] += ' PAGA shows inferred group connectivity. Connectivity does not establish developmental direction.'
             if gene_activity:
                 from .native_gene_activity import publish_description

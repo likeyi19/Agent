@@ -78,9 +78,9 @@ def test_spectral_authority_report_and_restart_graph_reuse(tmp_path,monkeypatch,
     # for feature selection, Spectral or KNN during accepted-result reuse.
     from agent.tools.analysis.native_matrix import SNAPATAC2
     native=SNAPATAC2.native
-    def only_leiden(args,*rest):
+    def only_leiden(args,*rest,**kwargs):
         assert args['function_name']=='tl.leiden'
-        return native(args,*rest)
+        return native(args,*rest,**kwargs)
     monkeypatch.setattr(SNAPATAC2,'native',only_leiden)
     with planning_context(context):
         state=later.sessions.run('analysis','later',AgentRequest('spectral-later','Cluster the same graph.',{}),

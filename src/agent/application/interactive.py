@@ -23,7 +23,7 @@ from agent.orchestration.run_store import RunNotFoundError
 from agent.providers import PlanningModelFactoryRegistry, build_default_planning_model_factory_registry
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 
-from .sequence_delivery import SEQUENCE_TOOLS
+from .analysis_delivery import step_artifacts
 from .interactive_schemas import (
     ArtifactHandle, ClientError, ModelChoice, PresentedResponse, RevisionView,
     SessionView, StepView, TurnView, EvidenceView, ArtifactContent, ScientificArtifactHandle,
@@ -52,6 +52,7 @@ class _ScientificMatrixArtifact:
     contract: str
     manifest: Mapping
     role: str = 'matrix'
+    content_type: str | None = None
 
 
 def _selected_attachment_sources(admitted, members):
@@ -1726,6 +1727,18 @@ class InteractiveAgentApplication:
             available.setdefault(identity, item.reference)
         return tuple(available.values())
 
+    def _turn_products(self, session_id, state, turn_id, *, handle=None):
+        try:
+            turn = state.turn(turn_id)
+            for step, views, accepted in self._application.sessions._recoverable_publications(turn):
+                try:
+                    yield from step_artifacts(self, session_id, turn, turn, step, accepted=accepted,
+                                              binding=next(iter(views)), handle=handle)
+                except (ValueError, RuntimeError, OSError, LookupError, TypeError, StopIteration):
+                    continue  # A missing sibling cannot withdraw this turn's other products.
+        except (SessionError, ValueError, RuntimeError, OSError, LookupError, TypeError):
+            return
+
     def scientific_artifacts_for_turn(self, session_id, turn_id):
         """Offer this execution's files or an exact saved Answer export recipe.
 
@@ -1746,6 +1759,8 @@ class InteractiveAgentApplication:
             turn = state.turn(turn_id)
         except SessionError:
             return ()
+        if turn.status in {'failed', 'run_succeeded'}:
+            return tuple(item.reference for item in self._turn_products(session_id, state, turn_id))
         if (turn.request_id is None or turn.status not in {'activated', 'stale'}
                 or turn.revision_id is None or turn.run_id is None):
             return ()
@@ -1763,10 +1778,13 @@ class InteractiveAgentApplication:
         return self.scientific_artifact_handles(session_id, turn.revision_id, turn_id=turn_id)
 
     def prepare_turn_scientific_artifact(self, session_id, turn_id, handle):
-        """Prepare the exact saved Interaction recipe through the W4 owner."""
+        """Resolve the exact turn-owned product or saved Interaction recipe."""
         _identifier(turn_id)
         _identifier(handle)
         state = self._load(session_id)
+        for item in self._turn_products(session_id, state, turn_id, handle=handle):
+            if item.reference.handle == handle:
+                return self._prepare_download(session_id, item)
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
         if interaction is None or interaction.presentation is None:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
@@ -1778,7 +1796,7 @@ class InteractiveAgentApplication:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE') from exc
         return self._prepare_download(session_id, artifact)
 
-    def _scientific_artifacts(self, session_id, revision_id, *, turn_id=None):
+    def _scientific_artifacts(self, session_id, revision_id, *, turn_id=None, handle=None):
         _identifier(revision_id)
         if turn_id is not None:
             _identifier(turn_id)
@@ -1788,7 +1806,7 @@ class InteractiveAgentApplication:
             raise _fail('INTERACTIVE_REFERENCE_INVALID')
         revision = revisions[0]
         try:
-            self._application.sessions._validate_revision(revision)
+            runs = self._application.sessions._validate_revision(revision)
             origin = state.turn(revision.turn_id)
             if (origin.request_id is None or origin.status not in {'activated', 'stale'}
                     or origin.revision_id != revision_id or origin.run_id != revision.run_id
@@ -1798,11 +1816,27 @@ class InteractiveAgentApplication:
             if turn_id is not None and turn_id != origin.turn_id:
                 raise ValueError('Turn does not identify this created result.')
             selections = {(s.name, s.step_id, s.output_key) for s in origin.selections}
-            from .statistical_delivery import TOOLS as STATISTICAL_TOOLS, accepted_statistical_result
-            items = []
-            represented = set()
+            from .statistical_delivery import TOOLS as STATISTICAL_TOOLS
+            from .matrix_delivery import selects_matrix_port
+            current = runs[revision.run_id]
+            if (current.lifecycle_status.value != 'SUCCEEDED' or current.plan is None
+                    or current.request.request_id != revision.request_id):
+                raise ValueError('Created result does not identify a successful execution.')
             revision_numbers = {row.run_id: index for index, row in enumerate(state.revisions, 1)}
-            def describe_new(first, run, step):
+            steps = {(run.run_id, s.step_id): s for run in runs.values() for s in run.steps}
+            outputs = {}
+            for output in revision.outputs:
+                outputs.setdefault((output.run_id, output.step_id), []).append(output)
+
+            def describe(items, run, step, locators):
+                operation = self._application.registry.get(step.tool_name)
+                spec = operation.scientific_delivery
+                tables, figures = (dict(spec.tables), dict(spec.figures)) if spec else ({}, {})
+                fields = {Path(step.result[port.members[0].field_name]).name: port.members[0].field_name
+                          for _, port in operation.collection_members(step.result)}
+                names = {}
+                for locator in locators:
+                    names.setdefault(locator.output_key, []).append(locator.name)
                 plan_steps = {s.step_id: s for s in run.plan.steps} if run.plan else {}
                 ancestors = set()
                 pending = list(plan_steps[step.step_id].depends_on) if step.step_id in plan_steps else []
@@ -1815,27 +1849,19 @@ class InteractiveAgentApplication:
                     function_name=_step_function(step, run),
                     revision_number=revision_numbers.get(run.run_id),
                     ancestors=sorted(ancestors),
-                    output_names=[o.name for o in revision.outputs if o.run_id == run.run_id and o.step_id == step.step_id],
+                    output_names=[o.name for o in locators],
                     terminal=not any(step.step_id in s.depends_on for s in run.plan.steps) if run.plan else True)
-                for index in range(first, len(items)):
-                    item = items[index]
+                for item in items:
                     metadata = dict(source)
-                    spec = self._application.registry.get(step.tool_name).scientific_delivery
-                    role = getattr(item, 'role', None)
-                    operation = self._application.registry.get(step.tool_name)
-                    for _, port in operation.collection_members(step.result):
-                        field = port.members[0].field_name
-                        if Path(step.result[field]).name == role:
-                            metadata['output_names'] = [o.name for o in revision.outputs if
-                                (o.run_id, o.step_id) == (run.run_id, step.step_id)
-                                and o.output_key in (field, 'manifest_path')]
-                    definitions = {} if spec is None else spec.file_definitions(getattr(item, 'manifest', None))
-                    if role in definitions:
-                        content_type = definitions[role][1]
-                        if role in dict(spec.tables):
-                            metadata['table_format'] = dict(spec.tables)[role]
-                        if role in dict(spec.figures):
-                            metadata['figure_kind'] = dict(spec.figures)[role]
+                    role = item.role
+                    if role in fields:
+                        metadata['output_names'] = names.get('manifest_path', []) + names.get(fields[role], [])
+                    if item.content_type:
+                        content_type = item.content_type
+                        if role in tables:
+                            metadata['table_format'] = tables[role]
+                        if role in figures:
+                            metadata['figure_kind'] = figures[role]
                         metadata.update(content_type=content_type, data_output=(spec.is_h5ad(role)
                             or content_type not in ('application/json', 'image/png')))
                     elif item.reference.artifact_type == 'scientific_sequence':
@@ -1848,130 +1874,66 @@ class InteractiveAgentApplication:
                             if (figure := figure_view(item.manifest, role)) is not None:
                                 metadata['sequence_view'] = figure
                         metadata.update(content_type=content_type, data_output=content_type != 'image/png')
-                    items[index] = replace(item, reference=replace(item.reference, source_step=metadata))
-            current_run = self._application.run_store.load(revision.run_id)
-            # Each reused reference model retains its original download Revision.
-            mapped_references = {
-                step.resolved_arguments.get('trained_model_sha256') for step in current_run.steps
-                if step.tool_name in ('map_query_data', 'predict_osp_response', 'predict_pt_response')
-            }
-            for output in revision.outputs:
-                if (output.run_id, output.step_id) in represented:
+                    yield replace(item, reference=replace(item.reference, source_step=metadata))
+
+            # Retained locators select their original producer. The accepted
+            # current plan also owns files that have no explicit file selector.
+            mapped = {step.resolved_arguments.get('trained_model_sha256') for step in current.steps
+                      if step.tool_name in ('map_query_data', 'predict_osp_response', 'predict_pt_response')}
+            producers = {}
+            for key, locators in outputs.items():
+                step = steps[key]
+                if turn_id is not None:
+                    locators = [o for o in locators if o.run_id == origin.run_id
+                                and (o.name, o.step_id, o.output_key) in selections]
+                if step.tool_name in _MATRIX_CONTRACTS:
+                    locators = [o for o in locators if selects_matrix_port(
+                        self._application.registry, step.tool_name, o.output_key)]
+                elif step.tool_name in STATISTICAL_TOOLS:
+                    locators = [o for o in locators if o.output_key in STATISTICAL_TOOLS[step.tool_name][:2]]
+                if not locators:
                     continue
-                if turn_id is not None and (output.run_id != origin.run_id
-                        or (output.name, output.step_id, output.output_key) not in selections):
-                    continue
-                run = self._application.run_store.load(output.run_id)
-                step = next(s for s in run.steps if s.step_id == output.step_id)
-                if (output.run_id != revision.run_id and step.tool_name in ('integrate_reference_data','train_rdi_model','infer_reference_embeddings', 'train_osp_model', 'train_pt_model')
-                        and step.result['manifest_sha256'] in mapped_references):
-                    continue
+                if key[0] != current.run_id:
+                    if (step.tool_name in ('integrate_reference_data', 'train_rdi_model', 'infer_reference_embeddings',
+                                          'train_osp_model', 'train_pt_model') and step.result['manifest_sha256'] in mapped):
+                        continue
+                    if self._application.registry.get(step.tool_name).scientific_delivery is not None:
+                        workspace = self._application._workspace
+                        managed = workspace.runs / workspace.run_digest(key[0]) / 'scientific'
+                        if not Path(step.result['manifest_path']).is_relative_to(managed):
+                            continue
+                # Adopted matrix handles include the exact output locator. Keep
+                # those aliases addressable even though inventory shows one file.
+                producers[key] = locators if handle and step.tool_name in _MATRIX_CONTRACTS else locators[:1]
+            for planned in current.plan.steps:
+                producers.setdefault((current.run_id, planned.step_id), (None,))
+
+            unique = {}
+            for key, selected in producers.items():
+                run, step = runs[key[0]], steps[key]
                 if (step.result or {}).get('execution_unit'):
                     continue
-                first_item = len(items)
-                if step.tool_name in _MATRIX_CONTRACTS:
-                    from .matrix_delivery import selects_matrix_port
-                    if not selects_matrix_port(self._application.registry, step.tool_name, output.output_key):
-                        # Summary fields do not select a file. The exact current
-                        # plan below still offers its accepted matrix when no
-                        # selected file port represents that step.
-                        continue
-                    items.append(self._accepted_matrix(session_id, revision, origin, output))
-                elif step.tool_name in STATISTICAL_TOOLS:
-                    if output.run_id != origin.run_id and output.output_key not in STATISTICAL_TOOLS[step.tool_name][:2]:
-                        continue
-                    items.append(accepted_statistical_result(self, session_id, revision, origin,
-                        None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif self._application.registry.get(step.tool_name).scientific_delivery is not None:
-                    from .native_delivery import accepted_artifacts
-                    if output.run_id != revision.run_id:
-                        workspace = self._application._workspace
-                        managed = workspace.runs / workspace.run_digest(run.run_id) / 'scientific'
-                        if not Path(step.result['manifest_path']).is_relative_to(managed):
-                            # Retained scientific lineage may refer to a publication
-                            # outside this workspace's managed delivery roots.
-                            continue
-                    items.extend(accepted_artifacts(self, session_id, revision, origin,
-                        None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif step.tool_name in SEQUENCE_TOOLS:
-                    from .sequence_delivery import accepted_sequences
-                    items.extend(accepted_sequences(self, session_id, revision, origin,
-                        None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                elif step.tool_name == 'annotate_scATAC_cell_types':
-                    from .annotation_delivery import accepted_annotations
-                    items.extend(accepted_annotations(self, session_id, revision, origin,
-                        None if output.run_id == origin.run_id else output, step_id=output.step_id))
-                describe_new(first_item, run, step)
-                represented.add((output.run_id, output.step_id))
-            # The captured run-result digest includes its exact plan and every
-            # accepted step. It establishes current-request membership without
-            # turning historical input references into new result attachments.
-            run = current_run
-            if (run.lifecycle_status.value != 'SUCCEEDED' or run.plan is None
-                    or run.request.request_id != revision.request_id):
-                raise ValueError('Created result does not identify a successful execution.')
-            steps = {step.step_id: step for step in run.steps}
-            for planned in run.plan.steps:
-                step = steps[planned.step_id]
-                if (run.run_id, step.step_id) in represented or (step.result or {}).get('execution_unit'):
-                    continue
-                first_item = len(items)
-                if planned.tool_name in _MATRIX_CONTRACTS:
-                    items.append(self._accepted_matrix(session_id, revision, origin, None,
-                        step_id=planned.step_id))
-                elif planned.tool_name in STATISTICAL_TOOLS:
-                    items.append(accepted_statistical_result(self, session_id, revision, origin, None,
-                        step_id=planned.step_id))
-                elif self._application.registry.get(planned.tool_name).scientific_delivery is not None:
-                    from .native_delivery import accepted_artifacts
-                    items.extend(accepted_artifacts(self, session_id, revision, origin, None, step_id=planned.step_id))
-                elif planned.tool_name in SEQUENCE_TOOLS:
-                    from .sequence_delivery import accepted_sequences
-                    items.extend(accepted_sequences(self, session_id, revision, origin, None, step_id=planned.step_id))
-                elif planned.tool_name == 'annotate_scATAC_cell_types':
-                    from .annotation_delivery import accepted_annotations
-                    items.extend(accepted_annotations(self, session_id, revision, origin, None,
-                        step_id=planned.step_id))
-                describe_new(first_item, run, step)
-            self._application.sessions._validate_revision(revision)
-            unique = {}
-            for item in items:
-                handle = item.reference.handle
-                if handle in unique:
-                    if unique[handle] != item:
-                        raise ValueError('Conflicting accepted scientific artifact identity.')
-                else:
-                    unique[handle] = item
-            from .analysis_delivery import CONTRACT, ROLE, integrated_analysis
-            for item in tuple(unique.values()):
-                if item.contract == CONTRACT and item.role == ROLE:
-                    try:
-                        integrated = integrated_analysis(self, item)
-                        if integrated is not None:
-                            integrated = replace(integrated, reference=replace(integrated.reference,
-                                source_step=dict(item.reference.source_step or {},
-                                    original_sha256=integrated.manifest['original_source']['sha256'])))
-                            unique[integrated.reference.handle] = integrated
-                    except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                        # Optional packaging availability never removes accepted
-                        # compact results, science, or historical downloads.
-                        pass
+                for output in selected:
+                    items = step_artifacts(self, session_id, revision, origin, step, run=run,
+                                           output=output, handle=handle)
+                    if handle is not None:
+                        for item in items:
+                            if item.reference.handle == handle:
+                                return (item,)
+                    elif items:
+                        for item in describe(items, run, step, outputs.get(key, ())):
+                            if unique.setdefault(item.reference.handle, item) != item:
+                                raise ValueError('Conflicting accepted scientific artifact identity.')
             return tuple(unique.values())
         except (SessionError, ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration) as exc:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE') from exc
 
-    def _accepted_matrix(self, session_id, revision, origin, output, *, step_id=None):
-        from .matrix_delivery import accepted_matrix
-        return accepted_matrix(self, session_id, revision, origin, output, step_id=step_id)
-
-
     def _scientific_artifact(self, session_id, revision_id, handle):
         _identifier(handle)
-        matches = [item for item in self._scientific_artifacts(session_id, revision_id)
-                   if item.reference.handle == handle]
-        if len(matches) != 1:
-            raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
-        return matches[0]
+        for item in self._scientific_artifacts(session_id, revision_id, handle=handle):
+            if item.reference.handle == handle:
+                return item
+        raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
 
     def prepare_scientific_artifact(self, session_id, revision_id, handle):
         """Prepare the reviewed role's verified payload without provider or science."""
@@ -1979,7 +1941,9 @@ class InteractiveAgentApplication:
 
     def scientific_table(self, session_id, revision_id, handle, page, column):
         artifact = self._scientific_artifact(session_id, revision_id, handle)
-        encoding = (artifact.reference.source_step or {}).get('table_format')
+        tool = artifact.manifest.get('tool_name')
+        spec = self._application.registry.get(tool).scientific_delivery if tool else None
+        encoding = dict(spec.tables).get(artifact.role) if spec else None
         if not encoding:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
         with self._prepare_download(session_id, artifact) as snapshot:

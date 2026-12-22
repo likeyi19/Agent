@@ -122,7 +122,7 @@ def test_supervised_training_samples_native_tokens(monkeypatch, tmp_path, observ
         def trainer(model, loader, *, cfg, val_loader):
             for dataset in (loader.dataset, val_loader.dataset):
                 assert_sampling(dataset, sentences, lambda row: row[0])
-            return SimpleNamespace(optimizer=torch.optim.AdamW(model.parameters()),
+            return SimpleNamespace(cfg=cfg, save_checkpoint=lambda name: None, optimizer=torch.optim.AdamW(model.parameters()),
                                    device=torch.device('cpu'), global_step=1, train=lambda: model)
         monkeypatch.setattr(epizoo_data, 'CellDatasetAnno', construct)
         monkeypatch.setattr(annotation, 'EpiZooAnnotationTrainer', trainer)
@@ -147,7 +147,7 @@ def test_epizoo_managed_ufe_and_di_sample_tokens(monkeypatch, tmp_path, observat
         assert_sampling(loader.dataset, sentences, lambda row: row['input_ids'],
                         signal=(lambda row: row['signal']) if continuous else None,
                         expected_signals=signals)
-        return SimpleNamespace(model=model, optimizer=torch.optim.AdamW(model.parameters()),
+        return SimpleNamespace(model=model, cfg=cfg, optimizer=torch.optim.AdamW(model.parameters()),
             device=torch.device('cpu'), train=lambda: None, global_step=1, optimizer_updates=1,
             save_checkpoint=lambda name: None)
     monkeypatch.setattr(epizoo, 'build_trainer', make_trainer)
@@ -186,3 +186,19 @@ def test_direct_native_construction_keeps_default_and_explicit_false(package, na
     assert getattr(fixed.dataset, option) is False
     assert_sampling(default.dataset, sentences, token)
     np.testing.assert_array_equal(token(fixed.dataset[0]), [1, *sentences[0][:7], 2])
+
+
+@pytest.mark.parametrize('storage', ['dense', 'csr', 'csc'])
+def test_native_sentence_order_with_ties_duplicates_and_stored_zeros(storage):
+    from scipy import sparse
+    import anndata as ad
+    from epiagent.tokenization import tokenization
+
+    # The first row is unsorted and has two contributions to feature 1.
+    matrix = sparse.csr_matrix(([3., 1., 0., 2., 1.], [3, 1, 2, 1, 0], [0, 5, 5]), shape=(2, 6))
+    values = matrix.toarray() if storage == 'dense' else matrix.asformat(storage)
+    data = ad.AnnData(values)
+    tokenization(data, num_cCREs=6)
+    assert data.obs.cell_sentences.tolist() == ['[5,7,4]', '[]']
+    if storage == 'csr':
+        np.testing.assert_array_equal(data.X.indices, [3, 1, 2, 1, 0])

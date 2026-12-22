@@ -346,7 +346,13 @@ def history(app, session_id, call_id=None):
             from .native_delivery import _publication, accepted_artifacts
             revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
             output = next(o for o in revision.outputs if o.name == 'native_result')
-            publication = _publication(app, revision, turn, output)
+            from agent.orchestration.verification_authority import _accepted
+            from agent.orchestration.prior_outputs import accepted_step_digest
+            accepted = _accepted(app._application.run_store, run.run_id, output.step_id,
+                                 state=run, registry=app._application.registry)
+            if accepted_step_digest(accepted[0]) != output.accepted_step_sha256:
+                raise ValueError('Native output anchor changed')
+            publication = _publication(app, revision, turn, output, accepted=accepted)
             manifest = publication[7]
             if run.request.inputs['package'] == 'Agent':
                 row['preview'] = _historical_dataset_preview(manifest['result'])
@@ -354,6 +360,6 @@ def history(app, session_id, call_id=None):
                 if manifest['contract'] != owner.CONTRACT:
                     raise ValueError('Selected result requires its own native input representation')
                 row['preview'] = manifest['result']['preview']
-            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, output, publication=publication)]
+            row['downloads'] = [a.reference.to_dict() for a in accepted_artifacts(app, session_id, revision, turn, output, publication=publication, accepted=accepted)]
         calls.append(row)
     return dict(session_id=session_id, generation=state.generation, calls=calls)

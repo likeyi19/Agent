@@ -50,6 +50,24 @@ def test_sparse_signed_input_and_coordinates_keep_exact_axes(source,tmp_path):
     assert Path(source['input_path']).read_bytes()==before
 
 
+def test_indexed_coordinates_require_the_exact_cell_order(source, tmp_path):
+    import h5py
+
+    coords = pd.DataFrame([[2., 1.], [1., 4.], [3., 2.]], index=['c3', 'c1', 'c2'], columns=['x', 'y'])
+    with h5py.File(source['input_path'], 'r+') as handle:
+        ad.io.write_elem(handle['obsm'], 'provided', coords)
+    owner.prepare(source, tmp_path)
+    np.testing.assert_array_equal(np.loadtxt(tmp_path / 'coordinates.tsv'), coords.to_numpy())
+
+    # Write an inconsistent H5AD directly, bypassing AnnData's assignment check.
+    with h5py.File(source['input_path'], 'r+') as handle:
+        ad.io.write_elem(handle['obsm'], 'provided', coords.iloc[::-1])
+    stage = tmp_path / 'reordered'
+    stage.mkdir()
+    with pytest.raises(ValueError, match='ordered cell'):
+        owner.prepare(source, stage)
+
+
 def test_summary_logical_type_is_not_changed_to_numeric(source,tmp_path):
     a=ad.read_h5ad(source['input_path']);a.obs['flag']=[True,False,True];a.write_h5ad(source['input_path'])
     stage=tmp_path/'stage';stage.mkdir()

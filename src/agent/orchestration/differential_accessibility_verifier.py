@@ -25,15 +25,13 @@ from agent.tools.analysis.replicate_pseudobulk import (
     _artifact_provenance as _m81_artifact_provenance,
     _canonical_covariate as _m81_canonical_covariate,
     _canonical_integer_chunk as _m81_canonical_integer_chunk,
-    _matrix_chunks as _m81_matrix_chunks,
     _feature_manifest as _m81_feature_manifest,
     _file_sha256 as _file_sha256,
     _load_feature_manifest as _m81_load_feature_manifest,
     _metadata_snapshot as _m81_metadata_snapshot,
     _output_value_semantics as _m81_output_value_semantics,
-    _read_backed as _m81_read_backed,
+    _aggregation_input as _m81_aggregation_input,
     _snapshot_from_manifest as _m81_snapshot_from_manifest,
-    _source_matrix as _m81_source_matrix,
     _software_versions as _software_versions,
 )
 
@@ -296,48 +294,6 @@ def _binary_digest(
     return digest.hexdigest()
 
 
-def _independent_pseudobulk_sum(source: object, metadata: object) -> sparse.csr_matrix:
-    rows: list[dict[int, int]] = [dict() for _ in metadata.unit_keys]
-    raw = _m81_read_backed(source.input_path)
-    try:
-        matrix = _m81_source_matrix(raw, source.matrix_source, source.layer_key)
-        for start, stop in _m81_matrix_chunks(matrix):
-            chunk = _m81_canonical_integer_chunk(
-                matrix, start, stop, source.matrix_semantics
-            )
-            for local_row in range(chunk.shape[0]):
-                target = rows[metadata.cell_to_unit[start + local_row]]
-                left, right = chunk.indptr[local_row : local_row + 2]
-                for column, value in zip(
-                    chunk.indices[left:right], chunk.data[left:right], strict=True
-                ):
-                    total = target.get(int(column), 0) + int(value)
-                    if total > np.iinfo(np.int64).max:
-                        raise M81ScientificError(
-                            "INTEGER_SUM_OVERFLOW", "Independent sum overflowed."
-                        )
-                    target[int(column)] = total
-    finally:
-        raw.file.close()
-    indptr = [0]
-    indices: list[int] = []
-    data: list[int] = []
-    for row in rows:
-        for column in sorted(row):
-            if row[column]:
-                indices.append(column)
-                data.append(row[column])
-        indptr.append(len(indices))
-    return sparse.csr_matrix(
-        (
-            np.asarray(data, dtype=np.int64),
-            np.asarray(indices, dtype=np.int64),
-            np.asarray(indptr, dtype=np.int64),
-        ),
-        shape=(len(rows), source.n_features),
-    )
-
-
 def _verify_pseudobulk(path_value: object) -> _VerifiedPseudobulk:
     if not isinstance(path_value, (str, Path)):
         raise _error("PSEUDOBULK_ARTIFACT_INVALID", "Invalid pseudobulk path.")
@@ -391,16 +347,18 @@ def _verify_pseudobulk(path_value: object) -> _VerifiedPseudobulk:
             raise _error(
                 "PSEUDOBULK_PROVENANCE_MISMATCH", "Covariate provenance is invalid."
             )
-        metadata = _m81_metadata_snapshot(
-            source,
-            replicate_key=str(metadata_record["replicate_key"]),
-            group_key=str(metadata_record["group_key"]),
-            condition_key=str(metadata_record["condition_key"]),
-            group_source=str(metadata_record["group_source"]),
-            group_annotation_path=metadata_record.get("group_annotation_path"),
-            covariate_keys=covariate_keys,
-        )
-        expected = _independent_pseudobulk_sum(source, metadata)
+        from .verifier import _independent_pseudobulk_sum
+        with _m81_aggregation_input(source) as (obs, counts):
+            metadata = _m81_metadata_snapshot(
+                source, obs,
+                replicate_key=str(metadata_record["replicate_key"]),
+                group_key=str(metadata_record["group_key"]),
+                condition_key=str(metadata_record["condition_key"]),
+                group_source=str(metadata_record["group_source"]),
+                group_annotation_path=metadata_record.get("group_annotation_path"),
+                covariate_keys=covariate_keys,
+            )
+            expected = _independent_pseudobulk_sum(source, metadata, counts)
         library_sizes = tuple(
             sum(int(value) for value in expected.data[expected.indptr[row] : expected.indptr[row + 1]])
             for row in range(expected.shape[0])

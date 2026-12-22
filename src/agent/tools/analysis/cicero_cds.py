@@ -9,14 +9,16 @@ import shutil
 import tempfile
 import zipfile
 
-import anndata as ad
+import h5py
+from anndata.io import read_elem, sparse_dataset
 import numpy as np
+import pandas as pd
 from scipy.io import mmwrite
 
 from agent.schemas.verification_authority import AuthorityError, digest
 from agent.tools._native_process import run, r_environment
 from agent.tools.data.authority_context import current
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins
 from . import peak_h5ad
 from .native_matrix import arguments, NativeInvocationError, native_kwargs
 from .native_publication import NativePublication
@@ -132,29 +134,35 @@ def unpack(source, target):
 def prepare(args, stage):
     if args['function_name'] != 'make_cicero_cds':
         return unpack(args['input_path'], stage)
-    peak_h5ad.inspect(args['input_path'], require_matrix=False)
-    a = ad.read_h5ad(args['input_path'])
     from .replicate_pseudobulk import _strict_ids
-    cells = _strict_ids(a.obs_names, 'cell'); regions = _strict_ids(a.var_names, 'region')
-    if any(any(c in s for c in '\t\r\n') for s in cells + regions):
-        raise ValueError('Cicero exchange identifiers cannot contain TSV delimiters')
-    slot = args.get('count_slot', 'X')
-    x = a.X if slot == 'X' else a.layers[slot.removeprefix('layers/')]
-    x = peak_h5ad.read_native_matrix(x)
-    mmwrite(stage / 'exprs.mtx', x.T)
-    coords = a.obsm[args['reduced_coordinates_key']]
-    if hasattr(coords, 'to_numpy'):
-        coords = coords.to_numpy()
+    with h5py.File(args['input_path'], 'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, storage_only=True)
+        obs = read_elem(handle['obs'])
+        cells = _strict_ids(obs.index, 'cell')
+        regions = _strict_ids(peak_h5ad._axis_names(handle, 'var'), 'region')
+        if any(any(c in s for c in '\t\r\n') for s in cells + regions):
+            raise ValueError('Cicero exchange identifiers cannot contain TSV delimiters')
+        slot = args.get('count_slot', 'X')
+        node = handle['X'] if slot == 'X' else handle['layers'][slot.removeprefix('layers/')]
+        matrix = sparse_dataset(node) if isinstance(node, h5py.Group) else node
+        coords = read_elem(handle['obsm'][args['reduced_coordinates_key']])
+        if matrix.shape != (len(cells), len(regions)) or coords.shape[0] != len(cells):
+            raise ValueError('Cicero inputs differ from the ordered cell or region axes')
+        if isinstance(coords, pd.DataFrame):
+            if not coords.index.equals(obs.index):
+                raise ValueError('Cicero coordinate index differs from the ordered cell axis')
+            coords = coords.to_numpy()
+        mmwrite(stage / 'exprs.mtx', peak_h5ad.read_native_matrix(matrix).T)
     np.savetxt(stage / 'coordinates.tsv', coords, delimiter='\t', fmt='%.17g')
     # Only requested metadata is required by make_cicero_cds; retain its exact types.
     keys = args.get('kwargs', {}).get('summary_stats') or []
     keys = [keys] if isinstance(keys, str) else keys
     pdata = {'ids': cells, 'columns': {}}
     for key in keys if isinstance(keys, list) else []:
-        if key in a.obs:
-            series = a.obs[key]
+        if key in obs:
+            series = obs[key]
             pdata['columns'][key] = dict(type='logical' if series.dtype.kind == 'b' else 'numeric' if series.dtype.kind in 'iuf' else 'character',
-                values=[None if __import__('pandas').isna(v) else v for v in series.tolist()])
+                values=[None if pd.isna(v) else v for v in series.tolist()])
     obj = dict(format='cicero-cds-exchange.v1', storage='sparse', observations=pdata,
         regions=dict(ids=regions, columns={}))
     write(stage / 'object.json', obj)
@@ -175,14 +183,14 @@ def _execute(values, execution_identity=None):
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Native output must be empty; no retry authority')
-    sources = file_closure(args[k] for k in ('input_path', 'genomic_coords_path') if args.get(k))
+    sources = pins(args[k] for k in ('input_path', 'genomic_coords_path') if args.get(k))
     for prefix in ('input', 'genomic_coords'):
         if args.get(prefix + '_sha256') and next(p['sha256'] for p in sources if p['path'] == args[prefix + '_path']) != args[prefix + '_sha256']:
             raise AuthorityError('Selected Cicero source changed')
     from .native_runtimes import rscript
     executable = rscript('cicero')
     script = Path(__file__).parent / 'r/cicero_cds_v1.R'
-    implementation = file_closure([executable, script])
+    implementation = pins([executable, script])
     with tempfile.TemporaryDirectory(prefix='.cicero-cds-', dir=root) as temp:
         stage = Path(temp); prepare(args, stage)
         if args.get('genomic_coords_path'):
@@ -214,10 +222,10 @@ def _execute(values, execution_identity=None):
         write(root / 'metadata.json', dict(summary=summary, sources=sources, receipt=receipt))
         write(root / 'native-receipt.json', receipt)
     expected = sorted(sources + implementation, key=lambda p: p['path'])
-    if file_closure(p['path'] for p in expected) != expected:
+    if pins(p['path'] for p in expected) != expected:
         raise AuthorityError('Source or native runtime changed')
     value = dict(contract=CONTRACT, profile=PROFILE, arguments=args, execution_identity=execution_identity,
-        result=summary, files=file_closure(root / n for n in DELIVERY_FILES), sources=expected, native_completion='succeeded')
+        result=summary, files=pins(root / n for n in DELIVERY_FILES), sources=expected, native_completion='succeeded')
     path = root / 'manifest.json'; sha = write(path, value)
     if current() is not None:
         current().register_execution(KIND, root, execution_identity)

@@ -74,8 +74,8 @@ def qualify_resource(resource):
 
 def observe_input(path):
     """Read-only declarations for exact offered sources, not a readiness gate."""
-    peak_h5ad.inspect(path,require_matrix=False,max_logical_bytes=None)
     with h5py.File(path,'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         known=metadata_declarations(handle,'X',{})
         slots=(['X'] if 'X' in handle else [])+['layers/'+key for key in handle.get('layers',{})]
     return dict(default_slot='X',slots=slots,recorded_declarations=known,
@@ -118,8 +118,8 @@ def parameter_prerequisites(inputs):
 
 def prepare_input(args, stage):
     from .replicate_pseudobulk import _strict_ids
-    peak_h5ad.inspect(args['input_path'], require_matrix=False, max_logical_bytes=None)
     with h5py.File(args['input_path'],'r') as f:
+        peak_h5ad.inspect(f, require_matrix=False, max_logical_bytes=None, storage_only=True)
         obs,var=read_elem(f['obs']),read_elem(f['var'])
         effective,missing=_count_declarations(f,args)
         slot=effective['count_slot']

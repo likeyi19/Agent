@@ -624,7 +624,8 @@ class ArtifactHandle(_JsonModel):
         for name in ('handle', 'artifact_type', 'turn_id'):
             _identifier(getattr(self, name), name)
         _optional_identifier(self.revision_id, 'revision_id')
-        if self.revision_id is None and self.artifact_type not in ('analysis_figure', 'scientific_composition'):
+        if (self.revision_id is None and self.artifact_type != 'analysis_figure'
+                and not isinstance(self, ScientificArtifactHandle)):
             raise ValueError('Only Interaction presentations and recipes can omit a scientific revision.')
         _sha256(self.sha256, 'artifact')
         if self.artifact_type == 'analysis_report':
@@ -650,12 +651,20 @@ class ScientificArtifactHandle(ArtifactHandle):
     contents: object = dataclass_field(default=None, kw_only=True, metadata={'omit_none': True})
     source_step: object = dataclass_field(default=None, kw_only=True, metadata={'omit_none': True})
 
+    @staticmethod
+    def turn_source(owner, step):
+        if owner.revision_id is None:
+            return dict(run_id=owner.run_id, step_id=step.step_id, tool_name=step.tool_name,
+                        run_status="SUCCEEDED" if owner.status == "run_succeeded" else "FAILED",
+                        step_status=step.status.value)
+
     def __post_init__(self):
         super().__post_init__()
         if self.source_step is not None:
             object.__setattr__(self, 'source_step', freeze_json_mapping(self.source_step, 'artifact source step'))
         if self.revision_id is None and self.artifact_type != 'scientific_composition':
-            raise ValueError('Scientific artifacts require an accepted revision.')
+            if not self.source_step or not all(self.source_step.get(key) for key in ('run_id', 'step_id', 'tool_name')):
+                raise ValueError('Scientific artifacts require an accepted revision or a verified turn step.')
         if self.artifact_type == 'scientific_composition' and self.revision_id is not None:
             raise ValueError('A composed export recipe belongs to its Interaction.')
         # An unprepared integrated derivative has no known delivered size.

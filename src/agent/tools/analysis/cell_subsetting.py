@@ -122,7 +122,6 @@ def execute(values, execution_identity=None):
 
 def _execute(values, execution_identity):
     import anndata
-    import h5py
     from . import peak_h5ad
     from .native_matrix import subset_input
 
@@ -140,19 +139,10 @@ def _execute(values, execution_identity):
     filters = combine_filters(args.get('filters', ()))
     if not filters:
         raise ValueError('Cell subsetting requires at least one resolved observation condition.')
-    # AnnData's backed X accessor requires the X node. Compact embeddings may
-    # have no X node at all, and can be read directly without a matrix load.
-    with h5py.File(path, 'r') as handle:
-        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
-        backed = 'X' in handle and handle['X'].attrs.get('encoding-type') != 'null'
-    matrix = anndata.read_h5ad(path, backed='r' if backed else None)
-    try:
+    with peak_h5ad.cell_source(path) as matrix:
         original = matrix.n_obs
         selected, membership = subset_input(matrix, dict(input_path=path,
             cell_subset=dict(positions=positions(matrix.obs, filters), source_sha256=source['sha256'])), source)
-    finally:
-        if matrix.isbacked:
-            matrix.file.close()
     summary = dict(status='success', contract_version=CONTRACT, function_name='AnnData row indexing',
         n_original_cells=original, n_cells=selected.n_obs, n_features=selected.n_vars,
         retained_proportion=selected.n_obs / original if original else 0.0,

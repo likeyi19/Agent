@@ -122,9 +122,8 @@ def test_subset_never_substitutes_cells(source, tmp_path, change):
     if change == 'identities': choose['cell_ids'][0] = 'absent'
     if change == 'positions': choose['positions'][0] = 7
     if change == 'group': choose['groups'] = ['right']
-    stage = tmp_path/'stage'; stage.mkdir()
     with pytest.raises(AuthorityError):
-        prepare_input(dict(input_path=str(source), cell_subset=choose), stage)
+        prepare_input(dict(input_path=str(source), cell_subset=choose))
 
 
 def test_supplied_activity_does_not_gain_authority_without_declaration(native, source, tmp_path):

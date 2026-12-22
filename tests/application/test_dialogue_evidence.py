@@ -136,7 +136,7 @@ def forbid_work(app, monkeypatch):
     from agent.report import analysis_report
     for module, names in ((ev, ('verify_step', 'verify_run', 'build_analysis_evidence', 'verify_analysis_evidence')),
                           (verifier, ('verify_step', 'verify_run')),
-                          (service, ('build_analysis_evidence', 'verify_analysis_evidence', 'build_analysis_report')),
+                          (service, ('_publish_evidence', '_read_evidence', '_publish_report')),
                           (analysis_report, ('build_analysis_report', 'verify_analysis_report')),
                           (AgentRuntime, ('run', 'resume')), (PlanExecutor, ('execute',)),
                           (VerificationContext, ('verify',)),

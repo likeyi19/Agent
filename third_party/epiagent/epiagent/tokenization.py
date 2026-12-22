@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from scipy import sparse
 from anndata import AnnData
 
 
@@ -30,39 +31,29 @@ def tokenization(adata: AnnData, num_cCREs=1355445):
     if 'cell_sentences' in adata.obs.columns:
         print("Warning: 'cell_sentences' column already exists in adata.obs. The existing column will be overwritten.")
 
-    # Step 4: Check if `adata.X` is in the expected sparse matrix format
-    if hasattr(adata.X, 'toarray'):
-        if not isinstance(adata.X, np.ndarray):
-            cell_sentences = []
-
-            # Iterate through each cell in the dataset
-            for cell in adata:
-                # Convert sparse matrix to dense array and flatten
-                cell_array = cell.X.toarray().reshape(-1)
-
-                # Get indices of non-zero values and sort them in descending order by value
-                non_zero_indices = np.nonzero(cell_array)[0]
-                sorted_indices = non_zero_indices[np.argsort(-cell_array[non_zero_indices])] + 4
-
-                # Convert indices to string format to avoid errors when saving AnnData
-                sorted_indices_str = "["+",".join(map(str, sorted_indices))+"]"
-                cell_sentences.append(sorted_indices_str)  # Append to cell_sentences list
-
-            # Add cell_sentences to adata.obs
-            adata.obs['cell_sentences'] = pd.Series(cell_sentences, index=adata.obs.index)
-            print("Tokenization complete: 'cell_sentences' column added to adata.obs.")
+    matrix = adata.X
+    is_sparse = sparse.issparse(matrix)
+    if is_sparse:
+        matrix = matrix.tocsr()
+    cell_sentences = []
+    for i in range(adata.n_obs):
+        if is_sparse:
+            start, end = matrix.indptr[i:i+2]
+            columns, values = matrix.indices[start:end], matrix.data[start:end]
+            if not matrix.has_canonical_format:
+                # Match dense accumulation order and ascending feature IDs before sorting ties.
+                columns, inverse = np.unique(columns, return_inverse=True)
+                summed = np.zeros(len(columns), dtype=values.dtype)
+                np.add.at(summed, inverse, values)
+                values = summed
+            nonzero = np.flatnonzero(values)
+            columns, values = columns[nonzero], values[nonzero]
         else:
-            raise ValueError("`adata.X` is not in the expected sparse matrix format. Please check the input data.")
-    else:
-        # If the matrix is not sparse, process directly without `toarray`
-        cell_sentences = []
-        for cell in adata:
-            cell_array = cell.X.reshape(-1)
-            non_zero_indices = np.nonzero(cell_array)[0]
-            sorted_indices = non_zero_indices[np.argsort(-cell_array[non_zero_indices])] + 4
-            sorted_indices_str = "["+",".join(map(str, sorted_indices))+"]"
-            cell_sentences.append(sorted_indices_str)
+            row = np.asarray(matrix[i]).reshape(-1)
+            columns = np.flatnonzero(row)
+            values = row[columns]
+        ranked = columns[np.argsort(-values)] + 4
+        cell_sentences.append("[" + ",".join(map(str, ranked)) + "]")
 
-        # Add cell_sentences to adata.obs
-        adata.obs['cell_sentences'] = pd.Series(cell_sentences, index=adata.obs.index)
-        print("Tokenization complete: 'cell_sentences' column added to adata.obs.")
+    adata.obs['cell_sentences'] = pd.Series(cell_sentences, index=adata.obs.index)
+    print("Tokenization complete: 'cell_sentences' column added to adata.obs.")

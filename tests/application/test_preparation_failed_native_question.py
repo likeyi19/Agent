@@ -14,7 +14,9 @@ def test_failed_native_count_uses_canonical_answer_and_exact_failed_run(tmp_path
     spec=importlib.util.spec_from_file_location('count_fixture',Path(__file__).parents[1]/'native_raw/test_asw_selection.py')
     helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
     calls=[];frozen=[]
-    def native(self,args,stage,matrix):
+    def native(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         name=args['function_name'];slots=[];selection=None
         if name in ('tl.kmeans','tl.hc'):
             explicit='num_clusters' in args.get('kwargs',{})
@@ -33,7 +35,7 @@ def test_failed_native_count_uses_canonical_answer_and_exact_failed_run(tmp_path
                 raise native_matrix.NativeInvocationError(str(exc),code='NATIVE_CLUSTER_COUNT_REQUIRED')
             slots=['obs.'+name.split('.')[1]]
         matrix.write_h5ad(stage/'result.h5ad')
-        receipt=dict(completion='succeeded',versions={self.package:'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=slots,measurement='unchanged controlled fixture')
+        receipt=dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded',versions={self.package:'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=slots,measurement='unchanged controlled fixture')
         if selection is not None:receipt['parameter_selection']=selection
         return receipt
     monkeypatch.setattr(native_matrix.MatrixPackage,'native',native)

@@ -8,7 +8,7 @@ import random
 import re
 import tempfile
 
-from agent.tools._file_identity import file_sha256
+from agent.tools._file_identity import file_sha256, pins
 
 VERSION = 1
 
@@ -284,7 +284,7 @@ class TrainingState:
         def publish(key, value):
             path = member_path(self.attempt, record, key)
             atomic(path, lambda f: torch.save(value, f))
-            record['files'][key] = file_sha256(path)
+            record['files'][key] = pins([path])[0]['sha256']
         for key, part in self.parts.items():
             if split and key in ('model','classifier'):
                 publish(key, part.state_dict())

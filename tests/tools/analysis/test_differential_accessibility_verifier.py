@@ -36,8 +36,9 @@ from agent.orchestration import (
     StepStatus,
     ToolRegistry,
     build_default_tool_registry,
+    verify_step,
 )
-from agent.report import verify_analysis_report
+from agent.report import build_analysis_report, verify_analysis_evidence, verify_analysis_report
 from agent.tools.analysis import differential_accessibility_backend as production
 from agent.tools.analysis.replicate_pseudobulk import (
     build_replicate_pseudobulk,
@@ -293,6 +294,11 @@ def test_da_semantic_and_statistical_tampering_fails_closed(
     changed_result["da_path"] = str(copied)
     changed_result["da_sha256"] = _sha(copied)
 
+    step = PlanStep("da", "run_replicate_differential_accessibility", changed_arguments)
+    completion = verify_step(step, changed_arguments, changed_result, build_default_tool_registry())
+    assert not completion.passed
+    assert any(not check.passed and check.name == "differential_accessibility_native_completion"
+               for check in completion.checks)
     with pytest.raises(verifier.DAVerificationError):
         verifier.verify_replicate_differential_accessibility(
             changed_arguments, changed_result
@@ -715,8 +721,12 @@ def test_cancellation_after_verified_predecessor_prevents_da_and_r(
 
 
 def test_figureless_evidence_report_and_application_paths(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The qualification script need not be installed for production or reporting.
+    monkeypatch.setattr(verifier, "VERIFICATION_R_SCRIPT", tmp_path / "absent.R")
+    invoke = Mock(wraps=production._invoke_fixed_script)
+    monkeypatch.setattr(production, "_invoke_fixed_script", invoke)
     _, pseudobulk = _source_and_pseudobulk(
         tmp_path / "fixture", low_replication=True
     )
@@ -749,10 +759,23 @@ def test_figureless_evidence_report_and_application_paths(
         if step["tool_name"] == "run_replicate_differential_accessibility"
     )
     facts = da_step["facts"]
+    assert "differential_accessibility_native_completion" in da_step["verification"]["check_names"]
+    assert "verifier_r_script_sha256" not in facts
+    assert facts["production_r_script_sha256"] == result.run_result.steps[0].result["production_r_script_sha256"]
+    integrity = evidence["artifacts"][0]["integrity"]
+    assert integrity["authoritative_digest"]["value"] == facts["da_sha256"]
+    basis = integrity["verification_basis"]
+    assert "differential_accessibility_native_completion" in basis
+    assert not any("independent" in check for check in basis)
     assert facts["positive_logfc_meaning"] == "higher_in_numerator"
     assert len(facts["result_sha256"]) == 64
     assert not {"logFC", "logCPM", "F", "PValue", "FDR"}.intersection(facts)
     report = Path(result.report.path).read_text(encoding="utf-8")
+    assert "Verification did not rerun edgeR" in report
+    assert "Independent verifier" not in report
+    manifest = json.loads(Path(result.report.path).with_name("report_manifest.json").read_bytes())
+    assert manifest["content"]["source_artifact_integrity"][0]["verification_basis"] == basis
+    assert all(fact["field"] != "verifier_r_script_sha256" for fact in manifest["content"]["facts"])
     assert "## Replicate-aware Differential Accessibility" in report
     assert '"DA_LOW_REPLICATION"' in report
     assert '"DA_ONE_CELL_PSEUDOBULK"' in report
@@ -769,6 +792,126 @@ def test_figureless_evidence_report_and_application_paths(
     assert resumed.status is ApplicationStatus.SUCCEEDED
     assert resumed.visualization is None
     assert Path(resumed.report.path).read_bytes() == report_bytes
+    assert [call.args[1] for call in invoke.call_args_list].count("run") == 1
+
+
+def test_historical_da_evidence_is_exact_and_new_reports_use_current_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, bulk = _source_and_pseudobulk(tmp_path / "fixture")
+    app = ResearchAgentApplication(tmp_path / "workspace", planner=_application_planner())
+    args = _arguments(bulk, tmp_path / "da", "independent")
+    args.pop("output_dir")
+    result = app.run(AgentRequest("historical-da", "Run differential accessibility.", args))
+    assert result.status is ApplicationStatus.SUCCEEDED
+    run = result.run_result
+    monkeypatch.setattr(verifier, "VERIFICATION_R_SCRIPT", tmp_path / "absent.R")
+    historical = tmp_path / "legacy.json"
+    evidence = json.loads(Path(result.evidence.path).read_bytes())
+    facts = evidence["steps"][0]["facts"]
+    facts["verifier_r_script_sha256"] = verifier.EXPECTED_VERIFICATION_R_SCRIPT_SHA256
+    evidence["artifacts"][0]["integrity"]["verification_basis"] = [
+        "authoritative_whole_file_sha256", "fresh_independent_python_reconstruction",
+        "fresh_independent_edger_recomputation", "exact_result_and_provenance_digest_validation",
+    ]
+    original = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
+    historical.write_bytes(original)
+    verification = verify_analysis_evidence(run, historical, registry=app.registry)
+    assert verification.passed
+    assert any("Historical DA evidence" in check.message for check in verification.checks)
+    report = build_analysis_report(run, historical, tmp_path / "new", registry=app.registry)
+    assert verify_analysis_report(run, historical, report, registry=app.registry).passed
+    manifest = Path(report["manifest_path"]).read_text()
+    assert "fresh_independent" not in manifest and "verifier_r_script_sha256" not in manifest
+    assert historical.read_bytes() == original
+
+    historical.write_bytes(original.replace(b"fresh_independent_edger_recomputation", b"unrecorded_check"))
+    assert not verify_analysis_evidence(run, historical, registry=app.registry).passed
+    facts["verifier_r_script_sha256"] = "0" * 64
+    historical.write_text(json.dumps(evidence, sort_keys=True, separators=(",", ":")))
+    assert not verify_analysis_evidence(run, historical, registry=app.registry).passed
+
+
+def _raw_inputs(raw):
+    return {
+        "input_path": str(raw),
+        "matrix_source": "X",
+        "matrix_semantics": "fragment_counts",
+        "species": "human",
+        "genome_assembly": "hg38",
+        "coordinate_source": "var_columns",
+        "feature_chrom_key": "chromosome",
+        "feature_start_key": "start",
+        "feature_end_key": "end",
+        "coordinate_system": "zero_based_half_open",
+        "replicate_key": "replicate",
+        "group_key": "group",
+        "condition_key": "condition",
+        "group_source": "raw_obs",
+        "group_value": GROUP,
+        "numerator_condition": NUMERATOR,
+        "denominator_condition": DENOMINATOR,
+        "design_type": "independent",
+    }
+
+
+def test_failed_contrast_keeps_only_verified_consumed_pseudobulk(tmp_path):
+    from agent.application import InteractiveAgentApplication
+    from agent.application.session_state import OutputSelection
+    from agent.orchestration.prior_outputs import validate_binding
+
+    raw, _ = _source_and_pseudobulk(tmp_path / "fixture")
+    app = ResearchAgentApplication(tmp_path / "work", planner=_application_planner(raw=True))
+    app.sessions.create("science")
+    request = AgentRequest("contrast", "Compare conditions", dict(_raw_inputs(raw), group_value="absent"))
+    state = app.sessions.run("science", "first", request, [OutputSelection("da", "da", "da_path")],
+                             expected_generation=0)
+    turn = state.turn("first")
+    assert turn.status == "failed" and not state.revisions
+    binding, = app.sessions.recoverable_outputs(state, turn.turn_id)
+    step = validate_binding(binding, store=app.run_store, registry=app.registry)
+    assert step.step_id == "bulk" and binding.verification_mode == "accepted-file.v1"
+    reader = InteractiveAgentApplication(tmp_path / "work", model_profiles=(), default_profile_id=None)
+    handle, = reader.scientific_artifacts_for_turn("science", "first")
+    assert handle.source_step["step_id"] == "bulk"
+    assert handle.source_step["run_status"] == "FAILED" and handle.source_step["step_status"] == "SUCCEEDED"
+    with reader.prepare_turn_scientific_artifact("science", "first", handle.handle) as saved:
+        target = tmp_path / "delivered.h5ad"
+        target.write_bytes(b"".join(saved.iter_chunks()))
+    assert handle.sha256 == step.result["pseudobulk_sha256"]
+    # The download is a privacy-filtered export of the accepted H5AD.
+    original, delivered = ad.read_h5ad(step.result["pseudobulk_path"]), ad.read_h5ad(target)
+    assert delivered.obs_names.equals(original.obs_names)
+    assert delivered.var_names.equals(original.var_names)
+    assert (delivered.X != original.X).nnz == 0
+
+
+def test_unavailable_da_does_not_hide_independent_bulk(tmp_path, monkeypatch):
+    from agent.application import InteractiveAgentApplication, service
+    from agent.application.session_state import OutputSelection
+    from agent.application.interactive import InteractiveBoundaryError
+
+    raw, _ = _source_and_pseudobulk(tmp_path / "fixture")
+    app = ResearchAgentApplication(tmp_path / "work", planner=_application_planner(raw=True))
+    app.sessions.create("science")
+    monkeypatch.setattr(service, "_publish_report", Mock(side_effect=OSError("report failure")))
+    state = app.sessions.run("science", "first", AgentRequest("contrast", "Compare", _raw_inputs(raw)),
+        [OutputSelection("da", "da", "da_path"), OutputSelection("counts", "bulk", "pseudobulk_path")],
+        expected_generation=0)
+    turn = state.turn("first")
+    assert turn.status == "run_succeeded" and not state.revisions
+    reader = InteractiveAgentApplication(tmp_path / "work", model_profiles=(), default_profile_id=None)
+    handles = {item.source_step["step_id"]: item for item in reader.scientific_artifacts_for_turn("science", "first")}
+    assert set(handles) == {"bulk", "da"}
+    _, bulk, da = app.run_store.load(turn.run_id).steps
+    Path(da.result["da_path"]).unlink()
+    assert reader.scientific_artifacts_for_turn("science", "first") == (handles["bulk"],)
+    with pytest.raises(InteractiveBoundaryError):
+        reader.prepare_turn_scientific_artifact("science", "first", handles["da"].handle)
+    with reader.prepare_turn_scientific_artifact("science", "first", handles["bulk"].handle) as saved:
+        target = tmp_path / "remaining.h5ad"
+        target.write_bytes(b"".join(saved.iter_chunks()))
+    assert ad.read_h5ad(target).shape == ad.read_h5ad(bulk.result["pseudobulk_path"]).shape
 
 
 def test_complete_raw_to_da_application_chain_is_figureless(
@@ -778,32 +921,8 @@ def test_complete_raw_to_da_application_chain_is_figureless(
     application = ResearchAgentApplication(
         tmp_path / "workspace", planner=_application_planner(raw=True)
     )
-    result = application.run(
-        AgentRequest(
-            "m82-chained-application",
-            "Run differential accessibility from raw scATAC and report it.",
-            {
-                "input_path": str(raw),
-                "matrix_source": "X",
-                "matrix_semantics": "fragment_counts",
-                "species": "human",
-                "genome_assembly": "hg38",
-                "coordinate_source": "var_columns",
-                "feature_chrom_key": "chromosome",
-                "feature_start_key": "start",
-                "feature_end_key": "end",
-                "coordinate_system": "zero_based_half_open",
-                "replicate_key": "replicate",
-                "group_key": "group",
-                "condition_key": "condition",
-                "group_source": "raw_obs",
-                "group_value": GROUP,
-                "numerator_condition": NUMERATOR,
-                "denominator_condition": DENOMINATOR,
-                "design_type": "independent",
-            },
-        )
-    )
+    result = application.run(AgentRequest("m82-chained-application",
+        "Run differential accessibility from raw scATAC and report it.", _raw_inputs(raw)))
 
     assert result.status is ApplicationStatus.SUCCEEDED
     assert result.visualization is None

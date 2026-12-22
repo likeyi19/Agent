@@ -389,9 +389,17 @@ def test_matrix_summary_cooutputs_preserve_existing_file_handles(app, monkeypatc
 
 def test_accepted_matrix_download_description_reads_metadata_only(app, monkeypatch):
     from agent.application.analysis_delivery import export_descriptions
-    revision_id, matrix, _ = matrix_accepted(app, monkeypatch)
-    revision = app.sessions.load('session').revisions[0]
-    output = revision.outputs[0]
+    revision_id, matrix, _ = matrix_accepted(app, monkeypatch,
+        tool='adopt_scATAC_cell_by_ccre', contract=external)
+    state = app.sessions.load('session')
+    revision = state.revisions[0]
+    # The same payload can also be selected under a second output name.
+    output = replace(revision.outputs[0], name='alternate', output_key='matrix_path')
+    turn = state.turn('initial')
+    selection = replace(turn.selections[0], name=output.name, output_key=output.output_key)
+    app.sessions._store._write(replace(state,
+        revisions=(replace(revision, outputs=revision.outputs + (output,)),),
+        turns=(replace(turn, selections=turn.selections + (selection,)),)))
     original_open = Path.open
     def metadata_only(path, *args, **kwargs):
         assert path != matrix, 'Describing a download must not read its payload.'
@@ -401,6 +409,10 @@ def test_accepted_matrix_download_description_reads_metadata_only(app, monkeypat
         [dict(revision_id=revision_id, output_name=output.name,
               accepted_step_sha256=output.accepted_step_sha256)])
     description, = descriptions
+    facade = read_only_boundary(app)
+    original, = facade.scientific_artifact_handles('session', revision_id)
+    assert original.handle != description['handle']
+    assert facade._scientific_artifact('session', revision_id, description['handle']).path == matrix
     assert description['artifact_type'] == 'scientific_matrix'
     assert description['original_measurements'] and description['original_feature_axis']
     assert description['actual_download_status'] == 'NOT_RECORDED'

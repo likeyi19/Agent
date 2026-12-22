@@ -27,7 +27,9 @@ def test_native_result_edit_reuses_exact_upstream_and_reopens(tmp_path, monkeypa
     from agent.tools.analysis import native_matrix
     monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
     calls = []
-    def simulated(self, args, stage, matrix):
+    def simulated(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         fn = args['function_name']; calls.append(fn)
         slots = []
         if fn == 'tl.spectral':
@@ -37,7 +39,7 @@ def test_native_result_edit_reuses_exact_upstream_and_reopens(tmp_path, monkeypa
         elif fn == 'tl.leiden':
             matrix.obs['leiden'] = pd.Categorical(['0'] * matrix.n_obs); slots = ['obs.leiden']
         matrix.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded', versions={'snapatac2':'SIMULATED'}, implementation=[],
+        return dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded', versions={'snapatac2':'SIMULATED'}, implementation=[],
             native_output_type='NoneType', result_slots=slots,
             effective_parameters={'resolution':1.,'random_state':0, **args.get('kwargs', {})})
     monkeypatch.setattr(native_matrix.SNAPATAC2, 'native', simulated.__get__(native_matrix.SNAPATAC2))

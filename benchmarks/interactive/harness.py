@@ -21,7 +21,6 @@ from agent.application import turns, dialogue_execution
 from agent.orchestration import AgentRuntime, LLMPlanner, PlanningModelError, RunMode
 from agent.orchestration.executor import PlanExecutor
 from agent.orchestration.planner import PlannerError
-from agent.orchestration.llm_planner import _PROVIDER_ERROR_CODES
 from agent.orchestration.planning_model import classify_provider_exception
 from agent.orchestration.planning_scope import (
     PlanningScope, capability_index, fingerprint,
@@ -60,7 +59,7 @@ def candidate_identity(candidate):
 
 
 def _provider_code(exc):
-    return exc.code if isinstance(exc, PlanningModelError) and exc.code in _PROVIDER_ERROR_CODES else 'PLANNING_PROVIDER_ERROR'
+    return exc.classified_code if isinstance(exc, PlanningModelError) else 'PLANNING_PROVIDER_ERROR'
 
 
 class RecordingModel:
@@ -134,7 +133,7 @@ def zero_science(registry_guard, *, read_only=False):
 
     with ExitStack() as stack:
         for owner, name in ((AgentRuntime, '_run_execute'), (AgentRuntime, '_run_durable_execute'),
-                            (PlanExecutor, 'execute'), (turns, 'execute')):
+                            (PlanExecutor, 'execute'), (dialogue_execution, 'execute')):
             stack.enter_context(patch.object(owner, name, forbidden))
         if read_only:
             from agent.application import service
@@ -149,7 +148,7 @@ def zero_science(registry_guard, *, read_only=False):
                 (VerificationContext, ('verify',)),
                 (verifier, ('verify_step', 'verify_run')),
                 (evidence, ('verify_step', 'verify_run', 'build_analysis_evidence', 'verify_analysis_evidence')),
-                (service, ('build_analysis_evidence', 'verify_analysis_evidence', 'build_analysis_report')),
+                (service, ('_publish_evidence', '_read_evidence', '_publish_report')),
                 (analysis_report, ('build_analysis_report', 'verify_analysis_report')),
             )
             for owner, names in owners:

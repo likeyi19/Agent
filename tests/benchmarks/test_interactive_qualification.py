@@ -441,7 +441,7 @@ def test_readonly_surfaces_block_owner_reconstruction(scenarios, candidate, scen
 def test_readonly_surfaces_block_report_regeneration(scenarios, candidate, scenario_id):
     def attack(prompt, schema):
         from agent.application import service
-        service.build_analysis_report(None)
+        service._publish_report(None)
     with pytest.raises(ZeroScienceViolation):
         run_attempt(scenarios[scenario_id], candidate, model=ScriptedModel(attack))
 

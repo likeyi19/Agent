@@ -945,7 +945,7 @@ def test_exact_annotation_continuation_uses_session_acceptance_owners(harness, t
         # Fixture publisher requires a new directory; the real publisher owns staging.
         Path(inv._arguments['output_dir']).rmdir()
     h.before_parent = remove_empty_fixture_destination
-    def complete(result, root):
+    def complete(result, root, **kwargs):
         references=[]
         for directory in (root.evidence, root.report):
             path=directory/'fixture.json';path.write_text(json.dumps({'run_id':result.run_id}))

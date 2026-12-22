@@ -30,8 +30,7 @@ def prepare(data, frequency_path, *, continuous=False):
     from epiagent.tokenization import tokenization
     from anndata import AnnData
     # Native reciprocal normalization requires floating counts.
-    counts = AnnData(sparse.csr_matrix(data.X, dtype=np.float32), obs=data.obs.copy(),
-                     var=data.var.copy())
+    counts = AnnData(sparse.csr_matrix(data.X, dtype=np.float32), obs=data.obs[[]], var=data.var)
     tfidf = native_tfidf(counts, frequency_path)
     tokenization(tfidf)
     return (tfidf if continuous else counts), tfidf.obs['cell_sentences'].tolist()
@@ -76,16 +75,15 @@ def fine_tune(model, counts, sentences, output_dir, *, steps, device, batch_size
 def load_classifier(checkpoint, classes, device, *, from_backbone=False, config=None):
     """Restore an exact classifier or initialize its shared encoder from UFE weights."""
     from epiagent.model import EpiAgent_supervised, classifier
-    state = (load_model(checkpoint, 'cpu').state_dict() if from_backbone else
-             state_dict(checkpoint))
+    state = state_dict(checkpoint)
     with torch.device('meta'):
         options = {} if from_backbone else human_config(state, config, supervised=True)
         model = EpiAgent_supervised(num_classes=len(classes), **options)
     if from_backbone:
         # Only the classifier is new. Strict loading checks every shared tensor.
         model.classifier = classifier(model.config.hidden_size, len(classes))
-        head = {'classifier.' + k: v for k, v in model.classifier.state_dict().items()}
-        state = {k: state[k] for k in model.state_dict() if k not in head} | head
+        state = {k: v if k.startswith('classifier.') else state[k]
+                 for k, v in model.state_dict().items()}
     model.load_state_dict(state, strict=True, assign=True)
     return model.to(device)
 

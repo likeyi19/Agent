@@ -38,15 +38,14 @@ def test_values_are_not_repaired_and_omission_stays_omission():
 
 
 @pytest.mark.parametrize('forgery', [None, 'positions', 'unauthorized'])
-def test_subset_lineage_uses_positions_even_for_duplicate_feature_names(tmp_path, monkeypatch, forgery):
+def test_subset_lineage_uses_positions_even_for_duplicate_feature_names(tmp_path, matrix_worker, forgery):
     a=ad.AnnData(sparse.csr_matrix([[1.,2.,3.],[4.,5.,6.]]),
         obs=pd.DataFrame(index=['c2','c1']),var=pd.DataFrame(index=['peak','peak','third']))
     source=tmp_path/'source.h5ad';a.write_h5ad(source);original=source.read_bytes()
-    def native(self,args,stage,matrix):
-        b=matrix[:,[1,2]].copy();b.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],
+    def native(matrix):
+        return matrix[:,[1,2]].copy(), dict(completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],
             native_output_type='NoneType',result_slots=[],source_axis_positions={'cells':[0,1], 'features':[0,2] if forgery=='positions' else [1,2]})
-    monkeypatch.setattr(owner.MatrixPackage,'native',native)
+    matrix_worker(native)
     args=dict(input_path=str(source),output_dir=str(tmp_path/'out'),function_name='pp.highly_variable_genes' if forgery!='unauthorized' else 'pp.pca',kwargs={'subset':True} if forgery!='unauthorized' else {})
     if forgery:
         with pytest.raises(ValueError):owner.SCANPY.execute(args)

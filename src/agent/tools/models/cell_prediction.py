@@ -74,7 +74,10 @@ def train_classifier(method, model, sentences, encoded, root, *, max_length, bat
     model._agent_training_config = training_config
     from agent.tools.training_progress import phase
     phase('saving_checkpoint')
-    if not hasattr(model, '_agent_resume'):
+    if method == 'epizoo':
+        from .epizoo import save_final_weights
+        save_final_weights(trainer)
+    elif not hasattr(model, '_agent_resume'):
         torch.save(model.state_dict(), root/'model.pth')
     return model
 
@@ -171,12 +174,14 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                                       provenance['max_length'], batch_size)
             if method == 'epiagent':
                 batch = infer_reconstructed_signals(model, provenance['device'], loader,
-                    need_cell_embeddings=embeddings, predicted_cCRE_indices=indices)
+                    need_cell_embeddings=embeddings, predicted_cCRE_indices=None if mode == 'all' else indices)
                 signals = batch['predicted_signals']
             else:
                 batch = predict_signals(model, loader, device=provenance['device'], apply_sigmoid=False,
                     return_cell_emb=embeddings, show_progress=False)
-                signals = batch['predicted_signals'][:, indices]
+                signals = batch['predicted_signals']
+                if mode != 'all':
+                    signals = signals[:, indices]
             arrays = {'X': signals}
             if embeddings:
                 arrays['obsm/X_'+method] = batch['cell_embeddings']

@@ -120,8 +120,8 @@ def declarations(handle,args):
 
 
 def prepare_input(args,stage):
-    peak_h5ad.inspect(args['input_path'],require_matrix=False)
     with h5py.File(args['input_path'],'r') as handle:
+        peak_h5ad.inspect(handle, require_matrix=False, storage_only=True)
         obs,var = read_elem(handle['obs']),read_elem(handle['var'])
         cells,features = tuple(obs.index),tuple(var.index)
         if any(any(c in s for c in '\t\r\n') for s in cells+features):
@@ -155,7 +155,7 @@ def prepare_input(args,stage):
             if matrix.shape!=(len(cells),len(features)):
                 raise ValueError('Counts and ordered axes differ')
             x=peak_h5ad.read_native_matrix(matrix)
-            mmwrite(stage/'counts.mtx',x.T.tocsc())
+            mmwrite(stage/'counts.mtx',x.T)
             effective['measurement']=effective.get('matrix_semantics', 'unspecified_measurement')
             if args['function_name'] == 'getBackgroundPeaks':
                 key = args.get('bias_key', 'bias')

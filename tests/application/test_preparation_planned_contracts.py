@@ -110,11 +110,11 @@ def test_mapping_reference_is_registered_producer_property(tmp_path):
 
 
 def test_explicit_root_is_only_adapted_on_task_local_matrix(tmp_path):
-    path=source(tmp_path);stage=tmp_path/'stage';stage.mkdir()
-    matrix,_=native_matrix.prepare_input(dict(input_path=str(path),function_name='tl.dpt',root_cell='c'),stage)
+    path=source(tmp_path)
+    matrix,_=native_matrix.prepare_input(dict(input_path=str(path),function_name='tl.dpt',root_cell='c'))
     assert matrix.uns['iroot']==2 and 'iroot' not in ad.read_h5ad(path).uns
     with pytest.raises(ValueError,match='exact input observation'):
-        native_matrix.prepare_input(dict(input_path=str(path),function_name='tl.dpt',root_cell='absent'),stage)
+        native_matrix.prepare_input(dict(input_path=str(path),function_name='tl.dpt',root_cell='absent'))
 
 
 def test_diffmap_retains_graph_independently_of_counts_and_inspection_is_transparent(tmp_path):
@@ -140,9 +140,8 @@ def test_root_is_not_reused_across_changed_row_identity(tmp_path,adaptation):
     data.obsp['connectivities']=np.eye(4);data.obsp['distances']=np.eye(4);data.write_h5ad(path)
     args=dict(input_path=str(path),function_name='tl.dpt',**adaptation)
     assert native_matrix.SCANPY.input_properties(args,context())['root'] is False
-    stage=tmp_path/'stage';stage.mkdir()
     with pytest.raises(ValueError,match='explicit root_cell'):
-        native_matrix.prepare_input(args,stage)
+        native_matrix.prepare_input(args)
     with pytest.raises(ScientificDiagnostic):
         native_matrix.SCANPY.prepare_operation(dict(args,root_cell='a'),context())
     assert native_matrix.SCANPY.input_properties(args,context())['graphs']==()

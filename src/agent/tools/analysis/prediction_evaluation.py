@@ -537,8 +537,7 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
                                model_resource=entry['id'], **preprocessing), pins
 
     matrix, route, path, pin = measured_input(args['reference_path'], checksum, bindings['vocabulary'],
-        context=current(), assembly=assembly, reference_assembly=resource['assembly'], declared_measurement=measurement,
-        in_memory_counts=True)
+        context=current(), assembly=assembly, reference_assembly=resource['assembly'], declared_measurement=measurement)
     counts = sparse.csr_matrix(matrix.X, dtype=np.float32)
     if not np.isfinite(counts.data).all() or (counts.data < 0).any():
         raise ValueError('Measured accessibility must be finite and nonnegative')
@@ -549,7 +548,8 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
         transform = 'epiagent.preprocessing.global_TFIDF'
     else:
         from agent.tools.models import epizoo
-        full, _ = epizoo.prepare_tfidf(counts, epizoo._normalize_species(species), bindings)
+        tfidf, resources = epizoo.prepare_tfidf(counts, epizoo._normalize_species(species), bindings)
+        full = ad.AnnData(tfidf, obs=counts.obs, var=counts.var.iloc[resources.filter_indices])
         transform = 'epizoo.data.processing.compute_tfidf'
     full.uns.update(assembly=assembly, matrix_semantics='native_tfidf', model_resource=entry['id'], **preprocessing)
     prepared = dict(route=route, transform=transform, canonical_features=matrix.n_vars,

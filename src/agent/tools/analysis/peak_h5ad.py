@@ -267,13 +267,13 @@ def dataset_species(path):
 
 def scientific_properties(path, names, *, graph_inputs=()):
     """Read storage capabilities without loading matrices or recomputing science."""
-    if not h5py.is_hdf5(path):
+    if not isinstance(path, h5py.File) and not h5py.is_hdf5(path):
         from agent.tools.data.fragment_io import observed_format
         return {name:value for name,value in {'format':observed_format(path) if 'format' in names else None,
                 'x':False}.items() if name in names and value is not None}
-    inspect(path,require_matrix=False,max_logical_bytes=None)
     properties={'format': 'h5ad'} if 'format' in names else {}
-    with h5py.File(path,'r') as handle:
+    with (nullcontext(path) if isinstance(path, h5py.File) else h5py.File(path, 'r')) as handle:
+        inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         n_cells,n_features=(_axis_size(handle,axis) for axis in ('obs','var'))
         if 'n_obs' in names and n_cells is not None:properties['n_obs']=n_cells
         if 'representations' in names:
@@ -365,9 +365,11 @@ def scientific_properties(path, names, *, graph_inputs=()):
                           native_values=paired or single or values)
         if paired or single or values:
             properties['storage_kind']='paired_fragments' if paired else 'single_end_insertions' if single else 'native_base_values'
-        if 'x' in names:properties['x']=_numeric_shape(metadata_item(handle,'X'))==(n_cells,n_features)
-        if 'scanpy_x_rep' in names or 'scanpy_auto_rep' in names:
-            matrix = bool(n_features and _numeric_shape(metadata_item(handle,'X')) == (n_cells,n_features))
+        if 'x' in names or 'scanpy_x_rep' in names or 'scanpy_auto_rep' in names:
+            matrix = _numeric_shape(metadata_item(handle,'X')) == (n_cells,n_features)
+            if 'x' in names:
+                properties['x'] = matrix
+            matrix = bool(n_features and matrix)
             if 'scanpy_x_rep' in names:
                 named = metadata_item(handle,'obsm/X')
                 shape = _numeric_shape(named)
@@ -380,6 +382,21 @@ def scientific_properties(path, names, *, graph_inputs=()):
     return {name:properties[name] for name in names if name in properties}
 
 
+@contextmanager
+def cell_source(path):
+    """Back X for row slicing. Compact embedding files can omit X."""
+    import anndata as ad
+    with h5py.File(path, 'r') as handle:
+        inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
+        backed = 'X' in handle and handle['X'].attrs.get('encoding-type') != 'null'
+    matrix = ad.read_h5ad(path, backed='r' if backed else None)
+    try:
+        yield matrix
+    finally:
+        if matrix.isbacked:
+            matrix.file.close()
+
+
 def read_native_counts(matrix, semantics):
     """Bounded dense/CSR/CSC exchange; never densify a complete sparse matrix."""
     from scipy import sparse
@@ -390,7 +407,7 @@ def read_native_counts(matrix, semantics):
         cancellation_checkpoint();block=sparse.csr_matrix(matrix[start:start+chunk])
         if np.any(block.data > 2**53):
             raise ValueError('Counts exceed exact native double precision; no rounding is permitted')
-        block=block.astype(np.float64)
+        block=block.astype(np.float64, copy=False)
         block.sum_duplicates();block.eliminate_zeros();v=block.data
         if not np.isfinite(v).all() or (v<0).any() or (v!=np.floor(v)).any():
             raise ValueError('Native chromVAR requires finite nonnegative integer counts, not transformed measurements')
@@ -398,21 +415,26 @@ def read_native_counts(matrix, semantics):
         blocks.append(block)
     if not all(matrix.shape):
         raise ValueError('Nonempty cell and peak axes are required')
-    return sparse.vstack(blocks, format='csr')
+    return blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format='csr')
 
 
 def read_native_matrix(matrix):
     """Sparse R exchange with faithful double conversion, no numerical admission."""
     from scipy import sparse
     from agent.tools._cancellation import cancellation_checkpoint
+    if sparse.issparse(matrix) or hasattr(matrix, 'to_memory'):
+        values = matrix if sparse.issparse(matrix) else matrix.to_memory()
+        native_double_values(values.data)
+        return values.astype(np.float64, copy=False)
     blocks = []
     for start in range(0, matrix.shape[0], 256):
         cancellation_checkpoint()
         block = sparse.csr_matrix(matrix[start:start + 256])
         native_double_values(block.data)
-        block = block.astype(np.float64)
-        blocks.append(block)
-    return sparse.vstack(blocks, format='csr') if blocks else sparse.csr_matrix(matrix.shape, dtype=float)
+        blocks.append(block.astype(np.float64, copy=False))
+    if not blocks:
+        return sparse.csr_matrix(matrix.shape, dtype=float)
+    return blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format='csr')
 
 
 def native_double_values(values):

@@ -207,7 +207,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         predicted_cells=query.n_obs, observed_stimulated_cells=int((~resting).sum()), measurement=MEASUREMENT)
     path = root/'predicted.h5ad'
     ad.AnnData(obs=query.obs.copy(), var=query.var.copy()).write_h5ad(path)
-    conditioned = []
     mean = np.zeros(data.n_vars, dtype=np.float64)
     with h5py.File(path, 'r+') as handle:
         output = handle.create_dataset('X', (query.n_obs, data.n_vars), dtype='f4', chunks=True)
@@ -219,16 +218,17 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             dataset = TestCellDatasetForOSP(batch, perturbation_labels=labels, max_length=options['max_length'], is_random=True)
             loader = DataLoader(dataset, batch_size=len(batch), collate_fn=collate_fn_for_OSP_test)
             response = infer_reconstructed_signals(model, device, loader, need_cell_embeddings=True)
-            conditioned.append(response['cell_embeddings'].astype(np.float32))
+            if start == 0:
+                conditioned = np.empty((query.n_obs, response['cell_embeddings'].shape[1]), dtype=np.float32)
+            conditioned[start:start+len(batch)] = response['cell_embeddings']
             values = response['predicted_signals']
             if values.shape != (len(batch), data.n_vars) or not np.isfinite(values).all():
                 raise ValueError('Invalid OSP decoder dimensions or nonfinite predictions')
             output[start:start+len(batch)] = values
             mean += values.sum(axis=0, dtype=np.float64)
     mean /= query.n_obs
-    conditioned = np.concatenate(conditioned)
     embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
-    baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32)
+    baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32, copy=False)
     rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel() if comparable else None
     del model
     from .osp_figure import draw_prediction

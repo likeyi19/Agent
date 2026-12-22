@@ -42,9 +42,9 @@ from agent.tools.analysis.replicate_pseudobulk import (
     _load_feature_manifest as _m81_load_feature_manifest,
     _metadata_snapshot as _m81_metadata_snapshot,
     _output_value_semantics as _m81_output_value_semantics,
-    _read_backed as _m81_read_backed,
+    _aggregation_input as _m81_aggregation_input,
+    _pseudobulk_source,
     _snapshot_from_manifest as _m81_snapshot_from_manifest,
-    _source_matrix as _m81_source_matrix,
 )
 
 from agent.schemas import (
@@ -828,6 +828,11 @@ def _verify_feature_space(
             getattr(exc, "code", "FEATURE_SPACE_ARTIFACT_INVALID"),
         )
         return
+    # Downstream pseudobulk production and verification consume this exact
+    # independently checked feature space while its file identity still holds.
+    from agent.tools.data.authority_context import current
+    if current() is not None:
+        current().verified_feature_space = (manifest, snapshot)
     checks.add(
         "feature_space_independent_revalidation",
         True,
@@ -837,38 +842,29 @@ def _verify_feature_space(
     )
 
 
-def _independent_pseudobulk_sum(source: object, metadata: object) -> sparse.csr_matrix:
+def _independent_pseudobulk_sum(source: object, metadata: object, matrix) -> sparse.csr_matrix:
     """Aggregate via Python integer row maps, distinct from production matmul."""
 
     rows: list[dict[int, int]] = [dict() for _ in metadata.unit_keys]
-    source_adata = _m81_read_backed(source.input_path)
-    try:
-        matrix = _m81_source_matrix(
-            source_adata, source.matrix_source, source.layer_key
+    for start, stop in _m81_matrix_chunks(matrix):
+        chunk = _m81_canonical_integer_chunk(
+            matrix, start, stop, source.matrix_semantics
         )
-        for start, stop in _m81_matrix_chunks(matrix):
-            chunk = _m81_canonical_integer_chunk(
-                matrix, start, stop, source.matrix_semantics
-            )
-            for local_row in range(chunk.shape[0]):
-                target = rows[metadata.cell_to_unit[start + local_row]]
-                left, right = chunk.indptr[local_row : local_row + 2]
-                for column, value in zip(
-                    chunk.indices[left:right],
-                    chunk.data[left:right],
-                    strict=True,
-                ):
-                    total = target.get(int(column), 0) + int(value)
-                    if total > np.iinfo(np.int64).max:
-                        raise M81ScientificError(
-                            "INTEGER_SUM_OVERFLOW",
-                            "Independent pseudobulk sum overflowed.",
-                        )
-                    target[int(column)] = total
-    finally:
-        manager = getattr(source_adata, "file", None)
-        if manager is not None:
-            manager.close()
+        for local_row in range(chunk.shape[0]):
+            target = rows[metadata.cell_to_unit[start + local_row]]
+            left, right = chunk.indptr[local_row : local_row + 2]
+            for column, value in zip(
+                chunk.indices[left:right],
+                chunk.data[left:right],
+                strict=True,
+            ):
+                total = target.get(int(column), 0) + int(value)
+                if total > np.iinfo(np.int64).max:
+                    raise M81ScientificError(
+                        "INTEGER_SUM_OVERFLOW",
+                        "Independent pseudobulk sum overflowed.",
+                    )
+                target[int(column)] = total
     indptr = [0]
     indices: list[int] = []
     data: list[int] = []
@@ -901,27 +897,24 @@ def _verify_pseudobulk(
         feature_path, manifest, feature_sha256 = _m81_load_feature_manifest(
             resolved_arguments["feature_space_path"]
         )
-        source = _m81_snapshot_from_manifest(manifest)
-        if manifest != _m81_feature_manifest(source, version=manifest["schema_version"]):
-            raise M81ScientificError(
-                "FEATURE_SPACE_SOURCE_MISMATCH", "Feature source changed."
-            )
+        source = _pseudobulk_source(manifest)
         raw_covariates = resolved_arguments.get("covariate_keys", ())
         if not isinstance(raw_covariates, (list, tuple)):
             raise M81ScientificError(
                 "PSEUDOBULK_METADATA_MISMATCH", "Covariate contract invalid."
             )
         covariate_keys = tuple(str(value) for value in raw_covariates)
-        metadata = _m81_metadata_snapshot(
-            source,
-            replicate_key=str(resolved_arguments["replicate_key"]),
-            group_key=str(resolved_arguments["group_key"]),
-            condition_key=str(resolved_arguments["condition_key"]),
-            group_source=str(resolved_arguments["group_source"]),
-            group_annotation_path=resolved_arguments.get("group_annotation_path"),
-            covariate_keys=covariate_keys,
-        )
-        expected = _independent_pseudobulk_sum(source, metadata)
+        with _m81_aggregation_input(source) as (obs, counts):
+            metadata = _m81_metadata_snapshot(
+                source, obs,
+                replicate_key=str(resolved_arguments["replicate_key"]),
+                group_key=str(resolved_arguments["group_key"]),
+                condition_key=str(resolved_arguments["condition_key"]),
+                group_source=str(resolved_arguments["group_source"]),
+                group_annotation_path=resolved_arguments.get("group_annotation_path"),
+                covariate_keys=covariate_keys,
+            )
+            expected = _independent_pseudobulk_sum(source, metadata, counts)
         if _m81_file_sha256(source.input_path) != source.source_h5ad_sha256:
             raise M81ScientificError(
                 "FEATURE_SPACE_SOURCE_MISMATCH",
@@ -1172,11 +1165,12 @@ def _verify_differential_accessibility(
     resolved_arguments: Mapping[str, object],
     result: Mapping[str, object],
     checks: _VerificationChecks,
+    metadata,
 ) -> None:
     try:
-        verify_da_completion(
-            resolved_arguments, result
-        )
+        provenance = verify_da_completion(resolved_arguments, result)
+        if metadata is not None:
+            metadata.update(provenance)
     except Exception as exc:
         error_code = getattr(exc, "code", "DA_ARTIFACT_INVALID")
         error_category = (
@@ -1209,6 +1203,27 @@ def _verify_differential_accessibility(
 
 
 
+def verification_files(tool, arguments, result, contract_fields):
+    """Files consumed by the direct verifiers without a publication closure."""
+    from agent.tools._file_identity import snapshots
+
+    if tool == "inspect_scATAC":
+        return {}  # Contract checks only.
+    if tool not in {"evaluate_cell_clustering", "transfer_cell_labels", "validate_scATAC_feature_space",
+                    "build_replicate_pseudobulk", "run_replicate_differential_accessibility"}:
+        return None
+    # Transfer compares checkpoint identities but never opens the checkpoint.
+    paths = [result.get(key) for key in contract_fields if key.endswith("_path") and key != "checkpoint_path"]
+    if not paths or not all(isinstance(path, str) for path in paths):
+        return None
+    if tool == "build_replicate_pseudobulk" and arguments.get("group_annotation_path"):
+        paths.append(arguments["group_annotation_path"])
+    if tool == "run_replicate_differential_accessibility":
+        from agent.tools.analysis.differential_accessibility_backend import PRODUCTION_R_SCRIPT
+        paths.append(PRODUCTION_R_SCRIPT)
+    return snapshots(paths)
+
+
 def verify_step(
     step: PlanStep,
     resolved_arguments: Mapping[str, object],
@@ -1217,6 +1232,7 @@ def verify_step(
     *,
     dependency_results: Mapping[str, Mapping[str, object]] | None = None,
     authority_execution_identity: str | None = None,
+    verified_metadata: dict | None = None,
 ) -> VerificationResult:
     """Verify one lightweight result without invoking scientific tools."""
 
@@ -1355,7 +1371,7 @@ def verify_step(
             )
         elif step.tool_name == "run_replicate_differential_accessibility":
             _verify_differential_accessibility(
-                resolved_arguments, plain_result, checks
+                resolved_arguments, plain_result, checks, verified_metadata
             )
     verification = checks.result(
         target_type="step",

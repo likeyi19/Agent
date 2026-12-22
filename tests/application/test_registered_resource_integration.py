@@ -399,6 +399,11 @@ def interrupted_inspection_service(source, tmp_path, monkeypatch):
 def test_interrupted_inspection_cannot_accept_changed_source_on_recovery(local_source, tmp_path, monkeypatch):
     source, _ = local_source
     service, models, calls, binding = interrupted_inspection_service(source, tmp_path, monkeypatch)
+    sessions = service._application.sessions
+    pending = sessions.recover('analysis', 'interrupted')
+    assert pending.turn('interrupted').status == 'run_succeeded'
+    assert pending.turn('interrupted').run_result_sha256 is None
+    assert not sessions.recoverable_outputs(pending, 'interrupted')
     source.write_bytes(b'Source replaced before registered inspection acceptance.\n')
     view = service.recover_turn('analysis', 'interrupted', complete_presentation=True)
     assert view.status == 'failed' and view.revision_id is None, view
@@ -416,6 +421,11 @@ def test_inspection_integrity_failure_survives_interruption_before_facade_presen
         local_source, tmp_path, monkeypatch):
     source, _ = local_source
     service, models, calls, binding = interrupted_inspection_service(source, tmp_path, monkeypatch)
+    sessions = service._application.sessions
+    pending = sessions.recover('analysis', 'interrupted')
+    assert pending.turn('interrupted').status == 'run_succeeded'
+    assert pending.turn('interrupted').run_result_sha256 is None
+    assert not sessions.recoverable_outputs(pending, 'interrupted')
     source.write_bytes(b'Source replaced before registered inspection acceptance.\n')
     from agent.application.sessions import AnalysisSessions
     original = AnalysisSessions._record_result
@@ -456,8 +466,8 @@ def test_inspection_drift_during_recovery_composition_is_rejected_at_acceptance(
     original = service._application._complete
     completions = []
 
-    def changed_during_composition(run_result, paths):
-        result = original(run_result, paths)
+    def changed_during_composition(run_result, paths, **kwargs):
+        result = original(run_result, paths, **kwargs)
         completions.append(result.status.value)
         source.write_bytes(b'Source changed during post-run composition.\n')
         return result
@@ -486,12 +496,12 @@ def test_prior_failure_presentation_survives_registered_inspection_recovery_fail
     binding = service.resources.resolve(resource.resource_id, tool_name='inspect_scATAC')
     service.create_session('analysis')
     from agent.application import service as service_module
-    original = service_module.build_analysis_report
+    original = service_module._publish_report
 
     def fail_report(*args, **kwargs):
         raise RuntimeError('Synthetic report-composition failure')
 
-    monkeypatch.setattr(service_module, 'build_analysis_report', fail_report)
+    monkeypatch.setattr(service_module, '_publish_report', fail_report)
     view = service.submit_turn('analysis', 'inspect', 'Inspect this registered matrix.',
         expected_generation=0, registered_input=binding)
     assert view.status == 'finalizing' and view.response.error.code == 'APP_REPORT_FAILED', view
@@ -499,7 +509,10 @@ def test_prior_failure_presentation_survives_registered_inspection_recovery_fail
     assert initial.turn('inspect').status == 'run_succeeded' and not initial.revisions
     shown = initial.interactions[0].presentation
     assert shown is not None
-    monkeypatch.setattr(service_module, 'build_analysis_report', original)
+    # Older saved failures did not distinguish first acceptance from storage recovery.
+    legacy = replace(initial.turn('inspect'), run_result_sha256=None)
+    service._application.sessions._store._write(replace(initial, turns=(legacy,)))
+    monkeypatch.setattr(service_module, '_publish_report', original)
     source.write_bytes(b'Source changed after immutable failure presentation.\n')
     with pytest.raises(ResourceAdmissionError) as error:
         service.recover_turn('analysis', 'inspect', complete_presentation=True)
@@ -524,7 +537,7 @@ def test_inspection_drift_is_preserved_when_application_composition_also_fails(
         source.write_bytes(b'Changed source during failed report composition.\n')
         raise RuntimeError('Synthetic report-composition failure')
 
-    monkeypatch.setattr(service_module, 'build_analysis_report', changed_and_failed_report)
+    monkeypatch.setattr(service_module, '_publish_report', changed_and_failed_report)
     view = service.submit_turn('analysis', 'inspect', 'Inspect this registered matrix.',
         expected_generation=0, registered_input=binding)
     assert view.status == 'failed' and view.revision_id is None, view

@@ -5,6 +5,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import sparse
 from agent.schemas import AgentRequest, StepOutputRef
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.scientific_inputs import (OperationPreparationContext,
@@ -447,7 +448,7 @@ def test_layer_promotion_preserves_observed_measurement(tmp_path):
     from agent.tools.analysis.native_matrix import prepare_input
     data=ad.AnnData(np.eye(4));data.layers['log']=np.eye(4);data.uns['layer_semantics']={'log':'log1p_transformed_measurement'}
     path=tmp_path/'source';data.write_h5ad(path)
-    matrix,metadata=prepare_input(dict(input_path=str(path),count_slot='log'),tmp_path)
+    matrix,metadata=prepare_input(dict(input_path=str(path),count_slot='log'))
     assert matrix.uns['matrix_semantics']==metadata['matrix_semantics']=='log1p_transformed_measurement'
 
 
@@ -631,3 +632,25 @@ def test_graph_consumers_keep_their_graph_contract_when_embedding_is_requested(t
     assert ctx.tool.preparation_owner(args, ctx) == args
     with pytest.raises(ScientificDiagnostic, match='graph.scanpy_connectivities'):
         validate_input_properties(args, ctx)
+
+
+@pytest.mark.parametrize('storage', [sparse.csr_matrix, sparse.csc_matrix])
+def test_sparse_centroid_root_preserves_tie_order_without_dense_group(storage, monkeypatch):
+    from agent.tools.analysis.native_clustering import representative_root
+    values = np.zeros((6, 128))
+    values[1::2, 7] = 10
+    obs = pd.DataFrame({'group': ['start'] * 6}, index=list('fedcba'))
+    data = ad.AnnData(storage(values), obs=obs)
+    data.uns['neighbors'] = {'params': {'use_rep': 'X'}}
+    original = sparse.csr_matrix.toarray
+
+    def bounded(matrix, *args, **kwargs):
+        assert matrix.shape[0] < len(obs)
+        return original(matrix, *args, **kwargs)
+
+    monkeypatch.setattr(sparse.csr_matrix, 'toarray', bounded)
+    root = representative_root(data, None, 'group', 'start')
+    assert root['observation_id'] == 'f' and root['distance'] == 5.0
+    data.X.data[0] = np.nan
+    with pytest.raises(ValueError, match='non-finite'):
+        representative_root(data, None, 'group', 'start')

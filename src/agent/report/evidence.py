@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from collections import Counter
 import hashlib
 import json
@@ -11,7 +11,6 @@ from pathlib import Path
 import tempfile
 from typing import Literal, Mapping, TypedDict
 
-import anndata as ad
 import numpy as np
 
 from agent.tools.analysis.sequence_optimization import RESULT_FIELDS as _DESIGN_FIELDS
@@ -41,9 +40,6 @@ from .cell_selection import CONTRACT_FIELDS as _CELL_SELECTION_FIELDS, FACT_FIEL
 from .barcode_qc import CONTRACT_FIELDS as _BARCODE_QC_FIELDS, FACT_FIELDS as _BARCODE_QC_FACT_FIELDS
 from .external_fragments import CONTRACT_FIELDS as _EXTERNAL_FRAGMENTS_FIELDS, FACT_FIELDS as _EXTERNAL_FRAGMENTS_FACT_FIELDS
 
-from agent.orchestration.differential_accessibility_verifier import (
-    VERIFICATION_R_SCRIPT,
-)
 from agent.orchestration.registry import ToolRegistry
 from agent.orchestration.verifier import verify_run, verify_step
 from agent.schemas import (
@@ -53,7 +49,6 @@ from agent.schemas import (
     JsonValue,
     RunStatus,
     StepOutputRef,
-    StepStatus,
     VerificationCheck,
     VerificationResult,
 )
@@ -273,6 +268,13 @@ _PSEUDOBULK_FIELDS = frozenset(
         "artifact_schema_version",
         "software_versions",
     }
+)
+DA_VERIFICATION_BASIS = (
+    "authoritative_whole_file_sha256",
+    "differential_accessibility_native_completion",
+    "pseudobulk_input_and_design_validation",
+    "normalization_and_statistical_value_validation",
+    "result_digests_and_provenance_validation",
 )
 _DIFFERENTIAL_ACCESSIBILITY_FIELDS = frozenset(
     {
@@ -752,12 +754,7 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
             _ArtifactProjection(
                 "da_path",
                 "replicate_differential_accessibility_h5ad",
-                (
-                    "authoritative_whole_file_sha256",
-                    "fresh_independent_python_reconstruction",
-                    "fresh_independent_edger_recomputation",
-                    "exact_result_and_provenance_digest_validation",
-                ),
+                DA_VERIFICATION_BASIS,
                 digest_field="da_sha256",
             ),
         ),
@@ -932,51 +929,6 @@ def _project_artifacts(
     return artifacts
 
 
-def _differential_accessibility_derived_facts(
-    resolved_arguments: Mapping[str, object], result: Mapping[str, object]
-) -> dict[str, JsonValue]:
-    path_value = result.get("da_path")
-    if not isinstance(path_value, str) or not path_value:
-        raise AnalysisEvidenceError(
-            "EVIDENCE_SOURCE_RESULT_INVALID",
-            "A verified DA result lacks its artifact path.",
-        )
-    artifact = None
-    try:
-        artifact = ad.read_h5ad(Path(path_value).expanduser().resolve(), backed="r")
-        provenance = artifact.uns["agent_milestone8_differential_accessibility"]
-        comparison = provenance["comparison"]
-        filtering = provenance["filter"]
-        normalization = provenance["normalization"]
-        statistical_test = provenance["statistical_test"]
-        result_sha256 = statistical_test["result_sha256"]
-        if not isinstance(result_sha256, str) or len(result_sha256) != 64:
-            raise ValueError
-        int(result_sha256, 16)
-        verifier_sha256 = hashlib.sha256(VERIFICATION_R_SCRIPT.read_bytes()).hexdigest()
-        return {
-            "positive_logfc_meaning": _plain_json(
-                comparison["positive_logfc_meaning"]
-            ),
-            "covariates": _plain_json(resolved_arguments.get("covariates", ())),
-            "filter_configuration": _plain_json(filtering),
-            "normalization_configuration": _plain_json(normalization),
-            "ql_configuration": _plain_json(statistical_test),
-            "result_sha256": result_sha256,
-            "verifier_r_script_sha256": verifier_sha256,
-        }
-    except Exception as exc:
-        raise AnalysisEvidenceError(
-            "EVIDENCE_SOURCE_RESULT_INVALID",
-            "Freshly verified DA provenance could not be projected.",
-        ) from exc
-    finally:
-        if artifact is not None and artifact.file is not None:
-            artifact.file.close()
-
-
-
-
 def _checkpoint_training_state(training):
     updates = training.get('optimizer_updates')
     if updates is None:
@@ -986,9 +938,17 @@ def _checkpoint_training_state(training):
     return 'fine_tuned'
 
 
-def _prepare_evidence(
+def _prepare_evidence(run_result, registry, *, completed=None):
+    from agent.tools.data.authority_context import VerificationContext, authority_operation, current
+    with authority_operation(current() or VerificationContext()):
+        return _project_evidence(run_result, registry, completed=completed)
+
+
+def _project_evidence(
     run_result: AgentRunResult,
     registry: ToolRegistry,
+    *,
+    completed=None,
 ) -> tuple[dict[str, object], tuple[str, ...]]:
     if not isinstance(run_result, AgentRunResult):
         raise TypeError("`run_result` must be an AgentRunResult.")
@@ -1025,51 +985,25 @@ def _prepare_evidence(
             "Analysis evidence requires matching successful stored run verification.",
         )
 
-    by_id: dict[str, list[object]] = {}
-    for result in run_result.steps:
-        by_id.setdefault(result.step_id, []).append(result)
-    if set(by_id) != {step.step_id for step in plan.steps} or any(
-        len(values) != 1 for values in by_id.values()
-    ):
-        raise AnalysisEvidenceError(
-            "EVIDENCE_SOURCE_STEP_SET_INVALID",
-            "Analysis evidence requires exactly one result for every planned step.",
-        )
+    # The run verifier already checks the complete step set, tool, status,
+    # verification targets, dependencies and legitimate deferred grouping.
+    if completed is None:
+        try:
+            fresh_run_verification = verify_run(plan, run_result.steps)
+        except Exception as exc:
+            raise AnalysisEvidenceError(
+                "EVIDENCE_SOURCE_RUN_REVALIDATION_FAILED",
+                "Fresh source-run verification could not be completed.",
+            ) from exc
+        if not fresh_run_verification.passed:
+            code = fresh_run_verification.error.code
+            if code in {"MISSING_STEP_RESULT", "DUPLICATE_STEP_RESULT", "UNEXPECTED_STEP_RESULT"}:
+                raise AnalysisEvidenceError("EVIDENCE_SOURCE_STEP_SET_INVALID", "Invalid source step set.")
+            raise AnalysisEvidenceError("EVIDENCE_SOURCE_STEP_NOT_VERIFIED", "Fresh source-run verification failed.")
 
     from agent.orchestration.clustering_dependencies import deferred_source
-    deferred = {}
-    for step in plan.steps:
-        stored = by_id[step.step_id][0]
-        if source := deferred_source(stored):
-            deferred[step.step_id] = source
-            continue  # The run verifier below validates the grouping dependency.
-        if (
-            stored.tool_name != step.tool_name
-            or stored.status is not StepStatus.SUCCEEDED
-            or stored.result is None
-            or stored.error is not None
-            or stored.verification is None
-            or not stored.verification.passed
-            or stored.verification.target_type != "step"
-            or stored.verification.target_id != step.step_id
-        ):
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_STEP_NOT_VERIFIED",
-                "Every source step must have matching successful stored verification.",
-            )
-
-    try:
-        fresh_run_verification = verify_run(plan, run_result.steps)
-    except Exception as exc:
-        raise AnalysisEvidenceError(
-            "EVIDENCE_SOURCE_RUN_REVALIDATION_FAILED",
-            "Fresh source-run verification could not be completed.",
-        ) from exc
-    if not fresh_run_verification.passed:
-        raise AnalysisEvidenceError(
-            "EVIDENCE_SOURCE_RUN_REVALIDATION_FAILED",
-            "Fresh source-run verification failed.",
-        )
+    by_id = {result.step_id: result for result in run_result.steps}
+    deferred = {step.step_id: source for step in run_result.steps if (source := deferred_source(step))}
 
     verified_results: dict[str, Mapping[str, object]] = {}
     evidence_steps: list[dict[str, object]] = []
@@ -1077,34 +1011,17 @@ def _prepare_evidence(
     registry_identities: list[dict[str, JsonValue]] = []
     ordered = plan.stable_topological_steps()
     from agent.orchestration.executor import PlanExecutor, _TraceRecorder
+    if any(step.tool_name not in _TOOL_PROJECTIONS for step in ordered):
+        raise AnalysisEvidenceError("EVIDENCE_TOOL_UNSUPPORTED", "Unsupported evidence tool.")
     executor = PlanExecutor(registry)
     published = {s.step_id for s in run_result.steps
                  if 'continuous_operations' not in (s.resolved_arguments or {}) and 'execution_unit' not in (s.result or {})}
     for unit in executor.execution_units(plan, already_published=published):
         step = unit[-1]
-        step_result = by_id[step.step_id][0]
+        step_result = by_id[step.step_id]
         if step.step_id in deferred:
             continue
-        if (
-            step_result.tool_name != step.tool_name
-            or step_result.status is not StepStatus.SUCCEEDED
-            or step_result.result is None
-            or step_result.error is not None
-            or step_result.verification is None
-            or not step_result.verification.passed
-            or step_result.verification.target_type != "step"
-            or step_result.verification.target_id != step.step_id
-        ):
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_STEP_NOT_VERIFIED",
-                "Every source step must have matching successful stored verification.",
-            )
-        projection = _TOOL_PROJECTIONS.get(step.tool_name)
-        if projection is None:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_TOOL_UNSUPPORTED",
-                "AnalysisEvidence schema v1 does not support a planned tool.",
-            )
+        projection = _TOOL_PROJECTIONS[step.tool_name]
         try:
             spec = registry.get(step.tool_name)
         except Exception as exc:
@@ -1121,54 +1038,63 @@ def _prepare_evidence(
                 "EVIDENCE_TOOL_SCHEMA_INCOMPATIBLE",
                 "A source tool contract is incompatible with AnalysisEvidence schema v1.",
             )
-        arguments_match = (_resolved_arguments_match(step, step_result.resolved_arguments, verified_results)
-            if len(unit) == 1 else _plain_json(executor.resolve_unit(unit, verified_results, _TraceRecorder()))
-                == _plain_json(step_result.resolved_arguments))
-        if not arguments_match:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
-                "Source resolved arguments do not match verified plan bindings.",
-            )
-        try:
-            registry.validate_arguments(step.tool_name, step_result.resolved_arguments)
-        except Exception as exc:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
-                "Source resolved arguments violate the supplied registry contract.",
-            ) from exc
-        dependencies = {
-            dependency: verified_results[dependency]
-            for dependency in unit[0].depends_on
-            if dependency in verified_results
-        }
-        if len(dependencies) != len(unit[0].depends_on):
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_DEPENDENCY_INVALID",
-                "A source step dependency was not freshly verified.",
-            )
-        try:
-            fresh_step_verification = verify_step(
-                step,
-                step_result.resolved_arguments,
-                step_result.result,
-                registry,
-                dependency_results=dependencies,
-            )
-        except Exception as exc:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
-                "Fresh source-step verification could not be completed.",
-            ) from exc
-        if not fresh_step_verification.passed:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
-                "Fresh source-step verification failed.",
-            )
+        # Only this invocation can supply executor results. Public entry points
+        # and recovery always re-establish scientific verification.
+        receipt = completed.get(step.step_id) if completed is not None else None
+        if receipt is not None and receipt[0] == step_result:
+            fresh_step_verification = step_result.verification
+            metadata = receipt[2]
+        else:
+            metadata = {}
+            arguments_match = (_resolved_arguments_match(step, step_result.resolved_arguments, verified_results)
+                if len(unit) == 1 else _plain_json(executor.resolve_unit(unit, verified_results, _TraceRecorder()))
+                    == _plain_json(step_result.resolved_arguments))
+            if not arguments_match:
+                raise AnalysisEvidenceError(
+                    "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
+                    "Source resolved arguments do not match verified plan bindings.",
+                )
+            try:
+                registry.validate_arguments(step.tool_name, step_result.resolved_arguments)
+            except Exception as exc:
+                raise AnalysisEvidenceError(
+                    "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
+                    "Source resolved arguments violate the supplied registry contract.",
+                ) from exc
+            dependencies = {
+                dependency: verified_results[dependency]
+                for dependency in unit[0].depends_on
+                if dependency in verified_results
+            }
+            if len(dependencies) != len(unit[0].depends_on):
+                raise AnalysisEvidenceError(
+                    "EVIDENCE_SOURCE_DEPENDENCY_INVALID",
+                    "A source step dependency was not freshly verified.",
+                )
+            try:
+                fresh_step_verification = verify_step(
+                    step,
+                    step_result.resolved_arguments,
+                    step_result.result,
+                    registry,
+                    dependency_results=dependencies,
+                    verified_metadata=metadata,
+                )
+            except Exception as exc:
+                raise AnalysisEvidenceError(
+                    "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
+                    "Fresh source-step verification could not be completed.",
+                ) from exc
+            if not fresh_step_verification.passed:
+                raise AnalysisEvidenceError(
+                    "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED",
+                    "Fresh source-step verification failed.",
+                )
 
         projection = tool_projection(step.tool_name, step_result.result)
 
         for member in executor.unit_members(unit, step_result):
-            if member != by_id[member.step_id][0]:
+            if member != by_id[member.step_id]:
                 raise AnalysisEvidenceError('EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED',
                     'Native operation evidence differs from the verified execution unit.')
             evidence_steps.append(dict(step_id=member.step_id, tool_name=member.tool_name,
@@ -1315,11 +1241,14 @@ def _prepare_evidence(
 
         if step.tool_name == "run_replicate_differential_accessibility":
             facts.update(
-                _differential_accessibility_derived_facts(
-                    step_result.resolved_arguments, step_result.result
-                )
+                positive_logfc_meaning=metadata["comparison"]["positive_logfc_meaning"],
+                covariates=_plain_json(step_result.resolved_arguments.get("covariates", ())),
+                filter_configuration=metadata["filter"],
+                normalization_configuration=metadata["normalization"],
+                ql_configuration=metadata["statistical_test"],
+                result_sha256=metadata["statistical_test"]["result_sha256"],
             )
-        fragments_artifacts = []
+
         evidence_steps.append(
             {
                 "step_id": step.step_id,
@@ -1348,12 +1277,9 @@ def _prepare_evidence(
                 "recovery_identity": projection.recovery_identity,
             }
         )
-        evidence_artifacts.extend(fragments_artifacts)
         verified_results[step.step_id] = step_result.result
 
-    plan_payload = plan.to_dict()
     run_payload = run_result.to_dict()
-    trace_payload = [event.to_dict() for event in run_result.trace]
     content: dict[str, object] = {
         "schema_version": ANALYSIS_EVIDENCE_SCHEMA_VERSION,
         "artifact_type": ANALYSIS_EVIDENCE_ARTIFACT_TYPE,
@@ -1364,7 +1290,7 @@ def _prepare_evidence(
             "plan_id": plan.plan_id,
             "planner_name": plan.planner_name,
             "source_run_status": run_result.status.value,
-            "plan_sha256": _sha256_json(plan_payload),
+            "plan_sha256": _sha256_json(run_payload["plan"]),
             "source_run_result_sha256": _sha256_json(run_payload),
         },
         "workflow": {
@@ -1383,7 +1309,7 @@ def _prepare_evidence(
         "steps": tuple(evidence_steps),
         "artifacts": tuple(evidence_artifacts),
         "provenance": {
-            "trace_sha256": _sha256_json(trace_payload),
+            "trace_sha256": _sha256_json(run_payload["trace"]),
             "trace_event_count": len(run_result.trace),
             "registry_tool_identities": tuple(registry_identities),
             "evidence_projection_version": ANALYSIS_EVIDENCE_SCHEMA_VERSION,
@@ -1400,8 +1326,6 @@ def _prepare_evidence(
     prior = tuple(dict.fromkeys(references(plan)))
     if prior:
         content['provenance']['prior_outputs'] = tuple(ref.to_dict() for ref in prior)
-    # Force the complete projection through the strict JSON boundary now.
-    _canonical_json_bytes(content)
     return content, tuple(step.tool_name for step in ordered if step.step_id not in deferred)
 
 
@@ -1425,7 +1349,9 @@ def _reject_constant(value: str) -> object:
 def _load_and_validate_evidence(
     path: Path,
     expected: Mapping[str, object],
-) -> tuple[dict[str, object], str]:
+    *,
+    allow_legacy_da: bool = False,
+) -> tuple[dict, bool, str]:
     try:
         payload = path.read_bytes()
         parsed = json.loads(
@@ -1459,12 +1385,31 @@ def _load_and_validate_evidence(
             "Analysis evidence status is invalid.",
         )
     expected_payload = _canonical_json_bytes(expected)
-    if payload != expected_payload or parsed != json.loads(expected_payload):
+    legacy_da = allow_legacy_da and payload != expected_payload
+    if legacy_da:
+        # Reproduce the exact old projection for comparison only. Its pinned
+        # script digest identified source code, never proof of oracle execution.
+        legacy = json.loads(expected_payload)
+        for step in legacy["steps"]:
+            if step["tool_name"] == "run_replicate_differential_accessibility":
+                step["facts"]["verifier_r_script_sha256"] = (
+                    "b07d52873d4ef2fb3d8cd521d689019cd3d73053b6f436c7de41ea89e8db8697"
+                )
+        for artifact in legacy["artifacts"]:
+            if artifact["artifact_kind"] == "replicate_differential_accessibility_h5ad":
+                artifact["integrity"]["verification_basis"] = [
+                    "authoritative_whole_file_sha256",
+                    "fresh_independent_python_reconstruction",
+                    "fresh_independent_edger_recomputation",
+                    "exact_result_and_provenance_digest_validation",
+                ]
+        expected_payload = _canonical_json_bytes(legacy)
+    if payload != expected_payload:
         raise AnalysisEvidenceError(
             "EVIDENCE_CONTENT_MISMATCH",
             "Analysis evidence differs from freshly verified source results.",
         )
-    return parsed, _sha256_bytes(payload)
+    return parsed, legacy_da, _sha256_bytes(payload)
 
 
 def _resolve_output_dir(value: str | Path) -> Path:
@@ -1541,8 +1486,11 @@ def build_analysis_evidence(
 
     if not isinstance(overwrite, bool):
         raise TypeError("`overwrite` must be a boolean.")
-    content, tool_names = _prepare_evidence(run_result, registry)
-    assert run_result.plan is not None  # established by _prepare_evidence
+    return _publish_evidence(run_result, output_dir, registry, overwrite=overwrite)[0]
+
+
+def _publish_evidence(run_result, output_dir, registry, *, overwrite=False, completed=None):
+    content, tool_names = _prepare_evidence(run_result, registry, completed=completed)
     directory = _resolve_output_dir(output_dir)
     output_path = directory / ANALYSIS_EVIDENCE_FILENAME
     if output_path.exists() and not overwrite:
@@ -1565,7 +1513,6 @@ def build_analysis_evidence(
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        _load_and_validate_evidence(temporary, content)
         if output_path.exists() and not overwrite:
             raise FileExistsError(
                 f"Analysis evidence already exists: {output_path}. "
@@ -1576,6 +1523,8 @@ def build_analysis_evidence(
             os.replace(temporary, output_path)
             temporary = None
             published = True
+            if output_path.read_bytes() != payload:
+                raise OSError("Evidence bytes changed during publication.")
             os.fsync(directory_fd)
         finally:
             os.close(directory_fd)
@@ -1595,7 +1544,7 @@ def build_analysis_evidence(
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-    return {
+    result = {
         "status": "success",
         "evidence_path": str(output_path),
         "evidence_sha256": digest,
@@ -1604,10 +1553,82 @@ def build_analysis_evidence(
         "run_id": run_result.run_id,
         "request_id": run_result.request_id,
         "plan_id": run_result.plan.plan_id,
-        "n_steps": len(run_result.plan.steps),
+        "n_steps": len(tool_names),
         "tool_names": list(tool_names),
         "all_steps_verified": True,
     }
+
+
+    return result, _EvidenceSnapshot(output_path, digest, json.loads(payload),
+                                     run_result.run_id, run_result.request_id, run_result.plan.plan_id)
+
+
+@dataclass(frozen=True)
+class _EvidenceSnapshot:
+    path: Path
+    sha256: str
+    payload: Mapping[str, object]
+    run_id: str
+    request_id: str
+    plan_id: str
+    cell_results: Mapping = field(default_factory=dict)
+    qc_inputs: tuple = ()
+    legacy_da: bool = False
+    sources: Mapping = field(default_factory=dict)
+
+
+def _read_evidence(run_result, evidence_path, registry):
+    from agent.tools._file_identity import snapshots
+    reference = _evidence_reference(evidence_path)
+    sources = snapshots([reference[0]])
+    sources.update(_source_files(run_result))
+    return _validated_evidence(run_result, evidence_path, reference, *_prepare_evidence(run_result, registry),
+                               sources=sources)
+
+
+def _source_files(run_result, completed=None):
+    from agent.tools._file_identity import snapshots, unchanged
+    from agent.orchestration.verifier import verification_files
+    sources = {}
+    for step in run_result.steps:
+        record = step.verification and step.verification.artifact_authority
+        if record and record['schema_version'] == 2:
+            sources.update(snapshots(entry['path'] for entry in record['files']))
+        elif completed is not None and step.step_id in completed:
+            _, files, _ = completed[step.step_id]
+            if files is not None:
+                unchanged(files)
+                sources.update(files)
+        elif step.result is not None and (projection := _TOOL_PROJECTIONS.get(step.tool_name)):
+            sources.update(verification_files(step.tool_name, step.resolved_arguments, step.result,
+                                              projection.contract_fields) or {})
+    return sources
+
+
+def _validated_evidence(run_result, evidence_path, reference, expected, tool_names, *, sources=None):
+    if isinstance(evidence_path, Mapping):
+        if (
+            evidence_path.get("run_id") != run_result.run_id
+            or evidence_path.get("request_id") != run_result.request_id
+            or evidence_path.get("plan_id") != run_result.plan.plan_id
+            or evidence_path.get("n_steps") != len(tool_names)
+            or evidence_path.get("tool_names") != list(tool_names)
+        ):
+            raise AnalysisEvidenceError(
+                "EVIDENCE_RESULT_INVALID",
+                "AnalysisEvidenceResult does not match the freshly verified run.",
+            )
+    path, expected_digest = reference
+    parsed, legacy_da, actual_digest = _load_and_validate_evidence(
+        path, expected, allow_legacy_da="run_replicate_differential_accessibility" in tool_names
+    )
+    if expected_digest is not None and actual_digest != expected_digest:
+        raise AnalysisEvidenceError(
+            "EVIDENCE_SHA256_MISMATCH",
+            "Analysis evidence SHA-256 does not match its result metadata.",
+        )
+    return _EvidenceSnapshot(path, actual_digest, parsed, run_result.run_id, run_result.request_id,
+                             run_result.plan.plan_id, legacy_da=legacy_da, sources=sources or {})
 
 
 def verify_analysis_evidence(
@@ -1655,26 +1676,8 @@ def verify_analysis_evidence(
     )
 
     try:
-        if isinstance(evidence_path, Mapping):
-            run_section = expected["run"]
-            if not isinstance(run_section, Mapping) or (
-                evidence_path.get("run_id") != run_result.run_id
-                or evidence_path.get("request_id") != run_result.request_id
-                or evidence_path.get("plan_id") != run_section.get("plan_id")
-                or evidence_path.get("n_steps") != len(tool_names)
-                or evidence_path.get("tool_names") != list(tool_names)
-            ):
-                raise AnalysisEvidenceError(
-                    "EVIDENCE_RESULT_INVALID",
-                    "AnalysisEvidenceResult does not match the freshly verified run.",
-                )
-        path, expected_digest = _evidence_reference(evidence_path)
-        _, actual_digest = _load_and_validate_evidence(path, expected)
-        if expected_digest is not None and actual_digest != expected_digest:
-            raise AnalysisEvidenceError(
-                "EVIDENCE_SHA256_MISMATCH",
-                "Analysis evidence SHA-256 does not match its result metadata.",
-            )
+        snapshot = _validated_evidence(run_result, evidence_path, _evidence_reference(evidence_path),
+                                       expected, tool_names)
     except (AnalysisEvidenceError, OSError, TypeError) as exc:
         code = getattr(exc, "code", "EVIDENCE_ARTIFACT_UNAVAILABLE")
         checks.append(
@@ -1699,10 +1702,12 @@ def verify_analysis_evidence(
         VerificationCheck(
             "evidence_artifact_valid",
             True,
-            "Persisted analysis evidence exactly matches fresh deterministic projection.",
+            "Historical DA evidence matches its original projection. Current verification "
+            "checked native completion without independent reconstruction or an edgeR refit."
+            if snapshot.legacy_da else "Persisted analysis evidence exactly matches fresh deterministic projection.",
         )
     )
-    if expected_digest is not None:
+    if isinstance(evidence_path, Mapping):
         checks.append(
             VerificationCheck(
                 "evidence_sha256_matches",

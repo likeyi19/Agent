@@ -38,7 +38,7 @@ def app(tmp_path, monkeypatch):
                                             registry=ToolRegistry((spec,)))
     # Stub presentation only for this synthetic, non-scientific tool. Production
     # ApplicationResult and FileRunStore contracts remain exercised unchanged.
-    def complete(result, run):
+    def complete(result, run, **kwargs):
         if result.status.value != 'SUCCEEDED':
             status = ApplicationStatus(result.status.value)
             return application._base_result(result, run, status=status)
@@ -319,13 +319,17 @@ def test_presentation_failure_preserves_active_and_can_complete(app, monkeypatch
     app.sessions.create('session')
     previous = execute(app, 'one', 0)
     complete = app._complete
-    def failed(result, run):
+    def failed(result, run, **kwargs):
         return app._base_result(result, run, status=ApplicationStatus.FAILED,
                                error=ApplicationError('FIXTURE', 'presentation failed', ApplicationStage.REPORT))
     monkeypatch.setattr(app, '_complete', failed)
     state = execute(app, 'two', 1)
-    assert state.turn('two').status == 'run_succeeded'
+    turn = state.turn('two')
+    assert turn.status == 'run_succeeded' and turn.run_result_sha256 and not turn.completion_files
     assert state.active_revision_id == previous.active_revision_id
+    with pytest.raises(SessionError, match='anchor changed'):
+        app.sessions.recoverable_outputs(replace(state, turns=(
+            state.turn('one'), replace(turn, run_result_sha256='0'*64))), 'two')
     with monkeypatch.context() as patch:
         forbid_work(app, patch)
         assert app.sessions.recover('session', 'two') == state

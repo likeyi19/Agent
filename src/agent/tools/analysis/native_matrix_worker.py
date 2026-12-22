@@ -39,11 +39,13 @@ def installed_functions(package, expected, names):
 
 def operation_parameters(req, receipt, count_slot):
     kwargs = req['kwargs']
-    values = dict(kwargs=kwargs, omitted_optional_arguments='native defaults',
-                  count_slot=count_slot, effective_native_parameters=receipt['effective_parameters'],
-                  result_shapes=receipt.get('result_shapes', {}))
-    for key in ('graph_inputs', 'parameter_selection', 'input_adaptation',
-                'native_method_attribution', 'grouping_summary', 'diffusion_graph'):
+    values = dict(kwargs=kwargs, omitted_optional_arguments='native defaults', count_slot=count_slot)
+    if 'effective_parameters' in receipt:
+        values.update(effective_native_parameters=receipt['effective_parameters'],
+                      result_shapes=receipt.get('result_shapes', {}))
+    for key in ('input_adaptation', 'graph_inputs', 'parameter_selection', 'native_method_attribution',
+                'grouping_summary', 'feature_selection', 'paga_layout', 'diffusion_map', 'diffusion_graph',
+                'replaced_incompatible_diffusion_map'):
         if key in receipt:
             values[key] = receipt[key]
     selection = receipt.get('parameter_selection')
@@ -109,17 +111,23 @@ def _episcanpy_peak_intervals(adata):
     return peaks
 
 
-def invoke_operation(a, req, stage, request_sha):
+def subsets_features(operation):
+    name, kwargs = operation['function_name'], operation['kwargs']
+    return (name == 'pp.highly_variable_genes' and kwargs.get('subset')
+            or name == 'pp.filter_genes' and kwargs.get('inplace', True))
+
+
+def invoke_operation(a, req, stage, request_sha, functions):
     """Execute the installed function on the current private scientific object."""
     import anndata as ad
     import numpy as np
 
     started = time.perf_counter()
     package = req['package']; name = req['function_name']; kwargs = req['kwargs']
-    version, functions = installed_functions(package, req['version'], (name,))
+    version = req['version']
     # Shared installed callable resolution. Registry method offers and this
     # AI publication's specialized scientific slots remain separate owners.
-    from native_clustering import invoke, valid_graphs, graph_record
+    from native_clustering import invoke, valid_graphs, graph_record, representation_matches, TARGET_PARAMETERS
     from cell_result import grouping_key, matrix_transform, representation_key
     function = functions[name]
     activity = package == 'episcanpy' and name == 'tl.geneactivity'
@@ -145,11 +153,10 @@ def invoke_operation(a, req, stage, request_sha):
             activity_source['raw_current_features_equal'] = (
                 a.raw is not None and a.raw.var_names.tolist() == a.var_names.tolist())
         call_kwargs = dict(kwargs, gtf_file=req['gene_anno_path'])
-    graphs = valid_graphs(a, req.get('graph_inputs', []), require_representation=False)
+    graphs = req['graph_inputs']
     # A positional marker follows native subsetting, including duplicate labels.
     marker = None
-    if (name == 'pp.highly_variable_genes' and kwargs.get('subset')
-            or name == 'pp.filter_genes' and kwargs.get('inplace', True)):
+    if subsets_features(req):
         marker = '_agent_source_position'
         while marker in a.var: marker += '_'
         a.var[marker] = np.arange(a.n_vars)
@@ -221,8 +228,15 @@ def invoke_operation(a, req, stage, request_sha):
             from figure_fonts import matplotlib_fonts
             font_scope = matplotlib_fonts()
         with font_scope:
+            qualified = []
+            if TARGET_PARAMETERS.get((package, name)) == 'resolution':
+                # The previous receipt describes this same in-memory object.
+                if 'upstream_operation' in req and 'local_layer' not in req:
+                    qualified = [r for r in graphs if r['representation_qualified']]
+                else:
+                    qualified = [r for r in graphs if representation_matches(a, r)]
             result, selection = invoke(function, a, package, name, call_kwargs,
-                                       req.get('parameter_selection'), valid_graphs(a,graphs),
+                                       req.get('parameter_selection'), qualified,
                                        require_asw=req.get('require_asw',False), parameter_origin=req.get('parameter_origin'),
                                        target_arguments=req.get('target_arguments'), retained_candidate=retained)
         invoked = time.perf_counter()
@@ -244,7 +258,6 @@ def invoke_operation(a, req, stage, request_sha):
     independent = result is not None and not isinstance(result, ad.AnnData)
     if isinstance(result, ad.AnnData):
         a = result
-    graphs = valid_graphs(a, graphs, require_representation=False)
     graph = graph_record(a, package, name, kwargs)
     if graph is not None:
         if 'upstream_operation' in req:
@@ -252,8 +265,13 @@ def invoke_operation(a, req, stage, request_sha):
         else:
             graph['source_sha256'] = req['source_sha256']
         graph['visualization'] = graph['representation'] in req.get('visualization_representations', [])
-        overwritten={graph['graph'],graph.get('distance_slot')}
-        graphs = [record for record in graphs if record['graph'] not in overwritten] + [graph]
+        overwritten = {graph['graph'], graph.get('distance_slot')}
+        graphs = [r for r in graphs if r['graph'] not in overwritten]
+    graphs = [dict(r, representation_qualified=representation_matches(a, r))
+              for r in valid_graphs(a, graphs, require_representation=False)]
+    if graph is not None:
+        graph['representation_qualified'] = True
+        graphs.append(graph)
     axis_positions = None
     if marker is not None:
         axis_positions = dict(cells=list(range(a.n_obs)), features=a.var.pop(marker).tolist())
@@ -311,20 +329,19 @@ def invoke_operation(a, req, stage, request_sha):
     if activity:
         slots = ['X'] + ['var.' + key for key in a.var]
         measurement = 'episcanpy_gene_domain_sum'
-    if not independent and name in ('pp.binarize', 'pp.log1p', 'pp.scale', 'pp.normalize_total'):
-        target, semantics = matrix_transform(package,name,kwargs)
-        if target is not None:
-            slots.append(target)
-            if target == 'X': measurement = semantics
-            elif kwargs.get('layer'): layer_semantics[kwargs['layer']] = semantics
-            if name == 'pp.normalize_total':
-                layers = kwargs.get('layers') or []
-                layers = list(a.layers) if layers == 'all' else layers
-                slots += ['layers.' + k for k in layers]
-                layer_semantics.update({k: semantics for k in layers})
-                if kwargs.get('key_added'): slots += ['obs.' + kwargs['key_added']]
-            if name == 'pp.log1p': slots += ['uns.log1p']
-            if name == 'pp.scale': slots += ['var.' + k for k in ('mean', 'std') if k in a.var]
+    target, semantics = matrix_transform(package, name, kwargs)
+    if not independent and target is not None:
+        slots.append(target)
+        if target == 'X': measurement = semantics
+        elif kwargs.get('layer'): layer_semantics[kwargs['layer']] = semantics
+        if name == 'pp.normalize_total':
+            layers = kwargs.get('layers') or []
+            layers = list(a.layers) if layers == 'all' else layers
+            slots += ['layers.' + k for k in layers]
+            layer_semantics.update({k: semantics for k in layers})
+            if kwargs.get('key_added'): slots += ['obs.' + kwargs['key_added']]
+        if name == 'pp.log1p': slots += ['uns.log1p']
+        if name == 'pp.scale': slots += ['var.' + k for k in ('mean', 'std') if k in a.var]
     if name == 'pp.tfidf': layer_semantics = {kwargs.get('layer_tfidf_key', 'tf-idf'): 'episcanpy_tfidf'}
     # Native variants may omit auxiliary slots; list only actual outputs.
     slots = sorted(set(s for s in slots if s == 'X' or s.partition('.')[2] in getattr(a, s.partition('.')[0])))
@@ -384,8 +401,7 @@ def invoke_operation(a, req, stage, request_sha):
             selection['native_method_parameters']={'resolution':default}
         receipt['parameter_selection'] = selection
     if graphs:
-        qualified=valid_graphs(a,graphs)
-        receipt['graph_inputs']=[dict(record,representation_qualified=record in qualified) for record in graphs]
+        receipt['graph_inputs'] = graphs
     if adaptation is not None:
         receipt['input_adaptation'] = adaptation
     receipt['result_shapes'] = {s: list(getattr(a, s.partition('.')[0])[s.partition('.')[2]].shape)
@@ -436,9 +452,14 @@ def check_operation(a, receipt, cells, features):
     from scipy import sparse
 
     positions = receipt.get('source_axis_positions')
+    if positions is not None:
+        indices = positions['features']
+        if (positions['cells'] != list(range(len(cells))) or indices != sorted(set(indices))
+                or any(type(i) is not int or not 0 <= i < len(features) for i in indices)):
+            raise ValueError('Invalid native subset source positions')
     expected = features if positions is None else features.take(positions['features'])
-    if not a.obs_names.equals(cells) or not a.var_names.equals(expected):
-        raise ValueError('Native operation changed the declared ordered axes')
+    if not a.obs_names.equals(cells) or features is not None and not a.var_names.equals(expected):
+        raise ValueError('Native operation changed the ordered input axes')
     for slot in receipt['result_slots']:
         group, _, key = slot.partition('.')
         if group in ('X', 'layers', 'obsm', 'varm', 'obsp'):
@@ -446,6 +467,37 @@ def check_operation(a, receipt, cells, features):
             values = value.data if sparse.issparse(value) else np.asarray(value)
             if values.dtype.kind not in 'biufc':
                 raise ValueError('Native numeric result changed representation')
+
+
+def compare_source_x(a, original_sha, path, positions):
+    """Only a subset or storage change needs the original values again."""
+    import h5py
+    import numpy as np
+    from anndata._io.specs import read_elem
+    from scipy import sparse
+    from native_clustering import array_sha
+
+    with h5py.File(path, 'r') as source:
+        original = read_elem(source['X'])
+    if array_sha(original) != original_sha:
+        raise ValueError('Native input changed during execution')
+    if positions is not None:
+        original = original[:, positions['features']]
+
+    def canonical(value):
+        matrix = sparse.csr_matrix(value, copy=False)
+        if not matrix.has_canonical_format or np.count_nonzero(matrix.data) != matrix.nnz:
+            matrix = matrix.copy()
+            matrix.sum_duplicates()
+            matrix.eliminate_zeros()
+            matrix.sort_indices()
+        return matrix
+
+    before, after = canonical(original), canonical(a.X)
+    if (before.shape != after.shape or not np.array_equal(before.indptr, after.indptr)
+            or not np.array_equal(before.indices, after.indices)
+            or not np.array_equal(before.data, after.data, equal_nan=True)):
+        raise ValueError('Native annotation/embedding function changed source X')
 
 
 def write_json(path, payload):
@@ -470,6 +522,7 @@ def main(request_path):
     try:
         import anndata as ad
 
+        _, functions = installed_functions(req['package'], req['version'], [op['function_name'] for op in operations])
         projection = req.get('local_peaks')
         direct = req.get('direct_input')
         if projection:
@@ -484,14 +537,19 @@ def main(request_path):
             a.uns['matrix_semantics'] = direct['measurement']
         else:
             a = ad.read_h5ad(stage / 'input.h5ad')
-        if projection or len(operations) > 1:
-            from native_clustering import array_sha
-            from cell_result import matrix_transform
-            matrix_sha = array_sha(a.X) if a.X is not None else None
+        from native_clustering import array_sha, valid_graphs
+        from cell_result import matrix_transform
+        continuous = len(operations) > 1
+        gene_activity = req['package'] == 'episcanpy' and req['function_name'] == 'tl.geneactivity'
+        # Standalone subsets compare X against the selected source columns.
+        retained = not gene_activity and all(
+            matrix_transform(op['package'], op['function_name'], op['kwargs'])[0] != 'X'
+            and not (continuous and subsets_features(op)) for op in operations)
+        matrix_sha = array_sha(a.X) if (projection or retained) and a.X is not None else None
         source_measurement = a.uns.get('matrix_semantics')
         loaded = time.perf_counter()
         receipts = []
-        graphs = operations[0].get('graph_inputs', [])
+        graphs = valid_graphs(a, operations[0].get('graph_inputs', []), require_representation=False)
         diffmap_graph = operations[0].get('diffusion_graph')
         visualizations = set(operations[0].get('visualization_representations', []))
         for operation_index, operation in enumerate(operations):
@@ -518,15 +576,15 @@ def main(request_path):
                 predecessor['upstream_operation'] = hashlib.sha256(encoded).hexdigest()
             a, receipt = invoke_operation(a, dict(operation, **predecessor, graph_inputs=graphs,
                 diffusion_graph=diffmap_graph,
-                visualization_representations=sorted(visualizations)), stage, request_sha)
+                visualization_representations=sorted(visualizations)), stage, request_sha, functions)
             receipt.update(predecessor)
             receipt.update(n_cells=a.n_obs, n_features=a.n_vars)
             if projection:
                 receipt['local_peak_sha256'] = matrix_sha
-            if len(operations) > 1:
-                check_operation(a, receipt, before_cells, before_features)
-                if matrix_transform(operation['package'], name, operation['kwargs'])[0] == 'X' or receipt.get('source_axis_positions'):
-                    matrix_sha = None
+            if receipt.get('source_axis_positions') is not None and not (
+                    operation['package'] == 'scanpy' and subsets_features(operation)):
+                raise ValueError('Unexpected native axis change')
+            check_operation(a, receipt, before_cells, None if gene_activity else before_features)
             if receipt['measurement']:
                 a.uns['matrix_semantics'] = receipt['measurement']
             if receipt['layer_semantics']:
@@ -543,12 +601,22 @@ def main(request_path):
                 finished_at=receipt['native_finished_at'],
                 seconds=receipt['timing_seconds']['native_call_including_asw']))
         writing = time.perf_counter()
-        if (projection or len(operations) > 1) and matrix_sha is not None and (
-                a.X is None or array_sha(a.X) != matrix_sha):
-            raise ValueError('Native execution unit changed the retained source matrix')
+        if matrix_sha is not None:
+            if a.X is None:
+                raise ValueError('Native operation changed the retained source X')
+            positions = receipt.get('source_axis_positions')
+            # A graph qualified against the full current X has just hashed it.
+            current_sha = next((r['representation_sha256'] for r in graphs
+                                if r['representation_qualified'] and r['representation'] == 'X'
+                                and r.get('representation_slot') == 'X'
+                                and r['dimensions'] is None and not r.get('execution_dtype')), None)
+            if positions is not None or (current_sha or array_sha(a.X)) != matrix_sha:
+                if projection or continuous:
+                    raise ValueError('Native execution unit changed the retained source matrix')
+                compare_source_x(a, matrix_sha, direct['path'] if direct else stage / 'input.h5ad', positions)
         if projection:
             a.X = None
-        elif len(operations) > 1:
+        elif continuous:
             a.uns['agent_native_invocation'] = dict(function=operation['package'] + '.' + name,
                 source_sha256=operations[0]['source_sha256'], source_measurement=source_measurement,
                 parameters_json=json.dumps(operation_parameters(operation, receipt, 'X'), default=_receipt_default),

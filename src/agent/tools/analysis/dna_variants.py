@@ -471,7 +471,7 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
 
     data, route, origin, origin_sha = measured_input(source, pins[source], vocabulary,
         context=current(), assembly=assembly, reference_assembly=assembly,
-        declared_measurement=options['matrix_semantics'], in_memory_counts=True)
+        declared_measurement=options['matrix_semantics'])
     indices, populations = _populations(data.obs, options['population_scope'], options['group_column'], options['groups'])
     cancer_details, cancer_ids = {}, None
     if cancer.is_cancer(training):
@@ -494,7 +494,8 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
             model = epizoo.load_model(bindings['checkpoint']['path'], device=device,
                                       verified_sha256=bindings['checkpoint']['sha256'])
         sentences, _ = epizoo.prepare_sentences(data, species_cfg, retained)
-        dataset, collate = epizoo.inference_dataset(sentences[indices], species_cfg, options['cell_max_length'],
+        dataset, collate = epizoo.inference_dataset([sentences[i] for i in indices], species_cfg,
+                                                    options['cell_max_length'],
                                                     cancer_type_ids=cancer_ids)
         decoder_size = model.signal_decoder.vocab_sizes[species]
     if decoder_size != len(decoder_axis):

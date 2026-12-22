@@ -474,10 +474,10 @@ def test_registered_scanpy_ranks_activity_with_separate_accepted_grouping(native
 @pytest.mark.parametrize('change', ['cells', 'features', 'attributes', 'index_name'])
 def test_gene_axis_completion_rejects_same_shape_substitution(sample, monkeypatch, change):
     from agent.tools.analysis.native_gene_activity import source_metadata
-    def native(args, stage, matrix):
-        a = matrix.copy(); a.var_names = ['Alpha', 'Beta']; a.var['gene_id'] = ['G1', 'G2']
+    def native(self, args, stage, matrix, *, direct_input):
+        a = ad.read_h5ad(stage/'input.h5ad'); a.var_names = ['Alpha', 'Beta']; a.var['gene_id'] = ['G1', 'G2']
         a.write_h5ad(stage/'result.h5ad')
-        receipt = dict(package='episcanpy', function_name='tl.geneactivity', versions={'episcanpy': 'SIMULATED'},
+        receipt = dict(n_cells=a.n_obs, n_features=a.n_vars, package='episcanpy', function_name='tl.geneactivity', versions={'episcanpy': 'SIMULATED'},
             implementation=[], native_output_type='AnnData', result_slots=['X'], measurement='episcanpy_gene_domain_sum',
             effective_parameters={'feature_type': 'gene'}, gene_activity_axes=axis_identity(stage/'result.h5ad'),
             gene_activity_source=source_metadata(stage/'input.h5ad', args))
@@ -487,7 +487,7 @@ def test_gene_axis_completion_rejects_same_shape_substitution(sample, monkeypatc
         if change == 'index_name': a.var.index.name = 'incorrect_namespace'
         a.write_h5ad(stage/'result.h5ad')
         return receipt
-    monkeypatch.setattr(EPISCANPY, 'native', native)
+    monkeypatch.setattr(type(EPISCANPY), 'native', native)
     with pytest.raises(AuthorityError, match='axes|gene axis'):
         EPISCANPY._execute(dict(function_name='tl.geneactivity', input_path=str(sample['peaks']),
             output_dir=str(sample['root']/'substituted'), gene_anno_path=str(sample['gtf'])))
@@ -495,13 +495,12 @@ def test_gene_axis_completion_rejects_same_shape_substitution(sample, monkeypatc
 
 
 @pytest.mark.parametrize('change', ['features', 'X'])
-def test_gene_exception_does_not_relax_other_functions(sample, monkeypatch, change):
-    def native(args, stage, matrix):
+def test_gene_exception_does_not_relax_other_functions(sample, matrix_worker, change):
+    def native(matrix):
         if change == 'features': matrix.var_names = ['Alpha', 'Beta']
         else: matrix.X.data *= 2
-        matrix.write_h5ad(stage/'result.h5ad')
-        return dict(result_slots=[])
-    monkeypatch.setattr(EPISCANPY, 'native', native)
+        return matrix, dict(result_slots=[])
+    matrix_worker(native)
     with pytest.raises(AuthorityError, match='axes|source X'):
         EPISCANPY._execute(dict(function_name='tl.pca', input_path=str(sample['peaks']),
             output_dir=str(sample['root']/'unrelated')))

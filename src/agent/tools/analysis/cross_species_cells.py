@@ -6,7 +6,7 @@ import csv
 import inspect
 import time
 
-from agent.tools._file_identity import file_closure, snapshots, unchanged
+from agent.tools._file_identity import pins, snapshots, unchanged
 from agent.tools.data.authority_context import current
 from .sequence_prediction import write
 
@@ -193,12 +193,14 @@ def execute(tool, args, identity):
     sources = [Path(opts[k+'_path']) for k in ('anchor','partner')]
     manifests = [p.with_name('manifest.json') for p in sources]
     before = snapshots([*sources,*manifests])
+    source_files = pins(before)
+    identities = {pin['path']: pin['sha256'] for pin in source_files}
     groups, model_ids, lineage, colors = {}, set(), {}, []
     for role,path,manifest_path in zip(('anchor','partner'),sources,manifests, strict=True):
         publication = rep.OWNERS[rep.EMBED].publication
         manifest, pin = publication.load(manifest_path)
         result = publication.result(manifest,manifest_path,pin)
-        if (result['analysis_path'] != str(path) or result['analysis_sha256'] != file_closure([path])[0]['sha256']):
+        if (result['analysis_path'] != str(path) or result['analysis_sha256'] != identities[str(path)]):
             raise ValueError('Select the exact published joint embedding.')
         prov = manifest['provenance']
         if prov.get('vocabulary_kind') != 'joint' or prov.get('dataset_role') != role:
@@ -254,7 +256,7 @@ def execute(tool, args, identity):
     write(root/'metrics.json', info)
     names = sorted(p.name for p in root.iterdir())
     manifest = dict(arguments=args, contract=owner.CONTRACT, profile=owner.publication.profile,
-        output_files=names, files=file_closure(root/n for n in names), sources=file_closure(before),
+        output_files=names, files=pins(root/n for n in names), sources=source_files,
         native_completion='succeeded', execution_identity=identity, provenance=info,
         result=dict(status='success',method='epizoo',species=', '.join(data.obs.epizoo_species.unique()),
                     n_cells=data.n_obs,runtime_seconds=time.monotonic()-start))

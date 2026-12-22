@@ -124,12 +124,12 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     from epiagent.utils import match_control_cells
     column, control = options['condition_column'], options['control_label']
     names, graph, supervised, eligible = training_population(data, options, resources)
-    counts = {name: int((data.obs[column] == name).sum()) for name in names}
+    counts = data.obs[column].value_counts().reindex(list(names), fill_value=0).to_dict()
     held_out = sorted(set(graph['genes']) - set(supervised))
     context = options['context_column']
     reference_metadata = experimental_metadata(data.obs, context)
     observed_modalities = reference_metadata.get('perturbation_type', [])
-    data = data[eligible].copy()
+    data = data[eligible]
     device = options['device']
     stages = TrainingInputs(root, prior, provenance, sources)
 
@@ -155,12 +155,13 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     if saved is None:
         evidence = []
         groups = []
+        targets = labels.map(names)
         for group in pd.unique(contexts):
             controls = np.flatnonzero((contexts == group) & labels.eq(control))
             if not len(controls):
                 raise ValueError(f'No measured controls for matching context {group}')
             for gene in supervised:
-                measured = np.flatnonzero((contexts == group) & labels.map(names).eq(gene))
+                measured = np.flatnonzero((contexts == group) & targets.eq(gene))
                 if len(measured):
                     groups.append((group, gene, controls, measured))
         for group, gene, controls, measured in groups:
@@ -193,8 +194,10 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     phase('saving_checkpoint')
     if not hasattr(model, '_agent_resume'):
         torch.save(model.state_dict(), root/'model.pth')
-    support = {gene:sum(graph['genes'][s] in supervised and s != t for s,t in zip(*graph['edge_index'])
-                        if graph['genes'][t] == gene) for gene in graph['genes']}
+    support = dict.fromkeys(graph['genes'], 0)
+    for source, target in zip(*graph['edge_index']):
+        if source != target and graph['genes'][source] in supervised:
+            support[graph['genes'][target]] += 1
     modality = options['modality']
     if modality is None and len(observed_modalities) == 1:
         modality = observed_modalities[0]
@@ -287,7 +290,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     if condition or options['control_label'] or options['query_population'] == 'by_condition':
         condition = condition or saved.get('condition_column')
         mask = data.obs[condition].eq(options['control_label'] or saved.get('control_label'))
-        data = data[mask].copy()
+        data = data[mask]
     elif options['query_population'] != 'control_only':
         raise ValueError('Declare control_only or identify the Query control population')
     elif saved.get('condition_column') in data.obs and not data.obs[saved.get('condition_column')].eq(saved.get('control_label')).all():
@@ -312,18 +315,14 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     device = options['device']
     model = load_model(checkpoint, graph, len(axis), device, from_backbone=False, config=saved.get('architecture')).eval()
     common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
-    resting = epiagent.embed(model, sentences, phase='resting_embeddings', **common).astype('f4')
-    rows = []
-    for gene in requested:
-        obs = data.obs.copy()
-        obs['query_cell_id'] = data.obs_names
-        obs['target_gene'] = gene
-        obs['target_hgnc_id'] = graph['hgnc'][gene]
-        if 'supervised' in saved and 'held_out' in saved:
-            obs['training_role'] = 'supervised' if gene in saved['supervised'] else 'held_out'
-        obs.index = [f'{gene}:{cell}' for cell in data.obs_names]
-        rows.append(obs)
-    obs = pd.concat(rows)
+    resting = epiagent.embed(model, sentences, phase='resting_embeddings', **common).astype('f4', copy=False)
+    obs = pd.concat([data.obs] * len(requested))
+    obs['query_cell_id'] = obs.index
+    obs['target_gene'] = np.repeat(np.asarray(requested, dtype=object), data.n_obs)
+    obs['target_hgnc_id'] = obs['target_gene'].map(graph['hgnc'])
+    if 'supervised' in saved and 'held_out' in saved:
+        obs['training_role'] = np.where(obs['target_gene'].isin(saved['supervised']), 'supervised', 'held_out')
+    obs.index = [f'{gene}:{cell}' for gene in requested for cell in data.obs_names]
     path = root/'predicted.h5ad'
     output = ad.AnnData(obs=obs, var=tfidf.var.iloc[axis].copy())
     output.uns.update(matrix_semantics='pt_predicted_tfidf', assembly='hg38',
@@ -334,7 +333,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     context = options['context_column']
     strata = context_labels(data.obs, context) if context else np.full(data.n_obs, 'pooled')
     codes, groups = pd.factorize(strata)
-    conditioned = np.empty((len(obs),resting.shape[1]),dtype='f4')
     device_type = torch.device(device).type
     with (torch.inference_mode(), torch.autocast(device_type=device_type, enabled=device_type=='cuda'),
           h5py.File(path,'r+') as h, tempfile.TemporaryFile(dir=root) as scratch):
@@ -342,14 +340,21 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         totals = np.memmap(scratch, mode='w+', dtype=np.float64,
                            shape=(len(groups), len(requested), 2 if comparable else 1, len(axis)))
         genes = model.gene_representations()
-        X = h.create_dataset('X', shape=(len(obs),len(axis)),dtype='f4',chunks=True)
-        X.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
+        X = h.create_dataset('X', shape=(len(obs),len(axis)), dtype='f4', chunks=True)
+        shape = (len(obs), resting.shape[1])
+        conditioned = h.create_dataset('obsm/X_epiagent_pt', shape, dtype='f4')
+        controls = h.create_dataset('obsm/X_epiagent_control', shape, dtype='f4')
+        for dataset in (X, conditioned, controls):
+            dataset.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
         start = 0
-        batches = ((gene, batch) for gene in requested for batch in loader)
-        for gene, batch in observe_batch_writes(batches, total=len(obs), cell_count=lambda item: len(item[1]),
+        gene_indices = {gene:i for i, gene in enumerate(graph['genes'])}
+        batches = ((gene_indices[gene], batch) for gene in requested for batch in loader)
+        for gene_idx, batch in observe_batch_writes(batches, total=len(obs), cell_count=lambda item: len(item[1]),
                                                 phase='conditional_response'):
             stop = start + len(batch)
-            result = model(batch.to(device), cls_condition_cached=genes[graph['genes'].index(gene)].expand(len(batch),-1),
+            if start % data.n_obs == 0:
+                controls[start:start + data.n_obs] = resting
+            result = model(batch.to(device), cls_condition_cached=genes[gene_idx].expand(len(batch),-1),
                            return_SD_output=True)
             signal = result['predicted_signals'].float().cpu().numpy()
             if signal.shape != (len(batch), len(axis)) or not np.isfinite(signal).all():
@@ -365,8 +370,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         if comparable and (len(axis) != tfidf.n_vars or not np.array_equal(axis, np.arange(tfidf.n_vars))):
             measured = measured[:, axis]
         summarize_query(totals, measured, frozen.ccre, requested, graph, codes, groups, context, root)
-        write_elem(h['obsm'],'X_epiagent_pt',conditioned)
-        write_elem(h['obsm'],'X_epiagent_control',np.tile(resting,(len(requested),1)))
         query_contexts = sorted(set(map(str, groups))) if context else []
         known_contexts = set(saved.get('training_contexts', [])) if context and context == saved.get('context_column') else set()
         provenance.update(condition_column=condition or saved.get('condition_column'),

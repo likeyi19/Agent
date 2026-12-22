@@ -248,9 +248,11 @@ def test_accepted_artifact_literal_uses_published_pca_without_upstream_replannin
     model=WitnessModel('D',[step('method','pp.neighbors')]);app,executor=setup(tmp_path,model)
     path=tmp_path/'source.h5ad';ad.AnnData(np.eye(12,6)).write_h5ad(path)
     # Simulated accepted native publication, not a biological/native qualification.
-    def native(self,args,stage,matrix):
+    def native(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         matrix.obsm['X_pca']=np.ones((12,3));matrix.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
+        return dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
     monkeypatch.setattr(native_matrix.MatrixPackage,'native',native)
     monkeypatch.setattr(_native_process,'call',lambda operation,arguments,local:local())
     root=app._application.workspace_root

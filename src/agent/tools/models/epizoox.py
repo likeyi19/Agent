@@ -190,16 +190,17 @@ def reload(checkpoint, config):
 
 
 def sentences(data, df=None, corpus_cells=None, *, retained_indices=None):
-    from epizoo.data.processing import compute_document_frequency, compute_tfidf, generate_cell_sentences
+    from epizoo.data.processing import compute_document_frequency, _build_cell_sentences
+    from .epizoo import tfidf_matrix
+
+    matrix = data.X
     if df is None:
-        df = compute_document_frequency(data.X)
+        df = compute_document_frequency(matrix)
         corpus_cells = data.n_obs
-    prepared = compute_tfidf(data, df=df, cell_number=corpus_cells, verbose=False)
+    prepared = tfidf_matrix(matrix, df, corpus_cells)
     if retained_indices is not None:
-        from epizoo.data.processing import filter_cCREs
-        prepared = filter_cCREs(prepared, retained_indices, species=None, verbose=False)
-    ranked = generate_cell_sentences(prepared)
-    return ranked.obs['cell_indices'].tolist(), df, corpus_cells
+        prepared = prepared[:, retained_indices]
+    return _build_cell_sentences(prepared, token_offset=4), df, corpus_cells
 
 
 def embed(model, ranked, *, mapped_indices, device, max_length, batch_size, joint=None):

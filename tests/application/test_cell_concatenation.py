@@ -155,8 +155,7 @@ def research(tmp_path, monkeypatch):
     return app, model
 
 
-def test_research_download_and_reuse(tmp_path, research):
-    app, model = research
+def combine_registered(tmp_path, app):
     ids = [app.resources.register(f'dataset{i}', path, input_type='h5ad', label=f'Sample {i}',
         session_id='session', attribution='synthetic').resource_id
         for i, path in enumerate(datasets(tmp_path, ['ab', 'ba', 'ac', 'xy']))]
@@ -167,8 +166,52 @@ def test_research_download_and_reuse(tmp_path, research):
                              dict(tool=owner.TOOL, argument='index_unique', value='-')])
     assert result.status == 'clarification', result.to_dict()
     outer = next(choice for choice in result.clarification_choices if choice.get('value') == 'outer')
-    result = app.submit_turn('session', 'choose', '', expected_generation=0,
+    return app.submit_turn('session', 'choose', '', expected_generation=0,
         clarification_choice=dict(question_turn_id='combine', handle=outer['handle']))
+
+
+def test_failed_report_keeps_accepted_matrix_independent_of_uploads(tmp_path, research, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+    from agent.application import service
+    from agent.application.interactive import InteractiveBoundaryError
+    from agent.application.matrix_delivery import MatrixDeliveryError
+    from agent.tools import _native_process
+
+    app, _ = research
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    monkeypatch.setattr(service, '_publish_report', Mock(side_effect=OSError('report failure')))
+    result = combine_registered(tmp_path, app)
+    assert result.status == 'finalizing' and result.response.error.code == 'APP_REPORT_FAILED'
+    for i in range(4):
+        (tmp_path / f'{i}.h5ad').unlink()
+    reader = InteractiveAgentApplication(tmp_path/'workspace', model_profiles=(), default_profile_id=None)
+    sessions = reader._application.sessions
+    state = sessions.load('session')
+    turn = state.turn(result.turn_id)
+    assert turn.run_result_sha256 and not turn.completion_files and not state.revisions
+    binding, = sessions.recoverable_outputs(state, turn.turn_id)
+    assert binding.tool_name == owner.TOOL
+    item = next(a for a in reader.scientific_artifacts_for_turn('session', turn.turn_id)
+                if a.filename.endswith('.h5ad'))
+    with reader.prepare_turn_scientific_artifact('session', turn.turn_id, item.handle) as saved:
+        target = tmp_path/'download.h5ad'
+        target.write_bytes(b''.join(saved.iter_chunks()))
+    assert ad.read_h5ad(target).obs.study.tolist() == ['s2', 's0', 's1']
+    reader.create_session('other')
+    with pytest.raises(InteractiveBoundaryError):
+        reader.prepare_turn_scientific_artifact('other', turn.turn_id, item.handle)
+    step, = reader._application.run_store.load(turn.run_id).steps
+    path = Path(step.result['matrix_path'])
+    path.write_bytes(b'x' * path.stat().st_size)
+    with pytest.raises(MatrixDeliveryError):
+        reader.prepare_turn_scientific_artifact('session', turn.turn_id, item.handle)
+    assert sessions.load('session') == state
+
+
+def test_research_download_and_reuse(tmp_path, research):
+    app, model = research
+    result = combine_registered(tmp_path, app)
     assert result.status == 'succeeded', result.to_dict()
     assert '3 cells.' in result.response.text, result.response
     artifact = next(a for a in app.scientific_artifact_handles('session', result.revision_id) if a.filename.endswith('.h5ad'))
@@ -266,3 +309,138 @@ def test_split_download_and_recombine(tmp_path, research):
         actual = download(client, combined.revision_id, 'combined.h5ad', reused.result['matrix_path'])
         assert actual.obs_names.tolist() == ['z', 'c', 'b']
         assert actual.obs.cell_sentences.tolist() == [text, text, 'x' * 81113]
+
+
+def test_failed_continuous_unit_keeps_only_its_published_input(tmp_path, research, monkeypatch):
+    from unittest.mock import Mock
+    from agent.application import OutputSelection
+    from agent.orchestration.prior_outputs import validate_binding
+    from agent.schemas import AgentPlan, AgentRequest, PlanStep, StepOutputRef, StepStatus
+    from agent.tools import _native_process
+    from agent.tools.analysis.native_matrix import SCANPY
+
+    app, _ = research
+    service = app._application
+    root = service._workspace.run_paths('chain:run').scientific
+    a, b = datasets(tmp_path, ['ab', 'ab'])
+    concat = PlanStep('combine', owner.TOOL, dict(input_1_path=a, input_2_path=b,
+        output_dir=str(root/'combine'), index_unique='-'))
+
+    def scanpy(name, function, source):
+        return PlanStep(name, 'run_scanpy', dict(function_name=function, output_dir=str(root/name),
+            input_path=StepOutputRef(source, 'matrix_path'),
+            input_sha256=StepOutputRef(source, 'matrix_sha256')), (source,))
+
+    fail = Mock(side_effect=ValueError('Controlled failure inside the continuous Scanpy unit'))
+
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    monkeypatch.setattr(SCANPY, 'native', fail)
+    plan = AgentPlan('p', 'chain', 'fixture', (concat, scanpy('pca', 'pp.pca', 'combine'),
+                                              scanpy('graph', 'pp.neighbors', 'pca')))
+    state = service.sessions.run('session', 'first', AgentRequest('chain', 'Combine and analyze', {}),
+        [OutputSelection('graph', 'graph', 'matrix_path')], expected_generation=0, prepared_plan=plan)
+    turn = state.turn('first')
+    run = service.run_store.load(turn.run_id)
+    assert turn.status == 'failed' and not state.revisions
+    combined, intermediate, failed = run.steps
+    assert intermediate.status is StepStatus.SKIPPED and intermediate.result is None
+    fail.assert_called_once()
+    assert combined.verification.passed and failed.status is StepStatus.FAILED
+    assert failed.resolved_arguments['continuous_operations'][0]['step_id'] == 'graph'
+    assert failed.resolved_arguments['input_path'] == combined.result['matrix_path']
+    assert [str(p) for p in root.rglob('*.h5ad')] == [combined.result['matrix_path']]
+    binding, = service.sessions.recoverable_outputs(state, turn.turn_id)
+    assert (binding.step_id, binding.source_port) == ('combine', 'dataset')
+    assert validate_binding(binding, store=service.run_store, registry=service.registry) == combined
+    items = app.scientific_artifacts_for_turn('session', turn.turn_id)
+    assert {item.source_step['step_id'] for item in items} == {'combine'}
+    matrix, = [item for item in items if item.filename.endswith('.h5ad')]
+    with app.prepare_turn_scientific_artifact('session', turn.turn_id, matrix.handle) as saved:
+        target = tmp_path/'download.h5ad'
+        target.write_bytes(b''.join(saved.iter_chunks()))
+    assert ad.read_h5ad(target).obs.study.tolist() == ['s0', 's1']
+
+
+@pytest.mark.parametrize('size', [4, 8])
+@pytest.mark.parametrize('published', [True, False])
+def test_collection_shares_membership_and_identity(tmp_path, research, monkeypatch, size, published):
+    from unittest.mock import Mock
+    from agent.application import OutputSelection, service
+    from agent.orchestration import prior_outputs
+    from agent.orchestration.registry import ToolSpec
+    from agent.schemas import AgentPlan, AgentRequest, PlanStep
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools import _native_process
+
+    app, _ = research
+    backend = app._application
+    root = backend._workspace.run_paths('split:run').scientific
+    source = tmp_path/'groups.h5ad'
+    groups = [f'group{i}' for i in range(size)]
+    obs = pd.DataFrame({'batch': groups}, index=groups)
+    ad.AnnData(sparse.eye(size, format='csr'), obs=obs).write_h5ad(source)
+    step = PlanStep('parts', 'split_cells', dict(input_path=str(source), output_dir=str(root/'parts'),
+        method='groupwise', field='batch'))
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    if not published:
+        monkeypatch.setattr(service, '_publish_report', Mock(side_effect=OSError('report failure')))
+    state = backend.sessions.run('session', 'first', AgentRequest('split', 'Split cells', {}),
+        [OutputSelection('split', 'parts', 'manifest_path')], expected_generation=0,
+        prepared_plan=AgentPlan('p', 'split', 'fixture', (step,)))
+    turn = state.turn('first')
+    constructed = []
+    member = ToolSpec.collection_member
+
+    def counted(spec, *args, **kwargs):
+        port = member(spec, *args, **kwargs)
+        if port:
+            constructed.append(port.name)
+        return port
+
+    monkeypatch.setattr(ToolSpec, 'collection_member', counted)
+    digest = Mock(wraps=prior_outputs.accepted_step_digest)
+    monkeypatch.setattr(prior_outputs, 'accepted_step_digest', digest)
+    if published:
+        from agent.application.interactive import InteractiveBoundaryError
+        from agent.application.matrix_delivery import MatrixDeliveryError
+        assert turn.status == 'activated'
+        revision = state.active_revision_id
+        load = Mock(wraps=backend.run_store.load)
+        monkeypatch.setattr(backend.run_store, 'load', load)
+        source.unlink()
+        files = [item for item in app.scientific_artifact_handles('session', revision)
+                 if item.filename.endswith('.h5ad')]
+        assert len(files) == size
+        assert len(constructed) <= size and load.call_count == digest.call_count == 1
+        constructed.clear()
+        last = files[-1]
+        assert tuple(last.source_step['output_names']) == ('split', state.revisions[-1].outputs[-1].name)
+        target = root / 'parts' / last.filename
+        with app.prepare_scientific_artifact('session', revision, last.handle) as saved:
+            downloaded = tmp_path / 'download.h5ad'
+            downloaded.write_bytes(b''.join(saved.iter_chunks()))
+        assert load.call_count == digest.call_count == 2 and not constructed
+        assert ad.read_h5ad(downloaded).obs_names.tolist() == [groups[-1]]
+        app.create_session('other')
+        with pytest.raises(InteractiveBoundaryError):
+            app.prepare_scientific_artifact('other', revision, last.handle)
+        target.write_bytes(b'x' * target.stat().st_size)
+        with pytest.raises(MatrixDeliveryError):
+            app.prepare_scientific_artifact('session', revision, last.handle)
+        with app.prepare_scientific_artifact('session', revision, files[0].handle) as saved:
+            downloaded.write_bytes(b''.join(saved.iter_chunks()))
+        assert ad.read_h5ad(downloaded).obs_names.tolist() == [groups[0]]
+        return
+
+    assert turn.status == 'run_succeeded' and not state.revisions
+    bindings = backend.sessions.recoverable_outputs(state, turn.turn_id)
+    expected = [f'dataset_{i}' for i in range(1, size + 1)]
+    assert [b.source_port for b in bindings] == ['partition', *expected]
+    items = app.scientific_artifacts_for_turn('session', turn.turn_id)
+    assert len([i for i in items if i.filename.endswith('.h5ad')]) == size
+    assert constructed == expected * 2  # Once per independent discovery.
+    assert digest.call_count == 2
+    assert prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id,
+                                     'parts', expected[-1]) == bindings[-1]
+    with pytest.raises(AuthorityError):
+        prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id, 'parts', f'dataset_{size + 1}')

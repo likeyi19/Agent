@@ -249,10 +249,12 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
     utterance,raw=declarations(True);calls=[]
     source=tmp_path/'source.h5ad'
     data=ad.AnnData(np.ones((16,12)));data.var['selected']=True;data.write_h5ad(source)
-    def native(self,args,stage,matrix):
+    def native(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         calls.append(args)
         matrix.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
+        return dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
     monkeypatch.setattr(native_matrix.SNAPATAC2,'native',native.__get__(native_matrix.SNAPATAC2))
     class Model:
         model_id='scripted/native-scope'

@@ -21,14 +21,17 @@ def construction_record(result):
 
 def axis_identity(path):
     with h5py.File(path, 'r') as handle:
-        obs, var = read_elem(handle['obs']), read_elem(handle['var'])
+        return axes(read_elem(handle['obs']).index, read_elem(handle['var']))
+
+
+def axes(cells, var):
     def sha(text):
         return hashlib.sha256(text.encode('utf-8')).hexdigest()
-    return dict(cells_sha256=sha(json.dumps(obs.index.tolist(), ensure_ascii=False)),
+    return dict(cells_sha256=sha(json.dumps(cells.tolist(), ensure_ascii=False)),
         features_sha256=sha(json.dumps(var.index.tolist(), ensure_ascii=False)),
         feature_index_name=var.index.name,
         feature_attributes_sha256=sha(var.to_json(orient='split', force_ascii=False)),
-        feature_attributes=list(var.columns), n_cells=len(obs), n_features=len(var))
+        feature_attributes=list(var.columns), n_cells=len(cells), n_features=len(var))
 
 
 def source_metadata(path, args, *, slot='X'):
@@ -162,7 +165,7 @@ def write_description(path, summary):
             source_identity=portable_source), ensure_ascii=False))
 
 
-def population_ancestry(path, sha, context):
+def population_ancestry(path, sha, context, *, n_cells=None):
     """Exact row maps through accepted native publications, nearest source first.
 
     Cell names are checked after the join, never used to establish correspondence.
@@ -173,8 +176,10 @@ def population_ancestry(path, sha, context):
     context.validate_anchors()
     proofs = {(p.result_metadata.get('matrix_path'), p.result_metadata.get('matrix_sha256')): p
               for p in context.proofs.values() if p.result_metadata.get('matrix_path')}
-    with h5py.File(path, 'r') as handle:
-        positions = list(range(len(read_elem(handle['obs']))))
+    if n_cells is None:
+        from .peak_h5ad import read_axis_names
+        n_cells = len(read_axis_names(path, 'obs'))
+    positions = list(range(n_cells))
     chain, seen = {}, set()
     location = (str(path), sha)
     while location not in seen:
@@ -210,11 +215,17 @@ def population_ancestry(path, sha, context):
     return chain
 
 
-def corresponding_positions(source_path, source_sha, target_path, target_sha, context):
+def corresponding_positions(source_path, source_sha, target_path, target_sha, context, *,
+                            source_cells=None, target_cells=None):
     """Map the target's ordered cells to exact source positions via shared ancestry."""
     from agent.schemas.verification_authority import AuthorityError
-    source = population_ancestry(source_path, source_sha, context)
-    target = population_ancestry(target_path, target_sha, context)
+    from .peak_h5ad import read_axis_names
+    if source_cells is None:
+        source_cells = read_axis_names(source_path, 'obs')
+    if target_cells is None:
+        target_cells = read_axis_names(target_path, 'obs')
+    source = population_ancestry(source_path, source_sha, context, n_cells=len(source_cells))
+    target = population_ancestry(target_path, target_sha, context, n_cells=len(target_cells))
     for identity, target_positions in target.items():
         if identity not in source:
             continue
@@ -225,11 +236,8 @@ def corresponding_positions(source_path, source_sha, target_path, target_sha, co
         if not set(target_positions) <= set(reverse):
             raise AuthorityError('Selected activity does not cover the exact grouping population')
         positions = [reverse[p] for p in target_positions]
-        with h5py.File(source_path, 'r') as handle:
-            names = read_elem(handle['obs']).index[positions].tolist()
-        with h5py.File(target_path, 'r') as handle:
-            if names != read_elem(handle['obs']).index.tolist():
-                raise AuthorityError('Accepted population ancestry changed ordered cell identities')
+        if [source_cells[i] for i in positions] != list(target_cells):
+            raise AuthorityError('Accepted population ancestry changed ordered cell identities')
         return positions
     raise AuthorityError('Activity and grouping have no exact accepted common cell source')
 
@@ -238,7 +246,6 @@ def project_grouping(matrix, args, source):
     """Adapt the ordered observations for an independent Scanpy ranking."""
     from agent.schemas.verification_authority import AuthorityError
     from agent.tools.data.authority_context import current
-    from agent.tools._file_identity import file_closure
     from .cell_result import describe
 
     context = current()
@@ -246,7 +253,7 @@ def project_grouping(matrix, args, source):
         raise AuthorityError('Grouping projection requires accepted sources for Scanpy tl.rank_genes_groups')
     if args.get('cell_subset') is not None or args.get('input_orientation', 'cells_by_features') != 'cells_by_features':
         raise AuthorityError('Grouping projection selects its exact accepted population; select or orient inputs upstream')
-    pin = file_closure([args['grouping_path']])[0]
+    pin = context.files([args['grouping_path']])[0]
     native = next((p.result_metadata for p in context.proofs.values()
                    if p.result_metadata.get('matrix_path') == pin['path']
                    and p.result_metadata.get('matrix_sha256') == pin['sha256']), None)
@@ -266,10 +273,12 @@ def project_grouping(matrix, args, source):
         if groupby is None or not descriptor or descriptor['grouping'] != groupby:
             raise AuthorityError('Scanpy groupby differs from the selected native clustering')
 
-    positions = corresponding_positions(args['input_path'], source['sha256'], pin['path'], pin['sha256'], context)
-    matrix = matrix[positions, :].copy()
     with h5py.File(pin['path'], 'r') as handle:
         obs = read_elem(handle['obs'])
+    positions = corresponding_positions(args['input_path'], source['sha256'], pin['path'], pin['sha256'], context,
+                                        source_cells=matrix.obs_names, target_cells=obs.index)
+    if len(positions) != matrix.n_obs or any(i != p for i, p in enumerate(positions)):
+        matrix = matrix[positions, :].copy()
     if groupby not in obs:
         raise AuthorityError('Selected grouping column is absent from the accepted source')
     matrix.obs[groupby] = obs[groupby]

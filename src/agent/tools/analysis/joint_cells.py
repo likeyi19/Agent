@@ -3,8 +3,6 @@ from pathlib import Path
 import shutil
 
 import anndata as ad
-from anndata.io import read_elem
-import h5py
 import numpy as np
 import pandas as pd
 
@@ -131,7 +129,10 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
                 raise ValueError('The selected population is empty.')
             if not inherited:
                 counts = compute_document_frequency(data.X)
-                df = counts if df is None else df + counts
+                if df is None:
+                    df = counts
+                else:
+                    df += counts
                 corpus += data.n_obs
             matrices.append(data)
             datasets.append(dict(role=role, source_sha256=checksum, source_path=path, cells=data.n_obs,
@@ -139,11 +140,7 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
                                  preparation=route, matrix_semantics='fragment_counts' if route == 'fragment_overlap_counts'
                                  else observed or declaration, measurement_source_sha256=origin_sha))
             if not training:
-                with h5py.File(path) as handle:
-                    obs = read_elem(handle['obs'])
-                if not obs.index.equals(data.obs_names):
-                    raise ValueError('Prepared cells differ from the selected population.')
-                metadata.append(obs)
+                metadata.append(data.obs)
         for data in matrices:
             ranked, _, _ = epizoox.sentences(data, df, corpus, retained_indices=retained)
             sentences.extend(ranked)

@@ -84,3 +84,53 @@ def test_installed_epizoo_groups_are_exposed_to_research_planning(monkeypatch):
              conditions=['Asc', 'Ogc'], measurement={'output': 'pseudobulk_peak_count_cpm'},
              cell_context_species='mouse', genome_assemblies=['mm10']),
     ]
+
+
+def test_sparse_count_layer_and_embedding_alignment(tmp_path):
+    import anndata as ad
+    from scipy import sparse
+    from agent.tools._file_identity import file_sha256
+
+    data = ad.AnnData(sparse.csr_matrix((3, 3)), layers={'counts': sparse.csr_matrix(
+        [[1, 0, 3], [0, 4, 0], [3, 0, 1]])})
+    data.obs['group'] = ['A', 'B', 'A']
+    data.uns['layer_semantics'] = {'counts': 'peak_counts'}
+    data.write_h5ad(tmp_path/'cells.h5ad')
+    embedded = ad.AnnData(obs=data.obs.iloc[::-1], obsm={'X_epizoo': np.array([[4, 1], [0, 2], [2, 3]], dtype='f4')},
+                          uns={'representation': {'source_sha256': file_sha256(tmp_path/'cells.h5ad')}})
+    embedded.write_h5ad(tmp_path/'vectors.h5ad')
+    args = dict(input_path=str(tmp_path/'cells.h5ad'), embedding_path=str(tmp_path/'vectors.h5ad'),
+                group_key='group', groups=['B', 'A'], count_slot='layers.counts')
+    var, targets, groups, embeddings, _, evidence, sources = epizoo_sequence_inputs.training_data(args, tmp_path)
+    assert groups == ['B', 'A'] and var.index.equals(data.var_names)
+    np.testing.assert_array_equal(targets, [[0, 500000], [1000000, 0], [0, 500000]])
+    np.testing.assert_array_equal(embeddings, [[0, 2], [3, 2]])
+    assert evidence['denominator']['group_totals'] == {'B': 4, 'A': 8}
+    assert len(sources) == 2
+
+
+def test_backed_csc_counts_select_noncontiguous_cells_across_blocks(tmp_path, monkeypatch):
+    import anndata as ad
+    import h5py
+    import pytest
+    from scipy import sparse
+
+    rows = np.arange(3300)
+    counts = sparse.csc_matrix((rows % 5 + 1, (rows, rows % 1103)), shape=(len(rows), 1103))
+    data = ad.AnnData(shape=counts.shape, layers={'counts': counts})
+    data.obs['label'] = np.resize(['A', 'skip', 'B'], len(rows))
+    path = tmp_path/'counts.h5ad'
+    data.write_h5ad(path)
+    with h5py.File(path) as source:
+        backed = type(ad.io.sparse_dataset(source['layers/counts']))
+    monkeypatch.setattr(backed, 'to_memory', lambda self: pytest.fail('materialized full CSC layer'))
+
+    args = dict(input_path=str(path), group_key='label', count_slot='layers.counts')
+    previous = dict(groups=['B', 'A'], measurement='pseudobulk_peak_count_cpm')
+    var, targets, groups, _, _, evidence, _ = epizoo_sequence_inputs.training_data(args, tmp_path, previous)
+    assert groups == ['B', 'A'] and var.index.equals(data.var_names)
+    assert evidence['cell_membership'] == data.obs.label[data.obs.label != 'skip'].to_dict()
+    raw = np.stack([np.asarray(counts[data.obs.label.values == group].sum(axis=0)).ravel() for group in groups])
+    totals = raw.sum(axis=1)
+    assert evidence['denominator']['group_totals'] == dict(zip(groups, totals))
+    np.testing.assert_array_equal(targets, raw.T * (1e6 / totals))

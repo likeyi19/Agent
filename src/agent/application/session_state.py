@@ -178,7 +178,8 @@ class SessionTurn:
             if self.status in {'ready', 'activated', 'stale'}:
                 if self.run_result_sha256 is None or not self.completion_files:
                     raise SessionError('Activation requires recorded application completion.')
-            elif self.completion_files or self.run_result_sha256 is not None or self.revision_id is not None:
+            elif (self.completion_files or self.revision_id is not None
+                  or self.run_result_sha256 is not None and self.status != 'run_succeeded'):
                 raise SessionError('Premature completion data.')
         if self.status in {'activated', 'stale'} and self.revision_id is None:
             raise SessionError('Completed activation decision requires a revision.')

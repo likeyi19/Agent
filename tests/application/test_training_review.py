@@ -277,6 +277,22 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
         if not model.history:
             combine, downstream = run.steps
             assert combine.verification.passed
+            if i == 0:
+                assert result.revision_id is None
+                files = app.scientific_artifacts_for_turn('session', result.turn_id)
+                assert files and all(item.revision_id is None and
+                    item.source_step['step_id'] == combine.step_id for item in files)
+                handle = next(item.handle for item in files if item.filename.endswith('.h5ad'))
+                with app.prepare_turn_scientific_artifact('session', result.turn_id, handle) as saved:
+                    target = tmp_path/'download.h5ad'
+                    target.write_bytes(b''.join(saved.iter_chunks()))
+                assert ad.read_h5ad(target).n_obs == 6
+                app.create_session('other')
+                assert not app.scientific_artifacts_for_turn('other', result.turn_id)
+                from agent.application.interactive import InteractiveBoundaryError
+                with pytest.raises(InteractiveBoundaryError):
+                    app.prepare_turn_scientific_artifact('other', result.turn_id, handle)
+                assert not app._application.sessions.load('session').revisions
             assert [combine.resolved_arguments[f'input_{j}_path'] for j in (1,2)] == [paths[j] for j in order]
             output = combine.result['matrix_path']
             assert consumed[-1]['input_path'] == output and output not in outputs

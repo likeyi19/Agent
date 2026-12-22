@@ -63,7 +63,7 @@ def capture_sources(state, received, resource_owner=None):
     return tuple(offers.values())
 
 
-def accepted_objects(sessions, revisions):
+def accepted_objects(sessions, revisions, run=None):
     """Inventory of each Registry-qualified port, retaining its display aliases."""
     from agent.orchestration.prior_outputs import qualified_dependencies_for_locator, companion_output_bindings
     app = sessions._application
@@ -71,11 +71,13 @@ def accepted_objects(sessions, revisions):
     by_locator, known = {}, {}
     for revision in revisions:
         for output in revision.outputs:
+            if run is not None and output.run_id != run.run_id:
+                continue
             identity = (output.run_id, output.step_id, output.output_key, output.accepted_step_sha256)
             if identity not in known:
                 try:
                     dependencies = qualified_dependencies_for_locator(
-                        output, app.run_store, app.registry, through_reusable=True)
+                        output, app.run_store, app.registry, through_reusable=True, run=run)
                     binding = next((item for item in dependencies if
                         (item.run_id, item.step_id) == (output.run_id, output.step_id)), None)
                     companions = tuple(view for item in dependencies for view in
@@ -210,10 +212,11 @@ def combine_focus(previous, changes):
     return focus
 
 
-def revision_focus(sessions, state, revision):
+def revision_focus(sessions, state, revision, run=None):
     """Use actual accepted inputs/outputs to record relevant working references."""
     app = sessions._application
-    run = app.run_store.load(revision.run_id)
+    if run is None:
+        run = app.run_store.load(revision.run_id)
     turn = next((i for i in state.interactions if i.turn_id == revision.turn_id), None)
     changes = _serialize((None if turn is None else (turn.admitted or {}).get('scientific_selection')) or {})
     steps = {step.step_id: step for step in run.steps}
@@ -223,8 +226,8 @@ def revision_focus(sessions, state, revision):
     from agent.tools.analysis.cell_result import describe
     preserve_dataset_focus = False
 
-    for output, (primary, bindings) in accepted_objects(sessions, [revision]).items():
-        if primary is None or output.run_id != revision.run_id:
+    for output, (primary, bindings) in accepted_objects(sessions, [revision], run).items():
+        if primary is None:
             continue
         # A selected manifest and its data companion refer to the same
         # publication. Focus follows the Registry data port, even for a

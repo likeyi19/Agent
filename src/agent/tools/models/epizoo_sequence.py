@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZipFile
 import json
 
-from agent.tools._file_identity import file_closure
+from agent.tools._file_identity import pins
 
 CONFIG_FILES = (
     'config.json', 'tokenizer.json', 'tokenizer_config.json',
@@ -21,7 +21,7 @@ def config_directory():
 
 def config_identity(directory):
     return {Path(pin['path']).name: pin['sha256']
-            for pin in file_closure(directory / name for name in CONFIG_FILES)}
+            for pin in pins(directory / name for name in CONFIG_FILES)}
 
 
 def bundle_metadata(path):
@@ -94,7 +94,6 @@ def save_bundle(path, model, checkpoint, groups, measurement, species, max_token
 
 def write_bundle(path, checkpoint, group_embeddings, *, groups, measurement, species,
                  max_tokens=512, architecture=None):
-    import io
     import numpy as np
 
     matrix = np.asarray(group_embeddings)
@@ -112,11 +111,10 @@ def write_bundle(path, checkpoint, group_embeddings, *, groups, measurement, spe
     metadata = dict(schema=BUNDLE_SCHEMA, architecture=architecture, groups=groups,
                     measurement=measurement, cell_context_species=species, max_tokens=max_tokens,
                     tokenizer=config_identity(directory))
-    embeddings = io.BytesIO()
-    np.save(embeddings, matrix, allow_pickle=False)
     with ZipFile(path, 'x') as bundle:
         bundle.writestr('model.json', json.dumps(metadata, ensure_ascii=False, allow_nan=False))
-        bundle.writestr('group-embeddings.npy', embeddings.getvalue())
+        with bundle.open('group-embeddings.npy', 'w', force_zip64=True) as stream:
+            np.save(stream, matrix, allow_pickle=False)
         bundle.write(checkpoint, 'checkpoint.pth')
         for name in CONFIG_FILES:
             bundle.write(directory / name, 'SEAM_config/' + name)

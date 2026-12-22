@@ -16,7 +16,7 @@ TOOLS = {
 }
 
 
-def accepted_statistical_result(service, session_id, revision, origin, output, *, step_id=None):
+def accepted_statistical_result(service, session_id, revision, origin, output, *, step_id=None, step=None, binding=None):
     from agent.orchestration.verification_authority import _accepted_step
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive import _ScientificMatrixArtifact
@@ -24,10 +24,15 @@ def accepted_statistical_result(service, session_id, revision, origin, output, *
     from .session_state import digest
     run_id = revision.run_id if output is None else output.run_id
     step_id = step_id if output is None else output.step_id
-    step, _, state = _accepted_step(service._application.run_store, run_id, step_id)
-    anchor = accepted_step_digest(step)
-    if step.tool_name not in TOOLS or state.lifecycle_status.value != 'SUCCEEDED':
-        raise ValueError('No accepted statistical result.')
+    if step is None:
+        step, _, state = _accepted_step(service._application.run_store, run_id, step_id)
+        if state.lifecycle_status.value != 'SUCCEEDED':
+            raise ValueError('No accepted statistical result.')
+        anchor = accepted_step_digest(step)
+    else:
+        # The caller checked the Revision locator or recovery binding.
+        source = binding or output
+        anchor = source.accepted_step_sha256 if source else accepted_step_digest(step)
     key, checksum, filename, label = TOOLS[step.tool_name]
     if output is not None and (output.accepted_step_sha256 != anchor or output.output_key not in (key, checksum)):
         raise ValueError('The selected output does not identify this statistical file.')
@@ -42,5 +47,6 @@ def accepted_statistical_result(service, session_id, revision, origin, output, *
         turn_id=origin.turn_id, run_id=run_id, step_id=step_id, accepted_step_sha256=anchor,
         role=ROLE, contract=CONTRACT, sha256=sha, size_bytes=size)
     ref = ScientificArtifactHandle(digest(identity), 'scientific_statistics', sha,
-        revision.revision_id, origin.turn_id, size, filename, label)
+        revision.revision_id, origin.turn_id, size, filename, label,
+        source_step=ScientificArtifactHandle.turn_source(revision, step))
     return _ScientificMatrixArtifact(ref, path, root, sha, size, CONTRACT, {}, ROLE)

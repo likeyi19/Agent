@@ -33,16 +33,16 @@ def test_pinned_figures_include_only_real_members_and_keep_revision(tmp_path, mo
     from agent.orchestration import verification_authority, prior_outputs
     from agent.tools._file_identity import file_closure
     spec = declaration((('legacy.png','old'),('first.png','new')))
-    output = SimpleNamespace(run_id='run', step_id='step', name='result')
+    output = SimpleNamespace(run_id='run', step_id='step', name='result', accepted_step_sha256='step-sha')
     step = SimpleNamespace(step_id='step',tool_name='science')
     revision = SimpleNamespace(outputs=[output,output],revision_id='rev')
     app = SimpleNamespace(_application=SimpleNamespace(
         registry={'science':SimpleNamespace(scientific_delivery=spec)},
         run_store=SimpleNamespace(load=lambda _:SimpleNamespace(steps=[step]))))
     manifest = {'files':[]}
-    monkeypatch.setattr(delivery,'_publication',lambda *_: (
+    monkeypatch.setattr(delivery,'_publication',lambda *_, **kw: (
         None,'run','step',step,None,'accepted',tmp_path,manifest,'manifest-sha',manifest,spec))
-    monkeypatch.setattr(verification_authority,'_accepted',lambda *_: (None,None,None,'accepted'))
+    monkeypatch.setattr(verification_authority,'_accepted',lambda *_, **kw: (None,None,None,'accepted'))
     monkeypatch.setattr(prior_outputs,'accepted_step_digest',lambda _: 'step-sha')
     accepted = lambda: delivery.accepted_figures(app,output,revision)
     assert accepted() == ()
@@ -55,8 +55,11 @@ def test_pinned_figures_include_only_real_members_and_keep_revision(tmp_path, mo
         meta = figures[-1]['metadata']
         assert (meta['figure_id'],meta['kind'],meta['revision_id'],meta['manifest_sha256']) == (name,kind,'rev','manifest-sha')
     assert len(figures) == 2
+    # Inventory describes accepted metadata. The download verifies the bytes.
     path.write_bytes(b'changed')
-    with pytest.raises(ValueError, match='integrity'):
+    assert accepted() == figures
+    output.accepted_step_sha256 = 'different-step'
+    with pytest.raises(ValueError, match='anchor'):
         accepted()
 
 

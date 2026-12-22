@@ -110,6 +110,31 @@ def integrated_analysis(service, artifact):
         manifest=dict(artifact.manifest, original_source=dict(source, size_bytes=size)))
 
 
+def step_artifacts(service, session_id, owner, origin, step, *, run=None, output=None,
+                    accepted=None, binding=None, handle=None):
+    from agent.orchestration.verification_authority import _accepted, _accepted_step
+    from .matrix_delivery import MATRIX_CONTRACTS, accepted_matrix
+    from .statistical_delivery import TOOLS, accepted_statistical_result
+    app = service._application
+    args = (service, session_id, owner, origin, output)
+    if step.tool_name in TOOLS:
+        if run is not None:
+            _accepted_step(app.run_store, run.run_id, step.step_id, state=run)
+        return (accepted_statistical_result(*args, step_id=step.step_id, step=step, binding=binding),)
+    if app.registry.get(step.tool_name).scientific_delivery is not None:
+        from .native_delivery import accepted_artifacts as deliver
+    elif step.tool_name in SEQUENCE_TOOLS:
+        from .sequence_delivery import accepted_sequences as deliver
+    elif step.tool_name not in MATRIX_CONTRACTS:
+        return ()
+    if run is not None:
+        accepted = _accepted(app.run_store, run.run_id, step.step_id, state=run, registry=app.registry)
+    delivery = dict(step_id=step.step_id, accepted=accepted, binding=binding)
+    if step.tool_name in MATRIX_CONTRACTS:
+        return (accepted_matrix(*args, **delivery),)
+    return deliver(*args, **delivery, handle=handle)
+
+
 def export_descriptions(sessions, session_id, targets):
     """Project existing eligible matrix/analysis downloads without preparing bytes.
 
@@ -119,83 +144,48 @@ def export_descriptions(sessions, session_id, targets):
     """
     state = sessions.load(session_id)
     descriptions = []
-    checked = set()
+    checked = {}
     for index, target in enumerate(targets):
         revisions = [r for r in state.revisions if r.revision_id == target['revision_id']]
         if len(revisions) != 1:
             raise ValueError('The export target is not an accepted revision.')
         revision = revisions[0]
         if revision.revision_id not in checked:
-            sessions._validate_revision(revision)
-            checked.add(revision.revision_id)
+            checked[revision.revision_id] = sessions._validate_revision(revision)
         outputs = [o for o in revision.outputs if o.name == target['output_name']
                    and o.accepted_step_sha256 == target['accepted_step_sha256']]
         if len(outputs) != 1:
             raise ValueError('The export target does not identify an accepted output.')
         output = outputs[0]
-        sessions._validate_locator(output)
         origin = state.turn(revision.turn_id)
-        from .matrix_delivery import MATRIX_CONTRACTS, accepted_matrix, selects_matrix_port
-        run = sessions._application.run_store.load(output.run_id)
+        from .matrix_delivery import MATRIX_CONTRACTS, selects_matrix_port
+        from .statistical_delivery import TOOLS
+        run = checked[revision.revision_id][output.run_id]
         step = next(s for s in run.steps if s.step_id == output.step_id)
-        from .statistical_delivery import TOOLS as STATISTICAL_TOOLS, accepted_statistical_result
-        if step.tool_name == 'annotate_scATAC_cell_types':
-            from .annotation_delivery import accepted_annotations
-            for artifact in accepted_annotations(sessions, session_id, revision, origin,
-                    None if output.run_id == origin.run_id else output, step_id=output.step_id):
-                reference = artifact.reference
-                descriptions.append(dict(target=index, status='available_for_preparation',
-                    **{name:getattr(reference, name) for name in (
+        matrix = step.tool_name in MATRIX_CONTRACTS
+        selected = output
+        if matrix and not selects_matrix_port(sessions._application.registry, step.tool_name, output.output_key):
+            if output.run_id != origin.run_id:
+                continue
+            selected = None
+        if step.tool_name in TOOLS and output.run_id == origin.run_id:
+            selected = None
+        try:
+            items = step_artifacts(sessions, session_id, revision, origin, step, run=run, output=selected)
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
+            if matrix or step.tool_name in TOOLS:
+                continue
+            raise
+        if items:
+            for artifact in items:
+                description = dict(target=index, status='available_for_preparation',
+                    **{name: getattr(artifact.reference, name) for name in (
                         'handle', 'artifact_type', 'filename', 'title', 'purpose', 'description', 'size_bytes')},
-                    payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
-            continue
-        if sessions._application.registry.get(step.tool_name).scientific_delivery is not None:
-            from .native_delivery import accepted_artifacts
-            for artifact in accepted_artifacts(sessions, session_id, revision, origin,
-                    None if output.run_id == origin.run_id else output, step_id=output.step_id):
-                reference = artifact.reference
-                descriptions.append(dict(target=index, status='available_for_preparation',
-                    **{name:getattr(reference,name) for name in ('handle','artifact_type','filename','title','purpose','description','size_bytes')},
-                    payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
-            continue
-        if step.tool_name in SEQUENCE_TOOLS:
-            from .sequence_delivery import accepted_sequences
-            for artifact in accepted_sequences(sessions, session_id, revision, origin,
-                    None if output.run_id == origin.run_id else output, step_id=output.step_id):
-                reference = artifact.reference
-                descriptions.append(dict(target=index, status='available_for_preparation',
-                    **{name:getattr(reference,name) for name in (
-                        'handle','artifact_type','filename','title','purpose','description','size_bytes')},
-                    payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
-            continue
-        if step.tool_name in STATISTICAL_TOOLS:
-            try:
-                artifact = accepted_statistical_result(sessions, session_id, revision, origin,
-                    None if output.run_id == origin.run_id else output, step_id=output.step_id)
-            except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                continue
-            reference = artifact.reference
-            descriptions.append(dict(target=index, status='available_for_preparation',
-                **{name:getattr(reference, name) for name in (
-                    'handle', 'artifact_type', 'filename', 'title', 'purpose', 'description', 'size_bytes')},
-                payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
-            continue
-        if step.tool_name in MATRIX_CONTRACTS:
-            selected = selects_matrix_port(sessions._application.registry, step.tool_name, output.output_key)
-            if not selected and output.run_id != origin.run_id:
-                continue
-            try:
-                artifact = accepted_matrix(sessions, session_id, revision, origin,
-                    output if selected else None, step_id=output.step_id)
-            except (ValueError, RuntimeError, OSError, KeyError, TypeError, StopIteration):
-                continue
-            reference = artifact.reference
-            descriptions.append(dict(target=index, status='available_for_preparation',
-                **{name:getattr(reference, name) for name in (
-                    'handle', 'artifact_type', 'filename', 'title', 'purpose', 'description', 'size_bytes')},
-                original_measurements=True, original_feature_axis=True,
-                selected_result=dict(cell_embeddings=False, leiden_assignments=False, umap_coordinates=False),
-                payload_checks='performed_on_download', actual_download_status='NOT_RECORDED'))
+                    payload_checks='performed_on_download', actual_download_status='NOT_RECORDED')
+                if matrix:
+                    description.update(original_measurements=True, original_feature_axis=True,
+                        selected_result=dict(cell_embeddings=False, leiden_assignments=False, umap_coordinates=False))
+                descriptions.append(description)
             continue
         try:
             compact = accepted_analysis(sessions, session_id, revision, origin, output)

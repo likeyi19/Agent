@@ -34,8 +34,9 @@ def prepare_operation(arguments, context):
                 break
             path = existing.path
         with h5py.File(path, 'r') as handle:
-            fields = metadata_item(handle, 'obs').attrs.get('column-order', ())
-            columns.update(fields)
+            if references or proposed:
+                fields = metadata_item(handle, 'obs').attrs.get('column-order', ())
+                columns.update(fields)
             if automatic:
                 common = set(fields) if common is None else common.intersection(fields)
             if automatic and 'dataset' in fields:

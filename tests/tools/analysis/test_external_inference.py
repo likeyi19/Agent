@@ -346,3 +346,42 @@ def test_uploaded_species_model_preserves_token_selection(tmp_path,state):
         np.testing.assert_array_equal(output.obs.epizoo_mapped_accessible_features,sizes)
     else:
         assert metadata['token_selection']=='full_vocabulary'
+
+
+def test_selected_rdi_preparation_avoids_count_reconstruction(tmp_path, monkeypatch):
+    from agent.tools.data import model_ccre_matrix
+    data, args = controlled_reference(tmp_path, monkeypatch, False)
+    trained = rep._execute(rep.RDI_TRAIN, args, None)
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps')}
+    infer.update(trained_model_path=trained['manifest_path'], trained_model_sha256=trained['manifest_sha256'])
+    duplicate = tmp_path/'copy.h5ad'
+    duplicate.write_bytes(Path(args['input_path']).read_bytes())
+    with monkeypatch.context() as patch:
+        patch.setattr(model_ccre_matrix, 'measured_input', lambda *a, **k: pytest.fail('reconstructed training counts'))
+        first = rep._execute(rep.RDI_INFER, dict(infer, input_path=str(duplicate),
+                             output_dir=str(tmp_path/'same'), zero_shot=True), None)
+    result = ad.read_h5ad(first['analysis_path'])
+    assert result.obs_names.equals(data.obs_names)
+    assert result.uns['epiagent_rdi']['zero_shot_source'] == 'matching'
+    changed = rep._execute(rep.RDI_INFER, dict(infer, matrix_semantics='fragment_counts',
+                           output_dir=str(tmp_path/'changed-measurement')), None)
+    assert 'matching.h5ad' not in {Path(row['path']).name for row in json.loads(Path(changed['manifest_path']).read_text())['sources']}
+    data.obs_names = ['new' + name for name in data.obs_names]
+    data.write_h5ad(tmp_path/'different.h5ad')
+    second = rep._execute(rep.RDI_INFER, dict(infer, input_path=str(tmp_path/'different.h5ad'),
+                          output_dir=str(tmp_path/'different')), None)
+    assert ad.read_h5ad(second['analysis_path']).obs_names.equals(data.obs_names)
+    sources = json.loads(Path(second['manifest_path']).read_text())['sources']
+    assert 'matching.h5ad' not in {Path(row['path']).name for row in sources}
+
+
+def test_rdi_saved_fragment_preparation_requires_current_ancestry(monkeypatch):
+    from agent.tools.analysis import native_gene_activity
+    options = dict(input_path='query', matrix_semantics='fragment_counts', assembly='hg38')
+    manifest = dict(arguments=options, training=dict(source_sha256='same', measured_source_sha256='fragment'))
+    lineage = {('query', 'same'): [0], ('ancestor', 'different'): [0]}
+    monkeypatch.setattr(native_gene_activity, 'population_ancestry', lambda *a, **kw: lineage)
+    data = ad.AnnData(np.ones((1, 1)))
+    assert epiagent_rdi.matching_source(data, 'same', options, manifest, object()) is None
+    lineage['parent', 'fragment'] = [0]
+    assert epiagent_rdi.matching_source(data, 'same', options, manifest, object()) == 'parent'

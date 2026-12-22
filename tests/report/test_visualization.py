@@ -183,10 +183,10 @@ def _source(
 
 @pytest.fixture(autouse=True)
 def _verified_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(visualization_module, "verify_analysis_evidence", lambda *a, **k: _passed())
-    original = visualization_module._verified_evidence_snapshot
-    def snapshot(*args, **kwargs):
-        value = original(*args, **kwargs)
+    def snapshot(run, evidence, registry):
+        path = Path(evidence["evidence_path"])
+        value = visualization_module._EvidenceSnapshot(path, evidence["evidence_sha256"],
+            json.loads(path.read_bytes()), run.run_id, run.request_id, run.plan.plan_id)
         # Simulated acceptance metadata; numerical rendering reads actual H5AD.
         capabilities = {}
         for row in value.payload['steps']:
@@ -455,16 +455,6 @@ def test_repeated_same_environment_render_has_identical_pngs(tmp_path: Path) -> 
     assert Path(first["manifest_path"]).read_bytes() == Path(second["manifest_path"]).read_bytes()
 
 
-def test_evidence_result_digest_is_authoritative(tmp_path: Path) -> None:
-    run, evidence, _, _ = _source(tmp_path)
-    evidence["evidence_sha256"] = "0" * 64
-    with pytest.raises(AnalysisVisualizationError) as caught:
-        build_analysis_visualizations(
-            run, evidence, tmp_path / "out", registry=_guarded_registry()
-        )
-    assert caught.value.code == "EVIDENCE_SHA256_MISMATCH"
-
-
 def test_source_change_is_detected_by_visualization_verification(tmp_path: Path) -> None:
     run, evidence, umap_path, metrics_path, result = _build(tmp_path)
     _write_umap(umap_path, labels=("9", "9", "8"))
@@ -478,21 +468,10 @@ def test_source_verification_failure_before_publication_leaves_no_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run, evidence, _, _ = _source(tmp_path)
-    calls = 0
+    def fail(*args, **kwargs):
+        raise AnalysisVisualizationError("VISUALIZATION_EVIDENCE_INVALID", "Changed.")
 
-    def verify(*_: object, **__: object) -> VerificationResult:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            return VerificationResult(
-                False,
-                "analysis_evidence",
-                run.run_id,
-                (VerificationCheck("fresh", False, "Changed."),),
-            )
-        return _passed()
-
-    monkeypatch.setattr(visualization_module, "verify_analysis_evidence", verify)
+    monkeypatch.setattr(visualization_module, "_verified_evidence_snapshot", fail)
     with pytest.raises(AnalysisVisualizationError):
         build_analysis_visualizations(
             run, evidence, tmp_path / "out", registry=_guarded_registry()
@@ -501,26 +480,19 @@ def test_source_verification_failure_before_publication_leaves_no_bundle(
     assert not list((tmp_path / "out").glob(".analysis_visualizations.*"))
 
 
-def test_valid_source_mutation_between_verifications_fails_closed(
+def test_valid_source_mutation_during_rendering_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run, evidence, umap_path, _ = _source(tmp_path)
-    calls = 0
+    render = visualization_module._render_figure
 
-    def mutate_on_second_verification(*_: object, **__: object) -> VerificationResult:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            artifact = ad.read_h5ad(umap_path)
-            artifact.obsm["X_umap"][0, 0] += np.float32(2.0)
-            artifact.write_h5ad(umap_path)
-        return _passed()
+    def mutate(projection, path):
+        render(projection, path)
+        artifact = ad.read_h5ad(umap_path)
+        artifact.obsm["X_umap"][0, 0] += np.float32(2.0)
+        artifact.write_h5ad(umap_path)
 
-    monkeypatch.setattr(
-        visualization_module,
-        "verify_analysis_evidence",
-        mutate_on_second_verification,
-    )
+    monkeypatch.setattr(visualization_module, "_render_figure", mutate)
     with pytest.raises(AnalysisVisualizationError) as caught:
         build_analysis_visualizations(
             run, evidence, tmp_path / "out", registry=_guarded_registry()

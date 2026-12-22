@@ -170,9 +170,16 @@ def representative_root(adata, neighbors, field, group):
     if not len(positions) or not adata.obs_names.is_unique:
         raise ValueError('Select an observed population on a uniquely named cell axis.')
     selected = values[positions]
-    centroid = np.asarray(selected.astype(np.float64).mean(axis=0)).ravel()
-    selected = selected.toarray() if sparse.issparse(selected) else selected
-    distances = np.linalg.norm(np.asarray(selected, dtype=np.float64) - centroid, axis=1)
+    centroid = np.asarray(selected.astype(np.float64, copy=False).mean(axis=0)).ravel()
+    if sparse.issparse(selected):
+        # Preserve the same float64 subtraction, norm and first-minimum
+        # tie break, with only one dense feature row live at a time.
+        selected = selected.tocsr()
+        distances = np.empty(len(positions))
+        for index in range(len(positions)):
+            distances[index] = np.linalg.norm(selected[index:index+1].toarray() - centroid, axis=1)[0]
+    else:
+        distances = np.linalg.norm(np.asarray(selected, dtype=np.float64) - centroid, axis=1)
     if not np.isfinite(distances).all():
         raise ValueError('The trajectory graph representation has non-finite values in the starting population.')
     closest = int(distances.argmin())
@@ -192,32 +199,36 @@ def diffusion_graph(a, neighbors_key):
                 connectivities_sha256=array_sha(graph.tocsr() if sparse.issparse(graph) else graph))
 
 def valid_graphs(a, records, *, require_representation=True):
+    cells = cells_sha(a) if records else None
     retained = []
     for record in records:
         try:
-            valid = (record['cells_sha256'] == cells_sha(a)
-                     and record['graph_sha256'] == array_sha(a.obsp[record['graph']])
-                     and (not require_representation or
-                          record['representation_sha256'] == array_sha(representation(a, record))))
+            if (record['cells_sha256'] == cells and record['graph_sha256'] == array_sha(a.obsp[record['graph']])
+                    and (not require_representation or representation_matches(a, record))):
+                retained.append(record)
         except KeyError:
-            valid = False
-        if valid:
-            retained.append(record)
+            continue
     return retained
 
 
-def evaluation_input(a, package, name, kwargs, graphs):
+def representation_matches(a, record):
+    try:
+        return record['representation_sha256'] == array_sha(representation(a, record))
+    except KeyError:
+        return False
+
+
+def evaluation_record(a, package, name, kwargs, graphs):
     """No inferred representation, graph conversion, or visualization substitute."""
     if name in ('tl.kmeans', 'tl.hc'):
         record = dict(representation='X_pca', dimensions=None, metric='euclidean', metric_kwds={},
                       graph=None, cells_sha256=cells_sha(a))
-        values = representation(a, record)  # Same fixed input as epiScanpy 0.4.0.
-        record['representation_sha256'] = array_sha(values)
+        record['representation_sha256'] = array_sha(a.obsm['X_pca'])
     else:
         if kwargs.get('restrict_to') is not None:
-            return None, None, ASWReason('inapplicable','Restricted clustering is not adapted for ASW selection.')
+            return None, ASWReason('inapplicable','Restricted clustering is not adapted for ASW selection.')
         if name == 'tl.louvain' and kwargs.get('flavor', 'vtraag') != 'vtraag':
-            return None, None, ASWReason('inapplicable','ASW resolution selection requires the native resolution-aware vtraag flavor.')
+            return None, ASWReason('inapplicable','ASW resolution selection requires the native resolution-aware vtraag flavor.')
         if package == 'snapatac2':
             key = 'distances'
         else:
@@ -228,12 +239,11 @@ def evaluation_input(a, package, name, kwargs, graphs):
                 key=None
         matches=matching_graphs(package,key,graphs)
         if len(matches) != 1:
-            return None, None, ASWReason('missing_prerequisite','No exact accepted graph/representation association is available.')
-        record = deepcopy(matches[0])
-        values = representation(a, record)
+            return None, ASWReason('missing_prerequisite','No exact accepted graph/representation association is available.')
+        record = matches[0]
     if record['representation'] == 'X_umap' or record.get('visualization'):
-        return None, record, ASWReason('inapplicable','Visualization coordinates are not an ASW clustering representation.')
-    return values, record, None
+        return record, ASWReason('inapplicable','Visualization coordinates are not an ASW clustering representation.')
+    return record, None
 
 
 def invoke(function, a, package, name, kwargs, policy, graphs, *, require_asw=False, parameter_origin=None, target_arguments=None, retained_candidate=None):
@@ -269,15 +279,17 @@ def invoke(function, a, package, name, kwargs, policy, graphs, *, require_asw=Fa
         'explicit_asw' if require_asw else 'implicit_asw' if policy=='asw' else 'none')
     if parameter in kwargs or policy != 'asw':
         result = function(a, **kwargs)
-        _, record, reason = evaluation_input(a, package, name, kwargs, graphs)
+        record, reason = evaluation_record(a, package, name, kwargs, graphs)
         evidence['input'] = record
         if reason:
             evidence['input_unavailable_reason'] = reason
         return result, evidence
-    values, record, unavailable = evaluation_input(a, package, name, kwargs, graphs)
+    record, unavailable = evaluation_record(a, package, name, kwargs, graphs)
     evidence['input'] = record
-    if unavailable is None and record['metric'] == 'precomputed' and sparse.issparse(values):
-        unavailable = ASWReason('missing_prerequisite','Sparse precomputed input does not establish complete pairwise distances for ASW.')
+    if unavailable is None:
+        values = representation(a, record)
+        if record['metric'] == 'precomputed' and sparse.issparse(values):
+            unavailable = ASWReason('missing_prerequisite','Sparse precomputed input does not establish complete pairwise distances for ASW.')
     if unavailable is None:
         sample = np.sort(np.random.default_rng(SEED).choice(a.n_obs, min(MAX_SAMPLE, a.n_obs), replace=False))
         evidence.update(sample_count=len(sample), sample_positions_sha256=array_sha(sample))

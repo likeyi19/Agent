@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 from agent.orchestration.run_store import RunNotFoundError
 from agent.schemas import AgentRequest, RunMode, RunStatus, StepStatus
+from agent.schemas.run_state import RunLifecycleStatus
 from .schemas import ApplicationStatus
 from .session_state import (AnalysisRevision, CompletionFile, Navigation, OutputLocator,
                             OutputSelection, SessionConflictError, SessionError, SessionTurn,
@@ -377,8 +378,8 @@ class AnalysisSessions:
                 return state
             self._store._update(session_id, failed_submission)
             raise
-        self._record_result(session_id, turn_id, result)
-        return self.recover(session_id, turn_id)
+        state = self._record_result(session_id, turn_id, result)
+        return self.recover(session_id, turn_id) if state.turn(turn_id).status == 'ready' else state
 
     def _check_request(self, turn, run):
         if run.run_id != turn.run_id or digest(run.request.to_dict()) != turn.request_sha256:
@@ -387,9 +388,11 @@ class AnalysisSessions:
     def _run(self, turn):
         run = self._application.run_store.load(turn.run_id)
         self._check_request(turn, run)
+        if turn.run_result_sha256 and digest(run.to_run_result().to_dict()) != turn.run_result_sha256:
+            raise SessionError('Completed run anchor changed.')
         return run
 
-    def _completion_files(self, result):
+    def _completion_files(self, result, *, native):
         """Pin only completed presentation bytes, never scientific artifacts."""
         run = self._application._workspace.run_paths(result.run_id)
         files = []
@@ -401,7 +404,6 @@ class AnalysisSessions:
                     continue
                 self._application._workspace.require_regular_file(path)
                 files.append(CompletionFile(str(path), hashlib.sha256(path.read_bytes()).hexdigest()))
-        native = self._application.run_store.load(result.run_id).request.prompt is None
         if not result.evidence or (not native and not result.report) or not files:
             raise SessionError('Missing completed application presentation.')
         for reference in (result.evidence, result.visualization, result.report):
@@ -418,10 +420,14 @@ class AnalysisSessions:
         interaction = next((item for item in captured.interactions if item.turn_id == turn_id), None)
         from .dialogue_execution import execution_submission
         submission = None if interaction is None else execution_submission(interaction)
+        # Anchor first scientific acceptance even when presentation failed.
+        # Storage-only recovery has no such anchor until explicit completion.
+        anchor = turn.run_result_sha256
+        if not anchor and result.run_status is RunStatus.SUCCEEDED:
+            anchor = digest(result.run_result.to_dict())
         published = ()
         if result.status is ApplicationStatus.SUCCEEDED:
-            files = self._completion_files(result)
-            anchor = digest(result.run_result.to_dict())
+            files = self._completion_files(result, native=run.request.prompt is None)
             locators = self._locators(turn, run)
             selected = {(s.name, s.step_id, s.output_key): s for s in turn.selections}
             delivery = tuple(selected.get((o.name, o.step_id, o.output_key), OutputSelection(o.name, o.step_id, o.output_key))
@@ -433,23 +439,15 @@ class AnalysisSessions:
                 validate_active_outputs(locators, self._application.run_store, self._application.registry)
             status = 'ready'
         else:
-            files, anchor = (), None
+            files = ()
             status = ('run_succeeded' if result.run_status is RunStatus.SUCCEEDED else
                       'cancelled' if result.status is ApplicationStatus.CANCELLED else
                       'planned' if result.status is ApplicationStatus.PLANNED else 'failed')
-        if (turn.status not in {'activated', 'stale', 'ready', 'failed', 'cancelled', 'planned'}
-                and result.run_status is RunStatus.SUCCEEDED
-                and interaction is not None and submission is not None
-                and 'registered_input' in submission):
-            # The resource owner binds inspection bytes and FASTQ producer source
-            # identities. Ordinary completion and unfinished recovery share this
-            # first-acceptance guard after completion/lineage reads; terminal
-            # historical turns do not reopen inputs.
-            from .local_resources import LocalResourceAdmission, ResourceAdmissionError
+        if (anchor and not turn.run_result_sha256 and turn.status in {'linked', 'run_succeeded'}
+                and submission is not None and 'registered_input' in submission):
+            from .local_resources import ResourceAdmissionError
             try:
-                LocalResourceAdmission(self._application._workspace,
-                    registry=self._application.registry).validate_result(
-                        submission, result.run_result.steps, plan=result.run_result.plan)
+                self._validate_registered_result(submission, run)
             except ResourceAdmissionError as exc:
                 from .interactive_schemas import PresentedResponse
                 from .responses import conversation_language
@@ -503,9 +501,31 @@ class AnalysisSessions:
             self.store_presentation(session_id, turn_id, latest.to_dict(), recovery=True)
         return self.recover(session_id, turn_id)
 
+    def _validate_registered_result(self, submission, run):
+        from .local_resources import LocalResourceAdmission
+        LocalResourceAdmission(self._application._workspace, registry=self._application.registry).validate_result(
+            submission, run.steps, plan=run.plan)
+
+    def _recoverable_publications(self, turn):
+        from agent.orchestration.prior_outputs import recoverable_publications
+        if not turn.run_id or turn.status not in {'failed', 'run_succeeded'}:
+            return
+        if turn.status == 'run_succeeded' and not turn.run_result_sha256:
+            return  # Storage-only recovery still needs first Session acceptance.
+        run = self._run(turn)
+        expected = RunLifecycleStatus.FAILED if turn.status == 'failed' else RunLifecycleStatus.SUCCEEDED
+        if run.lifecycle_status is expected and run.request.mode is RunMode.EXECUTE:
+            yield from recoverable_publications(run, turn.selections, self._application.run_store,
+                                               self._application.registry)
+
+    def recoverable_outputs(self, state, turn_id):
+        """Current-turn products only. Never create a Revision or resume a Run."""
+        return tuple(binding for _, views, _ in self._recoverable_publications(state.turn(turn_id))
+                     for binding in views)
+
     def _locators(self, turn, run):
-        result = run.to_run_result()
-        if result.status is not RunStatus.SUCCEEDED or run.request.mode is not RunMode.EXECUTE:
+        self._validate_locators(turn.retained_outputs)
+        if run.lifecycle_status is not RunLifecycleStatus.SUCCEEDED or run.request.mode is not RunMode.EXECUTE:
             raise SessionError('Revision requires a successful executed run.')
         steps = {s.step_id: s for s in run.steps}
         from agent.orchestration.clustering_dependencies import deferred_source
@@ -523,7 +543,7 @@ class AnalysisSessions:
             locators.append(OutputLocator(selection.name, run.run_id, step.step_id,
                                            selection.output_key, digest(step.to_dict())))
         names = {selection.name for selection in turn.selections} | {output.name for output in turn.retained_outputs}
-        for step_id in dict.fromkeys(locator.step_id for locator in locators):
+        for step_id, anchor in {o.step_id: o.accepted_step_sha256 for o in locators}.items():
             step = steps[step_id]
             spec = self._application.registry.get(step.tool_name)
             for label, port in spec.collection_members(step.result):
@@ -534,7 +554,7 @@ class AnalysisSessions:
                 field = port.members[0].field_name
                 if field not in step.result:
                     raise SessionError('Collection output does not locate an accepted result member.')
-                locators.append(OutputLocator(name, run.run_id, step.step_id, field, digest(step.to_dict())))
+                locators.append(OutputLocator(name, run.run_id, step.step_id, field, anchor))
         for search in sorted(searches):
             if any(output.step_id == search and output.output_key == 'matrix_path' for output in locators):
                 continue
@@ -544,8 +564,6 @@ class AnalysisSessions:
                 name += '_'
             names.add(name)
             locators.append(OutputLocator(name, run.run_id, search, 'matrix_path', digest(step.to_dict())))
-        for output in turn.retained_outputs:
-            self._validate_locator(output)
         return tuple(locators) + turn.retained_outputs
 
     def recover(self, session_id, turn_id):
@@ -557,7 +575,7 @@ class AnalysisSessions:
         """
         def change(state):
             turn = state.turn(turn_id)
-            if turn.status in {'started', 'activated', 'stale', 'failed', 'cancelled', 'planned', 'clarification'}:
+            if turn.status not in {'linked', 'ready'}:
                 return state
             try:
                 run = self._run(turn)
@@ -565,17 +583,13 @@ class AnalysisSessions:
                 if turn.status != 'linked':
                     raise SessionError('Previously completed run is unavailable.') from None
                 return state
-            result = run.to_run_result() if run.lifecycle_status.value in {
-                'SUCCEEDED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'PLANNED'} else None
-            if turn.status != 'ready':
-                if result is None:
-                    return state
-                status = ('run_succeeded' if result.status is RunStatus.SUCCEEDED else
-                          'cancelled' if result.status is RunStatus.CANCELLED else
-                          'planned' if result.status is RunStatus.PLANNED else 'failed')
-                return _replace_turn(state, replace(turn, status=status))
-            if result is None or digest(result.to_dict()) != turn.run_result_sha256:
-                raise SessionError('Completed run anchor changed.')
+            if turn.status == 'linked':
+                status = {RunLifecycleStatus.SUCCEEDED: 'run_succeeded',
+                          RunLifecycleStatus.CANCELLED: 'cancelled',
+                          RunLifecycleStatus.PLANNED: 'planned',
+                          RunLifecycleStatus.FAILED: 'failed',
+                          RunLifecycleStatus.INTERRUPTED: 'failed'}.get(run.lifecycle_status)
+                return _replace_turn(state, replace(turn, status=status)) if status else state
             for item in turn.completion_files:
                 path = Path(item.path)
                 # Completion records are metadata, not permission to read arbitrary paths.
@@ -595,7 +609,7 @@ class AnalysisSessions:
             changes = dict(revisions=state.revisions + (revision,), turns=turns)
             if valid:
                 from .scientific_context import revision_focus
-                changes.update(scientific_focus=revision_focus(self, state, revision),
+                changes.update(scientific_focus=revision_focus(self, state, revision, run),
                     active_revision_id=revision_id, generation=state.generation + 1,
                     navigation=state.navigation + (Navigation(turn_id, state.active_revision_id,
                                                                revision_id, state.generation + 1),))
@@ -619,12 +633,12 @@ class AnalysisSessions:
             revision = next((r for r in state.revisions if r.revision_id == revision_id), None)
             if revision is None:
                 raise SessionError('Unknown revision.')
-            self._validate_revision(revision)
+            run = self._validate_revision(revision)[revision.run_id]
             turn = SessionTurn(turn_id, state.active_revision_id, state.generation,
                                None, None, None, 'activated', revision_id=revision_id)
             from .scientific_context import revision_focus
             return replace(state, active_revision_id=revision_id, generation=state.generation + 1,
-                           scientific_focus=revision_focus(self, state, revision),
+                           scientific_focus=revision_focus(self, state, revision, run),
                            turns=state.turns + (turn,), navigation=state.navigation + (
                                Navigation(turn_id, state.active_revision_id, revision_id, state.generation + 1),))
         return self._store._update(session_id, change)
@@ -633,17 +647,31 @@ class AnalysisSessions:
         run = self._application.run_store.load(revision.run_id)
         if digest(run.to_run_result().to_dict()) != revision.run_result_sha256:
             raise SessionError('Revision historical run anchor changed.')
-        for output in revision.outputs:
-            self._validate_locator(output)
+        return self._validate_locators(revision.outputs, {revision.run_id: run})
 
     def _validate_locator(self, output):
-        run = self._application.run_store.load(output.run_id)
-        if run.lifecycle_status.value != 'SUCCEEDED':
-            raise SessionError('Historical locator run is not successful.')
-        step = next((s for s in run.steps if s.step_id == output.step_id), None)
-        if (step is None or digest(step.to_dict()) != output.accepted_step_sha256
-                or step.result is None or output.output_key not in step.result):
-            raise SessionError('Revision output anchor changed.')
+        self._validate_locators((output,))
+
+    def _validate_locators(self, outputs, runs=None):
+        from agent.orchestration.prior_outputs import accepted_step_digest
+        runs = {} if runs is None else runs
+        producers = {}
+        for output in outputs:
+            key = output.run_id, output.step_id
+            if key not in producers:
+                if output.run_id not in runs:
+                    runs[output.run_id] = self._application.run_store.load(output.run_id)
+                run = runs[output.run_id]
+                if run.lifecycle_status.value != 'SUCCEEDED':
+                    raise SessionError('Historical locator run is not successful.')
+                step = next((s for s in run.steps if s.step_id == output.step_id), None)
+                if step is None or step.result is None:
+                    raise SessionError('Revision output anchor changed.')
+                producers[key] = accepted_step_digest(step), step.result
+            anchor, result = producers[key]
+            if anchor != output.accepted_step_sha256 or output.output_key not in result:
+                raise SessionError('Revision output anchor changed.')
+        return runs
 
     def active_context(self, session_id, turn_id):
         """Freeze the captured revision, never the mutable active pointer."""
@@ -656,8 +684,8 @@ class AnalysisSessions:
             raise SessionError('No captured analysis revision for active context.')
         items = []
         bindings = set()
+        self._validate_locators(revision.outputs)
         for output in revision.outputs:
-            self._validate_locator(output)
             binding = binding_for_locator(output, self._application.run_store, self._application.registry)
             validate_binding(binding, store=self._application.run_store,
                              registry=self._application.registry)
@@ -762,20 +790,17 @@ class AnalysisSessions:
         # Scope failed-step operands to the previous scientific turn on
         # this captured base. They never become selected Revision outputs.
         if reuse and selected_outputs is None:
-            from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
             preceding = {i.turn_id for i in state.interactions[:state.interactions.index(matches[0])]}
             previous = next((t for t in reversed(state.turns) if t.turn_id in preceding), None)
-            if (previous and previous.status == 'failed' and previous.run_id
+            if (previous and previous.status in {'failed', 'run_succeeded'} and previous.run_id
                     and previous.base_revision_id == revision_id
                     and previous.base_generation == interaction.base_generation):
-                registry = self._application.registry
                 try:
-                    ports = failed_step_inputs(self._run(previous), registry)
+                    products = self.recoverable_outputs(state, previous.turn_id)
                 except RunNotFoundError:
-                    ports = {}
-                for step_id, port in ports:
-                    binding = bind_output(self._application.run_store, registry, previous.run_id, step_id, port)
-                    labels[binding] = f'Verified publication from the previous failed turn · {binding.tool_name} · {port}'
+                    products = ()
+                for binding in products:
+                    labels[binding] = f'Verified publication from the previous turn · {binding.tool_name} · {binding.source_port}'
                     bindings[binding] = []
         if reuse and revision_id is not None:
             count = captured.get('dialogue', {}).get('context', {}).get('revision_count', len(state.revisions))

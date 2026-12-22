@@ -153,7 +153,7 @@ def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, label
     monkeypatch.setattr(qdm.epiagent,'embed',lambda *a,**kw:np.ones((2,512)))
     result = dict(model_path='model.pth', model_sha256='model', manifest_sha256='rdi', analysis_sha256='ref')
     provenance = {'preparation':'ordered_native_tfidf'}
-    qdm.map_query(ad.read_h5ad(source),None,tmp_path,options,provenance,{'training':training},result)
+    qdm.map_query(query,ad.read_h5ad(source),None,tmp_path,options,provenance,{'training':training},result)
     mapped = ad.read_h5ad(tmp_path/'query.h5ad')
     assert set(mapped.obsm)=={qdm.QUERY_KEY}
     assert set(mapped.uns)=={'epiagent_qdm'} and not query.uns and not query.obsm
@@ -218,7 +218,7 @@ def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, label
         assert summary['key'] == 'label_agreement' and summary['population'] == 'L2 / cosine'
         assert [fields[side]['source_role'] for side in ('prediction', 'reference')] == ['L2', 'cosine']
     with pytest.raises(ValueError, match='reference label column'):
-        qdm.map_query(query,None,tmp_path,dict(options,reference_label='absent'),provenance,{'training':training},result)
+        qdm.map_query(query,query,None,tmp_path,dict(options,reference_label='absent'),provenance,{'training':training},result)
 
 
 @pytest.mark.parametrize('damage', ['none','edited_neighbor','missing_figure','manifest'])

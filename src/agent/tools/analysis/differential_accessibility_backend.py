@@ -1144,6 +1144,10 @@ def _validate_temporary_artifact(
         raise _error(
             "ARTIFACT_WRITE_FAILED", "Temporary DA artifact could not be reopened."
         ) from exc
+    _validate_artifact(observed, expected, preparation)
+
+
+def _validate_artifact(observed, expected, preparation):
     try:
         if (
             observed.X is not None
@@ -1360,7 +1364,7 @@ def _compact_result(preparation, backend, output_path, artifact_sha256,
     }
 
 
-def verify_completion(arguments: Mapping[str, object], result: Mapping[str, object]) -> None:
+def verify_completion(arguments: Mapping[str, object], result: Mapping[str, object]) -> dict:
     """Check native publication and exact input association, without running R.
 
     The independent scientific oracle remains an explicit qualification tool.
@@ -1410,7 +1414,7 @@ def verify_completion(arguments: Mapping[str, object], result: Mapping[str, obje
         production_script_sha256=script_sha, analysis_sha256=identity, digests=digests,
         version=version)
     expected = _build_artifact(preparation, backend, expected_provenance)
-    _validate_temporary_artifact(path, expected, preparation)
+    _validate_artifact(artifact, expected, preparation)
     compact = _compact_result(preparation, backend, path, result["da_sha256"],
                               script_sha, identity, version=version)
     if _json_value(result) != _json_value(compact):
@@ -1418,6 +1422,7 @@ def verify_completion(arguments: Mapping[str, object], result: Mapping[str, obje
     if (_m81_file_sha256(path) != result["da_sha256"]
             or _m81_file_sha256(Path(preparation.pseudobulk_path)) != preparation.pseudobulk_sha256):
         raise ValueError("Scientific input or output changed during completion checks.")
+    return {key: provenance[key] for key in ("comparison", "filter", "normalization", "statistical_test")}
 
 
 __all__ = [

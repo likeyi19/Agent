@@ -287,7 +287,7 @@ def _init_ccre_emb(
 ) -> torch.Tensor:
     emb = nn.Embedding(vocab_size, emb_dim)
     emb.weight.data[:ccre_offset] = source_weight[:ccre_offset]
-    return emb.weight.detach().cpu().clone()
+    return emb.weight.detach().cpu()
 
 
 def _init_seq_emb(
@@ -300,7 +300,7 @@ def _init_seq_emb(
     emb = nn.Embedding(vocab_size, emb_dim)
     emb.weight.data[:ccre_offset] = source_weight[:ccre_offset]
     emb.weight.data[ccre_offset:] = seq_embeddings
-    return emb.weight.detach().cpu().clone()
+    return emb.weight.detach().cpu()
 
 
 def _init_signal_decoder(
@@ -310,8 +310,8 @@ def _init_signal_decoder(
     decoder = nn.Linear(emb_dim, num_ccres)
 
     return {
-        "signal_decoder.weight": decoder.weight.detach().cpu().clone(),
-        "signal_decoder.bias": decoder.bias.detach().cpu().clone(),
+        "signal_decoder.weight": decoder.weight.detach().cpu(),
+        "signal_decoder.bias": decoder.bias.detach().cpu(),
     }
 
 
@@ -544,7 +544,7 @@ def _init_seq_emb_for_joint(
     emb = nn.Embedding(vocab_size, emb_dim)
     emb.weight.data[:ccre_offset] = source_weight[:ccre_offset]
 
-    return emb.weight.detach().cpu().clone()
+    return emb.weight.detach().cpu()
 
 
 def _copy_reference_params_to_joint(

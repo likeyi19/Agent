@@ -25,12 +25,16 @@ def source(tmp_path):
 @pytest.fixture
 def simulated(monkeypatch):
     calls = []
-    def native(self, args, stage, matrix):
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+    def native(self, args, stage, matrix, *, direct_input=None):
         calls.append(args)
-        a = ad.read_h5ad(stage / 'input.h5ad')
+        a = ad.read_h5ad(direct_input['path']) if direct_input else matrix
         a.X.data[:] = 1
-        a.write_h5ad(stage / 'result.h5ad')
-        return dict(completion='succeeded', versions={self.package: 'SIMULATED'}, implementation=[],
+        a.uns['matrix_semantics'] = 'binary_accessibility'
+        if direct_input:
+            a.write_h5ad(stage / 'result.h5ad')
+        return dict(n_cells=a.n_obs, n_features=a.n_vars, completion='succeeded', versions={self.package: 'SIMULATED'}, implementation=[],
             native_output_type='NoneType', result_slots=['X'], measurement='binary_accessibility')
     monkeypatch.setattr(owner.MatrixPackage, 'native', native)
     return calls
@@ -41,8 +45,7 @@ def test_axes_measurement_and_managed_copy(source, tmp_path, storage):
     a = ad.read_h5ad(source['input_path'])
     a.X = {'dense': a.X.toarray(), 'csr': a.X, 'csc': a.X.tocsc()}[storage]
     a.write_h5ad(source['input_path']); before = Path(source['input_path']).read_bytes()
-    stage = tmp_path / 'stage'; stage.mkdir()
-    prepared, effective = owner.prepare_input(source, stage)
+    prepared, effective = owner.prepare_input(source)
     assert prepared.obs_names.tolist() == ['002', '001']
     assert prepared.var_names.tolist() == ['03', '01', '02']
     assert effective['matrix_semantics'] == 'peak_counts'
@@ -53,13 +56,12 @@ def test_axes_measurement_and_managed_copy(source, tmp_path, storage):
 
 def test_layer_measurement_and_supplied_declarations_remain_distinct(source, tmp_path):
     a = ad.read_h5ad(source['input_path']); a.layers['other'] = a.X.copy(); a.write_h5ad(source['input_path'])
-    stage = tmp_path / 'stage'; stage.mkdir()
-    _, effective = owner.prepare_input(dict(source, count_slot='other'), stage)
+    _, effective = owner.prepare_input(dict(source, count_slot='other'))
     assert effective['matrix_semantics'] == 'unspecified_retained_measurement'
-    retained, effective = owner.prepare_input(dict(source, matrix_semantics='insertion_counts'), stage)
+    retained, effective = owner.prepare_input(dict(source, matrix_semantics='insertion_counts'))
     assert retained.uns['matrix_semantics'] == effective['matrix_semantics'] == 'peak_counts'
     assert effective['_source_declarations']['matrix_semantics'] == 'peak_counts'
-    a, effective = owner.prepare_input(dict(source, count_slot='other', matrix_semantics='insertion_counts'), stage)
+    a, effective = owner.prepare_input(dict(source, count_slot='other', matrix_semantics='insertion_counts'))
     assert effective['count_slot'] == 'layers/other' and a.uns['matrix_semantics'] == 'insertion_counts'
 
 
@@ -90,9 +92,8 @@ def test_signed_numeric_values_reach_the_native_function(source, tmp_path, funct
     a = ad.read_h5ad(source['input_path'])
     a.X = a.X.astype(float); a.X.data[0] = -.5
     a.uns['matrix_semantics'] = 'transformed_numeric'; a.write_h5ad(source['input_path'])
-    stage = tmp_path / 'stage'; stage.mkdir()
     args = dict(source, function_name=function)
-    prepared, _ = owner.prepare_input(args, stage)
+    prepared, _ = owner.prepare_input(args)
     assert prepared.X.data[0] == -.5
 
 
@@ -133,9 +134,11 @@ def test_r_exchange_preserves_quotes_na_and_numeric_text_ids(source, tmp_path, m
     a.write_h5ad(source['input_path'])
     runtime = tmp_path / 'runtimes/signac-1/env/bin/Rscript'; runtime.parent.mkdir(parents=True)
     runtime.write_text('simulated executable identity')
+    runtime.chmod(0o700)
     monkeypatch.setenv('AGENT_SIGNAC_RSCRIPT', str(runtime))
     def run(command, log, **unused):
         request_path = Path(command[-1]); req = json.loads(request_path.read_text()); stage = request_path.parent
+        assert not list(stage.rglob('*.h5ad'))
         assert (stage / 'cells.tsv').read_text().splitlines() == ['cell_id', '"cell"', 'NA']
         assert (stage / 'features.tsv').read_text().splitlines() == ['feature_id', '"peak"', 'NA', '001']
         pd.DataFrame({'feature_id': ['001', 'NA', '"peak"'], 'count': [1., 2., 3.], 'percentile': [.3, .6, 1.]}).to_csv(
@@ -167,13 +170,46 @@ def test_integrity_recovery_no_retry_and_original_bytes(source, simulated):
         owner.EPISCANPY.verify_publication(result['manifest_path'], expected_sha256=result['manifest_sha256'])
 
 
+def test_native_verification_establishes_and_reuses_proof(source, simulated):
+    from agent.tools.data.authority_context import VerificationContext, authority_operation
+    from agent.tools.scientific_authority import issue
+
+    package = owner.EPISCANPY
+    identity = 'a' * 64
+    result = package.execute(source, identity)
+    context = VerificationContext()
+    context.register_execution(package.KIND, source['output_dir'], identity)
+    with authority_operation(context):
+        package.verify_result(source, result)
+        issue(context, package.TOOL, source, result, identity)
+        Path(source['input_path']).unlink()
+        package.verify_result(source, result)
+        with authority_operation(VerificationContext()), pytest.raises(FileNotFoundError):
+            package.verify_result(source, result)
+        Path(result['matrix_path']).write_bytes(b'corrupt')
+        with pytest.raises(ValueError):
+            package.verify_result(source, result)
 
 
-def test_axis_substitution_cannot_publish(source, monkeypatch):
-    def corrupt(self, args, stage, matrix):
-        matrix.obs_names = ['wrong1', 'wrong2']; matrix.write_h5ad(stage / 'result.h5ad')
-        return {}
-    monkeypatch.setattr(owner.MatrixPackage, 'native', corrupt)
+def test_layer_transform_cannot_change_retained_x(source, matrix_worker):
+    data = ad.read_h5ad(source['input_path'])
+    data.layers['counts'] = data.X.copy()
+    data.write_h5ad(source['input_path'])
+
+    def corrupt(matrix):
+        matrix.X.data[0] += 1
+        return matrix, dict(result_slots=['layers.counts'])
+
+    matrix_worker(corrupt)
+    with pytest.raises(ValueError, match='changed source X'):
+        owner.SCANPY.execute(dict(source, function_name='pp.log1p', kwargs={'layer': 'counts'}))
+
+
+def test_axis_substitution_cannot_publish(source, matrix_worker):
+    def corrupt(matrix):
+        matrix.obs_names = ['wrong1', 'wrong2']
+        return matrix, {}
+    matrix_worker(corrupt)
     with pytest.raises(ValueError, match='ordered input axes'):
         owner.EPISCANPY.execute(source, 'exact')
     assert not (Path(source['output_dir']) / 'manifest.json').exists()
@@ -270,13 +306,12 @@ def test_lsi_preserves_native_layer_values_without_numerical_prevalidation(sourc
     a.X = -a.X.astype(float)
     a.uns['matrix_semantics'] = 'signed_transformed'
     a.write_h5ad(source['input_path'])
-    stage = tmp_path / 'stage'; stage.mkdir()
     args = dict(source, function_name='pp.lsi')
-    prepared, _ = owner.prepare_input(args, stage)
+    prepared, _ = owner.prepare_input(args)
     assert np.any(prepared.X.data < 0)
     np.testing.assert_array_equal(prepared.layers['tf-idf'].data, a.layers['tf-idf'].data)
     a.layers['tf-idf'].data[0] = np.nan; a.write_h5ad(source['input_path'])
-    prepared, _ = owner.prepare_input(args, stage)
+    prepared, _ = owner.prepare_input(args)
     assert np.isnan(prepared.layers['tf-idf'].data[0])
 
 
@@ -297,26 +332,24 @@ def test_slot_consumers_do_not_require_count_eligibility(source,tmp_path,functio
     a = ad.read_h5ad(source['input_path']); a.X = -a.X.astype(float); a.uns.clear()
     if function == 'pp.lsi': a.layers[key] = -a.X
     else: a.obsm[key] = np.array([[1.,-2.],[3.,4.]])
-    a.write_h5ad(source['input_path']); stage=tmp_path/'stage';stage.mkdir()
+    a.write_h5ad(source['input_path'])
     args=dict(source,function_name=function,kwargs={} if function=='pp.lsi' else {'use_rep':key})
-    prepared,effective=owner.prepare_input(args,stage)
+    prepared,effective=owner.prepare_input(args)
     assert np.any(prepared.X.data < 0)
     assert effective['matrix_semantics']=='unspecified_retained_measurement'
 
 @pytest.mark.parametrize('tamper', [False, True])
-def test_lsi_retained_unconsumed_nan_is_not_a_computation_input(source, monkeypatch, tamper):
+def test_lsi_retained_unconsumed_nan_is_not_a_computation_input(source, matrix_worker, tamper):
     a = ad.read_h5ad(source['input_path'])
     a.layers['tf-idf'] = a.X.astype(float)
     a.X = a.X.astype(float); a.X.data[0] = np.nan
     a.write_h5ad(source['input_path'])
-    def native(self, args, stage, matrix):
-        output = ad.read_h5ad(stage / 'input.h5ad')
+    def native(output):
         if tamper: output.X.data[-1] += 1
         output.obsm['X_lsi'] = np.ones((output.n_obs, 1))
-        output.write_h5ad(stage / 'result.h5ad')
-        return dict(completion='succeeded', versions={'epiScanpy':'SIMULATED'}, implementation=[],
+        return output, dict(completion='succeeded', versions={'epiScanpy':'SIMULATED'}, implementation=[],
             native_output_type='NoneType', result_slots=['obsm.X_lsi'], measurement='retained_input')
-    monkeypatch.setattr(owner.MatrixPackage, 'native', native)
+    matrix_worker(native)
     args = dict(source, function_name='pp.lsi')
     if tamper:
         with pytest.raises(ValueError, match='changed source X'):
@@ -331,11 +364,10 @@ def test_embedding_consumers_validate_only_selected_dimensions(source, tmp_path,
     a = ad.read_h5ad(source['input_path'])
     a.obsm['provided'] = np.array([[1., np.nan], [3., np.nan]])
     a.write_h5ad(source['input_path'])
-    stage = tmp_path / 'stage'; stage.mkdir()
     args = dict(source, function_name=function, kwargs={'use_rep':'provided', 'use_dims':use_dims})
-    prepared, _ = owner.prepare_input(args, stage)
+    prepared, _ = owner.prepare_input(args)
     assert np.isnan(prepared.obsm['provided'][:, 1]).all()
-    prepared, _ = owner.prepare_input(dict(args, kwargs={'use_rep':'provided', 'use_dims':[1]}), stage)
+    prepared, _ = owner.prepare_input(dict(args, kwargs={'use_rep':'provided', 'use_dims':[1]}))
     assert np.isnan(prepared.obsm['provided'][:, 1]).all()
 
 
@@ -383,7 +415,6 @@ def test_pairwise_source_binding_and_rectangular_download(source,tmp_path,monkey
     assert bound.execution_inputs['input_path']==source['input_path'] and bound.execution_inputs['second_path']==str(other)
     def native(self,args,stage,matrix):
         matrix.uns['Signac_pairwise']=dict(values=np.array([[.2],[.7]]),row_cells=matrix.obs_names.to_numpy(dtype=str),column_cells=np.array(['002']),function_name='Jaccard')
-        matrix.write_h5ad(stage/'result.h5ad')
         return dict(completion='succeeded',versions={'Signac':'SIMULATED'},implementation=[],native_output_type='matrix',result_slots=['uns.Signac_pairwise'])
     monkeypatch.setattr(owner.MatrixPackage,'native',native)
     root=tmp_path/'workspace';args=dict(bound.execution_inputs,function_name='Jaccard',output_dir=str(root/'runs'/ManagedWorkspace.run_digest('pair:run')/'scientific'))

@@ -1526,8 +1526,6 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                 required.remove(result['model_path'])
             else:
                 required.add(str(path.parent/'training.json'))
-        if tool == RDI_INFER:
-            required.add(str(path.parent/'matching.h5ad'))
         if tool == PT_PREDICT:
             required.add(str(path.parent/'decoder.tsv.gz'))
         model_files = [row for row in manifest['files'] if row['path'] in required]
@@ -1578,8 +1576,6 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     frequency = Path(bindings['frequency']['path'])
     vocabulary = bindings['vocabulary']
     resources = [row for row in entry['files'] if not saved or row['path'] != bindings['checkpoint']['path']]
-    if tool == RDI_INFER and options['zero_shot']:
-        resources.append(bindings['checkpoint'])
     sources.update(row['path'] for row in resources)
     if tool == PT_TRAIN:
         pt_annotations = perturbation_panel.training_resources(catalog)
@@ -1639,27 +1635,47 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     input_sha = pins.get(args.get('input_path'))
     if tool in HUMAN_ONLY and (method, species, options['assembly']) != ('epiagent', 'human', 'hg38'):
         raise ValueError('This operation requires human hg38 EpiAgent')
-    if tool in ko.TOOLS and input_sha is None:
-        data,route,measured_source,measured_sha = None,'accepted_study',None,None
-    elif tool in HUMAN_ONLY and tool not in ko.TOOLS and options['matrix_semantics'] == 'native_tfidf':
-        from agent.tools.models.epiagent_rdi import preprocessed_input
-        data = preprocessed_input(args['input_path'], vocabulary, dict(resource, id=resource_id), options['assembly'])
-        route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
-    else:
-        data, route, measured_source, measured_sha = measured_input(args['input_path'],input_sha,vocabulary,
-            assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(), declared_measurement=options.get('matrix_semantics'),
-            in_memory_counts=tool in (*ko.TOOLS, QDM, OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT))
-    if measured_source is not None and measured_source not in sources:
-        before.update(snapshots([measured_source]))
-        extra = file_pins([measured_source])[0]
-        if extra['sha256'] != measured_sha:
-            raise ValueError('Accepted fragment source changed')
-        source_pins = sorted([*source_pins,extra],key=lambda pin:pin['path'])
     if saved and (tool != EMBED or species_match(saved.get('species', species),species)):
         identities = saved.get('resources', {})
         if any(identities.get(name,{}).get('sha256',saved.get(name+'_sha256',row['sha256'])) != row['sha256']
                for name,row in bindings.items() if name in ('vocabulary','frequency','filter')):
             raise ValueError('Query requires the exact training preprocessing resources')
+
+    def include_source(name, expected):
+        if name not in pins:
+            before.update(snapshots([name]))
+            pin, = file_pins([name])
+            source_pins.append(pin)
+            source_pins.sort(key=lambda row: row['path'])
+            pins[name] = pin['sha256']
+        if pins[name] != expected:
+            raise ValueError('Selected scientific source changed')
+
+    # Only products that augment the original H5AD need its layers and representations.
+    original = ad.read_h5ad(args['input_path']) if tool in (PREDICT, RDI, RDI_INFER, QDM) else None
+    measured_source = matching_path = None
+    if tool == RDI_INFER and not external:
+        from agent.tools.models.epiagent_rdi import matching_source
+        measured_source = matching_source(original, input_sha, options, manifest, current())
+    if measured_source:
+        matching_path = str(Path(options['trained_model_path']).parent / 'matching.h5ad')
+        member, = (row for row in manifest['files'] if row['path'] == matching_path)
+        include_source(matching_path, member['sha256'])
+        data, route, measured_sha = original, saved['preparation'], saved['measured_source_sha256']
+    elif tool in ko.TOOLS and input_sha is None:
+        data, route, measured_sha = None, 'accepted_study', None
+    elif tool in HUMAN_ONLY and tool not in ko.TOOLS and options['matrix_semantics'] == 'native_tfidf':
+        from agent.tools.models.epiagent_rdi import validate_preprocessed_input
+        data = original if original is not None else ad.read_h5ad(args['input_path'])
+        validate_preprocessed_input(data, vocabulary, resource, options['assembly'])
+        route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
+    else:
+        data, route, measured_source, measured_sha = measured_input(args['input_path'], input_sha, vocabulary,
+            assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
+            declared_measurement=options.get('matrix_semantics'), original=original)
+
+    if measured_source is not None:
+        include_source(measured_source, measured_sha)
     if tool == QDM:
         options['explicit_inference'] = {key:args[key] for key in ('max_length','batch_size','seed','is_random','device')
                                          if args.get(key) is not None}
@@ -1763,11 +1779,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             second=options['state_b_input_path']
             other, other_route, other_source, other_sha=measured_input(second,pins[second],vocabulary,
                 assembly=options['assembly'],reference_assembly=resource['assembly'],context=current(),
-                declared_measurement=options['state_b_matrix_semantics'],in_memory_counts=True)
-            if other_source not in {r['path'] for r in source_pins}:
-                extra, = file_pins([other_source])
-                if extra['sha256']!=other_sha: raise ValueError('State B fragment source changed')
-                source_pins=sorted([*source_pins,extra],key=lambda r:r['path'])
+                declared_measurement=options['state_b_matrix_semantics'])
+            include_source(other_source, other_sha)
             provenance['state_b_source']=dict(source_sha256=pins[second],measurement_source_sha256=other_sha,
                                               preparation=other_route,state_column=options.get('state_column'))
             data=ko.combine_states(data,other,options)
@@ -1797,13 +1810,14 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             n_cells = epiagent_pt.predict(data, checkpoint, frequency, root, options, provenance, bindings, saved, ref['path'])
     elif tool in (RDI,RDI_TRAIN):
         from agent.tools.models.epiagent_rdi import integrate
-        record = integrate(data, checkpoint, frequency, root, options, provenance, bindings, train_only=tool==RDI_TRAIN)
+        record = integrate(data, checkpoint, frequency, root, options, provenance, bindings, train_only=tool==RDI_TRAIN, original=original)
     elif tool == RDI_INFER:
         from agent.tools.models.epiagent_rdi import reference_embeddings
-        reference = reference_embeddings(data, checkpoint, frequency, root, options, provenance, bindings, saved)
+        reference = reference_embeddings(data, original, checkpoint, frequency, root, options, provenance,
+                                         bindings, saved, matching_path, include_source)
     elif tool == QDM:
         from agent.tools.models.epiagent_qdm import map_query
-        map_query(data, frequency, root, options, provenance, manifest, result)
+        map_query(data, original, frequency, root, options, provenance, manifest, result)
     elif method == 'epiagent':
         if classifier:
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training, config=saved and saved.get("architecture"))
@@ -1811,32 +1825,33 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             model = epiagent.load_model(checkpoint, device, continuous=tool == IMPUTE, config=saved and saved.get("architecture"))
         if tool == EMBED:
             phase('preparing_data')
-        counts, sentences = epiagent.prepare(data, frequency, continuous=continuous)
+        prepared, sentences = epiagent.prepare(data, frequency, continuous=continuous)
+        if tool not in (TRAIN, DI, IMPUTE):
+            del prepared
     elif classifier and not training:
         model = epizoo.load_classifier(checkpoint, (saved or resource)['architecture'], classes, device)
     elif saved:
         model = epizoo.load_trained_model(checkpoint, saved['architecture'], saved.get('lora'),
-            device, continuous=continuous, cancer=cancer_model, sha256=pins[str(checkpoint)])
-        if precision:
-            model.to(dtype=getattr(torch,precision))
-            provenance['model_dtype'] = precision
+            device, continuous=continuous, cancer=cancer_model, sha256=pins[str(checkpoint)],
+            dtype=getattr(torch, precision) if precision else None)
         if cancer_model and model.cfg.num_cancer_types != len(saved['cancer_label_mapping']):
             raise ValueError('Cancer labels differ from the embedding axis.')
     elif cancer_model:
-        model = epizoo.initialize_cancer_model(checkpoint, len(provenance['cancer_label_mapping']), device)
+        model = epizoo.initialize_cancer_model(checkpoint, len(provenance['cancer_label_mapping']), device,
+                                               verified_sha256=pins[str(checkpoint)])
     else:
-        if precision is None:
-            model = epizoo.load_model(checkpoint, device='cpu' if training else device, verified_sha256=pins[str(checkpoint)])
-        else:
-            model = epizoo.load_model(checkpoint, device=device, dtype=getattr(torch, precision), verified_sha256=pins[str(checkpoint)])
-            provenance['model_dtype'] = precision
+        model = epizoo.load_model(checkpoint, device='cpu' if training else device,
+                                  dtype=getattr(torch, precision) if precision else torch.float32,
+                                  verified_sha256=pins[str(checkpoint)])
         if classifier:
             model = epizoo.supervised_from_backbone(model, len(classes))
         elif continuous:
             model = epizoo.imputation_from_backbone(model)
+    if precision:
+        provenance['model_dtype'] = precision
     if method == 'epizoo' and (classifier or tool == IMPUTE):
-        sentences, counts = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
-                                                     bindings, continuous=continuous)
+        sentences, prepared = epizoo.prepare_sentences(data, epizoo._normalize_species(species),
+                                                       bindings, continuous=continuous)
     if training and tool not in (RDI, RDI_TRAIN, OSP_TRAIN, PT_TRAIN):
         if method=='epiagent':
             from agent.tools.models.training_checkpoint import attach
@@ -1861,12 +1876,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                 val, val_route, val_source, val_sha = measured_input(val_path,pins[val_path],vocabulary,
                     assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
                     declared_measurement=options.get('validation_matrix_semantics'))
-                if val_source not in sources:
-                    pin, = file_pins([val_source])
-                    if pin['sha256'] != val_sha:
-                        raise ValueError('Validation fragment ancestry changed')
-                    source_pins = sorted([*source_pins,pin],key=lambda item:item['path'])
-                val_sentences, _ = epizoo.prepare_sentences(val, epizoo._normalize_species(species), bindings)
+                include_source(val_source, val_sha)
+                val_sentences, _ = epizoo.prepare_sentences(val, epizoo._normalize_species(species), prepared)
                 label_index = {v:i for i,v in enumerate(classes)}
                 val_labels = val.obs[options['validation_label_column'] or options['label_column']]
                 if not val_labels.isin(classes).all():
@@ -1883,7 +1894,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             record['architecture'] = model.config.to_dict()
             if options['scheduler'] is not None:
                 kwargs['scheduler'] = options['scheduler']
-            trained_model = epiagent.fine_tune(model, counts, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
+            trained_model = epiagent.fine_tune(model, prepared, sentences, root, steps=options['steps'], continuous=continuous, **common, **kwargs)
             record['training_config'] = dict(trained_model._agent_training_config, alpha_for_CCA=1)
         else:
             lora = training_strategy(options['strategy'] or (FULL_STRATEGY if continuous or cancer_model else None))
@@ -1904,9 +1915,6 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         record.update(requested_iterations=options['steps'], **trained_model.training_observations)
         write(root / 'training.json', record)
     elif tool == PREDICT:
-        original = ad.read_h5ad(args['input_path'])
-        if not original.obs_names.equals(data.obs_names):
-            raise ValueError('Query and prepared cells differ')
         use_filter = official if options['filter_rare'] is None else options['filter_rare']
         if use_filter and not official:
             raise ValueError('Rare-class filtering requires an official classifier')
@@ -1923,19 +1931,19 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             provenance['output_feature_axis_sha256'] = feature_axis_sha
         if method == 'epizoo':
             provenance['filter_sha256'] = bindings['filter']['sha256']
-        prediction.reconstruct(root/DATA_FILES[tool], data, model, counts, sentences, provenance,
+        prediction.reconstruct(root/DATA_FILES[tool], data, model, prepared, sentences, provenance,
             mode=options['feature_mode'], top_n=options['top_n'],
             features=selected_features if feature_axis is not None else options['features'],
             embeddings=options['embeddings'])
     elif tool == EMBED:
         if method == 'epiagent':
             values = epiagent.embed(model, sentences, **common)
+            if values.ndim != 2 or len(values) != data.n_obs or not np.isfinite(values).all():
+                raise ValueError('Invalid ordered cell representation')
         else:
             values = epizoo.embed_cells(model, data, species=species, resources_dir=bindings,
                                         random_sample=True, random_seed=seed, show_progress=False,
                                         cancer_type_ids=cancer_ids, **common).embeddings
-        if values.ndim != 2 or len(values) != data.n_obs or not np.isfinite(values).all():
-            raise ValueError('Invalid ordered cell representation')
         phase('saving_result')
         h5ad_provenance = dict(provenance)
         if cancer_model:

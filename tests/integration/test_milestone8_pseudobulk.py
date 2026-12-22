@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import anndata as ad
 import numpy as np
 import pandas as pd
+import pytest
 from scipy import sparse
 
 from agent.application import ApplicationStatus, ResearchAgentApplication
@@ -246,3 +247,53 @@ def _pseudobulk_planner():
         def complete(self, **kwargs):
             return json.dumps(dict(schema_version=3, status='plan', steps=steps, reason=None))
     return LLMPlanner(Model(), wire_mode=PlanningWireMode.V3)
+
+
+@pytest.mark.parametrize("publisher", ["_publish_report", "_publish_visualizations"])
+def test_verified_bulk_survives_presentation_failure_without_reexecution(tmp_path, monkeypatch, publisher):
+    from agent.application import InteractiveAgentApplication, service
+    from agent.application.matrix_delivery import MatrixDeliveryError
+    from agent.application.session_state import OutputSelection
+    from agent.orchestration.prior_outputs import validate_binding
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools.analysis import replicate_pseudobulk as bulk
+    from agent.orchestration import verifier
+    from agent.report import evidence
+
+    source = _raw(tmp_path / "raw.h5ad")
+    app = ResearchAgentApplication(tmp_path / "work", planner=_pseudobulk_planner())
+    reader = InteractiveAgentApplication(tmp_path / "work", model_profiles=(), default_profile_id=None)
+    app.sessions.create("analysis")
+    production = Mock(wraps=bulk._production_aggregate)
+    check = Mock(wraps=verifier._independent_pseudobulk_sum)
+    prepare = Mock(wraps=evidence._prepare_evidence)
+    monkeypatch.setattr(bulk, "_production_aggregate", production)
+    monkeypatch.setattr(verifier, "_independent_pseudobulk_sum", check)
+    monkeypatch.setattr(evidence, "_prepare_evidence", prepare)
+    with monkeypatch.context() as failure:
+        failure.setattr(service, publisher, Mock(side_effect=OSError("presentation failure")))
+        state = app.sessions.run("analysis", "first", AgentRequest("work", "Build counts", _inputs(source)),
+            [OutputSelection("counts", "bulk", "pseudobulk_path")], expected_generation=0)
+    turn = state.turn("first")
+    assert turn.status == "run_succeeded" and not state.revisions
+    assert production.call_count == check.call_count == prepare.call_count == 1
+    binding, = app.sessions.recoverable_outputs(state, turn.turn_id)
+    step = validate_binding(binding, store=app.run_store, registry=app.registry)
+    assert step.step_id == "bulk"
+    handle, = reader.scientific_artifacts_for_turn("analysis", "first")
+    assert handle.revision_id is None and handle.sha256 == step.result["pseudobulk_sha256"]
+    with reader.prepare_turn_scientific_artifact("analysis", "first", handle.handle) as saved:
+        target = tmp_path / "download.h5ad"
+        target.write_bytes(b"".join(saved.iter_chunks()))
+    assert ad.read_h5ad(target).shape == (2, 3)
+    path = Path(step.result["pseudobulk_path"])
+    original = path.read_bytes()
+    path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    with pytest.raises(MatrixDeliveryError):
+        reader.prepare_turn_scientific_artifact("analysis", "first", handle.handle)
+    with pytest.raises(AuthorityError):
+        validate_binding(binding, store=app.run_store, registry=app.registry)
+    path.write_bytes(original)
+    recovered = app.sessions.complete_presentation("analysis", "first")
+    assert recovered.turn("first").status == "activated"
+    assert production.call_count == 1 and check.call_count == prepare.call_count == 2

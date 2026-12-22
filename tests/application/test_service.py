@@ -826,3 +826,66 @@ def test_llm_plan_only_resume_preserves_plan_without_provider(
     assert lifecycle.run_store.load(first.run_id) == before
     assert model.calls == 1
     assert calls == []
+
+
+def test_metrics_composed_once_and_revalidated_on_independent_read(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from agent.report import analysis_report, evidence, visualization
+    from agent.tools.analysis import clustering_evaluation
+
+    source = tmp_path / "source.h5ad"
+    ad.AnnData(sparse.eye(4, format="csr"), obs=pd.DataFrame(
+        dict(labels=["a", "b", "b", "a"], groups=["1", "1", "2", "2"]),
+        index=list("abcd"))).write_h5ad(source)
+
+    class Planner:
+        def plan(self, request, registry):
+            step = PlanStep("metrics", "evaluate_cell_clustering",
+                dict(analysis_path=str(source), reference_h5ad_path=str(source),
+                     label_key="labels", cluster_key="groups", output_dir=request.inputs["output_dir"]))
+            return AgentPlan("plan", request.request_id, "fixture", (step,))
+
+    def count(owner, name):
+        mock = Mock(wraps=getattr(owner, name))
+        monkeypatch.setattr(owner, name, mock)
+        return mock
+
+    scores = count(clustering_evaluation, "_cluster_scores")
+    prepare = count(evidence, "_prepare_evidence")
+    figures = count(visualization, "_derive_figure_projections")
+    project = count(analysis_report, "_project_report")
+    app = ResearchAgentApplication(tmp_path / "workspace", planner=Planner())
+    result = app.run(AgentRequest("fresh", "Evaluate clustering", {}))
+    assert result.status is ApplicationStatus.SUCCEEDED
+    assert scores.call_count == 2  # Native calculation and independent scientific check.
+    assert prepare.call_count == figures.call_count == project.call_count == 1
+
+    def verify():
+        return analysis_report.verify_analysis_report(result.run_result, result.evidence.path,
+            Path(result.report.path).with_name("report_manifest.json"),
+            visualization=result.visualization.path, registry=app.registry)
+
+    assert verify().passed
+    assert scores.call_count == 3
+    assert prepare.call_count == figures.call_count == project.call_count == 2
+    manifest = Path(result.visualization.path)
+    original = manifest.read_bytes()
+    forged = json.loads(original)
+    forged["source"]["run_id"] = "other:run"
+    manifest.write_text(json.dumps(forged, sort_keys=True, separators=(",", ":")))
+    assert not verify().passed
+    manifest.write_bytes(original)
+    Path(result.run_result.steps[0].result["report_path"]).write_bytes(b"{}")
+    assert not verify().passed
+    assert app.resume(result.run_id).status is ApplicationStatus.FAILED
+
+    complete = app._complete
+
+    def change_after_execution(*args, **kwargs):
+        source.write_bytes(b"changed")
+        return complete(*args, **kwargs)
+
+    monkeypatch.setattr(app, "_complete", change_after_execution)
+    changed = app.run(AgentRequest("drift", "Evaluate again", {}))
+    assert changed.status is ApplicationStatus.FAILED
+    assert changed.error.stage is ApplicationStage.EVIDENCE and changed.report is None

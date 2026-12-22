@@ -243,9 +243,8 @@ class FileSessionStore:
                     raise SessionConflictError('Associated run cannot change.')
                 if old.status in {'activated', 'stale', 'failed', 'cancelled', 'planned', 'clarification'} and old != new:
                     raise SessionConflictError('Completed turn is immutable.')
-                if old.completion_files and old != new and (
-                        old.completion_files != new.completion_files
-                        or old.run_result_sha256 != new.run_result_sha256):
+                if (old.run_result_sha256 and old.run_result_sha256 != new.run_result_sha256
+                        or old.completion_files and old.completion_files != new.completion_files):
                     raise SessionConflictError('Application completion cannot change.')
             if after != before:
                 self._write(after)

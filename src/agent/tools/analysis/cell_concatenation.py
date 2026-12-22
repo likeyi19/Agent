@@ -48,6 +48,7 @@ def concat_cells(input_paths, output_dir, **options):
 
 def _execute(values, execution_identity):
     import anndata as ad
+    import h5py
     from . import peak_h5ad
 
     args = arguments(values)
@@ -62,8 +63,11 @@ def _execute(values, execution_identity):
     before = snapshots(paths)
     inputs = []
     for path in paths:
-        peak_h5ad.inspect(path, require_matrix=False, storage_only=True, max_logical_bytes=None)
-        inputs.append(ad.read_h5ad(path))
+        with h5py.File(path, 'r') as handle:
+            peak_h5ad.inspect(handle, require_matrix=False, storage_only=True, max_logical_bytes=None)
+            # AnnData's file reader handles legacy roots without a declared codec.
+            inputs.append(ad.io.read_elem(handle) if handle.attrs.get('encoding-type') == 'anndata'
+                          else ad.read_h5ad(path))
     counts = [x.shape for x in inputs]
     if suggested := options.pop('source_label', None):
         if 'label' not in options and any(suggested in x.obs for x in inputs):

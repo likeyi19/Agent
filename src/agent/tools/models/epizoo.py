@@ -6,7 +6,6 @@ does not reimplement the backend's scientific transformations or model logic.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
@@ -75,10 +74,6 @@ class _SpeciesConfig:
     def token_min(self) -> int:
         return 4 + self.species_offset
 
-    @property
-    def token_max(self) -> int:
-        return self.token_min + self.retained_ccres - 1
-
 
 HUMAN_CONFIG = _SpeciesConfig(
     name="human",
@@ -127,9 +122,6 @@ class _Resources:
 
 @dataclass(frozen=True)
 class _EpiZooBackend:
-    compute_tfidf: Any
-    filter_cCREs: Any
-    generate_cell_sentences: Any
     InferenceCellDataset: Any
     inference_collate_fn: Any
     extract_cell_embeddings: Any
@@ -142,7 +134,6 @@ def _get_backend() -> _EpiZooBackend:
     """Import EpiZoo lazily so validation-only callers do not initialize CUDA."""
 
     try:
-        processing = import_module("epizoo.data.processing")
         datasets = import_module("epizoo.data.datasets")
         embeddings = import_module("epizoo.inference.embeddings")
         models = import_module("epizoo.models.epizoo")
@@ -154,9 +145,6 @@ def _get_backend() -> _EpiZooBackend:
         ) from exc
 
     return _EpiZooBackend(
-        compute_tfidf=processing.compute_tfidf,
-        filter_cCREs=processing.filter_cCREs,
-        generate_cell_sentences=processing.generate_cell_sentences,
         InferenceCellDataset=datasets.InferenceCellDataset,
         inference_collate_fn=datasets.inference_collate_fn,
         extract_cell_embeddings=embeddings.extract_cell_embeddings,
@@ -247,7 +235,7 @@ def _checkpoint_bytes_snapshot(path: Path) -> Iterator[tuple[Path, str]]:
             yield Path(snapshot.name), digest.hexdigest()
 
 
-def _unwrap_state_dict(checkpoint: Any) -> OrderedDict[str, torch.Tensor]:
+def _unwrap_state_dict(checkpoint: Any) -> dict[str, torch.Tensor]:
     if isinstance(checkpoint, Mapping) and "state_dict" in checkpoint:
         checkpoint = checkpoint["state_dict"]
 
@@ -256,18 +244,16 @@ def _unwrap_state_dict(checkpoint: Any) -> OrderedDict[str, torch.Tensor]:
             "EpiZoo checkpoint must be a state-dict mapping or contain a `state_dict` mapping."
         )
 
-    state_dict: OrderedDict[str, torch.Tensor] = OrderedDict()
     for key, value in checkpoint.items():
         if not isinstance(key, str):
             raise TypeError("Every checkpoint state-dict key must be a string.")
         if not isinstance(value, torch.Tensor):
             raise TypeError(f"Checkpoint entry {key!r} is not a tensor.")
-        state_dict[key] = value
-    return state_dict
+    return checkpoint if isinstance(checkpoint, dict) else dict(checkpoint)
 
 
 def _add_fixed_loss_buffers(
-    state_dict: OrderedDict[str, torch.Tensor], cfg: Any, *, check_existing=True
+    state_dict: dict[str, torch.Tensor], cfg: Any, *, check_existing=True
 ) -> tuple[str, ...]:
     """Add only deterministic loss buffers absent from the inference checkpoint.
 
@@ -352,6 +338,7 @@ def load_model(
             mmap=True,
         )
         state_dict = _unwrap_state_dict(checkpoint)
+        del checkpoint
         synthesized_buffers = _add_fixed_loss_buffers(state_dict, cfg)
 
         # Meta construction avoids randomly initializing 2.6B parameters that are
@@ -366,6 +353,7 @@ def load_model(
         with torch.device("meta"):
             model = model_class(cfg=cfg)
         incompatible = model.load_state_dict(state_dict, strict=not missing, assign=True)
+        del state_dict
         if missing and (incompatible.missing_keys != missing or incompatible.unexpected_keys):
             raise RuntimeError(
                 "Strict EpiZoo checkpoint loading returned incompatible keys: "
@@ -392,23 +380,22 @@ def load_model(
     return model
 
 
-def initialize_cancer_model(checkpoint, num_cancer_types, device):
+def initialize_cancer_model(checkpoint, num_cancer_types, device, *, verified_sha256=None):
     from epizoo.models.epizoo_cancer import EpiZooCancerConfig
 
     cfg = EpiZooCancerConfig(**MODEL_CONFIG, num_cancer_types=num_cancer_types,
                              use_flash_attn=torch.device(device).type == 'cuda')
-    return load_model(checkpoint, cancer_config=cfg)
+    return load_model(checkpoint, cancer_config=cfg, verified_sha256=verified_sha256)
 
 
-def _validate_adata(adata: Any, species_cfg: _SpeciesConfig) -> ad.AnnData:
+def _validate_adata(adata: Any, species_cfg: _SpeciesConfig):
     if not isinstance(adata, ad.AnnData):
         raise TypeError("`adata` must be an anndata.AnnData object.")
     if adata.n_obs <= 0:
         raise ValueError("`adata` must contain at least one cell.")
     if not adata.obs_names.is_unique:
         raise ValueError("`adata.obs_names` must be unique to preserve cell identity.")
-    empty_names = [str(name) for name in adata.obs_names if not str(name)]
-    if empty_names:
+    if any(not str(name) for name in adata.obs_names):
         raise ValueError("`adata.obs_names` must not contain empty cell identifiers.")
     if getattr(adata, "isbacked", False):
         raise TypeError(
@@ -434,17 +421,7 @@ def _validate_adata(adata: Any, species_cfg: _SpeciesConfig) -> ad.AnnData:
         raise ValueError("Sparse scATAC values must all be finite.")
     if np.any(data < 0):
         raise ValueError("Sparse scATAC values must be nonnegative.")
-    return adata
-
-
-def _prepare_sparse_adata(adata: ad.AnnData) -> ad.AnnData:
-    """Copy validated input and normalize sparse storage without densifying it."""
-
-    prepared = adata.copy()
-    prepared_x = sp.csr_matrix(prepared.X, copy=False)
-    prepared_x.eliminate_zeros()
-    prepared.X = prepared_x
-    return prepared
+    return matrix
 
 
 def _load_resources(
@@ -502,17 +479,15 @@ def _load_resources(
     ):
         raise ValueError("EpiZoo filter `idx` values must be non-null integers.")
 
-    filter_indices = frame["idx"].to_numpy(dtype=np.int64, copy=True)
-    if np.unique(filter_indices).size != filter_indices.size:
-        raise ValueError("EpiZoo filter indices must be unique.")
-    if filter_indices.size > 1 and not np.all(np.diff(filter_indices) > 0):
-        raise ValueError("EpiZoo filter indices must be strictly increasing.")
+    filter_indices = frame["idx"].to_numpy(dtype=np.int64)
+    if np.any(filter_indices[1:] <= filter_indices[:-1]):
+        raise ValueError("EpiZoo filter indices must be unique and strictly increasing.")
     if filter_indices[0] < 0 or filter_indices[-1] >= species_cfg.raw_dimension:
         raise ValueError("EpiZoo filter indices are outside the raw feature dimension.")
 
     if frame["cCRE"].isna().any() or not frame["cCRE"].is_unique:
         raise ValueError("EpiZoo retained cCRE names must be non-null and unique.")
-    retained_names = frame["cCRE"].astype(str).to_numpy(copy=True)
+    retained_names = frame["cCRE"].astype(str).to_numpy()
 
     _check_resource_snapshot(frequency_path, frequency_snapshot)
     _check_resource_snapshot(filter_path, filter_snapshot)
@@ -530,7 +505,7 @@ def _load_resources(
 def _validate_retained_feature_order(
     adata: ad.AnnData, resources: _Resources
 ) -> None:
-    actual = np.asarray(adata.var_names.take(resources.filter_indices), dtype=str)
+    actual = adata.var_names.take(resources.filter_indices).to_numpy()
     expected = resources.retained_names
     matches = actual == expected
     if not np.all(matches):
@@ -540,38 +515,6 @@ def _validate_retained_feature_order(
             "Input cCRE feature order does not match the EpiZoo reference at "
             f"raw position {raw_idx}: got {actual[first]!r}, expected {expected[first]!r}."
         )
-
-
-def _obs_names_tuple(adata: ad.AnnData) -> tuple[str, ...]:
-    return tuple(str(name) for name in adata.obs_names)
-
-
-def _assert_cell_order(adata: ad.AnnData, expected: tuple[str, ...], stage: str) -> None:
-    if _obs_names_tuple(adata) != expected:
-        raise RuntimeError(f"Cell order changed during EpiZoo {stage}.")
-
-
-def _validate_cell_sentences(
-    cell_sentences: Any,
-    obs_names: tuple[str, ...],
-    species_cfg: _SpeciesConfig,
-) -> None:
-    if len(cell_sentences) != len(obs_names):
-        raise RuntimeError(
-            "Generated cell-sentence count does not match the number of input cells."
-        )
-    for index, sentence in enumerate(cell_sentences):
-        tokens = np.asarray(sentence)
-        if tokens.size == 0:
-            continue
-        if not np.issubdtype(tokens.dtype, np.integer):
-            raise RuntimeError(f"Generated tokens for cell {obs_names[index]!r} are not integers.")
-        if tokens.min() < species_cfg.token_min or tokens.max() > species_cfg.token_max:
-            raise RuntimeError(
-                f"Generated tokens for cell {obs_names[index]!r} are outside the "
-                f"{species_cfg.name} interval "
-                f"[{species_cfg.token_min}, {species_cfg.token_max}]."
-            )
 
 
 @contextmanager
@@ -598,56 +541,38 @@ def _package_version(name: str) -> str | None:
         return None
 
 
+def tfidf_matrix(matrix, frequencies, cell_number):
+    from epizoo.data.processing import compute_idf, compute_tfidf_matrix
+
+    if np.size(frequencies) != matrix.shape[1] or cell_number is None or cell_number <= 0:
+        raise ValueError("TF-IDF requires one frequency per feature and a positive corpus size")
+    idf = compute_idf(frequencies, cell_number)
+    result = compute_tfidf_matrix(matrix, idf, scale_factor=10_000.0)
+    return result.tocsr() if sp.issparse(result) else result
+
+
 def prepare_tfidf(adata, species_cfg, resources_dir):
-    validated_adata = _validate_adata(adata, species_cfg)
-    input_obs_names = _obs_names_tuple(validated_adata)
+    matrix = _validate_adata(adata, species_cfg)
     resources = (resources_dir if isinstance(resources_dir, _Resources)
                  else _load_resources(species_cfg, resources_dir))
-    _validate_retained_feature_order(validated_adata, resources)
-    prepared = _prepare_sparse_adata(validated_adata)
-
-    backend = _get_backend()
-    tfidf = backend.compute_tfidf(
-        prepared,
-        resources.frequencies,
-        cell_number=species_cfg.cell_number,
-        scale_factor=10_000.0,
-        dtype=np.float32,
-        store="X",
-        verbose=False,
-    )
-    if not sp.isspmatrix_csr(tfidf.X):
-        raise RuntimeError("EpiZoo TF-IDF output must remain a SciPy CSR matrix.")
-    _assert_cell_order(tfidf, input_obs_names, "TF-IDF preprocessing")
-    del prepared
-
-    filtered = backend.filter_cCREs(
-        tfidf,
-        filter_idx=resources.filter_indices,
-        species=species_cfg.species_id,
-        verbose=False,
-    )
-    if filtered.n_vars != species_cfg.retained_ccres or not sp.issparse(filtered.X):
-        raise RuntimeError("EpiZoo cCRE filtering produced an invalid sparse feature matrix.")
-    _assert_cell_order(filtered, input_obs_names, "cCRE filtering")
-    return filtered, resources
+    _validate_retained_feature_order(adata, resources)
+    matrix = sp.csr_matrix(matrix)
+    # Sparse token ranking includes stored zeros. Keep the caller's storage intact.
+    if not matrix.data.all():
+        matrix = matrix.copy()
+        matrix.eliminate_zeros()
+    tfidf = tfidf_matrix(matrix, resources.frequencies, species_cfg.cell_number)
+    return tfidf[:, resources.filter_indices], resources
 
 
 def prepare_sentences(adata, species_cfg, resources_dir, *, continuous=False):
-    filtered, resources = prepare_tfidf(adata, species_cfg, resources_dir)
-    input_obs_names = _obs_names_tuple(filtered)
-    sentenced = _get_backend().generate_cell_sentences(
-        filtered,
-        matrix_key="X",
-        obs_key="cell_indices",
-        species=species_cfg.species_id,
-        base_offset=4,
-        species_offset=species_cfg.species_offset,
-    )
-    _assert_cell_order(sentenced, input_obs_names, "cell-sentence generation")
-    cell_sentences = sentenced.obs["cell_indices"].to_numpy(copy=True)
-    _validate_cell_sentences(cell_sentences, input_obs_names, species_cfg)
-    return cell_sentences, (sentenced if continuous else resources)
+    from epizoo.data.processing import _build_cell_sentences
+
+    matrix, resources = prepare_tfidf(adata, species_cfg, resources_dir)
+    sentences = _build_cell_sentences(matrix, species_cfg.token_min)
+    if continuous:
+        return sentences, ad.AnnData(matrix, obs=adata.obs, var=adata.var.iloc[resources.filter_indices])
+    return sentences, resources
 
 
 def embed_cells(
@@ -696,7 +621,7 @@ def embed_cells(
         raise TypeError("`show_progress` must be a boolean.")
 
     _validate_loaded_model(model)
-    input_obs_names = _obs_names_tuple(adata)
+    input_obs_names = tuple(map(str, adata.obs_names))
     phase('preparing_data')
     cell_sentences, resources = prepare_sentences(adata, species_cfg, resources_dir)
     backend = _get_backend()
@@ -828,6 +753,14 @@ def build_trainer(model, loader, config, lora):
     return trainer
 
 
+def save_final_weights(trainer):
+    # The native periodic checkpoint already holds these exact weights on a save step.
+    if trainer.global_step % trainer.cfg.save_steps == 0 and trainer.recent_ckpts:
+        Path(trainer.recent_ckpts.pop()).replace(Path(trainer.cfg.output_dir) / 'model.pth')
+    else:
+        trainer.save_checkpoint('model.pth')
+
+
 def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device, batch_size,
               max_length, lora, continuous=False, cancer_type_ids=None, cca_alpha=1, **parameters):
     from epizoo.data.datasets import CellDataset, CellDatasetCancer, collate_fn, collate_fn_cancer
@@ -848,6 +781,7 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     else:
         dataset = CellDataset(sentences, [cfg.species_id] * len(sentences), max_length=max_length,
                               cca_alpha=1, random_sample=True, **dimensions)
+    del prepared, sentences
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=True, collate_fn=collate)
     config = config_type(mode='sr_cca', max_steps=steps, output_dir=str(output_dir),
                             log_file=str(output_dir / 'training.csv'), device=device, **parameters)
@@ -861,7 +795,7 @@ def fine_tune(model, data, species, resources_dir, output_dir, *, steps, device,
     trainer.train()
     phase('saving_checkpoint')
     trainer.model.training_observations = trainer_observations(trainer)
-    trainer.save_checkpoint('model.pth')
+    save_final_weights(trainer)
     from dataclasses import asdict
     trainer.model._agent_training_config = dict(asdict(config), output_dir='.', log_file='training.csv',
         cca_alpha=cca_alpha, optimizer_fused=trainer.device.type == 'cuda')
@@ -882,7 +816,7 @@ def load_classifier(checkpoint, config, classes, device):
     return model.to(device).eval()
 
 
-def load_trained_model(checkpoint, config, lora, device, *, continuous=False, cancer=False, sha256=None):
+def load_trained_model(checkpoint, config, lora, device, *, continuous=False, cancer=False, sha256=None, dtype=None):
     from epizoo.models.epizoo import EpiZoo, EpiZooConfig
     from epizoo.models.lora import apply_lora_to_embedding, apply_lora_to_transformer, apply_lora_to_decoder
     from .weights import state_dict, zoo_config, native_config
@@ -919,7 +853,8 @@ def load_trained_model(checkpoint, config, lora, device, *, continuous=False, ca
     model._agent_checkpoint_path = str(checkpoint)
     model._agent_checkpoint_sha256 = sha256 or _sha256_file(checkpoint)
     model._agent_synthesized_checkpoint_buffers = synthesized
-    return model.to(device).eval()
+    del state
+    return model.to(device=device, dtype=dtype).eval()
 
 
 def supervised_from_backbone(backbone, num_classes):

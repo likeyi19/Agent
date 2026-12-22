@@ -44,47 +44,11 @@ _FACT_VALUES: dict[str, dict[str, object]] = {
         "nnz": 123456,
         "density": 0.0000460321,
     },
-    "epizoo_embed_cells": {
-        "n_cells": 2000,
-        "embedding_dim": 512,
-        "embedding_dtype": "float32",
-        "species": "mouse",
-        "backend": "EpiZoo",
-        "checkpoint_path": "/models/epizoo.pth",
-        "device": "cuda:0",
-        "finite": True,
-        "cell_order_preserved": True,
-    },
-    "build_cell_neighbors": {
-        "n_cells": 2000,
-        "embedding_dim": 512,
-        "n_neighbors": 15,
-        "metric": "euclidean",
-        "neighbors_method": "umap",
-        "transformer": None,
-        "random_seed": 0,
-        "connectivities_nnz": 40000,
-        "distances_nnz": 30000,
-        "backend": "scanpy",
-    },
-    "cluster_cells": {
-        "n_cells": 2000,
-        "n_clusters": 21,
-        "cluster_key": "leiden",
-        "algorithm": "leiden",
-        "resolution": 1.0,
-        "random_seed": 0,
-        "backend": "scanpy",
-    },
-    "compute_cell_umap": {
-        "n_cells": 2000,
-        "n_components": 2,
-        "umap_key": "X_umap",
-        "coordinate_dtype": "float32",
-        "min_dist": 0.5,
-        "spread": 1.0,
-        "random_seed": 0,
-        "backend": "scanpy",
+    "run_scanpy": {
+        "function_name": "tl.umap", "n_cells": 2000, "n_features": 100,
+        "measurement": "accessibility", "parameters": {"min_dist": 0.5},
+        "source_identity": "a" * 64, "software_versions": {"scanpy": "1.11"},
+        "native_output_type": "AnnData", "result_slots": ["obsm/X_umap"], "limitations": [],
     },
     "evaluate_cell_clustering": {
         "n_cells": 2000,
@@ -146,16 +110,19 @@ def _guarded_registry(calls: list[str] | None = None) -> ToolRegistry:
 
 @pytest.fixture(autouse=True)
 def _fresh_sources_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        report_module,
-        "verify_analysis_evidence",
-        lambda *args, **kwargs: _passed(),
-    )
-    monkeypatch.setattr(
-        report_module,
-        "verify_analysis_visualizations",
-        lambda *args, **kwargs: _passed("analysis_visualizations"),
-    )
+    from agent.tools._file_identity import snapshots
+
+    def evidence(run, value, registry):
+        path = Path(value["evidence_path"])
+        return report_module._EvidenceSnapshot(path, value["evidence_sha256"], json.loads(path.read_bytes()),
+            run.run_id, run.request_id, run.plan.plan_id, sources=snapshots([path]))
+
+    def figures(snapshot, path):
+        payload = path.read_bytes()
+        return path, hashlib.sha256(payload).hexdigest(), json.loads(payload)
+
+    monkeypatch.setattr(report_module, "_read_evidence", evidence)
+    monkeypatch.setattr(report_module, "_validate_visualizations", figures)
 
 
 def _source(
@@ -234,8 +201,8 @@ def _visualization(
     figures_dir = bundle / "figures"
     figures_dir.mkdir(parents=True)
     step_by_kind = {
-        "umap_leiden": "step-4",
-        "clustering_metrics": "step-5",
+        "umap_leiden": "step-1",
+        "clustering_metrics": "step-2",
 
     }
     figures = []
@@ -324,7 +291,7 @@ def test_inspection_only_report_is_strict_and_verifiable(tmp_path: Path) -> None
 @pytest.mark.parametrize(
     ("tools", "required", "absent"),
     [
-        (("cluster_cells", "compute_cell_umap"), "Clustering and UMAP", "Clustering Evaluation"),
+        (("run_scanpy",), "Native function results", "Clustering Evaluation"),
         (("evaluate_cell_clustering",), "Clustering Evaluation", "Cell Annotation"),
         (("transfer_cell_labels",), "Cell Annotation", "Annotation Evaluation"),
     ],
@@ -338,25 +305,14 @@ def test_conditional_sections_are_exact(
     assert f"## {absent}" not in markdown
 
 
-def test_unclustered_umap_report_without_figures_is_explicit(tmp_path):
-    _, _, _, result = _build(tmp_path, ('compute_cell_umap',),
-        facts_override={'compute_cell_umap': {'clustering_present': False}})
-    text = Path(result['report_path']).read_text()
-    assert 'Neighbors and UMAP' in text
-    assert 'Clustering and UMAP' not in text
-    assert 'Leiden clustering present' in text
-    assert result['n_figures'] == 0
-
-
 def test_full_report_has_fixed_sections_facts_and_exact_values(tmp_path: Path) -> None:
     run, evidence, visualization, result = _build(
         tmp_path, _ALL_TOOLS, with_visualization=True
     )
     assert result["section_ids"] == [
         "analysis_summary",
+        "native_functions",
         "dataset",
-        "epizoo_representation",
-        "clustering_umap",
         "clustering_evaluation",
         "cell_annotation",
         "figures",
@@ -365,7 +321,7 @@ def test_full_report_has_fixed_sections_facts_and_exact_values(tmp_path: Path) -
     ]
     markdown = Path(result["report_path"]).read_text(encoding="utf-8")
     assert "0.8642463249536162" in markdown
-    assert '` null ` (undefined)' in markdown
+    assert 'tl.umap' in markdown
     assert "well separated" not in markdown.lower()
     assert "excellent" not in markdown.lower()
     manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
@@ -388,16 +344,16 @@ def test_full_report_has_fixed_sections_facts_and_exact_values(tmp_path: Path) -
 def test_frozen_field_order_multiple_steps_and_future_fields(tmp_path: Path) -> None:
     run, evidence, _ = _source(
         tmp_path,
-        ("cluster_cells", "cluster_cells"),
+        ("run_scanpy", "run_scanpy"),
         step_ids=("z-step", "a-step"),
-        facts_override={"cluster_cells": {"future_interpretation": "excellent"}},
+        facts_override={"run_scanpy": {"future_interpretation": "excellent"}},
     )
     result = build_analysis_report(
         run, evidence, tmp_path / "out", registry=_guarded_registry()
     )
     manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
     facts = manifest["content"]["facts"]
-    expected_fields = list(report_module._REPORT_FIELDS["cluster_cells"])
+    expected_fields = list(report_module._REPORT_FIELDS["run_scanpy"])
     assert [fact["source_step_id"] for fact in facts] == ["z-step"] * len(
         expected_fields
     ) + ["a-step"] * len(expected_fields)
@@ -478,7 +434,7 @@ def test_repeated_builds_are_byte_identical(tmp_path: Path) -> None:
 @pytest.mark.parametrize("mutation", ["markdown", "manifest", "extra", "missing_figure", "copied_figure"])
 def test_exact_bundle_mutations_fail_verification(tmp_path: Path, mutation: str) -> None:
     run, evidence, visualization, result = _build(
-        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",), with_visualization=True,
+        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-2",), with_visualization=True,
         kinds=("clustering_metrics",)
     )
     bundle = Path(result["bundle_path"])
@@ -527,7 +483,7 @@ def test_result_mapping_is_authoritative(tmp_path: Path) -> None:
 
 def test_source_binding_and_source_figure_integrity_fail_closed(tmp_path: Path) -> None:
     run, evidence, visualization, _ = _build(
-        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",), with_visualization=True,
+        tmp_path, ("evaluate_cell_clustering",), step_ids=("step-2",), with_visualization=True,
         kinds=("clustering_metrics",)
     )
     assert visualization is not None
@@ -544,23 +500,6 @@ def test_source_binding_and_source_figure_integrity_fail_closed(tmp_path: Path) 
         )
     # The fixture stubs the visualization verifier. The copied bytes must still match.
     assert caught.value.code == "REPORT_FIGURE_MISMATCH"
-
-
-def test_visualization_run_binding_mismatch_is_rejected(tmp_path: Path) -> None:
-    run, evidence, _ = _source(tmp_path, _ALL_TOOLS)
-    visualization, _ = _visualization(tmp_path, run, evidence)
-    payload = json.loads(visualization.read_text(encoding="utf-8"))
-    payload["source"]["run_id"] = "another-run"
-    visualization.write_bytes(report_module._canonical_json_bytes(payload))
-    with pytest.raises(AnalysisReportError) as caught:
-        build_analysis_report(
-            run,
-            evidence,
-            tmp_path / "out",
-            registry=_guarded_registry(),
-            visualization=visualization,
-        )
-    assert caught.value.code == "REPORT_SOURCE_BINDING_MISMATCH"
 
 
 def test_report_declaring_visualization_requires_explicit_source(tmp_path: Path) -> None:
@@ -581,7 +520,7 @@ def test_source_verifier_exception_is_sanitized(
     def fail(*args: object, **kwargs: object) -> VerificationResult:
         raise RuntimeError("secret-bearing source failure")
 
-    monkeypatch.setattr(report_module, "verify_analysis_evidence", fail)
+    monkeypatch.setattr(report_module, "_read_evidence", fail)
     with pytest.raises(AnalysisReportError) as caught:
         build_analysis_report(run, evidence, tmp_path / "out", registry=_guarded_registry())
     assert caught.value.code == "REPORT_SOURCE_EVIDENCE_INVALID"
@@ -590,14 +529,15 @@ def test_source_verifier_exception_is_sanitized(
 
 @pytest.mark.parametrize("change", ["acquisition", "copy"])
 def test_change_during_report_build(tmp_path, monkeypatch, change):
-    run, evidence, _ = _source(tmp_path, ("evaluate_cell_clustering",), step_ids=("step-5",))
+    run, evidence, _ = _source(tmp_path, ("evaluate_cell_clustering",), step_ids=("step-2",))
     visualization, _ = _visualization(tmp_path, run, evidence, kinds=("clustering_metrics",))
     if change == "acquisition":
+        original = report_module._validate_visualizations
         def changed(*args, **kwargs):
             Path(evidence["evidence_path"]).write_bytes(b"changed")
-            return _passed("analysis_visualizations")
+            return original(*args, **kwargs)
 
-        monkeypatch.setattr(report_module, "verify_analysis_visualizations", changed)
+        monkeypatch.setattr(report_module, "_validate_visualizations", changed)
         expected = "REPORT_SOURCE_CHANGED"
     else:
         copy = report_module._copy_figure
@@ -743,14 +683,8 @@ def test_no_scientific_callable_is_invoked(tmp_path: Path) -> None:
 
 def test_posttrained_checkpoint_report_has_parent_and_training_methods(tmp_path):
     # A verified post-training result must finish presentation without invoking science.
-    facts = dict(species={"scientific_name": "Danio rerio", "taxonomy_id": 7955},
-        assembly="danRer11", reference_identity_sha256="a"*64, ordered_feature_sha256="b"*64,
-        source_matrix_identity_sha256="c"*64, source_model_identity_sha256="d"*64,
-        seam_bundle_identity_sha256="e"*64, strategy="de_novo", profile_sha256="f"*64,
-        optimizer_steps=1000, amp_skipped_steps=0, mapping_identity_sha256=None,
-        completed_step=1000, purpose="posttraining", n_cells=16, n_features=17922,
-        checkpoint_sha256="1"*64, contract_version="epizoo-target-model.v2",
-        parent_model_manifest_sha256="2"*64)
+    facts = dict(method="posttrain", species="Danio rerio", n_cells=16, runtime_seconds=3.0,
+                 assembly="danRer11", optimizer_updates=1000, parent_model_sha256="2"*64)
     run, evidence, _, result = _build(tmp_path, ("posttrain_epizoo_model",),
         facts_override={"posttrain_epizoo_model": facts})
     text = Path(result["report_path"]).read_text()

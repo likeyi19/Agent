@@ -84,20 +84,20 @@ def figure_view(manifest, name):
             and not _unsafe_fact_value(value)}
 
 
-def _accepted_publication(app, revision, origin, output, *, step_id=None):
+def _accepted_publication(app, revision, origin, output, *, step_id=None, accepted=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     store = app._application.run_store
     run_id = revision.run_id if output is None else output.run_id
     step_id = step_id if output is None else output.step_id
-    step, authority, execution, anchor = _accepted(store, run_id, step_id)
+    step, authority, execution, anchor = accepted or _accepted(store, run_id, step_id)
     result, record = _serialize(step.result), authority.to_dict()
     workspace = app._application._workspace
     root = workspace.runs / workspace.run_digest(run_id) / 'scientific'
     path = Path(result['manifest_path']); path.relative_to(root)
     manifest, sha = record['resources']['manifest_identity'], record['manifest_sha256']
     if (step.tool_name != owner.publication_type(manifest['kind'])['tool']
-            or output is not None and accepted_step_digest(step) != output.accepted_step_sha256
+            or accepted is None and output is not None and accepted_step_digest(step) != output.accepted_step_sha256
             or record['artifact_contract'] != manifest['contract'] or record['science_profile'] != manifest['profile']
             or record['verifier'] != owner.VERIFIER or record['scope'] != 'scientific_correctness.v1'
             or manifest['arguments'] != owner.arguments(step.resolved_arguments)
@@ -108,15 +108,18 @@ def _accepted_publication(app, revision, origin, output, *, step_id=None):
     return store, run_id, step_id, step, authority, anchor, root, manifest, sha, record
 
 
-def accepted_sequences(app, session_id, revision, origin, output, *, step_id=None):
+def accepted_sequences(app, session_id, revision, origin, output, *, step_id=None, accepted=None, binding=None, handle=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive_schemas import ScientificArtifactHandle
     from .interactive import _ScientificMatrixArtifact
     store, run_id, step_id, step, authority, anchor, root, manifest, sha, record = _accepted_publication(
-        app, revision, origin, output, step_id=step_id)
+        app, revision, origin, output, step_id=step_id, accepted=accepted)
+    step_digest = (binding or output).accepted_step_sha256 if binding or output else accepted_step_digest(step)
+    authority_digest = binding.authority_sha256 if binding else authority.identity_sha256
     items = []
     figure_names = owner.sequence_figure_names(manifest['kind'], manifest['result'])
+    bound = {pin['path']: pin for pin in record['files']}
     for pin in manifest['files']:
         payload = Path(pin['path']); name = payload.name
         if name not in FILES and name not in figure_names:
@@ -124,14 +127,18 @@ def accepted_sequences(app, session_id, revision, origin, output, *, step_id=Non
         if name in ('sequence-records.json', 'predictions.npz') and manifest['kind'] not in (epizoo.PREDICT_KIND, epizoo.TRACK_KIND):
             continue
         payload.relative_to(root)
-        if pin not in record['files']: raise ValueError('Sequence payload is not authority-bound')
+        if bound.get(pin['path']) != pin: raise ValueError('Sequence payload is not authority-bound')
         identity = dict(session_id=session_id, revision_id=revision.revision_id, turn_id=origin.turn_id,
-            run_id=run_id, step_id=step_id, accepted_step_sha256=accepted_step_digest(step),
-            authority_sha256=authority.identity_sha256, manifest_sha256=sha, payload=pin)
-        ref = ScientificArtifactHandle(digest(identity), 'scientific_sequence', pin['sha256'],
-            revision.revision_id, origin.turn_id, pin['size_bytes'], name, file_definition(name)[0])
+            run_id=run_id, step_id=step_id, accepted_step_sha256=step_digest,
+            authority_sha256=authority_digest, manifest_sha256=sha, payload=pin)
+        key = digest(identity)
+        if handle is not None and key != handle:
+            continue
+        ref = ScientificArtifactHandle(key, 'scientific_sequence', pin['sha256'],
+            revision.revision_id, origin.turn_id, pin['size_bytes'], name, file_definition(name)[0],
+            source_step=ScientificArtifactHandle.turn_source(revision, step))
         items.append(_ScientificMatrixArtifact(ref,payload,root,pin['sha256'],pin['size_bytes'],manifest['contract'],manifest,name))
-    if _accepted(store,run_id,step_id)[3] != anchor:
+    if accepted is None and _accepted(store, run_id, step_id)[3] != anchor:
         raise ValueError('Accepted sequence anchor changed during inventory')
     return items
 
@@ -210,48 +217,15 @@ def metadata_bytes(value):
     return json.dumps(public(value),ensure_ascii=False,sort_keys=True,allow_nan=False).encode()
 
 
-def accepted_figures(sessions, turn, revision):
-    """Project declared native PNG roles from the same accepted publication owner."""
-    from agent.orchestration.verification_authority import _accepted
-    from agent.orchestration.prior_outputs import accepted_step_digest
-    if revision is None:
-        return ()
-    result, seen = [], set()
-    for output in revision.outputs:
-        if output.run_id != turn.run_id: continue
-        key = (output.run_id, output.step_id)
-        if key in seen: continue
-        seen.add(key)
-        run = sessions._application.run_store.load(output.run_id)
-        step = next(s for s in run.steps if s.step_id == output.step_id)
-        if step.tool_name not in SEQUENCE_TOOLS:
-            continue
-        store, run_id, step_id, step, authority, anchor, root, manifest, sha, record = _accepted_publication(
-            sessions, revision, turn, output)
-        figure = {
-            owner.KIND: ('scores.png','dnase_score_heatmap'),
-            sequence_optimization.KIND: ('design.png','sequence_optimization_trajectory'),
-            sequence_generation.KIND: ('composition.png','sequence_generation_composition'),
-            epizoo.TRAIN_KIND: ('training.png', 'epizoo_sequence_training'),
-            epizoo.PREDICT_KIND: ('accessibility.png', 'epizoo_sequence_accessibility'),
-            epizoo.TRACK_KIND: ('accessibility.png', 'epizoo_genomic_accessibility_track'),
-            epizoo.EVAL_KIND: ('evaluation.png', 'epizoo_sequence_evaluation'),
-        }.get(manifest['kind'])
-        figures = [figure] if figure else [(name, manifest['kind']) for name in
-            owner.sequence_figure_names(manifest['kind'], manifest['result'])]
-        for name, figure_kind in figures:
-            pin = next(p for p in manifest['files'] if Path(p['path']).name == name)
-            path = Path(pin['path']); path.relative_to(root)
-            if pin not in record['files']:
-                raise ValueError('Native figure differs from accepted scientific bytes')
-            source = dict(tool_name=step.tool_name, role='native_scientific_figure',
-                output=dict(name=output.name, run_id=run_id, step_id=step_id,
-                    accepted_step_sha256=accepted_step_digest(step), revision_id=revision.revision_id))
-            result.append(dict(path=str(path),sha256=pin['sha256'],metadata=dict(
-                kind=figure_kind,
-                figure_id=name,manifest_sha256=sha,revision_id=revision.revision_id,run_id=run_id,
-                step_ids=[step_id],output_names=[o.name for o in revision.outputs if (o.run_id,o.step_id)==key],
-                sources=[source])))
-        if _accepted(store, run_id, step_id)[3] != anchor:
-            raise ValueError('Scientific figure anchor changed')
-    return tuple(result)
+def figure_roles(manifest):
+    figure = {
+        owner.KIND: ('scores.png','dnase_score_heatmap'),
+        sequence_optimization.KIND: ('design.png','sequence_optimization_trajectory'),
+        sequence_generation.KIND: ('composition.png','sequence_generation_composition'),
+        epizoo.TRAIN_KIND: ('training.png', 'epizoo_sequence_training'),
+        epizoo.PREDICT_KIND: ('accessibility.png', 'epizoo_sequence_accessibility'),
+        epizoo.TRACK_KIND: ('accessibility.png', 'epizoo_genomic_accessibility_track'),
+        epizoo.EVAL_KIND: ('evaluation.png', 'epizoo_sequence_evaluation'),
+    }.get(manifest['kind'])
+    return [figure] if figure else [(name, manifest['kind']) for name in
+        owner.sequence_figure_names(manifest['kind'], manifest['result'])]

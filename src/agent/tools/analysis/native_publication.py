@@ -7,7 +7,7 @@ from pathlib import Path
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import AuthorityError, VerifiedArtifactAuthority, digest
 from agent.tools.data.authority_context import current, owned_verification
-from agent.tools._file_identity import file_closure, snapshot, snapshots, unchanged
+from agent.tools._file_identity import pins, snapshot
 from .sequence_prediction import read
 
 
@@ -18,7 +18,7 @@ class NativePublication:
         self.profile, self.verifier, self.files = profile, verifier, files
         self.arguments, self.outputs = arguments, outputs
         self.historical_profiles = frozenset(historical_profiles)
-        self.verify_publication = owned_verification(kind)(self.verify_publication)
+        self._verified_result = owned_verification(kind)(self._verified_result)
 
     def load(self,path,sha=None):
         context = current()
@@ -32,57 +32,55 @@ class NativePublication:
         if sha is not None:
             # read() checked the exact parsed bytes against sha. Keep the file
             # type check without reading and hashing those same bytes again.
-            snapshot(path)
+            if context is None:
+                snapshot(path)
             return value,sha
-        return value,(context.files([path]) if context is not None else file_closure([path]))[0]['sha256']
+        return value, pins([path])[0]['sha256']
 
 
     def result(self,value,path,sha):
         result = dict(value['result'], manifest_path=str(path), manifest_sha256=sha)
         outputs = self.outputs(value) if callable(self.outputs) else self.outputs
+        files = {Path(row['path']).name: row for row in value['files']}
         for prefix, name in outputs.items():
             if name is None:
                 result.update({prefix+'_path': None, prefix+'_sha256': None})
                 continue
-            pin = next(r for r in value['files'] if Path(r['path']).name == name)
+            pin = files[name]
             result.update({prefix+'_path': pin['path'], prefix+'_sha256': pin['sha256']})
         return result
 
 
     def verify_publication(self,path,*,expected_sha256):
         value,sha = self.load(path,expected_sha256)
-        expected = sorted(value['files'] + value['sources'], key=lambda row: row['path'])
-        paths = [row['path'] for row in expected]
-        context = current()
-        if context is None:
-            files = file_closure(paths)
-        else:
-            before = snapshots(paths)
-            files = context.files(paths)
-            unchanged(before)
-        if files != expected:
+        return self._verified_result(path, value, expected_sha256=sha)
+
+
+    def _verified_result(self, path, value, *, expected_sha256):
+        # VerificationContext already checked the artifact closure in describe()
+        # and snapshots both it and the sources around first verification.
+        expected = value['sources']
+        if current() is None:
+            expected = expected + value['files']
+        if pins(row['path'] for row in expected) != sorted(expected, key=lambda row: row['path']):
             raise AuthorityError('Native scientific publication or source integrity changed')
-        return self.result(value,path,sha)
+        return self.result(value, path, expected_sha256)
 
 
     def selected(self, path, sha):
         context = current()
+        value, sha = self.load(path, sha)
         if context is not None and ((str(path), sha) in context.accepted or
                 context.locations.get((self.kind, str(path)), (None, None))[1] == sha):
-            value, _ = self.load(path, sha)
             return value, self.result(value, path, sha)
-        result = self.verify_publication(path, expected_sha256=sha)
-        return self.load(path, sha)[0], result
+        return value, self._verified_result(path, value, expected_sha256=sha)
 
 
     def verify_result(self,args,output):
         path, sha = output['manifest_path'], output['manifest_sha256']
-        context = current()
-        if context is None:
-            value, _ = self.load(path, sha)
-        else:
-            value = context.describe(self.kind, Path(path), sha)[0]['manifest']
-        if value['arguments']!=self.arguments(args) or _serialize(output)!=self.verify_publication(path,expected_sha256=sha):
+        value, sha = self.load(path, sha)
+        if (value['arguments'] != self.arguments(args)
+                or _serialize(output) != self._verified_result(path, value, expected_sha256=sha)):
             raise AuthorityError('Native scientific result differs from its producing request')
 
 
@@ -90,7 +88,7 @@ class NativePublication:
         args = self.arguments(args);path = Path(args['output_dir'])/'manifest.json';value,sha = self.load(path)
         if value['arguments']!=args or value['execution_identity']!=execution_identity:
             raise AuthorityError('Recovery cannot authorize a native retry')
-        return self.verify_publication(path,expected_sha256=sha)
+        return self.verify_publication(path, expected_sha256=sha)
 
 
     def describe(self,path,sha,context):

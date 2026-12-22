@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 from importlib import metadata
@@ -202,17 +203,14 @@ def _domain_digest(domain: str, value: object) -> str:
     return digest.hexdigest()
 
 
-def _file_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
-    digest = hashlib.sha256()
+def _file_sha256(path: Path) -> str:
+    from agent.tools._file_identity import pins
     try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(chunk_size), b""):
-                digest.update(chunk)
-    except OSError as exc:
+        return pins([path])[0]["sha256"]
+    except (ValueError, OSError) as exc:
         raise M81ScientificError(
             "FEATURE_SPACE_SOURCE_INVALID", "Unable to hash a scientific input."
         ) from exc
-    return digest.hexdigest()
 
 
 def _ordered_strings_digest(values: Sequence[str], *, domain: str) -> str:
@@ -344,7 +342,7 @@ def _canonical_integer_chunk(matrix: object, start: int, stop: int, semantics: s
         raise M81ScientificError(
             "FEATURE_SPACE_SOURCE_INVALID", "Unable to read a source matrix chunk."
         ) from exc
-    canonical = chunk.tocsr(copy=True) if sparse.issparse(chunk) else sparse.csr_matrix(chunk)
+    canonical = sparse.csr_matrix(chunk, copy=False)
     canonical.sum_duplicates()
     canonical.sort_indices()
     canonical.eliminate_zeros()
@@ -727,7 +725,7 @@ def _feature_manifest(snapshot: _FeatureSpaceSnapshot, *, version: int = FEATURE
     }
 
 
-def _strict_json_load(path: Path) -> dict[str, object]:
+def _strict_json_load(path: Path) -> tuple[dict[str, object], str]:
     def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
         for key, value in pairs:
@@ -737,8 +735,9 @@ def _strict_json_load(path: Path) -> dict[str, object]:
         return result
 
     try:
+        raw = path.read_bytes()
         value = json.loads(
-            path.read_text(encoding="utf-8"),
+            raw.decode("utf-8"),
             object_pairs_hook=reject_duplicates,
             parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
         )
@@ -750,12 +749,12 @@ def _strict_json_load(path: Path) -> dict[str, object]:
         raise M81ScientificError(
             "FEATURE_SPACE_ARTIFACT_INVALID", "Feature-space manifest must be one object."
         )
-    return value
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def _load_feature_manifest(path: str | Path) -> tuple[Path, dict[str, object], str]:
     resolved = _resolve_existing_json(path)
-    manifest = _strict_json_load(resolved)
+    manifest, digest = _strict_json_load(resolved)
     if type(manifest.get("schema_version")) is not int or manifest["schema_version"] not in (1, 2) or manifest.get(
         "artifact_type"
     ) != FEATURE_SPACE_ARTIFACT_TYPE:
@@ -770,7 +769,23 @@ def _load_feature_manifest(path: str | Path) -> tuple[Path, dict[str, object], s
         raise M81ScientificError(
             "FEATURE_SPACE_ARTIFACT_INVALID", "Feature-space manifest schema is invalid."
         )
-    return resolved, manifest, _file_sha256(resolved)
+    return resolved, manifest, digest
+
+
+def _pseudobulk_source(manifest):
+    """Use the exact independently verified axes within this operation."""
+    from agent.tools.data.authority_context import current
+    context = current()
+    verified = context.verified_feature_space if context else None
+    if verified is not None and verified[0] == manifest:
+        source = verified[1]
+        if _file_sha256(source.input_path) == source.source_h5ad_sha256:
+            return source
+    else:
+        source = _snapshot_from_manifest(manifest)
+        if manifest == _feature_manifest(source, version=manifest["schema_version"]):
+            return source
+    raise M81ScientificError("FEATURE_SPACE_SOURCE_MISMATCH", "Feature-space manifest no longer matches its source.")
 
 
 def _snapshot_from_manifest(manifest: Mapping[str, object]) -> _FeatureSpaceSnapshot:
@@ -816,7 +831,8 @@ def _atomic_write_json(path: Path, payload: bytes, *, overwrite: bool) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        _strict_json_load(temporary)
+        if temporary.read_bytes() != payload:
+            raise M81ScientificError("FEATURE_SPACE_ARTIFACT_INVALID", "Manifest changed before publication.")
         if path.exists() and not overwrite:
             raise FileExistsError(f"Scientific output already exists: {path}")
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -937,8 +953,22 @@ def _canonical_covariate(value: object, key: str) -> object:
     )
 
 
+@contextmanager
+def _aggregation_input(source):
+    """The feature manifest binds the axes and the exact count slot."""
+    import h5py
+    from anndata._io.h5ad import read_dataframe
+
+    with h5py.File(source.input_path, "r") as handle:
+        slot = "X" if source.matrix_source == "X" else "layers/" + source.layer_key
+        node = handle[slot]
+        matrix = ad.io.sparse_dataset(node) if isinstance(node, h5py.Group) else node
+        yield read_dataframe(handle["obs"]), matrix
+
+
 def _metadata_snapshot(
     source: _FeatureSpaceSnapshot,
+    obs: pd.DataFrame,
     *,
     replicate_key: str,
     group_key: str,
@@ -947,60 +977,56 @@ def _metadata_snapshot(
     group_annotation_path: str | Path | None,
     covariate_keys: tuple[str, ...],
 ) -> _MetadataSnapshot:
-    adata = _read_backed(source.input_path)
-    try:
-        required_raw = {replicate_key, condition_key, *covariate_keys}
-        if group_source == "raw_obs":
-            required_raw.add(group_key)
-        missing = sorted(required_raw.difference(adata.obs.columns))
-        if missing:
-            raise M81ScientificError(
-                "METADATA_COLUMN_MISSING", "Required raw observation metadata is absent."
-            )
-        replicate_values = _strict_labels(adata.obs[replicate_key].copy(), replicate_key)
-        condition_values = _strict_labels(adata.obs[condition_key].copy(), condition_key)
-        annotation_path: str | None = None
-        annotation_sha256: str | None = None
-        if group_source == "raw_obs":
-            if group_annotation_path is not None:
-                raise M81ScientificError(
-                    "GROUP_ANNOTATION_INVALID", "Annotation path is prohibited for raw_obs groups."
-                )
-            group_values = _strict_labels(adata.obs[group_key].copy(), group_key)
-        elif group_source == "verified_annotation":
-            if group_annotation_path is None or group_key != "predicted_label":
-                raise M81ScientificError(
-                    "GROUP_ANNOTATION_INVALID", "Verified groups require a Milestone 6.3 predicted_label artifact."
-                )
-            try:
-                annotation = _read_annotation_predictions(
-                    Path(group_annotation_path).expanduser().resolve()
-                )
-            except Exception as exc:
-                raise M81ScientificError(
-                    "GROUP_ANNOTATION_INVALID", "Group annotation failed Milestone 6.3 validation."
-                ) from exc
-            if annotation.cell_ids != source.cell_ids:
-                raise M81ScientificError(
-                    "CELL_IDENTITY_MISMATCH", "Annotation cell identity/order differs from raw H5AD."
-                )
-            if any(value is None for value in annotation.predicted_labels):
-                raise M81ScientificError(
-                    "GROUP_ANNOTATION_INVALID", "Every annotation cell must be assigned for pseudobulk."
-                )
-            group_values = tuple(str(value) for value in annotation.predicted_labels)
-            annotation_path = str(annotation.path)
-            annotation_sha256 = annotation.annotation_sha256
-        else:
-            raise M81ScientificError(
-                "GROUP_ANNOTATION_INVALID", "Unsupported pseudobulk group source."
-            )
-        covariates = tuple(
-            tuple(_canonical_covariate(value, key) for value in adata.obs[key].tolist())
-            for key in covariate_keys
+    required_raw = {replicate_key, condition_key, *covariate_keys}
+    if group_source == "raw_obs":
+        required_raw.add(group_key)
+    missing = sorted(required_raw.difference(obs.columns))
+    if missing:
+        raise M81ScientificError(
+            "METADATA_COLUMN_MISSING", "Required raw observation metadata is absent."
         )
-    finally:
-        _close_adata(adata)
+    replicate_values = _strict_labels(obs[replicate_key], replicate_key)
+    condition_values = _strict_labels(obs[condition_key], condition_key)
+    annotation_path: str | None = None
+    annotation_sha256: str | None = None
+    if group_source == "raw_obs":
+        if group_annotation_path is not None:
+            raise M81ScientificError(
+                "GROUP_ANNOTATION_INVALID", "Annotation path is prohibited for raw_obs groups."
+            )
+        group_values = _strict_labels(obs[group_key], group_key)
+    elif group_source == "verified_annotation":
+        if group_annotation_path is None or group_key != "predicted_label":
+            raise M81ScientificError(
+                "GROUP_ANNOTATION_INVALID", "Verified groups require a Milestone 6.3 predicted_label artifact."
+            )
+        try:
+            annotation = _read_annotation_predictions(
+                Path(group_annotation_path).expanduser().resolve()
+            )
+        except Exception as exc:
+            raise M81ScientificError(
+                "GROUP_ANNOTATION_INVALID", "Group annotation failed Milestone 6.3 validation."
+            ) from exc
+        if annotation.cell_ids != source.cell_ids:
+            raise M81ScientificError(
+                "CELL_IDENTITY_MISMATCH", "Annotation cell identity/order differs from raw H5AD."
+            )
+        if any(value is None for value in annotation.predicted_labels):
+            raise M81ScientificError(
+                "GROUP_ANNOTATION_INVALID", "Every annotation cell must be assigned for pseudobulk."
+            )
+        group_values = tuple(str(value) for value in annotation.predicted_labels)
+        annotation_path = str(annotation.path)
+        annotation_sha256 = annotation.annotation_sha256
+    else:
+        raise M81ScientificError(
+            "GROUP_ANNOTATION_INVALID", "Unsupported pseudobulk group source."
+        )
+    covariates = tuple(
+        tuple(_canonical_covariate(value, key) for value in obs[key].tolist())
+        for key in covariate_keys
+    )
     if not (
         len(group_values)
         == len(replicate_values)
@@ -1083,78 +1109,65 @@ def _metadata_snapshot(
     )
 
 
-def _production_aggregate(source: _FeatureSpaceSnapshot, metadata: _MetadataSnapshot) -> sparse.csr_matrix:
-    source_before = _file_sha256(source.input_path)
-    if source_before != source.source_h5ad_sha256:
-        raise M81ScientificError(
-            "FEATURE_SPACE_SOURCE_MISMATCH", "Source H5AD changed after feature-space validation."
+def _production_aggregate(source: _FeatureSpaceSnapshot, metadata: _MetadataSnapshot, matrix) -> sparse.csr_matrix:
+    aggregate = sparse.csr_matrix(
+        (len(metadata.unit_keys), source.n_features), dtype=np.int64
+    )
+    maximum_members = max(metadata.cell_counts)
+    for start, stop in _matrix_chunks(matrix):
+        chunk = _canonical_integer_chunk(matrix, start, stop, source.matrix_semantics)
+        row_indices = np.asarray(metadata.cell_to_unit[start:stop], dtype=np.int64)
+        membership = sparse.csr_matrix(
+            (
+                np.ones(stop - start, dtype=np.int64),
+                (row_indices, np.arange(stop - start, dtype=np.int64)),
+            ),
+            shape=(len(metadata.unit_keys), stop - start),
         )
-    adata = _read_backed(source.input_path)
-    try:
-        matrix = _source_matrix(adata, source.matrix_source, source.layer_key)
-        aggregate = sparse.csr_matrix(
-            (len(metadata.unit_keys), source.n_features), dtype=np.int64
-        )
-        for start, stop in _matrix_chunks(matrix):
-            chunk = _canonical_integer_chunk(matrix, start, stop, source.matrix_semantics)
-            row_indices = np.asarray(metadata.cell_to_unit[start:stop], dtype=np.int64)
-            membership = sparse.csr_matrix(
+        maximum_value = int(chunk.data.max()) if chunk.data.size else 0
+        if maximum_value == 0 or maximum_value <= np.iinfo(np.int64).max // maximum_members:
+            partial = membership @ chunk
+        else:
+            row_maps: list[dict[int, int]] = [dict() for _ in metadata.unit_keys]
+            for local_row in range(chunk.shape[0]):
+                target = row_maps[metadata.cell_to_unit[start + local_row]]
+                left, right = chunk.indptr[local_row : local_row + 2]
+                for column, value in zip(
+                    chunk.indices[left:right], chunk.data[left:right], strict=True
+                ):
+                    total = target.get(int(column), 0) + int(value)
+                    if total > np.iinfo(np.int64).max:
+                        raise M81ScientificError(
+                            "INTEGER_SUM_OVERFLOW", "Pseudobulk integer sum overflowed."
+                        )
+                    target[int(column)] = total
+            rows: list[int] = []
+            columns: list[int] = []
+            values: list[int] = []
+            for row, row_map in enumerate(row_maps):
+                for column in sorted(row_map):
+                    rows.append(row)
+                    columns.append(column)
+                    values.append(row_map[column])
+            partial = sparse.csr_matrix(
                 (
-                    np.ones(stop - start, dtype=np.int64),
-                    (row_indices, np.arange(stop - start, dtype=np.int64)),
+                    np.asarray(values, dtype=np.int64),
+                    (np.asarray(rows, dtype=np.int64), np.asarray(columns, dtype=np.int64)),
                 ),
-                shape=(len(metadata.unit_keys), stop - start),
+                shape=aggregate.shape,
             )
-            maximum_value = int(chunk.data.max()) if chunk.data.size else 0
-            maximum_members = max(metadata.cell_counts)
-            if maximum_value == 0 or maximum_value <= np.iinfo(np.int64).max // maximum_members:
-                partial = membership @ chunk
-            else:
-                row_maps: list[dict[int, int]] = [dict() for _ in metadata.unit_keys]
-                for local_row in range(chunk.shape[0]):
-                    target = row_maps[metadata.cell_to_unit[start + local_row]]
-                    left, right = chunk.indptr[local_row : local_row + 2]
-                    for column, value in zip(
-                        chunk.indices[left:right], chunk.data[left:right], strict=True
-                    ):
-                        total = target.get(int(column), 0) + int(value)
-                        if total > np.iinfo(np.int64).max:
-                            raise M81ScientificError(
-                                "INTEGER_SUM_OVERFLOW", "Pseudobulk integer sum overflowed."
-                            )
-                        target[int(column)] = total
-                rows: list[int] = []
-                columns: list[int] = []
-                values: list[int] = []
-                for row, row_map in enumerate(row_maps):
-                    for column in sorted(row_map):
-                        rows.append(row)
-                        columns.append(column)
-                        values.append(row_map[column])
-                partial = sparse.csr_matrix(
-                    (
-                        np.asarray(values, dtype=np.int64),
-                        (np.asarray(rows, dtype=np.int64), np.asarray(columns, dtype=np.int64)),
-                    ),
-                    shape=aggregate.shape,
-                )
-            combined = aggregate.astype(np.uint64) + partial.astype(np.uint64)
-            if combined.data.size and np.any(combined.data > np.iinfo(np.int64).max):
-                raise M81ScientificError(
-                    "INTEGER_SUM_OVERFLOW", "Pseudobulk integer sum overflowed."
-                )
-            aggregate = combined.astype(np.int64)
-        aggregate.sum_duplicates()
-        aggregate.sort_indices()
-        aggregate.eliminate_zeros()
-        result = aggregate
-    finally:
-        _close_adata(adata)
-    if _file_sha256(source.input_path) != source_before:
-        raise M81ScientificError(
-            "SOURCE_CHANGED_DURING_READ", "Source H5AD changed during pseudobulk aggregation."
-        )
-    return result
+        # Both addends are nonnegative int64 values. Any overflow of
+        # this pairwise sum wraps into the negative half of int64.
+        combined = aggregate + partial
+        if combined.data.size and np.any(combined.data < 0):
+            raise M81ScientificError(
+                "INTEGER_SUM_OVERFLOW", "Pseudobulk integer sum overflowed."
+            )
+        aggregate = combined
+    aggregate.sum_duplicates()
+    aggregate.sort_indices()
+    aggregate.eliminate_zeros()
+    return aggregate
 
 
 def _matrix_digest_from_csr(matrix: sparse.csr_matrix, semantics: str) -> str:
@@ -1393,21 +1406,22 @@ def build_replicate_pseudobulk(
     ):
         raise M81ScientificError("INVALID_ARGUMENT", "Metadata keys must be unique and conceptually distinct.")
     manifest_path, manifest, manifest_sha256 = _load_feature_manifest(feature_space_path)
-    source = _snapshot_from_manifest(manifest)
-    if manifest != _feature_manifest(source, version=manifest["schema_version"]):
-        raise M81ScientificError(
-            "FEATURE_SPACE_SOURCE_MISMATCH", "Feature-space manifest no longer matches its source."
+    source = _pseudobulk_source(manifest)
+    with _aggregation_input(source) as (obs, counts):
+        metadata_snapshot = _metadata_snapshot(
+            source, obs,
+            replicate_key=normalized_replicate,
+            group_key=normalized_group,
+            condition_key=normalized_condition,
+            group_source=normalized_group_source,
+            group_annotation_path=group_annotation_path,
+            covariate_keys=normalized_covariates,
         )
-    metadata_snapshot = _metadata_snapshot(
-        source,
-        replicate_key=normalized_replicate,
-        group_key=normalized_group,
-        condition_key=normalized_condition,
-        group_source=normalized_group_source,
-        group_annotation_path=group_annotation_path,
-        covariate_keys=normalized_covariates,
-    )
-    matrix = _production_aggregate(source, metadata_snapshot)
+        matrix = _production_aggregate(source, metadata_snapshot, counts)
+    if _file_sha256(source.input_path) != source.source_h5ad_sha256:
+        raise M81ScientificError(
+            "SOURCE_CHANGED_DURING_READ", "Source H5AD changed during pseudobulk aggregation."
+        )
     library_sizes = _checked_library_sizes(matrix)
     provenance = _artifact_provenance(
         source,

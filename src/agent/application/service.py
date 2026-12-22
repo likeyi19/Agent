@@ -37,14 +37,11 @@ from agent.report import (
     ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
     ANALYSIS_VISUALIZATION_BUNDLE_DIRNAME,
     ANALYSIS_VISUALIZATION_MANIFEST_FILENAME,
-    build_analysis_evidence,
-    build_analysis_report,
-    build_analysis_visualizations,
-    get_supported_visualization_kinds,
-    verify_analysis_evidence,
-    verify_analysis_report,
-    verify_analysis_visualizations,
 )
+from agent.report.evidence import _publish_evidence, _read_evidence, _source_files
+from agent.report.visualization import _with_plot_inputs, _publish_visualizations, _validate_visualizations
+from agent.report.analysis_report import _publish_report, _validate_report, _visualization_snapshot
+from agent.tools._file_identity import snapshots, unchanged
 from agent.schemas import (
     AgentPlan,
     AgentRequest,
@@ -128,21 +125,6 @@ class ApplicationServiceError(ValueError):
     def __init__(self, error: ApplicationError) -> None:
         self.error = error
         super().__init__(error.message)
-
-
-class _StageFailure(Exception):
-    def __init__(
-        self,
-        code: str,
-        stage: ApplicationStage,
-        cause: BaseException | None = None,
-    ) -> None:
-        self.code = code
-        self.stage = stage
-        self.cause = cause
-        super().__init__(
-            _APPLICATION_MESSAGES.get(code, "Application processing failed.")
-        )
 
 
 class _PlanningProfileRequiredPlanner:
@@ -361,20 +343,28 @@ class ResearchAgentApplication:
                 )
             )
         effective, run = self._prepare_request(request)
-        result = self._runtime.run(effective)
-        return self._complete(result, run)
+        return self._execute(run, self._runtime.run, effective)
 
     def run_prepared(self, request, plan):
         """Structured invocation uses the same runtime with no model configuration."""
         effective, run = self._prepare_request(request)
-        result = self._runtime.run_prepared(effective, plan)
-        return self._complete(result, run)
+        return self._execute(run, self._runtime.run_prepared, effective, plan)
 
     def continue_annotation(self, request, plan, *, previous):
         """Complete an explicitly selected exact continuation with shared delivery."""
         effective, run = self._prepare_request(request)
-        result = self._runtime.continue_annotation(effective, plan, previous=previous)
-        return self._complete(result, run)
+        return self._execute(run, self._runtime.continue_annotation, effective, plan, previous=previous)
+
+    def _execute(self, run, execute, *args, **kwargs):
+        from agent.tools.data.authority_context import VerificationContext, authority_operation, current
+        context = VerificationContext()
+        if current() is not None:
+            context._hashes = current()._hashes
+            context._manifests = current()._manifests
+        context.completed_steps = {}
+        with authority_operation(context):
+            result = execute(*args, **kwargs)
+            return self._complete(result, run, completed=context.completed_steps)
 
     def resume(self, run_id: str) -> ApplicationResult:
         """Resume durable execution without planning, then compose reporting."""
@@ -418,7 +408,8 @@ class ResearchAgentApplication:
         )
 
     def _complete(
-        self, run_result: AgentRunResult, run: RunWorkspace, *, automatic_coordinates: bool | None = None
+        self, run_result: AgentRunResult, run: RunWorkspace, *,
+        automatic_coordinates: bool | None = None, completed=None
     ) -> ApplicationResult:
         if automatic_coordinates is None:
             automatic_coordinates = self._automatic_coordinates
@@ -433,7 +424,8 @@ class ResearchAgentApplication:
         if run_result.status is not RunStatus.SUCCEEDED:
             return self._base_result(run_result, run, status=ApplicationStatus.FAILED)
 
-        if self.run_store.load(run_result.run_id).request.prompt is None:
+        state = self.run_store.load(run_result.run_id)
+        if state.request.prompt is None:
             # Native outputs already carry their accepted publication and preview.
             # No conversational report or model-generated completion is requested.
             from agent.tools.analysis.sequence_prediction import write
@@ -451,82 +443,52 @@ class ResearchAgentApplication:
         evidence: ArtifactReference | None = None
         visualization: ArtifactReference | None = None
         report: ArtifactReference | None = None
-        failure: _StageFailure | None = None
+        stage = ApplicationStage.EVIDENCE
         try:
-            # Runtime/recovery has finished. Reuse only authority loaded from our
-            # trusted store; all evidence and presentation checks still run.
-            with self._workspace.composition_lease(run), accepted_authorities(
-                self._run_store, run_result.run_id
-            ):
-                evidence_path, evidence = self._evidence(run_result, run)
-                try:
-                    kinds = get_supported_visualization_kinds(
-                        run_result, evidence_path, registry=self.registry,
-                        automatic_coordinates=automatic_coordinates,
-                    )
-                except Exception as exc:
-                    raise _StageFailure(
-                        "APP_VISUALIZATION_FAILED",
-                        ApplicationStage.VISUALIZATION,
-                        exc,
-                    ) from exc
-                visualization_path: Path | None = None
-                if kinds:
-                    visualization_path, visualization = self._visualization(
-                        run_result, evidence_path, run, automatic_coordinates=automatic_coordinates
-                    )
+            with self._workspace.composition_lease(run), accepted_authorities(self._run_store, run_result.run_id):
+                if state.to_run_result() != run_result:
+                    raise ValueError("Run differs from its durable completion.")
+                path = run.evidence / ANALYSIS_EVIDENCE_FILENAME
+                if self._existing(path, run.evidence):
+                    snapshot = _read_evidence(run_result, path, self.registry)
                 else:
-                    self._empty_or_fail(
-                        run.visualizations, ApplicationStage.VISUALIZATION
-                    )
-                report_path, report_candidate = self._report(
-                    run_result,
-                    evidence_path,
-                    visualization_path,
-                    run,
-                )
-                try:
-                    verification = verify_analysis_report(
-                        run_result,
-                        evidence_path,
-                        report_path,
-                        registry=self.registry,
-                        visualization=visualization_path,
-                    )
-                except Exception as exc:
-                    raise _StageFailure(
-                        "APP_REPORT_FAILED", ApplicationStage.REPORT, exc
-                    ) from exc
-                if not verification.passed:
-                    raise _StageFailure(
-                        "APP_REPORT_FAILED", ApplicationStage.REPORT
-                    )
-                report = report_candidate
-        except ApplicationWorkspaceError as exc:
-            failure = _StageFailure(
-                exc.code,
-                ApplicationStage.EVIDENCE,
-                exc,
-            )
-        except _StageFailure as exc:
-            failure = exc
+                    from dataclasses import replace
+                    sources = _source_files(run_result, completed)
+                    _, snapshot = _publish_evidence(run_result, run.evidence, self.registry, completed=completed)
+                    sources.update(snapshots([path]))
+                    snapshot = replace(snapshot, sources=sources)
+                evidence = ArtifactReference(ANALYSIS_EVIDENCE_ARTIFACT_TYPE, str(path), snapshot.sha256)
+
+                stage = ApplicationStage.VISUALIZATION
+                path = run.visualizations / ANALYSIS_VISUALIZATION_BUNDLE_DIRNAME / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
+                plots = _with_plot_inputs(snapshot, run_result)
+                figures = None
+                if self._existing(path, run.visualizations):
+                    figures = _visualization_snapshot(*_validate_visualizations(plots, path))
+                elif built := _publish_visualizations(plots, run.visualizations, automatic_coordinates):
+                    result, manifest = built
+                    figures = _visualization_snapshot(path, result["manifest_sha256"], manifest)
+                if figures:
+                    visualization = ArtifactReference(ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
+                                                      str(path), figures.manifest_sha256)
+
+                stage = ApplicationStage.REPORT
+                bundle = run.report / ANALYSIS_REPORT_BUNDLE_DIRNAME
+                manifest = bundle / ANALYSIS_REPORT_MANIFEST_FILENAME
+                if self._existing(manifest, run.report):
+                    digest = _validate_report(snapshot, figures, manifest)
+                else:
+                    digest = _publish_report(snapshot, figures, run.report)["report_sha256"]
+                document = bundle / ANALYSIS_REPORT_FILENAME
+                self._workspace.require_regular_file(manifest)
+                self._workspace.require_regular_file(document)
+                stage = ApplicationStage.EVIDENCE
+                unchanged(snapshot.sources)
+            report = ArtifactReference(ANALYSIS_REPORT_ARTIFACT_TYPE, str(document), digest)
         except Exception as exc:
-            # Authority loading or final anchor validation failed. Never retry
-            # with a weaker verification path or return application success.
-            report = None
-            failure = _StageFailure(
-                "APP_EVIDENCE_FAILED", ApplicationStage.EVIDENCE, exc
-            )
-        if failure is not None:
-            return self._base_result(
-                run_result,
-                run,
-                status=ApplicationStatus.FAILED,
-                evidence=evidence,
-                visualization=visualization,
-                report=report,
-                error=_app_error(failure.code, failure.stage),
-            )
+            code = exc.code if isinstance(exc, ApplicationWorkspaceError) else f"APP_{stage.name}_FAILED"
+            return self._base_result(run_result, run, status=ApplicationStatus.FAILED,
+                                     evidence=evidence, visualization=visualization, error=_app_error(code, stage))
         return self._base_result(
             run_result,
             run,
@@ -536,150 +498,12 @@ class ResearchAgentApplication:
             report=report,
         )
 
-    def _evidence(
-        self, run_result: AgentRunResult, run: RunWorkspace
-    ) -> tuple[Path, ArtifactReference]:
-        path = run.evidence / ANALYSIS_EVIDENCE_FILENAME
-        try:
-            if path.exists() or path.is_symlink():
-                self._workspace.require_regular_file(path)
-            else:
-                self._empty_or_fail(run.evidence, ApplicationStage.EVIDENCE)
-                result = build_analysis_evidence(
-                    run_result, run.evidence, registry=self.registry
-                )
-                if Path(result["evidence_path"]).resolve() != path.resolve():
-                    raise ValueError("Unexpected evidence output path.")
-            verification = verify_analysis_evidence(
-                run_result, path, registry=self.registry
-            )
-            if not verification.passed:
-                raise ValueError("Evidence verification failed.")
+    def _existing(self, path, directory):
+        if path.exists() or path.is_symlink():
             self._workspace.require_regular_file(path)
-            return path, ArtifactReference(
-                ANALYSIS_EVIDENCE_ARTIFACT_TYPE, str(path), _sha256_file(path)
-            )
-        except ApplicationWorkspaceError as exc:
-            raise _StageFailure(
-                exc.code, ApplicationStage.EVIDENCE, exc
-            ) from exc
-        except _StageFailure:
-            raise
-        except Exception as exc:
-            raise _StageFailure(
-                "APP_EVIDENCE_FAILED", ApplicationStage.EVIDENCE, exc
-            ) from exc
-
-    def _visualization(
-        self,
-        run_result: AgentRunResult,
-        evidence_path: Path,
-        run: RunWorkspace,
-        *, automatic_coordinates: bool,
-    ) -> tuple[Path, ArtifactReference]:
-        bundle = run.visualizations / ANALYSIS_VISUALIZATION_BUNDLE_DIRNAME
-        path = bundle / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
-        try:
-            if path.exists() or path.is_symlink():
-                self._workspace.require_regular_file(path)
-            else:
-                self._empty_or_fail(
-                    run.visualizations, ApplicationStage.VISUALIZATION
-                )
-                result = build_analysis_visualizations(
-                    run_result,
-                    evidence_path,
-                    run.visualizations,
-                    registry=self.registry,
-                    automatic_coordinates=automatic_coordinates,
-                )
-                if Path(result["manifest_path"]).resolve() != path.resolve():
-                    raise ValueError("Unexpected visualization output path.")
-            verification = verify_analysis_visualizations(
-                run_result,
-                evidence_path,
-                path,
-                registry=self.registry,
-            )
-            if not verification.passed:
-                raise ValueError("Visualization verification failed.")
-            self._workspace.require_regular_file(path)
-            return path, ArtifactReference(
-                ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
-                str(path),
-                _sha256_file(path),
-            )
-        except ApplicationWorkspaceError as exc:
-            raise _StageFailure(
-                exc.code, ApplicationStage.VISUALIZATION, exc
-            ) from exc
-        except _StageFailure:
-            raise
-        except Exception as exc:
-            raise _StageFailure(
-                "APP_VISUALIZATION_FAILED", ApplicationStage.VISUALIZATION, exc
-            ) from exc
-
-    def _report(
-        self,
-        run_result: AgentRunResult,
-        evidence_path: Path,
-        visualization_path: Path | None,
-        run: RunWorkspace,
-    ) -> tuple[Path, ArtifactReference]:
-        bundle = run.report / ANALYSIS_REPORT_BUNDLE_DIRNAME
-        manifest = bundle / ANALYSIS_REPORT_MANIFEST_FILENAME
-        document = bundle / ANALYSIS_REPORT_FILENAME
-        try:
-            if manifest.exists() or manifest.is_symlink():
-                self._workspace.require_regular_file(manifest)
-            else:
-                self._empty_or_fail(run.report, ApplicationStage.REPORT)
-                result = build_analysis_report(
-                    run_result,
-                    evidence_path,
-                    run.report,
-                    registry=self.registry,
-                    visualization=visualization_path,
-                )
-                if Path(result["manifest_path"]).resolve() != manifest.resolve():
-                    raise ValueError("Unexpected report output path.")
-            verification = verify_analysis_report(
-                run_result,
-                evidence_path,
-                manifest,
-                registry=self.registry,
-                visualization=visualization_path,
-            )
-            if not verification.passed:
-                raise ValueError("Report verification failed.")
-            self._workspace.require_regular_file(manifest)
-            self._workspace.require_regular_file(document)
-            return manifest, ArtifactReference(
-                ANALYSIS_REPORT_ARTIFACT_TYPE,
-                str(document),
-                _sha256_file(document),
-            )
-        except ApplicationWorkspaceError as exc:
-            raise _StageFailure(
-                exc.code, ApplicationStage.REPORT, exc
-            ) from exc
-        except _StageFailure:
-            raise
-        except Exception as exc:
-            raise _StageFailure(
-                "APP_REPORT_FAILED", ApplicationStage.REPORT, exc
-            ) from exc
-
-    def _empty_or_fail(self, path: Path, stage: ApplicationStage) -> None:
-        try:
-            self._workspace.require_empty_directory(path)
-        except ApplicationWorkspaceError as exc:
-            raise _StageFailure(
-                exc.code,
-                stage,
-                exc,
-            ) from exc
+            return True
+        self._workspace.require_empty_directory(directory)
+        return False
 
     @staticmethod
     def _base_result(

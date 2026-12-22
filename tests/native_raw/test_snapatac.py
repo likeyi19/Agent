@@ -231,16 +231,31 @@ def test_query_fragment_counts_use_native_in_memory_return(native, inputs, monke
     bed = inputs['peaks']
     # Inspect the private native stage before the preparation owner removes it.
     dispatch = SNAPATAC2.native
+    workspaces = []
 
     def inspect_stage(args, stage, matrix, **kwargs):
+        workspaces.append(stage.parent)
+        assert stage.parent.stat().st_mode & 0o077 == 0
+        if len(workspaces) == 2:
+            try:
+                return dispatch(args, stage, matrix, fragment_rows=[999])
+            finally:
+                assert (stage.parent/'native-failure.log').is_file()
         result = dispatch(args, stage, matrix, **kwargs)
+        assert (stage.parent/'native.log').is_file()
         assert not list(stage.parent.rglob('*.h5ad'))
         return result
 
     monkeypatch.setattr(SNAPATAC2, 'native', inspect_stage)
-    matrix, route, parent, pin = measured_input(source, file_sha256(source),
-        dict(path=str(bed),sha256=file_sha256(bed)), context=None,
-        assembly='hg38',reference_assembly='hg38',in_memory_counts=True)
+    def count():
+        return measured_input(source, file_sha256(source),
+            dict(path=str(bed),sha256=file_sha256(bed)), context=None,
+            assembly='hg38',reference_assembly='hg38')
+
+    matrix, route, parent, pin = count()
+    with pytest.raises(NativeInvocationError):
+        count()
+    assert workspaces[0] != workspaces[1] and not any(path.exists() for path in workspaces)
     assert route=='fragment_overlap_counts' and parent==str(source) and pin==file_sha256(source)
     assert list(matrix.obs_names)==['A-1','B-1']
     np.testing.assert_array_equal(matrix.X.toarray(), [[2,2,1,0],[1,1,1,0]])

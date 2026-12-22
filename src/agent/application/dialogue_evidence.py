@@ -1671,9 +1671,8 @@ def figure_inventory(sessions, turn, revision=None):
             public = figure_metadata(record, manifest_sha256=file.sha256, run_id=turn.run_id, revision=revision)
             identity = (file.sha256, record['figure_id'])
             figures[identity] = dict(path=str(target), sha256=record['png_sha256'], metadata=public)
-    from .sequence_delivery import accepted_figures
-    from .native_delivery import accepted_figures as native_figures
-    for figure in (*accepted_figures(sessions, turn, revision), *native_figures(sessions, turn, revision)):
+    from .native_delivery import accepted_figures
+    for figure in accepted_figures(sessions, turn, revision):
         metadata = figure['metadata']
         figures[(metadata['manifest_sha256'], metadata['figure_id'])] = figure
     return tuple(figures.values())

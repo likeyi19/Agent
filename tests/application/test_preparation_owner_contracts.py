@@ -214,10 +214,12 @@ def test_accepted_h5ad_observation_uses_actual_published_object_and_explicit_sto
     from agent.tools import _native_process
     from agent.application.source_observations import existing_object
     path=tmp_path/'source.h5ad';ad.AnnData(np.eye(3),obs=pd.DataFrame({'original':['a','b','a']},index=['a','b','c'])).write_h5ad(path)
-    def native(self,args,stage,matrix):
+    def native(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         matrix.obs['produced_group']=pd.Categorical(['x','y','x']);del matrix.obs['original']
         matrix.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
+        return dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded',versions={'scanpy':'SIMULATED'},implementation=[],native_output_type='NoneType',result_slots=[],measurement='unchanged fixture')
     monkeypatch.setattr(native_matrix.MatrixPackage,'native',native)
     monkeypatch.setattr(_native_process,'call',lambda operation,arguments,local:local())
     root=tmp_path/'workspace';out=root/'runs'/ManagedWorkspace.run_digest('first:run')/'scientific'/'method'

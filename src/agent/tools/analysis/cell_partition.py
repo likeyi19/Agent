@@ -260,7 +260,6 @@ def execute(values, execution_identity=None):
 
 def _execute(values, execution_identity):
     import anndata
-    import h5py
     import numpy as np
     import pandas as pd
     from . import peak_h5ad
@@ -277,11 +276,7 @@ def _execute(values, execution_identity):
     source, = sources
     if args.get('input_sha256', source['sha256']) != source['sha256']:
         raise AuthorityError('Selected cell partition source changed.')
-    with h5py.File(path, 'r') as handle:
-        peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
-        backed = 'X' in handle and handle['X'].attrs.get('encoding-type') != 'null'
-    matrix = anndata.read_h5ad(path, backed='r' if backed else None)
-    try:
+    with peak_h5ad.cell_source(path) as matrix:
         options = {key: args[key] for key in ('method', 'proportions', 'counts', 'names', 'seed', 'field', 'n_subsets') if key in args}
         groups = _explicit_groups(args)
         if groups is not None:
@@ -306,6 +301,7 @@ def _execute(values, execution_identity):
                 raise AuthorityError('AnnData slice changed source feature or cell identity.')
             with anndata.settings.override(allow_write_nullable_strings=True):
                 subset.write_h5ad(root / row['filename'], convert_strings_to_categoricals=False)
+            del subset
             membership[indices] = row['ordinal']
         subset_names = [row['name'] for row in subsets]
         pd.DataFrame(dict(position=np.arange(matrix.n_obs), cell_id=matrix.obs_names,
@@ -328,9 +324,6 @@ def _execute(values, execution_identity):
             source_identity=dict(sha256=source['sha256'], size_bytes=source['size_bytes']),
             software_versions={'anndata': version('anndata'), 'scikit-learn': version('scikit-learn')},
             limitations='AnnData sliced inherited coordinates and pairwise graphs. Local graphs and embeddings require recomputation.')
-    finally:
-        if matrix.isbacked:
-            matrix.file.close()
     write(root / 'metadata.json', dict(summary=summary))
     unchanged(before)
     manifest = root / 'manifest.json'

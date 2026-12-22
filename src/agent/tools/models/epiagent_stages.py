@@ -14,7 +14,7 @@ import torch
 
 from agent.schemas.verification_authority import digest
 from agent.tools import training_progress as progress
-from agent.tools._file_identity import file_closure, file_sha256, snapshots, unchanged
+from agent.tools._file_identity import pins, file_sha256, snapshots, unchanged
 from agent.tools.analysis.native_publication import NativePublication
 from agent.tools.analysis.sequence_prediction import write
 from . import epiagent
@@ -66,7 +66,7 @@ class TrainingInputs:
                 if saved['identity'] != identity or saved['execution_identity'] != origin:
                     continue
                 before = snapshots(folder/name for name in files)
-                if file_closure(before) != saved['files']:
+                if pins(before) != saved['files']:
                     continue
             except (OSError, ValueError, KeyError):
                 continue
@@ -80,7 +80,7 @@ class TrainingInputs:
         origin = {k: attempt.get(k) for k in ('run', 'step', 'attempt')}
         value = dict(contract=owner.contract, profile=owner.profile, native_completion='succeeded',
                      execution_identity=origin, arguments=dict(output_dir=str(folder)),
-                     identity=identity, files=file_closure(folder/name for name in files), **details)
+                     identity=identity, files=pins(folder/name for name in files), **details)
         unchanged(self.sources)
         sha = write(folder/'manifest.json', value)
         self._record(stage, sha, origin, False)

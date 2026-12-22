@@ -40,6 +40,11 @@ def _accepted_step(store, run_id, step_id, *, state=None):
 
 def _accepted(store, run_id, step_id, *, state=None, registry=None):
     stored, step, state = _accepted_step(store, run_id, step_id, state=state)
+    return _step_authority(store, stored, step, state, registry)
+
+
+def _step_authority(store, stored, step, state, registry, records=None):
+    run_id, step_id = state.run_id, stored.step_id
     registry = build_default_tool_registry() if registry is None else registry
     spec = registry.get(step.tool_name)
     if step.tool_name == 'call_scATAC_peaks':
@@ -55,7 +60,7 @@ def _accepted(store, run_id, step_id, *, state=None, registry=None):
             spec = SimpleNamespace(name=spec.name, recovery_policy_version=macs3.LEGACY_POLICY)
     identity = execution_identity(run_id, state.plan, step, spec)
     original = stored.verification.artifact_authority
-    qualified = _qualified_records(store, run_id).get(step_id)
+    qualified = (_qualified_records(store, run_id) if records is None else records).get(step_id)
     if original is not None:
         previous = VerifiedArtifactAuthority(original)
         if previous.record['execution_identity'] != identity:

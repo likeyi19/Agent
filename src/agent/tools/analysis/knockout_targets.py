@@ -207,7 +207,6 @@ def prepare(arguments, context, resource_id, reference=None):
                 assembly='hg38',
                 reference_assembly='hg38',
                 declared_measurement=arguments['matrix_semantics'],
-                in_memory_counts=True,
             )
             data = _select(data, arguments.get('population_column'), arguments.get('population_value'))
         elif reference and arguments.get('query_kind') == 'synthetic':

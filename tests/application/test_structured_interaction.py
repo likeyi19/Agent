@@ -356,10 +356,12 @@ def test_accepted_structured_parameters_remain_readable_without_native_replay(tm
     from agent.tools.analysis import native_matrix
     monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
     calls = []
-    def simulated_native(self, args, stage, matrix):
+    def simulated_native(self, args, stage, matrix, *, direct_input):
+        import anndata as ad
+        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         calls.append(args)
         matrix.write_h5ad(stage/'result.h5ad')
-        return dict(completion='succeeded', versions={'scanpy':'SIMULATED'}, implementation=[],
+        return dict(n_cells=matrix.n_obs, n_features=matrix.n_vars, completion='succeeded', versions={'scanpy':'SIMULATED'}, implementation=[],
             native_output_type='NoneType', result_slots=[], measurement='unchanged technical fixture')
     monkeypatch.setattr(native_matrix.MatrixPackage, 'native', simulated_native)
     seed, _, model, inputs = setup(tmp_path)

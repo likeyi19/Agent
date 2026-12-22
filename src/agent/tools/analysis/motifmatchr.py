@@ -80,6 +80,8 @@ def native_arguments(args):
 
 def declarations(path, args, *, coordinates=False):
     with h5py.File(path,'r') as handle:
+        if coordinates:
+            peak_h5ad.inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         var = read_elem(handle['var']) if coordinates else None
         effective = sequence_reference.metadata_declarations(handle,'X',args)
         effective.pop('matrix_semantics',None)
@@ -117,7 +119,6 @@ def parameter_prerequisites(inputs):
 def prepare_input(args,stage):
     from .sequence_reference import coordinates
     from .replicate_pseudobulk import _strict_ids
-    peak_h5ad.inspect(args['input_path'],require_matrix=False,max_logical_bytes=None)
     var,effective = declarations(args['input_path'],args, coordinates=True)
     features = _strict_ids(var.index,'feature')
     if not features or any(any(c in s for c in '\t\r\n') for s in features):

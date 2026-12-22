@@ -48,6 +48,8 @@ class VerificationContext:
         self._manifests = {}
         self.source_contexts = {}
         self.validate_anchors = lambda: None
+        self.completed_steps = None
+        self.verified_feature_space = None
         self.execution = None
         self.defer_hash_cancellation = False
 
@@ -211,6 +213,8 @@ def execution_authorities(function):
             if outer is not None:
                 context._hashes = outer._hashes
                 context._manifests = outer._manifests
+        if outer is not None:
+            context.completed_steps = outer.completed_steps
         if sources is not None:
             merge_context(context, sources)
         context.defer_hash_cancellation = True

@@ -177,7 +177,7 @@ def test_rdi_frequency_usage_tracks_actual_preprocessing(tmp_path, monkeypatch, 
     monkeypatch.setattr(epiagent_rdi, 'load_model', stop_before_model)
     options = dict(batch_label='study', label_column=None, max_length=12, device='cpu', input_path=path)
     with pytest.raises(Prepared):
-        epiagent_rdi.integrate(data, None, frequency, tmp_path, options, provenance, {})
+        epiagent_rdi.integrate(data, None, frequency, tmp_path, options, provenance, {}, original=data)
     expected = 'precomputed_input_frequency_unverified' if precomputed else 'applied_managed_frequency'
     assert provenance['tfidf_frequency_usage'] == expected
 

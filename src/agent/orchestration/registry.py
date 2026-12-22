@@ -835,13 +835,18 @@ class ToolSpec:
     # one semantic type. Members become selectable only after execution.
     collection_port: SemanticProducerPortSpec | None = None
 
-    def collection_member(self, name):
-        template = self.collection_port
-        if template is None:
-            return None
+    def is_collection_member(self, name, result=None):
+        if self.collection_port is None:
+            return False
         prefix, _, ordinal = name.rpartition('_')
-        if prefix != template.name or not ordinal.isascii() or not ordinal.isdecimal() or ordinal.startswith('0'):
+        return (prefix == self.collection_port.name and ordinal.isascii() and ordinal.isdecimal()
+                and not ordinal.startswith('0')
+                and (result is None or int(ordinal) <= len(result['output_collection'])))
+
+    def collection_member(self, name, result=None):
+        if not self.is_collection_member(name, result):
             return None
+        template = self.collection_port
         from dataclasses import replace
         return replace(template, name=name, members=tuple(
             replace(member, field_name=f'{name}_{member.field_name}') for member in template.members))
@@ -2816,6 +2821,7 @@ def build_default_tool_registry() -> ToolRegistry:
                     "replicate_pseudobulk.v1",
                     (_semantic_member("artifact", "pseudobulk_path"),),
                     observation_sha256_field="pseudobulk_sha256",
+                    accepted_file_sha256_field="pseudobulk_sha256",
                 ),
             ),
         ),

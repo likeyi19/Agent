@@ -29,7 +29,7 @@ def test_epizoo_history_matches_native_csv(tmp_path, task, finish):
     sentences = [[4 + i, 11] for i in range(6)]
     sizes = dict(human_num_ccres=8, mouse_num_ccres=8)
     classes = [0, 1] * 3
-    config = dict(device='cpu', max_steps=5, log_steps=2, warmup_steps=2)
+    config = dict(device='cpu', max_steps=5, log_steps=2, warmup_steps=2, save_steps=5)
     if task == 'annotation':
         model = EpiZooAnno(EpiZooAnnoConfig(**params, num_classes=2))
         dataset = datasets.CellDatasetAnno(sentences, classes)
@@ -65,6 +65,12 @@ def test_epizoo_history_matches_native_csv(tmp_path, task, finish):
         if finish:
             progress._finish_path(attempt).touch()
         trainer.train()
+        if task != 'posttrain':
+            from agent.tools.models.epizoo import save_final_weights
+            save_final_weights(trainer)
+            directory = tmp_path / trainer.cfg.output_dir
+            torch.testing.assert_close(torch.load(directory/'model.pth', weights_only=True), model.state_dict())
+            assert not list(directory.glob('*_5.pth'))
         summary = history.publish(tmp_path, dict(requested_iterations=trainer.cfg.max_steps,
                                                 **progress.trainer_observations(trainer)))
     table = pd.read_csv(tmp_path / history.TABLE, sep='\t')

@@ -117,7 +117,7 @@ def _guarded_registry() -> ToolRegistry:
     )
 
 
-def _all_tool_run(*, extra_embedding_field: bool = False) -> AgentRunResult:
+def _all_tool_run(*, extra_inspection_field: bool = False) -> AgentRunResult:
     digest = "a" * 64
     versions = {"backend": "1.0"}
     definitions: list[tuple[str, str, dict[str, object], dict[str, object]]] = [
@@ -126,32 +126,6 @@ def _all_tool_run(*, extra_embedding_field: bool = False) -> AgentRunResult:
             "inspect_scATAC",
             {"path": "/data/input.h5ad"},
             _inspection_result(),
-        ),
-        (
-            "embed",
-            "epizoo_embed_cells",
-            {
-                "input_path": "/data/input.h5ad",
-                "output_dir": "/output",
-                "species": "mouse",
-            },
-            {
-                "analysis_path": "/output/embedding.h5ad",
-                "analysis_sha256": "a" * 64,
-                "status": "success",
-                "input_path": "/data/input.h5ad",
-                "embedding_path": "/output/embedding.npy",
-                "cell_ids_path": "/output/cells.txt",
-                "n_cells": 2,
-                "embedding_dim": 512,
-                "embedding_dtype": "float32",
-                "finite": True,
-                "cell_order_preserved": True,
-                "backend": "EpiZoo",
-                "species": "mouse",
-                "checkpoint_path": "/models/epizoo.pth",
-                "device": "cuda:0",
-            },
         ),
         (
             "cluster_eval",
@@ -243,8 +217,8 @@ def _all_tool_run(*, extra_embedding_field: bool = False) -> AgentRunResult:
         ),
 
     ]
-    if extra_embedding_field:
-        definitions[1][3]["future_unapproved_payload"] = ["must", "not", "leak"]
+    if extra_inspection_field:
+        definitions[0][3]["future_unapproved_payload"] = ["must", "not", "leak"]
     steps = tuple(
         PlanStep(step_id, tool_name, arguments)
         for step_id, tool_name, arguments, _ in definitions
@@ -353,26 +327,20 @@ def test_projection_covers_surviving_tools_and_artifact_integrity_modes(
     )
     payload = json.loads(Path(result["evidence_path"]).read_text())
 
-    assert result["n_steps"] == 4
-    assert len(payload["steps"]) == 4
+    assert result["n_steps"] == 3
+    assert len(payload["steps"]) == 3
     assert {step["tool_name"] for step in payload["steps"]} == {
         "inspect_scATAC",
-        "epizoo_embed_cells",
         "evaluate_cell_clustering",
         "transfer_cell_labels",
 
     }
     artifacts = {value["artifact_kind"]: value for value in payload["artifacts"]}
-    assert len(artifacts) == 5
+    assert len(artifacts) == 2
     assert artifacts["cell_label_transfer_h5ad"]["integrity"][
         "authoritative_digest"
     ]["value"] == "a" * 64
-    assert artifacts["epizoo_embedding_npy"]["integrity"][
-        "authoritative_digest"
-    ] is None
-    assert "exact_embedding_conservation" in artifacts["epizoo_embedding_h5ad"][
-        "integrity"
-    ]["verification_basis"]
+    assert artifacts["clustering_evaluation_json"]["integrity"]["authoritative_digest"] is None
 
 
 def test_unapproved_future_result_field_is_not_projected(
@@ -380,7 +348,7 @@ def test_unapproved_future_result_field_is_not_projected(
 ) -> None:
     monkeypatch.setattr(evidence_module, "verify_step", _accept_fresh_step)
     result = build_analysis_evidence(
-        _all_tool_run(extra_embedding_field=True),
+        _all_tool_run(extra_inspection_field=True),
         tmp_path,
         registry=build_default_tool_registry(),
     )
@@ -832,124 +800,12 @@ def test_analysis_evidence_result_digest_is_authoritative(tmp_path: Path) -> Non
     assert identity.error.code == "EVIDENCE_RESULT_INVALID"
 
 
-def test_missing_verified_source_artifact_prevents_evidence_creation(
-    tmp_path: Path,
-) -> None:
-    embedding_path = tmp_path / "embedding.npy"
-    cell_ids_path = tmp_path / "cells.txt"
-    np.save(embedding_path, np.ones((1,512),dtype=np.float32))
-    cell_ids_path.write_text("cell-1\n", encoding="utf-8")
-    arguments = {
-        "input_path": str(tmp_path / "input.h5ad"),
-        "output_dir": str(tmp_path),
-        "species": "mouse",
-    }
-    plan = AgentPlan(
-        "embedding-plan",
-        "embedding-request",
-        "test-planner",
-        (PlanStep("embed", "epizoo_embed_cells", arguments),),
-    )
-    result = {
-        "status": "success",
-        "input_path": arguments["input_path"],
-        "embedding_path": str(embedding_path),
-        "cell_ids_path": str(cell_ids_path),
-        "n_cells": 1,
-        "embedding_dim": 512,
-        "embedding_dtype": "float32",
-        "finite": True,
-        "cell_order_preserved": True,
-        "backend": "EpiZoo",
-        "species": "mouse",
-        "checkpoint_path": "/models/epizoo.pth",
-        "device": "cuda:0",
-    }
-    from agent.tools.analysis.epizoo_embedding import _publish_compact_embedding
-    result = _publish_compact_embedding(result, overwrite=False)
-    step = StepExecutionResult(
-        "embed",
-        "epizoo_embed_cells",
-        StepStatus.SUCCEEDED,
-        1,
-        arguments,
-        result,
-        _passed("step", "embed"),
-    )
-    run = AgentRunResult(
-        "embedding-request:run",
-        "embedding-request",
-        RunStatus.SUCCEEDED,
-        False,
-        plan=plan,
-        steps=(step,),
-        verification=verify_run(plan, (step,)),
-    )
-    registry = _guarded_registry()
-    before = build_analysis_evidence(run, tmp_path / "before", registry=registry)
-    evidence_path = Path(before["evidence_path"])
-    evidence_payload = json.loads(evidence_path.read_text())
-    evidence_payload["artifacts"][0]["artifact_path"] = "/tampered/embedding.npy"
-    evidence_path.write_text(
-        json.dumps(evidence_payload, sort_keys=True, separators=(",", ":")),
-        encoding="utf-8",
-    )
-    artifact_metadata = verify_analysis_evidence(run, evidence_path, registry=registry)
-    assert not artifact_metadata.passed
-    assert artifact_metadata.error is not None
-    assert artifact_metadata.error.code == "EVIDENCE_CONTENT_MISMATCH"
-
-    embedding_path.unlink()
+def test_missing_verified_source_artifact_prevents_evidence_creation(tmp_path):
+    run = _all_tool_run()
     with pytest.raises(AnalysisEvidenceError) as caught:
-        build_analysis_evidence(run, tmp_path / "after", registry=registry)
+        build_analysis_evidence(run, tmp_path, registry=build_default_tool_registry())
     assert caught.value.code == "EVIDENCE_SOURCE_STEP_REVALIDATION_FAILED"
-
-
-def test_embedding_evidence_optionally_projects_verified_pinned_owner_provenance(tmp_path: Path) -> None:
-    pins = {"resource_id": "reviewed-mouse", "checkpoint_sha256": "a" * 64,
-            "frequencies_sha256": "b" * 64, "filter_indices_sha256": "c" * 64}
-    embedding = tmp_path / "embedding.npy"
-    np.save(embedding, np.ones((1,512),dtype=np.float32))
-    cells = tmp_path / "cells.txt"
-    cells.write_text("cell-1\n")
-    arguments = {"input_path": str(tmp_path / "input.h5ad"), "output_dir": str(tmp_path),
-                 "species": "mouse", "checkpoint_path": "/models/epizoo.pth",
-                 "expected_resource_identity": pins}
-    provenance = {"schema": "epizoo-resource-provenance.v1", "expected_resource_identity": pins,
-        "actual_resource_identity": dict(pins), "species": "mouse", "inference_settings": {
-            "batch_size": 4, "max_length": 8192, "random_sample": True, "random_seed": 0,
-            "num_workers": 0, "device": "cuda:0", "dtype": "float32", "amp_requested": True,
-            "amp_enabled": True, "show_progress": False, "overwrite": False}}
-    result = {"status": "success", "input_path": arguments["input_path"], "embedding_path": str(embedding),
-        "cell_ids_path": str(cells), "n_cells": 1, "embedding_dim": 512, "embedding_dtype": "float32",
-        "finite": True, "cell_order_preserved": True, "backend": "EpiZoo", "species": "mouse",
-        "checkpoint_path": "/models/epizoo.pth", "device": "cuda:0", "resource_provenance": provenance}
-    from agent.tools.analysis.epizoo_embedding import _publish_compact_embedding
-    result = _publish_compact_embedding(result, overwrite=False)
-    plan = AgentPlan("pinned-plan", "pinned-request", "scripted",
-                     (PlanStep("embed", "epizoo_embed_cells", arguments),))
-    step = StepExecutionResult("embed", "epizoo_embed_cells", StepStatus.SUCCEEDED, 1,
-                               arguments, result, _passed("step", "embed"))
-    run = AgentRunResult("pinned-request:run", "pinned-request", RunStatus.SUCCEEDED, False,
-                         plan=plan, steps=(step,), verification=verify_run(plan, (step,)))
-    registry = _guarded_registry()
-    evidence = build_analysis_evidence(run, tmp_path / "evidence", registry=registry)
-    payload = json.loads(Path(evidence["evidence_path"]).read_text())
-    assert payload["steps"][0]["facts"]["resource_provenance"] == provenance
-    assert verify_analysis_evidence(run, evidence, registry=registry).passed
-
-    legacy_arguments = {key: value for key, value in arguments.items() if key != "expected_resource_identity"}
-    legacy_result = {key: value for key, value in result.items() if key != "resource_provenance"}
-    legacy_plan = replace(plan, steps=(replace(plan.steps[0], arguments=legacy_arguments),))
-    legacy_step = replace(step, resolved_arguments=legacy_arguments, result=legacy_result)
-    legacy_run = replace(run, plan=legacy_plan, steps=(legacy_step,),
-                         verification=verify_run(legacy_plan, (legacy_step,)))
-    historical = build_analysis_evidence(legacy_run, tmp_path / "historical", registry=registry)
-    historical_payload = json.loads(Path(historical["evidence_path"]).read_text())
-    assert "resource_provenance" not in historical_payload["steps"][0]["facts"]
-    assert verify_analysis_evidence(legacy_run, historical, registry=registry).passed
-
-
+    assert not (tmp_path / "analysis_evidence.json").exists()
 
 
 def test_label_transfer_digest_tampering_fails_through_existing_verifier(

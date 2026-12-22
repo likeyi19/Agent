@@ -98,3 +98,31 @@ def download_h5ad():
             return BytesIO(b''.join(snapshot.iter_chunks()))
 
     return download
+
+
+@pytest.fixture
+def matrix_worker(monkeypatch):
+    """Exercise actual worker handoff and checks around a simulated operation."""
+    from agent.tools import _native_process
+    from agent.tools.analysis import native_matrix, native_matrix_worker as worker
+    from agent.schemas.verification_authority import AuthorityError
+    monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
+    monkeypatch.setattr(sys, 'path', list(sys.path))
+    monkeypatch.setattr(worker, 'installed_functions', lambda *args: ('simulated', {}))
+
+    def simulate(operation):
+        def native(self, args, stage, matrix, *, direct_input):
+            def invoke(data, request, stage, sha, functions):
+                output, receipt = operation(data)
+                return output, dict(dict(measurement=None, layer_semantics={}, result_slots=[],
+                    native_started_at='', native_finished_at='', timing_seconds=dict(native_call_including_asw=0)),
+                    **receipt)
+            monkeypatch.setattr(worker, 'invoke_operation', invoke)
+            request = stage / 'request.json'
+            native_matrix.write(request, dict(stage=str(stage), package=self.package, version=self.version,
+                function_name=args['function_name'], kwargs=args.get('kwargs', {}), direct_input=direct_input))
+            if worker.main(request):
+                raise AuthorityError(native_matrix.read(stage / 'native-error.json')['message'])
+            return native_matrix.read(stage / 'native-receipt.json')
+        monkeypatch.setattr(native_matrix.MatrixPackage, 'native', native)
+    return simulate

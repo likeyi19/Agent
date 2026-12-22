@@ -37,9 +37,8 @@ def load_model(checkpoint, config, device, *, from_backbone):
     return model.to(device)
 
 
-def preprocessed_input(path, vocabulary, resource, assembly):
+def validate_preprocessed_input(data, vocabulary, resource, assembly):
     from agent.tools.data.model_ccre_matrix import _vocabulary
-    data = ad.read_h5ad(path)
     if data.uns.get('matrix_semantics', 'native_tfidf') not in ('native_tfidf','unspecified_retained_measurement'):
         raise ValueError('Source measurement differs from declared native TF-IDF')
     if data.uns.get('assembly', assembly) != assembly or resource['assembly'] != assembly:
@@ -50,7 +49,6 @@ def preprocessed_input(path, vocabulary, resource, assembly):
         raise ValueError('Preprocessed RDI input requires the exact ordered human cCRE vocabulary')
     if data.uns.get('vocabulary_sha256', vocabulary['sha256']) != vocabulary['sha256']:
         raise ValueError('Preprocessed reference identifies a different feature vocabulary')
-    return data
 
 
 def prepare_sentences(data, frequency, provenance):
@@ -84,16 +82,6 @@ def prepare_sentences(data, frequency, provenance):
     return tfidf, sentences
 
 
-def original_input(data, options, provenance):
-    # Ordered routes already hold the complete source in this private worker.
-    if provenance['preparation'] in ('ordered_native_tfidf', 'ordered_cCRE_matrix'):
-        return data
-    original = ad.read_h5ad(options['input_path'])
-    if not original.obs_names.equals(data.obs_names):
-        raise ValueError('Prepared cell order differs from input')
-    return original
-
-
 def _infer(model, sentences, ids, options):
     from epiagent.dataset import TestCellDatasetForRDI, collate_fn_for_RDI_test
     from epiagent.inference import infer_cell_embeddings_for_RDI
@@ -110,7 +98,25 @@ def _infer(model, sentences, ids, options):
     return integrated
 
 
-def reference_embeddings(data, checkpoint, frequency, root, options, provenance, bindings, saved):
+def matching_source(original, input_sha, options, manifest, context):
+    """Reuse only the selected training preparation for this exact input and measurement."""
+    from agent.tools.analysis.native_gene_activity import population_ancestry
+
+    prior, saved = manifest['arguments'], manifest['training']
+    if input_sha != saved['source_sha256'] or any(
+            prior.get(k) != options.get(k) for k in ('matrix_semantics', 'assembly')):
+        return None
+    source = options['input_path']
+    measured = saved.get('measured_source_sha256')
+    if measured == saved['source_sha256']:
+        return source
+    if measured and context:
+        lineage = population_ancestry(source, saved['source_sha256'], context, n_cells=original.n_obs)
+        return next((path for path, sha in lineage if sha == measured), None)
+
+
+def reference_embeddings(data, original, checkpoint, frequency, root, options, provenance,
+                         bindings, saved, matching_path, include_source):
     batch, classes = options['batch_label'], saved['batches']
     label = options['label_column']
     if label is None and saved.get('label_column') in data.obs:
@@ -123,13 +129,11 @@ def reference_embeddings(data, checkpoint, frequency, root, options, provenance,
     if not data.obs[batch].isin(classes).all():
         raise ValueError('Reference batches differ from the model batch mapping')
     ids = [mapping[v] for v in data.obs[batch]]
-    original = original_input(data, options, provenance)
     slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
     if 'epiagent_rdi' in original.uns or set(original.obsm) & {'X_epiagent_rdi','X_epiagent_zero_shot',slot}:
         raise ValueError('Input already contains RDI output representations or provenance')
-    matching = options.get('trained_model_path') and saved['source_sha256'] == provenance['source_sha256']
-    if matching and saved['preparation'] == provenance['preparation']:
-        prepared = ad.read_h5ad(Path(options['trained_model_path']).parent/'matching.h5ad')
+    if matching_path:
+        prepared = ad.read_h5ad(matching_path)
         if not prepared.obs_names.equals(original.obs_names):
             raise ValueError('RDI matching and reference cell order differ')
         sentences = prepared.obs['cell_sentences'].tolist()
@@ -142,6 +146,7 @@ def reference_embeddings(data, checkpoint, frequency, root, options, provenance,
     if slot != 'X':
         original.obsm[slot] = prepared.X
     if options['zero_shot'] and 'X_epiagent_zero_shot' not in original.obsm:
+        include_source(bindings['checkpoint']['path'], bindings['checkpoint']['sha256'])
         base = epiagent.load_model(bindings['checkpoint']['path'], options['device'])
         original.obsm['X_epiagent_zero_shot'] = epiagent.embed(base, sentences,
             **{k:options[k] for k in ('device','max_length','batch_size','is_random')})
@@ -160,7 +165,7 @@ def reference_embeddings(data, checkpoint, frequency, root, options, provenance,
                 resources={k:{'sha256':bindings[k]['sha256']} for k in ('vocabulary','frequency')})
 
 
-def integrate(data, checkpoint, frequency, root, options, provenance, bindings, *, train_only=False):
+def integrate(data, checkpoint, frequency, root, options, provenance, bindings, *, original, train_only=False):
     from epiagent.dataset import CellDatasetForRDI, collate_fn_for_RDI
     from epiagent.model import classifier
     from epiagent.train import fine_tune_epiagent_for_RDI
@@ -241,7 +246,6 @@ def integrate(data, checkpoint, frequency, root, options, provenance, bindings, 
         tfidf.write_h5ad(root/'matching.h5ad')
         write(root/'training.json',record)
         return record
-    original = original_input(data, options, provenance)
     tfidf_slot = 'X' if provenance['preparation'] == 'ordered_native_tfidf' else 'X_epiagent_rdi_tfidf'
     if set((*keys,tfidf_slot)) & original.obsm.keys() or 'epiagent_rdi' in original.uns:
         raise ValueError('Input already contains RDI output representations or provenance')

@@ -359,7 +359,7 @@ def test_input_validation_rejects_duplicate_cell_names() -> None:
 
 def test_input_validation_accepts_dense_matrix() -> None:
     dense = ad.AnnData(np.ones((1, 1), dtype=np.float32))
-    assert wrapper._validate_adata(dense, replace(wrapper.MOUSE_CONFIG,raw_dimension=1)) is dense
+    assert wrapper._validate_adata(dense, replace(wrapper.MOUSE_CONFIG,raw_dimension=1)) is dense.X
 
 
 def test_input_validation_rejects_wrong_species_dimension() -> None:
@@ -378,11 +378,14 @@ def test_boolean_external_h5ad_preserves_binary_values(tmp_path, storage) -> Non
     original.write_h5ad(path)
     loaded = ad.read_h5ad(path)
 
-    assert wrapper._validate_adata(loaded, config) is loaded
-    prepared = wrapper._prepare_sparse_adata(loaded)
+    assert wrapper._validate_adata(loaded, config) is loaded.X
+    config = replace(config, retained_ccres=2)
+    np.save(tmp_path / config.frequency_filename, [2, 1, 2])
+    pd.DataFrame({"cCRE": ["0", "2"], "idx": [0, 2]}).to_csv(tmp_path / config.filter_filename)
+    sentences, prepared = wrapper.prepare_sentences(loaded, config, tmp_path, continuous=True)
     assert sp.isspmatrix_csr(prepared.X)
-    assert prepared.X.dtype == np.dtype(bool)
-    assert (prepared.X != original.X).nnz == 0
+    assert prepared.X.dtype == np.float32
+    assert sentences == [[config.token_min, config.token_min + 1], [config.token_min + 1]]
     assert tuple(prepared.obs_names) == ("cell-b", "cell-a")
     assert isinstance(loaded.X, storage)
     assert (loaded.X != original.X).nnz == 0
@@ -398,7 +401,7 @@ def test_boolean_storage_retains_scientific_input_checks(mutation) -> None:
                                 retained_names=np.array(["feature-a", "feature-c"]))
     if mutation == "zero_cell":
         value.X = sp.csr_matrix([[False, False, False], [False, True, True]])
-        assert wrapper._validate_adata(value,config) is value
+        assert wrapper._validate_adata(value,config) is value.X
         return
     elif mutation == "dimension":
         config = replace(config, raw_dimension=4)
@@ -421,16 +424,16 @@ def test_boolean_storage_retains_scientific_input_checks(mutation) -> None:
 @pytest.mark.parametrize("storage", [sp.csr_matrix, sp.csc_matrix])
 def test_native_boolean_and_integer_binary_preprocessing_are_identical(storage) -> None:
     # Compare native primitives on simulated values; no model or biological claim.
-    backend = wrapper._get_backend()
+    from epizoo.data import processing
     matrix = storage([[True, False, True], [False, True, True]])
     results = []
     for dtype in (np.bool_, np.int8):
         source = ad.AnnData(matrix.astype(dtype))
-        tfidf = backend.compute_tfidf(
+        tfidf = processing.compute_tfidf(
             source, np.array([3, 5, 7]), cell_number=20,
             scale_factor=10_000.0, dtype=np.float32, store="X", verbose=False,
         )
-        sentences = backend.generate_cell_sentences(tfidf, species=0)
+        sentences = processing.generate_cell_sentences(tfidf, species=0)
         results.append((tfidf.X.tocsr(), sentences.obs["cell_indices"].tolist()))
         assert (source.X != matrix).nnz == 0
     boolean, integer = results
@@ -456,7 +459,7 @@ def test_boolean_storage_accepts_existing_full_model_vocabulary(mouse_subset, st
     binary = mouse_subset.copy()
     binary.X = storage(binary.X.astype(bool))
     resources = wrapper._load_resources(wrapper.MOUSE_CONFIG, wrapper.resolve_resources_dir())
-    assert wrapper._validate_adata(binary, wrapper.MOUSE_CONFIG) is binary
+    assert wrapper._validate_adata(binary, wrapper.MOUSE_CONFIG) is binary.X
     wrapper._validate_retained_feature_order(binary, resources)
     assert tuple(binary.obs_names) == tuple(mouse_subset.obs_names)
 
@@ -482,7 +485,7 @@ def test_sparse_value_validation(mouse_subset, mutation: str, message: str) -> N
         )
 
     if message is None:
-        assert wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG) is invalid
+        assert wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG) is invalid.X
     else:
         with pytest.raises(ValueError, match=message):
             wrapper._validate_adata(invalid, wrapper.MOUSE_CONFIG)
@@ -500,19 +503,30 @@ def test_retained_feature_order_validation_rejects_mismatch(mouse_subset) -> Non
         wrapper._validate_retained_feature_order(invalid, resources)
 
 
-def test_generated_token_range_validation() -> None:
-    wrapper._validate_cell_sentences(
-        [[wrapper.MOUSE_CONFIG.token_min, wrapper.MOUSE_CONFIG.token_max]],
-        ("cell",),
-        wrapper.MOUSE_CONFIG,
-    )
-    with pytest.raises(RuntimeError, match="outside"):
-        wrapper._validate_cell_sentences(
-            [[wrapper.MOUSE_CONFIG.token_min - 1]],
-            ("cell",),
-            wrapper.MOUSE_CONFIG,
-        )
-    wrapper._validate_cell_sentences([[]], ("cell",), wrapper.MOUSE_CONFIG)
+@pytest.mark.parametrize("config", [wrapper.HUMAN_CONFIG, wrapper.MOUSE_CONFIG])
+def test_ranked_counts_match_native_processing(tmp_path, config):
+    from epizoo.data import processing
+
+    config = replace(config, raw_dimension=4, retained_ccres=3)
+    data = ad.AnnData(sp.csr_matrix([[1, 2, 3, 0], [0, 0, 0, 0], [5, 3, 0, 1]]))
+    data.X.data[0] = 0  # explicitly stored zero
+    data.var["score"] = [8, 9, 10, 11]
+    data.obs_names = ["z", "a", "c"]
+    keep = [0, 2, 3]
+    frequencies = np.array([1, 2, 1, 1])
+    np.save(tmp_path / config.frequency_filename, frequencies)
+    pd.DataFrame({"cCRE": data.var_names[keep], "idx": keep}).to_csv(tmp_path / config.filter_filename)
+    reference = data.copy()
+    reference.X.eliminate_zeros()
+    tfidf = processing.compute_tfidf(reference, frequencies, config.cell_number, verbose=False)
+    expected = processing.generate_cell_sentences(tfidf[:, keep], species=config.species_id,
+                                                  species_offset=config.species_offset)
+    sentences, result = wrapper.prepare_sentences(data, config, tmp_path, continuous=True)
+    assert sentences == expected.obs.cell_indices.tolist()
+    assert result.obs_names.equals(data.obs_names)
+    pd.testing.assert_frame_equal(result.var, expected.var)
+    np.testing.assert_array_equal(result.X.toarray(), expected.X.toarray())
+    assert data.X.data[0] == 0 and "cell_indices" not in data.obs
 
 
 class _FakeInferenceDataset(Dataset):
@@ -558,32 +572,6 @@ class _FakeModel(torch.nn.Module):
 def _fake_backend(
     call_order: list[str], output_mode: str = "valid"
 ) -> wrapper._EpiZooBackend:
-    def compute_tfidf(adata, df, **kwargs):
-        call_order.append("compute_tfidf")
-        assert sp.isspmatrix_csr(adata.X)
-        assert kwargs["cell_number"] == 12_500_000
-        return adata.copy()
-
-    def filter_ccres(adata, filter_idx, species, verbose):
-        call_order.append("filter_cCREs")
-        assert species == 1
-        return adata[:, filter_idx].copy()
-
-    def generate_sentences(
-        adata, matrix_key, obs_key, species, base_offset, species_offset
-    ):
-        call_order.append("generate_cell_sentences")
-        result = adata.copy()
-        matrix = result.X.tocsr()
-        sentences = []
-        for row_index in range(matrix.shape[0]):
-            row = matrix.getrow(row_index)
-            order = row.indices[np.argsort(-row.data)]
-            sentences.append((order + base_offset + species_offset).tolist())
-        result.obs[obs_key] = sentences
-        result.obs["species"] = species
-        return result
-
     def extract(model, dataloader, **kwargs):
         call_order.append("extract_cell_embeddings")
         rows = []
@@ -600,9 +588,6 @@ def _fake_backend(
         return output
 
     return wrapper._EpiZooBackend(
-        compute_tfidf=compute_tfidf,
-        filter_cCREs=filter_ccres,
-        generate_cell_sentences=generate_sentences,
         InferenceCellDataset=_FakeInferenceDataset,
         inference_collate_fn=_fake_collate,
         extract_cell_embeddings=extract,
@@ -668,12 +653,7 @@ def test_small_sparse_pipeline_preserves_order_and_is_deterministic(
     assert first.metadata["random_sample"] is True
     assert first.metadata["random_seed"] == 0
     assert first.metadata["amp"]["enabled"] is False
-    assert call_order[:4] == [
-        "compute_tfidf",
-        "filter_cCREs",
-        "generate_cell_sentences",
-        "extract_cell_embeddings",
-    ]
+    assert call_order == ["extract_cell_embeddings"] * 3
 
 
 @pytest.mark.parametrize(
@@ -818,7 +798,8 @@ def test_cuda_wrapper_matches_manual_epizoo_pipeline(monkeypatch) -> None:
         wrapper.resolve_resources_dir() / "cCRE_filter_idx_mouse.csv",
         index_col=0,
     )["idx"].to_numpy()
-    manual = backend.compute_tfidf(
+    from epizoo.data import processing
+    manual = processing.compute_tfidf(
         subset,
         frequencies,
         cell_number=12_500_000,
@@ -828,7 +809,7 @@ def test_cuda_wrapper_matches_manual_epizoo_pipeline(monkeypatch) -> None:
         verbose=False,
     )
     assert tuple(str(name) for name in manual.obs_names) == expected_obs_names
-    manual = backend.filter_cCREs(
+    manual = processing.filter_cCREs(
         manual,
         filter_idx=filter_indices,
         species=1,
@@ -837,7 +818,7 @@ def test_cuda_wrapper_matches_manual_epizoo_pipeline(monkeypatch) -> None:
     retained_counts = manual.X.getnnz(axis=1).tolist()
     assert retained_counts == expected_retained_counts
     assert tuple(str(name) for name in manual.obs_names) == expected_obs_names
-    manual = backend.generate_cell_sentences(
+    manual = processing.generate_cell_sentences(
         manual,
         matrix_key="X",
         obs_key="cell_indices",

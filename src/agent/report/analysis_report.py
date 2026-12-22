@@ -21,7 +21,6 @@ from agent.tools.analysis.epizoo_sequence import PREDICT_FACTS as _EPI_SEQUENCE_
 from dataclasses import dataclass
 import hashlib
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -40,18 +39,19 @@ from agent.schemas import (
     VerificationResult,
 )
 
+from ._bundle import _fsync_directory, _publish_bundle
 from .evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE,
     ANALYSIS_EVIDENCE_SCHEMA_VERSION,
+    DA_VERIFICATION_BASIS,
     AnalysisEvidenceResult,
-    verify_analysis_evidence,
+    _EvidenceSnapshot, _read_evidence, _reject_constant, _reject_duplicate_keys,
 )
 from .visualization import (
     ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
-    ANALYSIS_VISUALIZATION_MANIFEST_FILENAME,
     ANALYSIS_VISUALIZATION_SCHEMA_VERSION,
     AnalysisVisualizationResult,
-    verify_analysis_visualizations,
+    _validate_visualizations, _with_plot_inputs,
 )
 
 
@@ -117,16 +117,6 @@ class AnalysisReportError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(message)
-
-
-@dataclass(frozen=True)
-class _EvidenceSnapshot:
-    path: Path
-    sha256: str
-    payload: Mapping[str, object]
-    run_id: str
-    request_id: str
-    plan_id: str
 
 
 @dataclass(frozen=True)
@@ -203,51 +193,6 @@ class _ReportProjection:
     artifact_integrity: tuple[_ArtifactIntegrity, ...]
 
 
-class _DuplicateJsonKey(ValueError):
-    pass
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateJsonKey(f"Duplicate JSON key {key!r}.")
-        result[key] = value
-    return result
-
-
-def _reject_constant(value: str) -> object:
-    raise ValueError(f"Non-finite JSON constant {value!r} is not permitted.")
-
-
-def _plain_json(value: object) -> JsonValue:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise AnalysisReportError(
-                "REPORT_VALUE_INVALID",
-                "Report facts cannot contain non-finite values.",
-            )
-        return value
-    if isinstance(value, Mapping):
-        copied: dict[str, JsonValue] = {}
-        for key, nested in value.items():
-            if not isinstance(key, str):
-                raise AnalysisReportError(
-                    "REPORT_VALUE_INVALID",
-                    "Report metadata requires string mapping keys.",
-                )
-            copied[key] = _plain_json(nested)
-        return copied
-    if isinstance(value, (list, tuple)):
-        return tuple(_plain_json(nested) for nested in value)
-    raise AnalysisReportError(
-        "REPORT_VALUE_INVALID",
-        "Report metadata contains an unsupported value type.",
-    )
-
-
 def _canonical_json_bytes(value: object) -> bytes:
     try:
         return json.dumps(
@@ -307,92 +252,6 @@ def _strict_json(path: Path, *, code: str, description: str) -> tuple[dict[str, 
     return parsed, payload
 
 
-def _evidence_path(value: str | Path | AnalysisEvidenceResult) -> Path:
-    if isinstance(value, Mapping):
-        path = value.get("evidence_path")
-        if not isinstance(path, str) or not path:
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "AnalysisEvidenceResult lacks a valid evidence path.",
-            )
-        return Path(path).expanduser().resolve()
-    if not isinstance(value, (str, Path)):
-        raise TypeError("`evidence` must be a path or AnalysisEvidenceResult mapping.")
-    return Path(value).expanduser().resolve()
-
-
-def _verified_evidence_snapshot(
-    run_result: AgentRunResult,
-    evidence: str | Path | AnalysisEvidenceResult,
-    registry: ToolRegistry,
-) -> _EvidenceSnapshot:
-    try:
-        verification = verify_analysis_evidence(run_result, evidence, registry=registry)
-    except Exception as exc:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Report generation requires freshly verified AnalysisEvidence.",
-        ) from exc
-    if not isinstance(verification, VerificationResult) or not verification.passed:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Report generation requires freshly verified AnalysisEvidence.",
-        )
-    path = _evidence_path(evidence)
-    parsed, payload = _strict_json(
-        path,
-        code="REPORT_SOURCE_EVIDENCE_INVALID",
-        description="Verified analysis evidence could not be strictly loaded.",
-    )
-    source_run = parsed.get("run")
-    if (
-        parsed.get("schema_version") != ANALYSIS_EVIDENCE_SCHEMA_VERSION
-        or parsed.get("artifact_type") != ANALYSIS_EVIDENCE_ARTIFACT_TYPE
-        or parsed.get("status") != "success"
-        or not isinstance(source_run, Mapping)
-        or source_run.get("run_id") != run_result.run_id
-        or source_run.get("request_id") != run_result.request_id
-        or run_result.plan is None
-        or source_run.get("plan_id") != run_result.plan.plan_id
-    ):
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Verified analysis evidence has inconsistent source identity.",
-        )
-    digest = _sha256_bytes(payload)
-    if isinstance(evidence, Mapping) and evidence.get("evidence_sha256") != digest:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Analysis evidence differs from its authoritative digest.",
-        )
-    return _EvidenceSnapshot(
-        path=path,
-        sha256=digest,
-        payload=parsed,
-        run_id=run_result.run_id,
-        request_id=run_result.request_id,
-        plan_id=run_result.plan.plan_id,
-    )
-
-
-def _visualization_manifest_path(
-    value: str | Path | AnalysisVisualizationResult,
-) -> Path:
-    if isinstance(value, Mapping):
-        path = value.get("manifest_path")
-        if not isinstance(path, str) or not path:
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "AnalysisVisualizationResult lacks a valid manifest path.",
-            )
-        return Path(path).expanduser().resolve()
-    if not isinstance(value, (str, Path)):
-        raise TypeError(
-            "`visualization` must be a manifest path or AnalysisVisualizationResult."
-        )
-    return Path(value).expanduser().resolve()
-
-
 from .annotation_visualization import CAPTIONS as _ANNOTATION_CAPTIONS
 
 _FIGURE_CAPTIONS: Mapping[str, str] = {
@@ -428,141 +287,19 @@ def _safe_figure_relative_path(value: object) -> PurePosixPath:
     return relative
 
 
-def _verified_visualization_snapshot(
-    run_result: AgentRunResult,
-    evidence: str | Path | AnalysisEvidenceResult,
-    evidence_snapshot: _EvidenceSnapshot,
-    visualization: str | Path | AnalysisVisualizationResult,
-    registry: ToolRegistry,
-) -> _VisualizationSnapshot:
-    try:
-        verification = verify_analysis_visualizations(
-            run_result,
-            evidence,
-            visualization,
-            registry=registry,
-        )
-    except Exception as exc:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_VISUALIZATION_INVALID",
-            "Report generation requires freshly verified AnalysisVisualizations.",
-        ) from exc
-    if not isinstance(verification, VerificationResult) or not verification.passed:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_VISUALIZATION_INVALID",
-            "Report generation requires freshly verified AnalysisVisualizations.",
-        )
-    manifest_path = _visualization_manifest_path(visualization)
-    if manifest_path.name != ANALYSIS_VISUALIZATION_MANIFEST_FILENAME:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_VISUALIZATION_INVALID",
-            "Visualization manifest has an unexpected filename.",
-        )
-    parsed, payload = _strict_json(
-        manifest_path,
-        code="REPORT_SOURCE_VISUALIZATION_INVALID",
-        description="Verified visualization manifest could not be strictly loaded.",
-    )
-    source = parsed.get("source")
-    if (
-        parsed.get("schema_version") != ANALYSIS_VISUALIZATION_SCHEMA_VERSION
-        or parsed.get("artifact_type") != ANALYSIS_VISUALIZATION_ARTIFACT_TYPE
-        or parsed.get("status") != "success"
-        or not isinstance(source, Mapping)
-        or source.get("run_id") != evidence_snapshot.run_id
-        or source.get("request_id") != evidence_snapshot.request_id
-        or source.get("plan_id") != evidence_snapshot.plan_id
-        or source.get("evidence_path") != str(evidence_snapshot.path)
-        or source.get("evidence_sha256") != evidence_snapshot.sha256
-    ):
-        raise AnalysisReportError(
-            "REPORT_SOURCE_BINDING_MISMATCH",
-            "Visualization does not bind to the supplied run and evidence.",
-        )
-    manifest_digest = _sha256_bytes(payload)
-    if (
-        isinstance(visualization, Mapping)
-        and visualization.get("manifest_sha256") != manifest_digest
-    ):
-        raise AnalysisReportError(
-            "REPORT_SOURCE_VISUALIZATION_INVALID",
-            "Visualization manifest differs from its authoritative digest.",
-        )
-    raw_figures = parsed.get("figures")
-    if not isinstance(raw_figures, list) or not raw_figures:
-        raise AnalysisReportError(
-            "REPORT_SOURCE_VISUALIZATION_INVALID",
-            "Visualization manifest contains no verified figures.",
-        )
-    figures: list[_SourceFigure] = []
-    seen_ids: set[str] = set()
-    seen_names: set[str] = set()
-    for raw in raw_figures:
-        if not isinstance(raw, Mapping):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "Visualization manifest has an invalid figure record.",
-            )
-        figure_id = raw.get("figure_id")
-        figure_kind = raw.get("figure_kind")
-        source_steps = raw.get("source_step_ids")
-        relative = _safe_figure_relative_path(raw.get("relative_path"))
-        digest = raw.get("png_sha256")
-        width = raw.get("width_px")
-        height = raw.get("height_px")
-        dpi = raw.get("dpi")
-        if (
-            not isinstance(figure_id, str)
-            or not figure_id
-            or figure_id in seen_ids
-            or figure_kind not in _FIGURE_CAPTIONS
-            or not isinstance(source_steps, list)
-            or not source_steps
-            or not all(isinstance(value, str) and value for value in source_steps)
-            or not _is_sha256(digest)
-            or isinstance(width, bool)
-            or not isinstance(width, int)
-            or width <= 0
-            or isinstance(height, bool)
-            or not isinstance(height, int)
-            or height <= 0
-            or isinstance(dpi, bool)
-            or not isinstance(dpi, int)
-            or dpi <= 0
-            or relative.name in seen_names
-        ):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "Visualization manifest has invalid figure identity metadata.",
-            )
-        source_path = manifest_path.parent / Path(*relative.parts)
-        if not source_path.is_file() or source_path.is_symlink():
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "A verified source figure is missing or unsafe.",
-            )
-        seen_ids.add(figure_id)
-        seen_names.add(relative.name)
-        figures.append(
-            _SourceFigure(
-                figure_id=figure_id,
-                figure_kind=str(figure_kind),
-                source_step_ids=tuple(source_steps),
-                relative_path=str(relative),
-                source_path=source_path,
-                png_sha256=str(digest),
-                width_px=width,
-                height_px=height,
-                dpi=dpi,
-                caption=_FIGURE_CAPTIONS[str(figure_kind)],
-            )
-        )
-    return _VisualizationSnapshot(
-        manifest_path=manifest_path,
-        manifest_sha256=manifest_digest,
-        payload=parsed,
-        figures=tuple(figures),
-    )
+def _visualization_snapshot(manifest_path, manifest_digest, manifest):
+    """Project the ordered records already matched to the plotting contract."""
+    figures = []
+    for raw in manifest["figures"]:
+        relative = _safe_figure_relative_path(raw["relative_path"])
+        figures.append(_SourceFigure(
+            figure_id=raw["figure_id"], figure_kind=raw["figure_kind"],
+            source_step_ids=tuple(raw["source_step_ids"]), relative_path=str(relative),
+            source_path=manifest_path.parent / relative, png_sha256=raw["png_sha256"],
+            width_px=raw["width_px"], height_px=raw["height_px"], dpi=raw["dpi"],
+            caption=_FIGURE_CAPTIONS[raw["figure_kind"]],
+        ))
+    return _VisualizationSnapshot(manifest_path, manifest_digest, manifest, tuple(figures))
 
 
 from .bam_fragments import REPORT_FIELDS as _BAM_FRAGMENT_REPORT_FIELDS
@@ -738,7 +475,6 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
         "analysis_sha256",
         "da_sha256",
         "production_r_script_sha256",
-        "verifier_r_script_sha256",
     ),
 }
 
@@ -1250,57 +986,23 @@ def report_fact_fields(tool_name, raw_facts):
     return fields
 
 
-def _project_artifact_integrity(payload: Mapping[str, object]) -> tuple[_ArtifactIntegrity, ...]:
-    raw_artifacts = payload.get("artifacts")
-    if not isinstance(raw_artifacts, list):
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Verified evidence lacks artifact provenance.",
-        )
+def _project_artifact_integrity(
+    payload: Mapping[str, object], *, legacy_da: bool
+) -> tuple[_ArtifactIntegrity, ...]:
     projected: list[_ArtifactIntegrity] = []
-    for raw in raw_artifacts:
-        if not isinstance(raw, Mapping):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid artifact provenance.",
-            )
-        integrity = raw.get("integrity")
-        if not isinstance(integrity, Mapping):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid artifact integrity metadata.",
-            )
-        authoritative = integrity.get("authoritative_digest")
-        basis = integrity.get("verification_basis")
-        if (
-            not isinstance(raw.get("producing_step_id"), str)
-            or not isinstance(raw.get("tool_name"), str)
-            or not isinstance(raw.get("artifact_kind"), str)
-            or (authoritative is not None and not isinstance(authoritative, Mapping))
-            or not isinstance(basis, list)
-            or not all(isinstance(value, str) and value for value in basis)
-        ):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid artifact integrity metadata.",
-            )
-        plain_authoritative = (
-            None if authoritative is None else _plain_json(authoritative)
-        )
-        if plain_authoritative is not None and not isinstance(
-            plain_authoritative, Mapping
-        ):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid authoritative digest metadata.",
-            )
+    for raw in payload["artifacts"]:
+        integrity = raw["integrity"]
         projected.append(
             _ArtifactIntegrity(
                 producing_step_id=str(raw["producing_step_id"]),
                 tool_name=str(raw["tool_name"]),
                 artifact_kind=str(raw["artifact_kind"]),
-                authoritative_digest=plain_authoritative,
-                verification_basis=tuple(basis),
+                authoritative_digest=integrity["authoritative_digest"],
+                verification_basis=(
+                    DA_VERIFICATION_BASIS
+                    if raw["artifact_kind"] == "replicate_differential_accessibility_h5ad" and not legacy_da
+                    else tuple(integrity["verification_basis"])
+                ),
                 raw_manifest_path=(
                     str(raw["artifact_path"])
                     if raw["artifact_kind"] == "scatac_fragments_manifest_json" else None
@@ -1313,68 +1015,24 @@ def _project_artifact_integrity(payload: Mapping[str, object]) -> tuple[_Artifac
 def _project_report(
     evidence: _EvidenceSnapshot,
     visualization: _VisualizationSnapshot | None,
+    *,
+    legacy_da: bool = False,
 ) -> _ReportProjection:
-    workflow = evidence.payload.get("workflow")
-    raw_steps = evidence.payload.get("steps")
-    if (
-        not isinstance(workflow, Mapping)
-        or not isinstance(workflow.get("ordered_steps"), list)
-        or not isinstance(raw_steps, list)
-    ):
-        raise AnalysisReportError(
-            "REPORT_SOURCE_EVIDENCE_INVALID",
-            "Verified evidence lacks its ordered workflow projection.",
-        )
-    by_id: dict[str, Mapping[str, object]] = {}
-    for raw in raw_steps:
-        if not isinstance(raw, Mapping) or not isinstance(raw.get("step_id"), str):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid step facts.",
-            )
-        step_id = str(raw["step_id"])
-        if step_id in by_id:
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has duplicate step facts.",
-            )
-        by_id[step_id] = raw
-
     facts: list[_Fact] = []
     steps: list[_StepFacts] = []
-    for ordered in workflow["ordered_steps"]:
-        if not isinstance(ordered, Mapping):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid workflow metadata.",
-            )
-        step_id = ordered.get("step_id")
-        tool_name = ordered.get("tool_name")
-        if not isinstance(step_id, str) or not isinstance(tool_name, str):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence has invalid workflow identity.",
-            )
-        fields = _REPORT_FIELDS.get(tool_name)
-        if fields is None:
+    by_id = {step["step_id"]: step for step in evidence.payload["steps"]}
+    for ordered in evidence.payload["workflow"]["ordered_steps"]:
+        step_id, tool_name = ordered["step_id"], ordered["tool_name"]
+        if tool_name not in _REPORT_FIELDS:
             raise AnalysisReportError(
                 "REPORT_NO_REPORTABLE_CONTENT",
                 "Report schema v1 does not support a source scientific tool.",
             )
-        raw_step = by_id.get(step_id)
-        if raw_step is None or raw_step.get("tool_name") != tool_name:
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified workflow and step facts disagree.",
-            )
-        raw_facts = raw_step.get("facts")
-        if not isinstance(raw_facts, Mapping):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_EVIDENCE_INVALID",
-                "Verified evidence lacks reportable step facts.",
-            )
+        raw_facts = by_id[step_id]["facts"]
         step_facts: list[_Fact] = []
         fields = report_fact_fields(tool_name, raw_facts)
+        if legacy_da and "verifier_r_script_sha256" in raw_facts:
+            fields += ("verifier_r_script_sha256",)
         for field in fields:
             if field not in raw_facts:
                 raise AnalysisReportError(
@@ -1386,7 +1044,7 @@ def _project_report(
                 source_step_id=step_id,
                 tool_name=tool_name,
                 field=field,
-                value=_plain_json(raw_facts[field]),
+                value=raw_facts[field],
             )
             facts.append(fact)
             step_facts.append(fact)
@@ -1469,7 +1127,7 @@ def _project_report(
         steps=tuple(steps),
         facts=tuple(facts),
         sections=tuple(sections),
-        artifact_integrity=_project_artifact_integrity(evidence.payload),
+        artifact_integrity=_project_artifact_integrity(evidence.payload, legacy_da=legacy_da),
     )
 
 
@@ -2011,6 +1669,11 @@ def _render_provenance(
         )
         if artifact.authoritative_digest is not None:
             lines.append(prefix + "authoritative digest recorded by evidence.")
+            if artifact.verification_basis == DA_VERIFICATION_BASIS:
+                lines.append(
+                    "  - Completion checks covered the pseudobulk input, design, normalization, "
+                    "statistical values and provenance. Verification did not rerun edgeR."
+                )
             if artifact.raw_manifest_path is not None:
                 lines.extend((
                     "  - Manifest path: " + _inline_code(artifact.raw_manifest_path),
@@ -2194,14 +1857,6 @@ def _resolve_output_dir(value: str | Path) -> Path:
     return path
 
 
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _write_bytes(path: Path, payload: bytes) -> None:
     try:
         with path.open("wb") as handle:
@@ -2250,17 +1905,12 @@ def _load_report_manifest(path: Path) -> tuple[dict[str, object], bytes]:
 
 def _verify_bundle_contents(
     bundle: Path,
-    manifest: Mapping[str, object],
     manifest_bytes: bytes,
-    expected_manifest: Mapping[str, object],
+    expected_manifest_bytes: bytes,
     expected_markdown: bytes,
     visualization: _VisualizationSnapshot | None,
 ) -> None:
-    expected_manifest_bytes = _canonical_json_bytes(expected_manifest)
-    if (
-        manifest_bytes != expected_manifest_bytes
-        or manifest != json.loads(expected_manifest_bytes)
-    ):
+    if manifest_bytes != expected_manifest_bytes:
         raise AnalysisReportError(
             "REPORT_MANIFEST_CONTENT_MISMATCH",
             "Report manifest differs from freshly regenerated content.",
@@ -2279,11 +1929,6 @@ def _verify_bundle_contents(
             raise AnalysisReportError(
                 "REPORT_MARKDOWN_MISMATCH",
                 "Persisted Markdown differs from deterministic regeneration.",
-            )
-        if _sha256_bytes(actual_markdown) != expected_manifest["report"]["sha256"]:  # type: ignore[index]
-            raise AnalysisReportError(
-                "REPORT_MARKDOWN_MISMATCH",
-                "Persisted Markdown differs from its manifest digest.",
             )
         if visualization is None:
             return
@@ -2310,62 +1955,6 @@ def _verify_bundle_contents(
         raise AnalysisReportError(
             "REPORT_BUNDLE_INVALID",
             "Report bundle contains missing, unsafe, or unexpected artifacts.",
-        ) from exc
-
-
-def _publish_bundle(staging: Path, destination: Path, *, overwrite: bool) -> None:
-    if destination.exists() and not overwrite:
-        raise FileExistsError(
-            f"Analysis report already exists: {destination}. "
-            "Use overwrite=True to replace it."
-        )
-    backup: Path | None = None
-    staged_installed = False
-    parent = destination.parent
-    try:
-        if destination.exists():
-            backup = Path(
-                tempfile.mkdtemp(
-                    dir=parent,
-                    prefix=".analysis_report.",
-                    suffix=".backup",
-                )
-            )
-            backup.rmdir()
-            os.replace(destination, backup)
-        try:
-            os.replace(staging, destination)
-            staged_installed = True
-            _fsync_directory(parent)
-        except Exception as publication_error:
-            try:
-                if backup is not None:
-                    if destination.exists():
-                        shutil.rmtree(destination)
-                    os.replace(backup, destination)
-                    backup = None
-                    _fsync_directory(parent)
-                elif staged_installed and destination.exists():
-                    shutil.rmtree(destination)
-                    _fsync_directory(parent)
-            except Exception as rollback_error:
-                raise AnalysisReportError(
-                    "REPORT_ROLLBACK_FAILED",
-                    "Report publication failed and rollback requires manual recovery.",
-                ) from rollback_error
-            raise publication_error
-        if backup is not None:
-            shutil.rmtree(backup)
-            backup = None
-            _fsync_directory(parent)
-    except FileExistsError:
-        raise
-    except AnalysisReportError:
-        raise
-    except Exception as exc:
-        raise AnalysisReportError(
-            "REPORT_PUBLISH_FAILED",
-            "Report bundle could not be published safely.",
         ) from exc
 
 
@@ -2427,19 +2016,17 @@ def _source_snapshots(
     visualization: str | Path | AnalysisVisualizationResult | None,
     registry: ToolRegistry,
 ) -> tuple[_EvidenceSnapshot, _VisualizationSnapshot | None]:
-    evidence_snapshot = _verified_evidence_snapshot(run_result, evidence, registry)
-    visualization_snapshot = (
-        None
-        if visualization is None
-        else _verified_visualization_snapshot(
-            run_result,
-            evidence,
-            evidence_snapshot,
-            visualization,
-            registry,
-        )
-    )
-    return evidence_snapshot, visualization_snapshot
+    try:
+        snapshot = _read_evidence(run_result, evidence, registry)
+    except Exception as exc:
+        raise AnalysisReportError("REPORT_SOURCE_EVIDENCE_INVALID", "Unavailable report evidence.") from exc
+    if visualization is None:
+        return snapshot, None
+    try:
+        return snapshot, _visualization_snapshot(*_validate_visualizations(
+            _with_plot_inputs(snapshot, run_result), visualization))
+    except Exception as exc:
+        raise AnalysisReportError("REPORT_SOURCE_VISUALIZATION_INVALID", "Invalid visualization.") from exc
 
 
 def build_analysis_report(
@@ -2459,6 +2046,11 @@ def build_analysis_report(
         raise TypeError("`registry` must be a ToolRegistry.")
     if not isinstance(overwrite, bool):
         raise TypeError("`overwrite` must be a boolean.")
+    return _publish_report(*_source_snapshots(run_result, evidence, visualization, registry),
+                           output_dir, overwrite=overwrite)
+
+
+def _publish_report(evidence_snapshot, visualization_snapshot, output_dir, *, overwrite=False):
     output = _resolve_output_dir(output_dir)
     destination = output / ANALYSIS_REPORT_BUNDLE_DIRNAME
     if destination.exists() and not overwrite:
@@ -2468,20 +2060,10 @@ def build_analysis_report(
         )
 
     from agent.tools._file_identity import snapshots, unchanged
-    try:
-        before = snapshots([_evidence_path(evidence)])
-    except (ValueError, OSError) as exc:
-        raise AnalysisReportError("REPORT_SOURCE_EVIDENCE_INVALID", "Unavailable report evidence.") from exc
-    if visualization is not None:
-        try:
-            before.update(snapshots([_visualization_manifest_path(visualization)]))
-        except (ValueError, OSError) as exc:
-            raise AnalysisReportError("REPORT_SOURCE_VISUALIZATION_INVALID", "Unavailable visualization.") from exc
-    evidence_snapshot, visualization_snapshot = _source_snapshots(
-        run_result, evidence, visualization, registry
-    )
+    before = dict(evidence_snapshot.sources)
     if visualization_snapshot is not None:
-        before.update(snapshots(figure.source_path for figure in visualization_snapshot.figures))
+        before.update(snapshots([visualization_snapshot.manifest_path,
+                                 *(figure.source_path for figure in visualization_snapshot.figures)]))
     projection = _project_report(evidence_snapshot, visualization_snapshot)
     markdown = _render_markdown(
         evidence_snapshot, visualization_snapshot, projection
@@ -2511,27 +2093,27 @@ def build_analysis_report(
             report_sha256,
         )
         manifest_path = staging / ANALYSIS_REPORT_MANIFEST_FILENAME
-        _write_bytes(manifest_path, _canonical_json_bytes(manifest))
-        loaded, loaded_bytes = _load_report_manifest(manifest_path)
-        _verify_bundle_contents(
-            staging,
-            loaded,
-            loaded_bytes,
-            manifest,
-            markdown,
-            visualization_snapshot,
-        )
+        manifest_bytes = _canonical_json_bytes(manifest)
+        _write_bytes(manifest_path, manifest_bytes)
+        checked = snapshots(p for p in staging.rglob("*") if not p.is_dir())
+        _verify_bundle_contents(staging, manifest_path.read_bytes(), manifest_bytes,
+                                markdown, visualization_snapshot)
         try:
             unchanged(before)
         except (ValueError, OSError) as exc:
             raise AnalysisReportError("REPORT_SOURCE_CHANGED", "A verified report source changed during preparation.") from exc
         _fsync_directory(staging)
-        _publish_bundle(staging, destination, overwrite=overwrite)
+        _publish_bundle(staging, destination, checked, overwrite=overwrite, error=AnalysisReportError, code="REPORT")
         published = True
     finally:
         if not published and staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
+    return _report_result(destination, _sha256_bytes(manifest_bytes), report_sha256,
+                          evidence_snapshot, visualization_snapshot, projection)
+
+
+def _report_result(destination, manifest_digest, report_sha256, evidence_snapshot, visualization_snapshot, projection):
     final_manifest = destination / ANALYSIS_REPORT_MANIFEST_FILENAME
     final_report = destination / ANALYSIS_REPORT_FILENAME
     figure_results: list[ReportFigureResult] = []
@@ -2549,7 +2131,7 @@ def build_analysis_report(
     return {
         "status": "success",
         "manifest_path": str(final_manifest),
-        "manifest_sha256": _sha256_bytes(loaded_bytes),
+        "manifest_sha256": manifest_digest,
         "bundle_path": str(destination),
         "report_path": str(final_report),
         "report_sha256": report_sha256,
@@ -2578,6 +2160,63 @@ def build_analysis_report(
     }
 
 
+def _validate_report(evidence_snapshot, visualization_snapshot, report):
+    manifest_path, expected_result_digest = _report_reference(report)
+    if manifest_path.name != ANALYSIS_REPORT_MANIFEST_FILENAME:
+        raise AnalysisReportError(
+            "REPORT_RESULT_INVALID",
+            "Report manifest has an unexpected filename.",
+        )
+    bundle = manifest_path.parent
+    manifest, manifest_bytes = _load_report_manifest(manifest_path)
+    manifest_digest = _sha256_bytes(manifest_bytes)
+    if expected_result_digest is not None and manifest_digest != expected_result_digest:
+        raise AnalysisReportError(
+            "REPORT_RESULT_INVALID",
+            "Report manifest differs from its authoritative result digest.",
+        )
+    source = manifest.get("source")
+    if not isinstance(source, Mapping):
+        raise AnalysisReportError(
+            "REPORT_MANIFEST_MALFORMED",
+            "Report manifest lacks source metadata.",
+        )
+    declares_visualization = source.get("visualization") is not None
+    if declares_visualization != (visualization_snapshot is not None):
+        raise AnalysisReportError(
+            "REPORT_SOURCE_VISUALIZATION_INVALID",
+            "Report visualization provenance and caller input disagree.",
+        )
+    # The old fact selects the historical template only. All values still
+    # come from verified evidence and the complete bundle must match.
+    content = manifest.get("content")
+    facts = content.get("facts") if isinstance(content, Mapping) else None
+    legacy_da = isinstance(facts, list) and any(
+        isinstance(fact, Mapping) and fact.get("field") == "verifier_r_script_sha256"
+        for fact in facts
+    )
+    projection = _project_report(evidence_snapshot, visualization_snapshot, legacy_da=legacy_da)
+    markdown = _render_markdown(evidence_snapshot, visualization_snapshot, projection)
+    expected_manifest = _manifest_payload(
+        evidence_snapshot,
+        visualization_snapshot,
+        projection,
+        _sha256_bytes(markdown),
+    )
+    _verify_bundle_contents(
+        bundle,
+        manifest_bytes,
+        _canonical_json_bytes(expected_manifest),
+        markdown,
+        visualization_snapshot,
+    )
+    if isinstance(report, Mapping) and report != _report_result(
+            bundle, manifest_digest, expected_manifest["report"]["sha256"],
+            evidence_snapshot, visualization_snapshot, projection):
+        raise AnalysisReportError("REPORT_RESULT_INVALID", "Report metadata differs from verified artifacts.")
+    return expected_manifest["report"]["sha256"]
+
+
 def verify_analysis_report(
     run_result: AgentRunResult,
     evidence: str | Path | AnalysisEvidenceResult,
@@ -2599,10 +2238,6 @@ def verify_analysis_report(
             raise TypeError("`registry` must be a ToolRegistry.")
         evidence_snapshot, visualization_snapshot = _source_snapshots(
             run_result, evidence, visualization, registry
-        )
-        projection = _project_report(evidence_snapshot, visualization_snapshot)
-        markdown = _render_markdown(
-            evidence_snapshot, visualization_snapshot, projection
         )
     except (AnalysisReportError, TypeError) as exc:
         code = getattr(exc, "code", "REPORT_SOURCE_EVIDENCE_INVALID")
@@ -2633,88 +2268,7 @@ def verify_analysis_report(
     )
 
     try:
-        manifest_path, expected_result_digest = _report_reference(report)
-        if manifest_path.name != ANALYSIS_REPORT_MANIFEST_FILENAME:
-            raise AnalysisReportError(
-                "REPORT_RESULT_INVALID",
-                "Report manifest has an unexpected filename.",
-            )
-        bundle = manifest_path.parent
-        manifest, manifest_bytes = _load_report_manifest(manifest_path)
-        manifest_digest = _sha256_bytes(manifest_bytes)
-        if expected_result_digest is not None and manifest_digest != expected_result_digest:
-            raise AnalysisReportError(
-                "REPORT_RESULT_INVALID",
-                "Report manifest differs from its authoritative result digest.",
-            )
-        source = manifest.get("source")
-        if not isinstance(source, Mapping):
-            raise AnalysisReportError(
-                "REPORT_MANIFEST_MALFORMED",
-                "Report manifest lacks source metadata.",
-            )
-        declares_visualization = source.get("visualization") is not None
-        if declares_visualization != (visualization_snapshot is not None):
-            raise AnalysisReportError(
-                "REPORT_SOURCE_VISUALIZATION_INVALID",
-                "Report visualization provenance and caller input disagree.",
-            )
-        expected_manifest = _manifest_payload(
-            evidence_snapshot,
-            visualization_snapshot,
-            projection,
-            _sha256_bytes(markdown),
-        )
-        _verify_bundle_contents(
-            bundle,
-            manifest,
-            manifest_bytes,
-            expected_manifest,
-            markdown,
-            visualization_snapshot,
-        )
-        if isinstance(report, Mapping):
-            figure_results: list[ReportFigureResult] = []
-            if visualization_snapshot is not None:
-                for figure in visualization_snapshot.figures:
-                    path = bundle / "figures" / PurePosixPath(figure.relative_path).name
-                    figure_results.append(
-                        {
-                            "figure_id": figure.figure_id,
-                            "figure_kind": figure.figure_kind,
-                            "figure_path": str(path),
-                            "png_sha256": figure.png_sha256,
-                        }
-                    )
-            expected_result_fields = {
-                "bundle_path": str(bundle),
-                "report_path": str(bundle / ANALYSIS_REPORT_FILENAME),
-                "report_sha256": _sha256_bytes(markdown),
-                "evidence_path": str(evidence_snapshot.path),
-                "evidence_sha256": evidence_snapshot.sha256,
-                "visualization_manifest_path": (
-                    None
-                    if visualization_snapshot is None
-                    else str(visualization_snapshot.manifest_path)
-                ),
-                "visualization_manifest_sha256": (
-                    None
-                    if visualization_snapshot is None
-                    else visualization_snapshot.manifest_sha256
-                ),
-                "run_id": evidence_snapshot.run_id,
-                "request_id": evidence_snapshot.request_id,
-                "plan_id": evidence_snapshot.plan_id,
-                "n_sections": len(projection.sections),
-                "section_ids": [section.section_id for section in projection.sections],
-                "n_figures": len(figure_results),
-                "figures": figure_results,
-            }
-            if any(report.get(key) != value for key, value in expected_result_fields.items()):
-                raise AnalysisReportError(
-                    "REPORT_RESULT_INVALID",
-                    "AnalysisReportResult does not match verified report artifacts.",
-                )
+        _validate_report(evidence_snapshot, visualization_snapshot, report)
     except (AnalysisReportError, OSError, TypeError) as exc:
         code = getattr(exc, "code", "REPORT_BUNDLE_INVALID")
         checks.append(
@@ -2742,7 +2296,7 @@ def verify_analysis_report(
             "Manifest, Markdown, attribution, and copied figures passed verification.",
         )
     )
-    if expected_result_digest is not None:
+    if isinstance(report, Mapping):
         checks.append(
             VerificationCheck(
                 "report_manifest_sha256_matches",

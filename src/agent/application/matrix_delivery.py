@@ -300,7 +300,7 @@ def selects_matrix_port(registry, tool_name, output_key):
     return len(ports) == 1 and ports[0].name in {'matrix', 'dataset'}
 
 
-def accepted_matrix(service, session_id, revision, origin, output, *, step_id=None):
+def accepted_matrix(service, session_id, revision, origin, output, *, step_id=None, accepted=None, binding=None):
     from dataclasses import asdict
     from agent.schemas.orchestration import _serialize
     from .interactive_schemas import ScientificArtifactHandle
@@ -314,9 +314,9 @@ def accepted_matrix(service, session_id, revision, origin, output, *, step_id=No
     store = service._application.run_store
     run_id = revision.run_id if output is None else output.run_id
     step_id = step_id if output is None else output.step_id
-    step, authority, _, anchor = _accepted(store, run_id, step_id)
+    step, authority, _, anchor = accepted or _accepted(store, run_id, step_id)
     result, record = _serialize(step.result), authority.record
-    if (output is not None and accepted_step_digest(step) != output.accepted_step_sha256
+    if (accepted is None and output is not None and accepted_step_digest(step) != output.accepted_step_sha256
             or result['contract_version'] not in MATRIX_CONTRACTS[step.tool_name]
             or record['schema_version'] != 2
             or record['scope'] != 'scientific_correctness.v1'
@@ -375,18 +375,20 @@ def accepted_matrix(service, session_id, revision, origin, output, *, step_id=No
             raise ValueError('Scientific proof metadata differs from the matrix manifest.')
     if 'diagnostic' in manifest and _serialize(proof['diagnostic']) != manifest['diagnostic']:
         raise ValueError('Scientific proof diagnostic differs from the matrix manifest.')
-    if _accepted(store, run_id, step_id)[3] != anchor:
+    if accepted is None and _accepted(store, run_id, step_id)[3] != anchor:
         raise ValueError('Accepted matrix anchor changed during inventory.')
     identity = dict(session_id=session_id, revision_id=revision.revision_id,
         turn_id=origin.turn_id, output=None if output is None else asdict(output), artifact_role='scientific_matrix',
-        authority_sha256=authority.identity_sha256, manifest_sha256=result['manifest_sha256'],
+        authority_sha256=binding.authority_sha256 if binding else authority.identity_sha256,
+        manifest_sha256=result['manifest_sha256'],
         payload_sha256=manifest['matrix']['sha256'], size_bytes=manifest['matrix']['size_bytes'])
     if output is None:
         identity['accepted_step'] = dict(run_id=run_id, step_id=step_id,
-            accepted_step_sha256=accepted_step_digest(step))
+            accepted_step_sha256=binding.accepted_step_sha256 if binding else accepted_step_digest(step))
     handle = digest(identity)
     reference = ScientificArtifactHandle(handle, 'scientific_matrix', manifest['matrix']['sha256'],
-        revision.revision_id, origin.turn_id, manifest['matrix']['size_bytes'])
+        revision.revision_id, origin.turn_id, manifest['matrix']['size_bytes'],
+        source_step=ScientificArtifactHandle.turn_source(revision, step))
     return _ScientificMatrixArtifact(reference, payload, root, reference.sha256,
         reference.size_bytes, manifest['contract_version'], manifest)
 
@@ -616,7 +618,7 @@ class MatrixDownloadPreparer:
         from agent.tools.analysis import h5ad_delivery
         from . import analysis_delivery, statistical_delivery
         from . import sequence_delivery, native_delivery
-        native = native_delivery.for_artifact(artifact, self.registry)
+        native, definition = native_delivery._native_file(artifact, self.registry)
         native_h5ad = native is not None and native.is_h5ad(artifact.role)
         native_projection = native is not None and artifact.role in native.projected_roles
         native_text = native_projection and artifact.role.endswith(('.tsv', '.xls'))
@@ -639,7 +641,7 @@ class MatrixDownloadPreparer:
             filename, content_type = 'matrix.h5ad', 'application/octet-stream'
         elif native is not None:
             filename, _, content_type = native_delivery.download_format(
-                artifact.role, native.file_definitions(artifact.manifest)[artifact.role])
+                artifact.role, definition)
         elif sequence:
             filename, content_type = artifact.role, sequence[1]
         elif export or statistical:

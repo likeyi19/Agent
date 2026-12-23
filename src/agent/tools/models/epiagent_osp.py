@@ -9,13 +9,9 @@ from .weights import state_dict, human_config
 from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import OSP_MEASUREMENT as MEASUREMENT
-from agent.tools.analysis.sequence_prediction import write
+from agent.tools.analysis.model_inputs import write_training
 from . import epiagent
 from .epiagent_rdi import prepare_sentences
-
-
-ARCHITECTURE = dict(vocab_size=1355449, embedding_dim=512, num_layers=18,
-                    num_attention_heads=8, max_rank_embeddings=8192)
 
 
 def load_model(checkpoint, config, device, *, from_backbone):
@@ -24,14 +20,17 @@ def load_model(checkpoint, config, device, *, from_backbone):
     options = human_config(state, config)
     with torch.device('meta'):
         model = EpiAgent_OSP(**options)
+    if from_backbone is None:
+        from_backbone = 'per_embedding.weight' not in state
     if from_backbone:
-        # Only BCE SR has a weight buffer. DI lacks it, RDI has an extra batch embedding.
-        if 'criterion_SR.pos_weight' not in state or 'per_embedding.weight' in state:
-            raise ValueError('OSP training requires the original pretrained EpiAgent state')
-        del state['criterion_SR.pos_weight']
-        state['per_embedding.weight'] = torch.nn.Embedding(1, model.config.hidden_size).weight.detach()
+        if 'per_embedding.weight' in state:
+            raise ValueError('Select a backbone without an existing perturbation embedding.')
+        state.pop('criterion_SR.pos_weight', None)
+        model.per_embedding.to_empty(device='cpu')
+        model.per_embedding.reset_parameters()
+        state['per_embedding.weight'] = model.per_embedding.weight.detach()
     model.load_state_dict(state, strict=True, assign=True)
-    model._agent_osp_config = dict(config)
+    model._agent_new_condition = from_backbone
     return model.to(device)
 
 
@@ -66,7 +65,6 @@ def _signals(data, frequency, options, provenance, bindings):
 def train(data, checkpoint, frequency, root, options, provenance, bindings, *, prior=None, sources=()):
     from .epiagent_stages import TrainingInputs
     from epiagent.dataset import CellDatasetForOSP, collate_fn_for_OSP
-    from epiagent.model import classifier
     from epiagent.train import fine_tune_epiagent_for_OSP
     from epiagent.utils import generate_adata_for_OSP
     column = options['cell_type_column']
@@ -82,10 +80,16 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
         raise ValueError('Select cell_type or global matching')
     if mode == 'cell_type' and (not column or column not in data.obs):
         raise ValueError('Select the reference cell type column for stratified OT')
+    initial = options.get('initial_model', {})
+    for key, label in zip(('resting_label','stimulated_label'), labels):
+        if initial.get(key, label) != label:
+            raise ValueError('Stimulation contrast differs from the starting model.')
     device = options['device']
+    checkpoint, auxiliary = epiagent.training_weights(checkpoint, options)
     stages = TrainingInputs(root, prior, provenance, sources)
     model, tfidf, sentences, zero = stages.prepare(data, frequency, options, bindings, 'EpiAgent_OSP',
-        lambda _: load_model(checkpoint, ARCHITECTURE, device, from_backbone=True))
+        lambda _, restored: load_model(restored or checkpoint, options.get('backbone_config'), device,
+                                       from_backbone=None if restored is None else False))
     tfidf.obsm['cell_embeddings_zero_shot'] = zero
     from agent.tools.training_progress import observe_trainer
     observe_trainer(model, root)
@@ -115,13 +119,13 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
     if saved is None:
         stages.publish_matches(rows.loc[rows.per_enabled, fields], index_label='training_row')
     dataset = CellDatasetForOSP(matched, rows.cell_sentences, rows.predicted_cell_indices,
-        rows[condition], rows.label_for_classification, labels, max_length=options['max_length'], is_random=True)
+        rows[condition], rows.label_for_classification, labels, num_cCRE=data.n_vars, max_length=options['max_length'], is_random=True)
     loader = DataLoader(dataset, batch_size=options['batch_size'], collate_fn=collate_fn_for_OSP, shuffle=True)
     cuda = torch.device(device).type == 'cuda'
     config = dict(num_steps=options['steps'], optimizer_fused=cuda,
                   learning_rate=options['learning_rate'], warmup_steps=options['warmup_steps'],
                   log_steps=options['log_steps'], is_logging=False)
-    head = classifier(model.config.hidden_size, 2)
+    head = epiagent.auxiliary_classifier(auxiliary, model.config.hidden_size, 2)
     from .training_checkpoint import attach
     if options.get('save_steps') is not None:
         config['save_steps'] = options['save_steps']
@@ -129,9 +133,9 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
     fine_tune_epiagent_for_OSP(model, head, loader, device=device, save_dir=str(root), **config)
     import inspect
     config.setdefault('save_steps', inspect.signature(fine_tune_epiagent_for_OSP).parameters['save_steps'].default)
-    record = dict(provenance, task='train_osp_model', model_class='EpiAgent_OSP', architecture=ARCHITECTURE,
-        per=dict(parameter='per_embedding.weight', shape=[1, 512], initialization='nn.Embedding', position='add_to_CLS_before_encoder'),
-        resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()},
+    record = dict(provenance, task='train_osp_model', model_class='EpiAgent_OSP', architecture=epiagent.architecture(model),
+        per=dict(parameter='per_embedding.weight', shape=list(model.per_embedding.weight.shape), initialization='nn.Embedding' if model._agent_new_condition and not provenance.get('checkpoint_parent') else 'restored', position='add_to_CLS_before_encoder'),
+        resources=bindings,
         reference_cell_types=types, reference_annotated_cells=annotated, cell_type_column=column, condition_column=condition,
         resting_label=labels[0], stimulated_label=labels[1], reference_cells=data.n_obs, training_rows=len(rows),
         matching=dict(mode=mode, metric='cosine', marginals='uniform', solver='ot.emd', numItermax=budget,
@@ -144,7 +148,7 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, *, p
         import os
         record['cuda_allocator_config'] = os.environ.get('PYTORCH_ALLOC_CONF', os.environ.get('PYTORCH_CUDA_ALLOC_CONF', ''))
         record.update(cuda_device=torch.cuda.get_device_name(device), cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device))
-    write(root/'training.json', record)
+    write_training(root, record, 'classifier.pth')
     return record
 
 

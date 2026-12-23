@@ -50,11 +50,11 @@ PUBLICATIONS = {
                  (('model', 'model.zip'),)),
     PREDICT_KIND: (shared.TOOL, 'epizoo-sequence-prediction.v1',
                    ('sequence-records.json', 'sequences.fasta', 'accessibility.tsv',
-                    'predictions.npz', 'metadata.json', 'accessibility.png'),
+                    'predictions.npz', 'metadata.json'),
                    (('sequences', 'sequences.fasta'), ('scores', 'accessibility.tsv'))),
     TRACK_KIND: (shared.TOOL, 'epizoo-genomic-track.v1',
                  ('sequence-records.json', 'sequences.fasta', 'accessibility.tsv', 'predictions.npz',
-                  'metadata.json', 'accessibility.png', 'genomic-track.tsv', 'genomic-track.npz',
+                  'metadata.json', 'genomic-track.tsv', 'genomic-track.npz',
                   'window-orientations.npz'),
                  (('sequences', 'sequences.fasta'), ('scores', 'accessibility.tsv'), ('track', 'genomic-track.tsv'))),
     EVAL_KIND: (shared.EVALUATE, 'epizoo-sequence-evaluation.v1',
@@ -103,6 +103,15 @@ def qualify_resource(resource):
     native.bundle_metadata(resource['bundle']['path'])
 
 
+def predictor_entry(lib, library_id):
+    entries = [entry for entry in lib.entries() if entry['kind'] == 'sequence_predictor'
+               and entry['resource']['family'] == 'EpiZooSeq'
+               and library_id in (entry['id'], entry['label'])]
+    if len(entries) != 1:
+        raise ValueError('Select an exact installed EpiZooSeq model')
+    return entries[0]
+
+
 def selected_model(args, required=True):
     library_id = args.get('sequence_model_resource')
     parent = args.get('sequence_model_path')
@@ -110,12 +119,7 @@ def selected_model(args, required=True):
         raise ValueError('Select one sequence model publication or installed model')
     if library_id:
         lib = shared.library()
-        entries = [entry for entry in lib.entries() if entry['kind'] == 'sequence_predictor'
-                   and entry['resource']['family'] == 'EpiZooSeq'
-                   and library_id in (entry['id'], entry['label'])]
-        if len(entries) != 1:
-            raise ValueError('Select an exact installed EpiZooSeq model')
-        entry, = entries
+        entry = predictor_entry(lib, library_id)
         resource = lib.check(entry)
         return resource['bundle']['path'], entry['files']
     if parent:
@@ -125,7 +129,8 @@ def selected_model(args, required=True):
         manifest, _ = shared.load(parent, sha)
         if manifest['kind'] != TRAIN_KIND:
             raise ValueError('Select a trained sequence model')
-        if context is None or (str(parent), sha) not in context.accepted:
+        if context is None or ((str(parent), sha) not in context.accepted and
+                context.locations.get((TRAIN_KIND, str(parent)), (None, None))[1] != sha):
             prior = verify_training(parent, expected_sha256=sha)
         else:
             prior = shared.result(manifest, parent, sha)
@@ -138,51 +143,57 @@ def selected_model(args, required=True):
     return None, []
 
 
-def external_metadata(args, context=None):
-    from zipfile import ZipFile, is_zipfile
+def external_metadata(args, context=None, *, training=False):
     from .model_inputs import configuration, ordered, need
     from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
     if args.get('sequence_model_path') or args.get('sequence_model_resource'):
         raise ValueError('Select one sequence model source')
     path = args['weights_path']
     config = configuration(args)
-    if is_zipfile(path):
-        with ZipFile(path) as archive:
-            if 'model.json' in archive.namelist():
-                metadata = native.bundle_metadata(path)
-                ordered(args.get('model_labels'), config.get('groups'), metadata['groups'])
-                return metadata
+    metadata = native.bundle_metadata(path, optional=True, config=config)
+    if metadata:
+        ordered(args.get('model_labels'), metadata['groups'])
+        if args.get('group_embeddings_path'):
+            raise ValueError('The selected bundle already supplies fixed group embeddings.')
+        if args.get('model_measurement', metadata['measurement']) != metadata['measurement']:
+            raise ValueError('Declared measurement differs from the selected model.')
+        return metadata
     if not args.get('group_embeddings_path') and context:
         raise ScientificInputRequired(*parameter_requirements(context.tool,('group_embeddings_path',)),bindings=args)
-    groups = ordered(args.get('model_labels'), config.get('groups'))
+    groups = ordered(args.get('model_labels'), config.get('groups'), args.get('groups') if training else None)
     if not groups:
         need(args,'model_labels','Enter group labels in the order of the fixed embedding rows.')
-    measurement = args.get('model_measurement') or config.get('measurement')
+    measurement = args.get('model_measurement') or config.get('measurement') or (args.get('measurement') if training else None)
     if not measurement:
         need(args,'model_measurement','What measurement does the model predict?')
     return dict(groups=groups, measurement=measurement, cell_context_species=config.get('cell_context_species','unknown'),
                 architecture=config['architecture'], max_tokens=config.get('max_tokens',512))
 
 
-def inference_model(args, stage):
+def model_source(args, *, training=False):
     if not args.get('weights_path'):
-        path, sources = selected_model(args)
-        metadata = native.bundle_metadata(path)
-    else:
-        from .model_inputs import attachments
-        path = args['weights_path']
-        expected = attachments(args,'group_embeddings')
-        sources = file_pins(expected)
-        if any(row['sha256'] != expected[row['path']] for row in sources):
-            raise ValueError('Selected sequence model files changed')
-        metadata = external_metadata(args)
-        if 'tokenizer' not in metadata:
-            embeddings = np.load(args['group_embeddings_path'],allow_pickle=False)
-            if len(embeddings) != len(metadata['groups']):
-                raise ValueError('Fixed embedding rows differ from the model group axis')
-            model = native.build_model(embeddings,metadata['architecture'],checkpoint=path)
-            return path, sources, metadata, model
-    return path, sources, metadata, native.load_bundle(path, stage, metadata)
+        path, sources = selected_model(args, required=not training)
+        return path, sources, native.bundle_metadata(path) if path else None
+    from .model_inputs import attachments
+    expected = attachments(args,'group_embeddings')
+    sources = file_pins(expected)
+    if any(row['sha256'] != expected[row['path']] for row in sources):
+        raise ValueError('Selected sequence model files changed')
+    return args['weights_path'], sources, external_metadata(args, training=training)
+
+
+def restore_model(args, path, metadata):
+    if 'tokenizer' in metadata:
+        return native.load_bundle(path, metadata)
+    embeddings = np.load(args['group_embeddings_path'],allow_pickle=False)
+    if len(embeddings) != len(metadata['groups']):
+        raise ValueError('Fixed embedding rows differ from the model group axis')
+    return native.build_model(embeddings,metadata['architecture'],checkpoint=path)
+
+
+def inference_model(args):
+    path, sources, metadata = model_source(args)
+    return path, sources, metadata, restore_model(args, path, metadata)
 
 
 def _device(args):
@@ -207,9 +218,9 @@ def table(path, columns, rows):
 
 
 def _output(args, execution_identity, kind, operation):
-    from matplotlib import use
-
-    use('Agg')
+    if kind not in (PREDICT_KIND, TRACK_KIND) or args.get('plot'):
+        from matplotlib import use
+        use('Agg')
     start = time.monotonic()
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
@@ -288,15 +299,44 @@ def _train_phase(model, loader, stage, name, options, measurements=None):
     return model, checkpoint, history, phase_counts, native_log, effective
 
 
+TRAINING_FIELDS = ('epochs', 'warmup_epochs', 'lr_head_warmup', 'lr_head', 'lr_backbone')
+
+
+def training_settings(args, previous):
+    from epizoo.train.seq import EpiZooSeqTrainConfig
+    settings = args.get('training_options', {})
+    allowed = {field.name for field in fields(EpiZooSeqTrainConfig)} - {'output_dir', 'log_file', 'device'}
+    if settings.keys() - allowed:
+        raise ValueError('Unsupported native training options')
+    # Existing predictors normally start joint training immediately.
+    defaults = {key:getattr(EpiZooSeqTrainConfig, key) for key in TRAINING_FIELDS}
+    defaults['lr_backbone'] = 1e-5
+    if previous:
+        defaults['warmup_epochs'] = 0
+    return defaults | settings | {k:args[k] for k in TRAINING_FIELDS if k in args}
+
+
+def training_review(args):
+    previous = args.get('weights_path') or args.get('sequence_model_path') or args.get('sequence_model_resource')
+    settings = training_settings(args, previous)
+    device = _device(args)
+    review = {key:settings[key] for key in TRAINING_FIELDS}
+    review.update(batch_size=_batch(args,device,args.get('max_tokens',512)), device=device,
+                  seed=args.get('seed',0), shuffle=args.get('shuffle', False))
+    if any(k in args for k in ('specialization_epochs','specialization_key','specialization_path')):
+        review['specialization_epochs'] = args.get('specialization_epochs')
+    return review
+
+
 def _train(args, stage):
     import torch
-    from epizoo.train.seq import EpiZooSeqTrainConfig
     from agent.tools.training_progress import current as attempt, phase
 
     seed = args.get('seed', 0)
     phase('preparing_data')
-    parent_path, sources = selected_model(args, required=False)
-    previous = native.bundle_metadata(parent_path) if parent_path else None
+    parent_path, sources, previous = model_source(args, training=True)
+    if sum(bool(v) for v in (previous, args.get('seam_resource'), args.get('seam_weights_path'))) > 1:
+        raise ValueError('Select one SEAM or EpiZooSeq starting model.')
     if previous and 'groups' in args and inputs.selection(args['groups']) != previous['groups']:
         raise ValueError('Continued training uses the model’s exact ordered fixed groups')
     var, targets, groups, embeddings, measurement, evidence, data_sources = inputs.training_data(args, stage, previous)
@@ -332,7 +372,13 @@ def _train(args, stage):
 
     phase('loading_model')
     if previous:
-        model = native.load_bundle(parent_path, stage, previous)
+        model = restore_model(args, parent_path, previous)
+    elif seam := args.get('seam_weights_path'):
+        pin, = file_pins([seam])
+        if pin['sha256'] != args['seam_weights_sha256']:
+            raise ValueError('SEAM weights changed')
+        sources.append(pin)
+        model = native.build_model(embeddings, {}, seam=seam)
     else:
         lib = shared.library()
         matches = [entry for entry in lib.entries() if entry['kind'] == 'seam'
@@ -343,13 +389,7 @@ def _train(args, stage):
         resource = lib.check(entry)
         sources.extend(entry['files'])
         model = native.build_model(embeddings, {}, seam=resource['checkpoint']['path'])
-    settings = dict(args.get('training_options', {}))
-    allowed = {field.name for field in fields(EpiZooSeqTrainConfig)} - {'output_dir', 'log_file', 'device'}
-    if settings.keys() - allowed:
-        raise ValueError('Unsupported native training options')
-    settings = dict(lr_backbone=1e-5, warmup_epochs=0 if previous else 1) | settings
-    settings.update({k: args[k] for k in ('epochs', 'warmup_epochs', 'lr_head', 'lr_head_warmup', 'lr_backbone')
-                     if k in args})
+    settings = training_settings(args, previous)
     settings['device'] = device
     train_mask = split == 'train'
     phases = [('standard', [s for s, use in zip(sequences, train_mask) if use], targets[train_mask], settings)]
@@ -387,7 +427,7 @@ def _train(args, stage):
     batch_size = _batch(args, device, max_tokens)
     # Specialization uses its own loader and restarts the native step counter.
     measurements.requested_iterations = sum(
-        ((len(seqs) + batch_size - 1) // batch_size) * opts.get('epochs', EpiZooSeqTrainConfig.epochs)
+        ((len(seqs) + batch_size - 1) // batch_size) * opts['epochs']
         for _, seqs, _, opts in phases)
     for name, phase_sequences, phase_targets, options in phases:
         loader = native.loader(phase_sequences, targets=phase_targets, max_tokens=max_tokens,
@@ -438,10 +478,12 @@ def train_regulatory_sequence_model(output_dir, input_path=None, embedding_path=
         feature_end_key=None, split_mode=None, split_key=None, validation_chromosomes=None, test_chromosomes=None,
         region_ids=None, specialization_epochs=None, specialization_key=None, specialization_value=None,
         specialization_path=None, specialization_sha256=None,
-        seam_resource=None, sequence_model_path=None, sequence_model_sha256=None, sequence_model_resource=None,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        group_embeddings_path=None, group_embeddings_sha256=None, model_labels=None, model_measurement=None,
+        seam_weights_path=None, seam_weights_sha256=None, seam_resource=None, sequence_model_path=None, sequence_model_sha256=None, sequence_model_resource=None,
         representation_trained_model_path=None, representation_trained_model_sha256=None,
         representation_model_resource_id=None, representation_batch_size=None, representation_max_length=None,
-        representation_device=None, representation_model_dtype=None,
+        representation_device=None, representation_model_dtype=None, representation_assembly=None,
         epochs=None, warmup_epochs=None, lr_head_warmup=None, lr_head=None, lr_backbone=None, training_options=None,
         max_tokens=None, batch_size=None, device=None, seed=None, shuffle=None):
     return execute(TRAIN_KIND, {key: value for key, value in locals().items() if value is not None})
@@ -506,11 +548,10 @@ def _publish_track(stage, track, groups, measurement):
 def _predict(args, stage):
     import torch
     from epizoo.inference.seq import predict_seq_accessibility
-    from matplotlib.figure import Figure
 
     if args.get('head') not in (None, 'continuous'):
         raise ValueError('EpiZooSeq has a continuous accessibility output')
-    model_path, model_sources, metadata, model = inference_model(args,stage)
+    model_path, model_sources, metadata, model = inference_model(args)
     all_groups = metadata['groups']
     if args.get('condition') and args.get('groups') is not None:
         raise ValueError('Select either one condition or an ordered group subset')
@@ -558,21 +599,8 @@ def _predict(args, stage):
             *(row.get('interval', {}).get(key, '') for key in ('chrom', 'start', 'end', 'strand')),
             group, metadata['measurement'], float(score))
            for row, values in zip(rows, scores) for group, score in zip(groups, values)))
-    fig = Figure(figsize=(max(6, min(15, len(groups) * 0.5)), 5), layout='constrained')
-    ax = fig.subplots()
-    if track is not None:
-        for group, signal in zip(groups, track['accessibility'].T):
-            ax.plot(track['positions'], signal, label=group)
-        ax.set(xlabel=f"{track['chrom']} position (bp)", ylabel='Aggregated predicted accessibility')
-        ax.legend(ncol=min(4, len(groups)), fontsize=8)
-    else:
-        visible = min(30, len(rows))
-        image = ax.imshow(scores[:visible], aspect='auto', cmap='viridis')
-        ax.set_xticks(range(len(groups)), groups, rotation=90)
-        ax.set_yticks(range(visible), [r['sequence_id'] for r in rows[:visible]], fontsize=7)
-        fig.colorbar(image, ax=ax, label='Predicted accessibility')
-        ax.set_title(f'EpiZooSeq · {visible} of {len(rows)} sequences')
-    save_figure(fig, stage / 'accessibility.png', dpi=140)
+    if args.get('plot'):
+        _plot_prediction(stage, groups, rows, scores, track)
     # Original reference identity is independent of the fixed model cell context.
     queried = None
     if reference:
@@ -604,7 +632,7 @@ def _predict(args, stage):
                  batch_size=batch_size, device=device, use_amp=use_amp,
                  cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.startswith('cuda') else None,
                  genomic_track=track_settings))
-    result = dict(n_sequences=len(rows), n_conditions=len(groups), conditions=groups,
+    result = dict(n_sequences=len(rows), n_conditions=len(groups), n_figures=int(bool(args.get('plot'))), conditions=groups,
                   model_family='EpiZooSeq', cell_context_species=metadata['cell_context_species'],
                   query_species=None if queried is None else queried['species'],
                   query_assembly=None if queried is None else queried['assembly'],
@@ -615,6 +643,26 @@ def _predict(args, stage):
     if track_settings is not None:
         result.update({key: track_settings[key] for key in TRACK_FACTS})
     return result, [*sources, *model_sources], dict(model=metadata, reference=queried, genomic_track=track_settings)
+
+
+def _plot_prediction(stage, groups, rows, scores, track):
+    from matplotlib.figure import Figure
+
+    fig = Figure(figsize=(max(6, min(15, len(groups) * 0.5)), 5), layout='constrained')
+    ax = fig.subplots()
+    if track is not None:
+        for group, signal in zip(groups, track['accessibility'].T):
+            ax.plot(track['positions'], signal, label=group)
+        ax.set(xlabel=f"{track['chrom']} position (bp)", ylabel='Aggregated predicted accessibility')
+        ax.legend(ncol=min(4, len(groups)), fontsize=8)
+    else:
+        visible = min(30, len(rows))
+        image = ax.imshow(scores[:visible], aspect='auto', cmap='viridis')
+        ax.set_xticks(range(len(groups)), groups, rotation=90)
+        ax.set_yticks(range(visible), [r['sequence_id'] for r in rows[:visible]], fontsize=7)
+        fig.colorbar(image, ax=ax, label='Predicted accessibility')
+        ax.set_title(f'EpiZooSeq · {visible} of {len(rows)} sequences')
+    save_figure(fig, stage / 'accessibility.png', dpi=140)
 
 
 def _axis_stat(frame):
@@ -930,12 +978,12 @@ def prepare_genome(arguments, context, species):
     return arguments
 
 
-def prepare_prediction(arguments, context):
+def prepare_model(arguments, context):
     from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
 
     if arguments.get('weights_path'):
-        external_metadata(arguments,context)
-    elif not arguments.get('sequence_model_path') and not arguments.get('sequence_model_resource'):
+        return arguments, external_metadata(arguments, context)
+    if not arguments.get('sequence_model_path') and not arguments.get('sequence_model_resource'):
         from agent.tools._native_process import NativeExecutionError
         try:
             available = shared.library().entries()
@@ -949,7 +997,17 @@ def prepare_prediction(arguments, context):
             from dataclasses import replace
             requirement, = parameter_requirements(context.tool, ('sequence_model_resource',))
             raise ScientificInputRequired(replace(requirement, choices=tuple(entries)))
-        return context.accepted_input('sequence_model', arguments)
+        arguments = context.accepted_input('sequence_model', arguments)
+    return arguments, None
+
+
+def prepare_prediction(arguments, context):
+    arguments, _ = prepare_model(arguments, context)
+    return prepare_dna(arguments, context)
+
+
+def prepare_dna(arguments, context):
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, parameter_requirements
     if arguments.get('region'):
         if not arguments.get('assembly'):
             raise ScientificInputRequired(*parameter_requirements(context.tool, ('assembly',)))
@@ -964,17 +1022,45 @@ def prepare_training(arguments, context):
 
     source = arguments.get('accessibility_path') or arguments.get('input_path')
     previous = arguments.get('sequence_model_path') or arguments.get('sequence_model_resource')
+    if arguments.get('weights_path'):
+        previous = external_metadata(arguments, context, training=True)
+    if previous and 'max_tokens' not in arguments and 'batch_size' not in arguments and _device(arguments).startswith('cuda'):
+        # Only automatic GPU batching depends on the selected predictor's token limit.
+        from agent.schemas import StepOutputRef
+        if arguments.get('weights_path'):
+            model = previous
+        elif arguments.get('sequence_model_resource'):
+            entry = predictor_entry(shared.library(), previous)
+            model = native.bundle_metadata(entry['resource']['bundle']['path'])
+        elif isinstance(previous, StepOutputRef):
+            model = context.selected[previous.step_id][1]
+        else:
+            parent = context.existing(previous)
+            manifest, _ = shared.load(parent.path, parent.sha256)
+            model = manifest['provenance']['model']
+        arguments = dict(arguments, max_tokens=model.get('max_tokens', 512))
     if not source:
         raise ScientificInputRequired(*parameter_requirements(context.tool, ('input_path',)))
     if not previous and not arguments.get('input_path') and not arguments.get('embedding_path'):
         return context.accepted_input('embedding', arguments)
-    arguments = context.coordinate_arguments(arguments, source)
-    if not previous and not arguments.get('embedding_path') and not arguments.get('representation_trained_model_path'):
-        from .cell_representation import representation_resources
+    from .cell_representation import dataset_coordinates, representation_resources
 
+    extract = not previous and not arguments.get('embedding_path')
+    separate = arguments.get('accessibility_path')
+    assembly_key = 'representation_assembly' if separate else 'assembly'
+    if separate:
+        # Step-wide coordinates belong to input_path. Resolve the peak axis independently.
+        if not arguments.get('assembly'):
+            target = replace(context, admitted={'scientific_context': context.admitted.get('scientific_context')})
+            arguments = dict(arguments, assembly=target.coordinate_context(source).get('assembly'))
+        if extract:
+            arguments = dataset_coordinates(arguments, context, assembly_key=assembly_key)
+    else:
+        arguments = context.coordinate_arguments(arguments, source)
+    if extract and not arguments.get('representation_trained_model_path'):
         if not arguments.get('species'):
             raise ScientificInputRequired(*parameter_requirements(context.tool, ('species',)), bindings=arguments)
-        options = representation_resources(shared.library(), 'epizoo', arguments['species'], arguments.get('assembly'))
+        options = representation_resources(shared.library(), 'epizoo', arguments['species'], arguments.get(assembly_key))
         requested = arguments.get('representation_model_resource_id')
         if requested not in options:
             matches = [entry['id'] for entry in options.values() if requested == entry['label']]
@@ -991,8 +1077,10 @@ def prepare_training(arguments, context):
                 requirement, = parameter_requirements(context.tool, ('representation_model_resource_id',))
                 labels = tuple(entry['label'] for entry in options.values())
                 raise ScientificInputRequired(replace(requirement, choices=labels), bindings=arguments)
-        arguments = dict(arguments, representation_model_resource_id=requested,
-                         species=options[requested]['resource']['species'])
+        resource = options[requested]['resource']
+        arguments = dict(arguments, representation_model_resource_id=requested, species=resource['species'])
+        if separate:
+            arguments[assembly_key] = resource['assembly']
     observed = context.existing(source)
     if observed is not None:
         obs, var = scatac_regulatory_sequences._metadata(observed.path)

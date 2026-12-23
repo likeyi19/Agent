@@ -131,7 +131,6 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     torch.manual_seed(4)
     arch=dict(vocab_size=16,num_layers=1,embedding_dim=16,num_attention_heads=2,
               max_rank_embeddings=12,use_flash_attn=False)
-    monkeypatch.setattr(pt,'ARCHITECTURE',arch)
     graph=dict(genes=['A','B'], hgnc={'A':'HGNC:1','B':'HGNC:2'},edge_index=[[0,1],[0,1]],edge_weight=[1.,1.])
     vocab=Vocabulary([Gene(v,k) for k,v in graph['hgnc'].items()])
     for module in (panel,pt):
@@ -155,12 +154,12 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     folder=tmp_path/'model'
     folder.mkdir()
     torch.save(EpiAgent(**arch).state_dict(),tmp_path/'base.pth')
-    model=pt.load_model(tmp_path/'base.pth',graph,3,'cpu',from_backbone=True)
+    model=pt.load_model(tmp_path/'base.pth',graph,3,'cpu',from_backbone=True,config=arch)
     torch.save(model.state_dict(),folder/'model.pth')
     indices=[2,1,5]
     pd.DataFrame(dict(canonical_index=indices,ccre=data.var_names[indices])).to_csv(
         folder/'decoder.tsv.gz',sep='\t',index=False)
-    saved=dict(graph=graph,decoder_features=3,condition_column='condition',control_label='R',training_contexts=[],
+    saved=dict(architecture=arch,graph=graph,decoder_features=3,condition_column='condition',control_label='R',training_contexts=[],
                held_out=['B'],supervised=['A'],context_column=None,modality=None,**keys)
     def publish(tool,dest,args,**values):
         pub=rep.OWNERS[tool].publication

@@ -70,6 +70,7 @@ def tool_specs():
         window_size=number((int,), 'Size of each centered sequence window in bases. Native default 2114.', minimum=1),
         step_size=number((int,), 'Distance between window centers in bases. Native default 100.', minimum=1),
         coverage_radius=number((int,), 'Window contribution radius in bases. Native default is floor(window size / 4).'),
+        plot=argument((bool,), 'Draw the EpiZooSeq heatmap or genomic track only when requested.', scientific_parameter=True),
         use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', operand_message='preparation.useAmp', scientific_parameter=True))
     output = argument((str,Path), 'Managed result destination.')
 
@@ -83,12 +84,13 @@ def tool_specs():
             files = model_inputs(optional,ports,labels='Conditions in model index order.',weights=(extension,))
             source_encodings = {**(source_encodings or {}),**files}
             source_input_types = {**(source_input_types or {}),**dict.fromkeys(files,('attachment',))}
-        if name in (owner.TOOL, sequence_attribution.TOOL):
+        if name in (seq.TRAIN, owner.TOOL, sequence_attribution.TOOL):
             from .model_inputs import model_inputs
             optional = dict(optional, model_measurement=exact('Measurement predicted by the supplied sequence model.'))
             ports.append(scalar('model_measurement',required=False))
             files = model_inputs(optional,ports,labels='Group names in embedding order.',
-                                 weights=('pt','pth','bin','zip','h5') if name == owner.TOOL else ('pt','pth','bin','zip'),group_embeddings=('npy',))
+                                 weights=('pt','pth','bin','zip','h5') if name == owner.TOOL else ('pt','pth','bin','zip'),group_embeddings=('npy',),
+                                 **({'seam_weights':('pt','pth','bin')} if name == seq.TRAIN else {}))
             source_encodings = {**source_encodings,**files}
             source_input_types = {**source_input_types,**dict.fromkeys(files,('attachment',))}
         result_artifact = (A.SCATAC_REGULATORY_REGIONS if kind == 'scatac_regulatory_sequences' else
@@ -118,7 +120,7 @@ def tool_specs():
         owner.KIND, owner.execute, 'Predict regulatory DNA accessibility with native DHS64 or a selected trained EpiZooSeq model.',
         ('DHS64 uses released human DNase models, uppercase ACGT, 1–500 bases and native trailing zero padding. Continuous predictions are fold means; binary peak calls are a separate head.',
          'EpiZooSeq returns nonnegative continuous accessibility for its fixed cell groups. Reuse a trained model and preserve the tokenizer limit in tokens. Supply DNA, FASTA or BED for discrete scores. A genomic interval invokes bidirectional native aggregation. Omit window size, step and radius to use their native defaults. Admit these settings as numeric declarations only if explicitly given. The DNA species can differ from the model cell context.',
-         'Prediction needs no observations. Use evaluate_regulatory_predictions independently with compatible measurements.'),
+         'EpiZooSeq plot defaults to false. Prediction needs no observations. Use evaluate_regulatory_predictions independently with compatible measurements.'),
         scientific_contract=owner.prediction_contract, preparation_owner=owner.prepare_operation,
         application_inputs=frozenset({'assembly', 'species'}),
         source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
@@ -151,13 +153,14 @@ def tool_specs():
                                  'scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))
     accessibility, accessibility_port = bundle('accessibility','accessibility',A.SEQUENCE_OBSERVATIONS)
     specialization, specialization_port = bundle('specialization','specialization',A.SEQUENCE_OBSERVATIONS)
-    embedding = dict(embedding_path=argument((str,Path),'Accepted native EpiZoo cell embedding result.',
+    embedding = dict(embedding_path=argument((str,Path),'EpiZoo H5AD with X_epizoo, exact cell IDs and matching groups.',
                                   artifacts=(A.CELL_EMBEDDING,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT))
     embedding_port = Consumer('embedding', (member('dataset','embedding_path'),), False,
+                             request_sources=(request('embedding_path', rm('dataset','embedding_path')),),
                              accepted_upstream_types=('cell_embedding_h5ad.v1',))
     from agent.tools.analysis import cell_representation as rep
     representation, representation_port = bundle('representation_model','representation_trained_model',
-        A.EPIZOO_CHECKPOINT, upstream=tuple(rep.OWNERS[k].CONTRACT for k in (rep.TRAIN, *rep.species_models.MODELS)))
+        A.EPIZOO_CHECKPOINT, upstream=tuple(rep.OWNERS[k].CONTRACT for k in (*rep.model_sources(rep.EMBED), *rep.species_models.MODELS)))
     train_options = dict(measured, **accessibility, **specialization, **embedding, **model, **library_model,
                          **representation, **run_options)
     train_options.update({key: exact(description) for key, description in (
@@ -168,6 +171,7 @@ def tool_specs():
         ('count_slot','Measured matrix slot, X by default, or a named count layer.'),
         ('species','Species of cells supplying EpiZoo embeddings.'),
         ('assembly','Genome assembly of the accessibility peak axis.'),
+        ('representation_assembly','Assembly of the cell source when using separate group-level accessibility targets.'),
         ('sequence_species','Species providing the training region reference DNA, if explicitly declared.'),
         ('coordinate_system','Region coordinate convention; defaults to zero_based_half_open.'),
         ('feature_chrom_key','Explicit chromosome column.'), ('feature_start_key','Explicit start column.'),
@@ -185,7 +189,7 @@ def tool_specs():
         ('test_chromosomes','Chromosomes assigned to test.'),
         ('region_ids','Exact ordered subset of measured regions after calculating the full count denominator.'))})
     train_options.update({key: number((int,), description, minimum=minimum) for key, description, minimum in (
-        ('epochs','Standard native training epochs; default 20.',1), ('warmup_epochs','Frozen SEAM epochs; default 1.',0),
+        ('epochs','Standard native training epochs; default 20.',1), ('warmup_epochs','Frozen SEAM epochs; default 1 for SEAM or 0 for a trained predictor.',0),
         ('specialization_epochs','Additional native training epochs for the explicitly selected peaks.',1),
         ('seed','Native random seed.',0), ('representation_batch_size','EpiZoo embedding batch size.',1),
         ('representation_max_length','EpiZoo cell sentence limit in tokens.',2))})
@@ -212,13 +216,13 @@ def tool_specs():
         [Producer('model',seq.MODEL_TYPE,(member('path','manifest_path'),member('sha256','manifest_sha256')))],
         seq.TRAIN_KIND, partial(seq.execute, seq.TRAIN_KIND),
         'Train native EpiZooSeq to predict continuous group-level accessibility from regulatory DNA.',
-        ('Use an accepted EpiZoo embedding or extract from the original scATAC source. Omit the representation model resource ID for the installed official model. Use one observation field and group selection for both branches.',
+        ('Use a supplied or accepted EpiZoo embedding or extract from the original scATAC source. Omit the representation model resource ID for the installed official model. Use one observation field and group selection for both branches.',
          'Use measured group-level targets as supplied, or sparse pseudobulk peak counts normalized to CPM before region splits. Use exact reference DNA. Holdouts come from existing annotations or declared chromosomes. Train on all only if requested.',
-         'Native warm-up and joint training start from installed SEAM. Optional specialization uses selected training peaks. The reusable output includes the fixed group embeddings and checkpoint.'),
+         'Start from selected SEAM weights or a compatible EpiZooSeq model with fixed groups. Optional specialization uses selected training peaks. The reusable output includes the fixed group embeddings and checkpoint.'),
         scientific_contract=seq.training_contract, preparation_owner=seq.prepare_training,
-        application_inputs=frozenset({'assembly','species','representation_model_resource_id'}),
-        source_input_types={'dataset':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)},
-        source_encodings={'dataset':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)})
+        application_inputs=frozenset({'assembly','species','representation_assembly','representation_model_resource_id','max_tokens'}),
+        source_input_types={'dataset':('h5ad',), 'embedding':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)},
+        source_encodings={'dataset':('h5ad',), 'embedding':('h5ad',), 'accessibility':('h5ad',), 'specialization':('h5ad',)})
     from agent.tools.analysis import sequence_optimization as design
     options = dict(sequences)
     options['sequence_index'] = optional['sequence_index']

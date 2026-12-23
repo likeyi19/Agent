@@ -86,9 +86,10 @@ def test_rdi_pair_is_a_required_semantic_channel():
     port = next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
     assert port.required and port.accepted_upstream_types == ('epiagent_rdi_reference.v1','epiagent_reference_embeddings.v1')
     channels = build_semantic_compiler_contract(registry).step_output_channels
-    trained, = (c for c in channels if c.consumer_tool_name=='infer_reference_embeddings' and c.target_port=='model')
-    assert trained.producer_tool_name == 'train_rdi_model'
-    assert [m.output_key for m in trained.members] == ['manifest_path','manifest_sha256']
+    models = [c for c in channels if c.consumer_tool_name=='infer_reference_embeddings' and c.target_port=='model']
+    assert {c.producer_tool_name for c in models} == {'train_rdi_model', 'integrate_reference_data'}
+    for channel in models:
+        assert [m.output_key for m in channel.members] == ['manifest_path','manifest_sha256']
     assert any(c.producer_tool_name=='infer_reference_embeddings' and c.source_port=='dataset'
                and c.consumer_tool_name=='evaluate_reference_integration' and c.target_port=='dataset'
                for c in channels)
@@ -107,6 +108,7 @@ def test_rdi_publication_cross_links(tmp_path, fault):
     training = {'files':{'model.pth': model_sha}}
     path = tmp_path/'training.json'
     sha = write(path,training)
+    path.unlink()  # The accepted manifest and linked reference carry the exact record.
     ref = ad.AnnData(obs=pd.DataFrame(index=['R']), obsm={'X_epiagent_rdi': np.ones((1,512))},
                      uns={'epiagent_rdi':dict(model_sha256='b'*64 if fault=='reference_model' else model_sha,
                                               model_manifest_sha256='c'*64 if fault=='training_hash' else sha)})

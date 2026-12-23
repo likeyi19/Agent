@@ -188,6 +188,11 @@ def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):
     assert ready['matrix_semantics'] == 'peak_counts'
     assert ready['partner_matrix_semantics'] == 'peak_counts'
     assert 'additional_matrix_semantics' not in ready
+    uploaded = dict(input_path=primary, partner_input_path=partner, weights_path='weights',
+                    anchor_vocabulary_path='anchor', model_vocabulary_path='partner', joint_members_path='members')
+    ready = prepare(POSTTRAIN, uploaded, context, external={'architecture':{}})
+    assert ready['assembly'] == 'hg38' and ready['partner_assembly'] == 'mm10'
+    assert ready['partner_species'] == 'Mus musculus'
     unspecified = {k: v for k, v in args.items() if k != 'partner_matrix_semantics'}
     assert 'partner_matrix_semantics' not in prepare(POSTTRAIN, unspecified, context)
     fractional = dataset('fractional', 'mouse', 'mm10', value=0.75)

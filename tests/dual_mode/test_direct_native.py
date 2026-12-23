@@ -296,6 +296,14 @@ def test_sequence_weights_need_the_fixed_embeddings(app, tmp_path, monkeypatch):
         torch.testing.assert_close(loaded.cell_type_emb, original.cell_type_emb)
         torch.testing.assert_close(loaded.state_dict(), original.state_dict())
 
+    bundle = folder/'arbitrary'
+    epizoo_sequence.save_bundle(bundle, original, folder/saved['file'], ['B','A'], 'counts','human',20)
+    uploaded = app.resources.register('bundle', bundle, input_type='attachment', label='arbitrary',
+                                    attribution='synthetic', session_id='native')
+    loaded = worker.construct(bind_model(resource_id=uploaded.resource_id), tmp_path)
+    torch.testing.assert_close(loaded.cell_type_emb, original.cell_type_emb)
+    torch.testing.assert_close(loaded.state_dict(), original.state_dict())
+
 
 def test_files_and_multiple_outputs_are_distinct(tmp_path,monkeypatch):
     def generate():
@@ -557,6 +565,9 @@ def test_native_epiagent_checkpoint_branch(app, tmp_path, monkeypatch, logging, 
                 train_dataloader=dict(adapter='cell_loader',resource_id=data.resource_id,options={}))
     for generation in (0,1):
         if generation:
+            paths['checkpoint'].unlink()
+            if not logging:
+                inputs.pop('model')
             duplicate = source.with_name('renamed.h5ad')
             duplicate.write_bytes(source.read_bytes())
             uploaded = app.resources.register('reupload',duplicate,input_type='h5ad',label='renamed.h5ad',
@@ -636,3 +647,99 @@ def test_native_storage_inspection_avoids_string_reads(tmp_path, monkeypatch):
         f['external'] = h5py.ExternalLink('other.h5', 'data')
     with pytest.raises(ValueError, match='Indirect'):
         peak_h5ad.inspect(path, require_matrix=False, max_logical_bytes=None, storage_only=True)
+
+
+def test_installed_and_uploaded_backbones_and_exact_classifier(app, tmp_path, monkeypatch):
+    import torch
+    from epiagent.model import EpiAgent
+    from agent.application.shared_resources import ScientificResourceLibrary
+    from agent.tools._file_identity import file_closure
+    from agent.tools.analysis.native_model_objects import descriptor
+
+    install(monkeypatch, lambda model: model)
+    catalog = ScientificResourceLibrary(tmp_path/'library')
+    monkeypatch.setattr(app.resources, 'library', catalog)
+    cfg = dict(num_attention_heads=2, use_flash_attn=False)
+    source = EpiAgent(**cfg, vocab_size=16, embedding_dim=16, num_layers=1, max_rank_embeddings=12)
+    folder = tmp_path/'uploads'
+    folder.mkdir(exist_ok=True)
+    path = folder/'backbone.pth'
+    torch.save(source.state_dict(), path)
+    paths = dict(checkpoint=path, frequency=folder/'frequency', vocabulary=folder/'vocabulary')
+    for name in ('frequency', 'vocabulary'):
+        paths[name].write_bytes(b'not consumed')
+    resource = catalog.install('representation_model',dict(method='epiagent',species='human',assembly='hg38',
+        architecture=cfg,files={k:file_closure([v])[0] for k,v in paths.items()}),
+        label='tiny',version='1',provenance='synthetic',usage='test')
+
+    def register(path):
+        return app.resources.register(path.stem, path, input_type='attachment', label=path.name,
+                                      attribution='synthetic', session_id='native').resource_id
+    def binding(**kwargs):
+        entry = dict(architecture='EpiAgent_supervised', **kwargs)
+        payload = dict(package='epiagent', function='function', inputs=dict(model=entry),
+                       parameters={}, outputs={}, call_id='classifier', expected_generation=0)
+        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+
+    labels = ['B','A']
+    installed = binding(adapter='model', model_resource_id=resource['id'], classes=labels)
+    uploaded = binding(adapter='weights', resource_id=register(path), classes=labels,
+                       from_backbone=True, config=dict(architecture='EpiAgent', config=cfg))
+    torch.manual_seed(41)
+    first = worker.construct(installed, tmp_path)
+    torch.manual_seed(41)
+    second = worker.construct(uploaded, tmp_path)
+    torch.testing.assert_close(first.state_dict(), second.state_dict(), atol=0, rtol=0)
+    export = folder/'classifier.pth'
+    info = descriptor(first, export)
+    exact = dict(adapter='weights', resource_id=register(export), config=info)
+    restored = worker.construct(binding(**exact), tmp_path)
+    assert restored._agent_classes == labels and restored.config.num_attention_heads == 2
+    torch.testing.assert_close(first.state_dict(), restored.state_dict())
+    with pytest.raises(ValueError, match='Conflicting'):
+        binding(**exact, classes=labels[::-1])
+
+
+@pytest.mark.parametrize('architecture', ['EpiZooDI', 'EpiAgent_MSE', 'EpiAgent_supervised', 'EpiAgent_BC'])
+def test_native_export_identifies_exact_model(app, tmp_path, monkeypatch, architecture):
+    import torch
+    from epiagent.model import EpiAgent, EpiAgent_BC, EpiAgent_supervised
+    from epizoo.models.epizoo import EpiZooConfig
+    from epizoo.models.epizoo_di import EpiZooDI
+    from agent.tools.analysis.native_model_objects import descriptor
+
+    install(monkeypatch, lambda model: model)
+    cfg = dict(vocab_size=16, embedding_dim=16, num_layers=1, num_attention_heads=2,
+               max_rank_embeddings=12, use_flash_attn=False)
+    if architecture == 'EpiZooDI':
+        model = EpiZooDI(EpiZooConfig(vocab_size=16, human_vocab_size=6, mouse_vocab_size=6,
+                         emb_dim=16, num_layers=1, num_heads=2, max_rank=12, use_flash_attn=False))
+    elif architecture == 'EpiAgent_MSE':
+        model = EpiAgent(**cfg)
+        model.criterion_SR = torch.nn.MSELoss()
+    elif architecture == 'EpiAgent_BC':
+        model = EpiAgent_BC(**cfg, batch_num=2)
+    else:
+        model = EpiAgent_supervised(**cfg, num_classes=2)
+        model._agent_classes = ['B', 'A']
+    path = tmp_path/'uploads'/'model.pth'
+    path.parent.mkdir(exist_ok=True)
+    info = descriptor(model, path)
+    resource = app.resources.register('weights', path, input_type='attachment', label=path.name,
+                                      attribution='synthetic', session_id='native')
+    def binding(**settings):
+        entry = dict(adapter='weights', resource_id=resource.resource_id, config=info, **settings)
+        payload = dict(package=info['package'], function='function', inputs=dict(model=entry),
+                       parameters={}, outputs={}, call_id='restore', expected_generation=0)
+        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+
+    restored = worker.construct(binding(), tmp_path)
+    assert type(restored) is type(model)
+    if architecture in ('EpiAgent_MSE', 'EpiZooDI'):
+        loss = restored.criterion_SR if architecture == 'EpiAgent_MSE' else restored.signal_loss_fn
+        assert isinstance(loss, torch.nn.MSELoss)
+    if architecture == 'EpiAgent_supervised':
+        assert restored._agent_classes == ['B', 'A']
+    torch.testing.assert_close(model.state_dict(), restored.state_dict(), atol=0, rtol=0)
+    with pytest.raises(ValueError, match='architecture'):
+        binding(architecture='EpiZoo' if architecture == 'EpiZooDI' else 'EpiAgent')

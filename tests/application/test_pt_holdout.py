@@ -381,7 +381,7 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     deps=dict(graph=['SUN','MOON','STAR'],supervised=previous.get('training_genes', ['MOON','STAR','SUN']))
     def state(name,contract,parent=None,warm=False,dependencies=deps):
         stub=SimpleNamespace()
-        ck.attach(stub,dict(_checkpoint=dict(attempt=dict(root=str(tmp_path/name),run=name),contract=contract,
+        ck.attach(stub,dict(_checkpoint=ck.TrainingState(attempt=dict(root=str(tmp_path/name),run=name),contract=contract,
             parent=parent,warm_start=warm,source_sha256=pin)),**dependencies)
         return stub._agent_resume
 
@@ -390,7 +390,7 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     dummy=old.folder/'000000000050.pt'
     dummy.write_bytes(b'never loaded')
     dummy.chmod(0o600)
-    record=dict(version=ck.VERSION,attempt=dict(run='parent'),step=50,horizon=60,split=False,
+    record=dict(version=ck.VERSION,supervision=old.supervision,attempt=dict(run='parent'),step=50,horizon=60,split=False,
         continuation=old.continuation,source_sha256=pin,files=dict(state=file_sha256(dummy)))
     selector=ck.digest(record)
     receipt=old.folder/('000000000050-'+selector+'.json')
@@ -413,11 +413,16 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
         contract=rep.training_contract(TRAIN,options,pins)
         child=state('child'+str(warm),contract,ck.parent(TRAIN,prepared),warm)
         with pytest.raises(GatePassed):
-            child.begin(loader,prepared['steps'],50,{}, {})
-        assert child.continuation==old.continuation
+            child.begin(loader,prepared['steps'],50,dict(model=torch.nn.Linear(1,1)), {})
+        if not warm:
+            old_contract = contract
+            assert child.continuation == old.continuation
         with pytest.raises(ScientificDiagnostic):
             rep.prepare_operation(dict(requested,held_out_genes=['STAR']),ctx,tool=TRAIN)
-    changed=state('changed',contract,child.parent,dependencies=dict(deps,graph=['MOON','STAR']))
+    changed_split = state('split', contract, child.parent, warm=True, dependencies=dict(deps,supervised=['SUN']))
+    with pytest.raises(ValueError, match='supervision'):
+        changed_split.begin(loader,100,50,{}, {})
+    changed=state('changed',old_contract,child.parent,dependencies=dict(deps,graph=['MOON','STAR']))
     with pytest.raises(ValueError,match='Incompatible checkpoint'):
         changed.begin(loader,100,50,{}, {})
     with path.open('ab') as stream:

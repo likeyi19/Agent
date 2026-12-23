@@ -108,7 +108,7 @@ def prepare_matrix(data, vocabulary, *, assembly, reference_assembly,
     return ad.AnnData(matrix, obs=data.obs.copy(), var=pd.DataFrame(index=names)), 'summed_peak_signal'
 
 
-def measured_input(path, checksum, vocabulary, *, context, assembly, reference_assembly, declared_measurement=None, original=None):
+def measured_input(path, checksum, vocabulary, *, context, assembly, reference_assembly, declared_measurement=None, original=None, count_slot='X'):
     """Use exact accepted population ancestry when fragment measurements are available."""
     import h5py
     import hdf5plugin  # Register native fragment compression filters.
@@ -138,12 +138,16 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
         axis = None
         if 'uns' in handle and 'assembly' in handle['uns'] and read_elem(handle['uns']['assembly']) != assembly:
             raise ValueError('Declared assembly differs from the source')
-        measurement = matrix_measurement(handle, 'X')
+        # Private count layers already carry their own checked measurement.
+        measurement = matrix_measurement(handle, 'X') if count_slot == 'X' else declared_measurement
+        if measurement in ('counts', 'raw_counts') and declared_measurement == 'peak_counts':
+            measurement = declared_measurement
         if measurement == 'unspecified_retained_measurement':
             measurement = None
         measured = (measurement or declared_measurement) in MEASUREMENTS and not (
             measurement and declared_measurement and measurement != declared_measurement)
-        if measured and var is not None and 'X' in handle and handle['X'].attrs.get('encoding-type') not in ('null', b'null'):
+        available = original is not None or ('X' in handle and handle['X'].attrs.get('encoding-type') not in ('null', b'null'))
+        if measured and var is not None and available:
             axis = _vocabulary(vocabulary['path'])
             _, names = axis
             if var.index.equals(names):
@@ -153,8 +157,11 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
                 if (order >= 0).all():
                     return read_counts()[:, order], 'reordered_cCRE_matrix', path, checksum
 
-        lineage = (population_ancestry(path, checksum, context, n_cells=len(obs)) if context is not None
-                   else {(path, checksum): range(len(obs))})
+        # Never substitute fragment ancestry for an explicitly selected count layer.
+        lineage = {}
+        if count_slot == 'X':
+            lineage = (population_ancestry(path, checksum, context, n_cells=len(obs)) if context is not None
+                       else {(path, checksum): range(len(obs))})
         for (source, source_sha), positions in lineage.items():
             if scientific_properties(handle if source == path else source, ('fragment_storage',)).get('fragment_storage'):
                 break

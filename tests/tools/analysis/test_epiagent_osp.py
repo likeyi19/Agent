@@ -151,9 +151,12 @@ def test_global_without_annotations_and_stimulated_only_type():
 
 def test_backbone_and_accepted_weights_are_distinct(tmp_path):
     state = EpiAgent(**CONFIG).state_dict()
-    for label, incompatible in [('di', {k:v for k,v in state.items() if k != 'criterion_SR.pos_weight'}),
-                                ('rdi', dict(state, **{'batch_embedding.weight':torch.zeros(2,16)}))]:
-        path = tmp_path/(label+'.pth')
+    path = tmp_path/'backbone.pth'
+    state.pop('criterion_SR.pos_weight')
+    torch.save(state, path)
+    assert isinstance(osp.load_model(path, CONFIG, 'cpu', from_backbone=True).criterion_SR, torch.nn.MSELoss)
+    for incompatible in [dict(state, **{'batch_embedding.weight':torch.zeros(2,16)}),
+                         {k:v for k,v in state.items() if k!='signal_decoder.weight'}]:
         torch.save(incompatible, path)
         with pytest.raises((ValueError, RuntimeError)):
             osp.load_model(path, CONFIG, 'cpu', from_backbone=True)

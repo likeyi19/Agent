@@ -20,8 +20,47 @@ def configuration(args):
         sha = args['model_config_sha256']
         context = current()
         config = context.read_manifest(path, sha, read) if context else read(path, sha)
+    return model_metadata(config, args['weights_sha256'])
+
+
+def model_settings(config, args, method):
+    settings = dict(config or {})
+    for key in ('num_attention_heads', 'use_flash_attn'):
+        name = 'num_heads' if method == 'epizoo' and key == 'num_attention_heads' else key
+        value = args.get(key)
+        if value is not None and settings.setdefault(name, value) != value:
+            raise ValueError(f'Conflicting model setting for {name}.')
+    if (top_k := args.get('moe_top_k')) is not None:
+        if method != 'epizoo' or settings.setdefault('top_k', top_k) != top_k:
+            raise ValueError('Conflicting EpiZoo expert routing setting.')
+    return settings or None
+
+
+def pt_decoder_mode(options, saved):
+    """A frozen decoder needs an order or a declaration of the full vocabulary."""
+    if 'all' in (options.get('feature_mode'), saved.get('feature_mode')):
+        return 'all'
+    if options.get('decoder_path') or options.get('features') or saved.get('decoder_ccres'):
+        return 'explicit'
+
+
+def write_training(root, record, *companions):
+    """Link portable settings to the actual exported parameters and axes."""
+    from pathlib import Path
+    from agent.tools._file_identity import pins
+    from .sequence_prediction import write
+
+    record['files'] = {Path(row['path']).name: row['sha256']
+                       for row in pins(root/name for name in ('model.pth', *companions))}
+    return write(root/'training.json', record)
+
+
+def model_metadata(config, weights_sha256):
+    """Normalize native settings and exported descriptors without opening the checkpoint."""
     if isinstance(config, list):
         config = {'classes': config}
+    if not isinstance(config, dict):
+        raise ValueError('Supply a model configuration object or an ordered class list.')
     # A training record's top-level checkpoint_sha256 can identify its
     # starting backbone. Compare only identities of the supplied model itself.
     files = config.get('files')
@@ -31,14 +70,63 @@ def configuration(args):
                checkpoint.get('sha256') if isinstance(checkpoint, dict) else None,
                config.get('model_sha256'), config.get('weights_sha256'))
     for digest in digests:
-        if digest and digest != args['weights_sha256']:
+        if digest and digest != weights_sha256:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Model configuration identifies different weights.')
     architecture = config.get('architecture')
+    declared = config.get('model_class')
     if isinstance(architecture, str):
-        config = {'model_class': architecture, **config}
+        if declared and declared.split('.')[-1] != architecture.split('.')[-1]:
+            raise ValueError('Conflicting model architecture declarations.')
+        declared = architecture
+    elif not declared and config.get('encoding') in ('model_state', 'epizoo_seq_model'):
+        declared = config.get('type')
     if not isinstance(architecture, dict):
         architecture = config.get('model_config', config.get('config', config))
-    return dict(config, architecture=architecture)
+    if not isinstance(architecture, dict):
+        raise ValueError('Supply native model settings as a JSON object.')
+    metadata = dict(config, architecture=architecture)
+    if declared:
+        metadata['model_class'] = declared.split('.')[-1]
+    return metadata
+
+
+def compatible_preprocessing(model, resource, *, joint=False):
+    """Match declared axes and preprocessing, including a shared joint token space."""
+    from agent.tools.data.scatac_reference import species_match
+    files = resource['files']
+    if model.get('species') and not species_match(model['species'], resource['species']):
+        return (joint and resource['method'] == 'epizoo' and
+                model.get('resources', {}).get('checkpoint', {}).get('sha256') == files['checkpoint']['sha256'])
+    if model.get('assembly') and model['assembly'] != resource['assembly']:
+        return False
+    return matching_preprocessing_files(model, files)
+
+
+def pinned_preprocessing(model):
+    roles = ('vocabulary', 'frequency', 'filter') if model.get('method') == 'epizoo' else ('vocabulary', 'frequency')
+    return all(model.get('resources', {}).get(role, {}).get('sha256') for role in roles)
+
+
+def matching_preprocessing_files(model, files):
+    expected = model.get('resources', {})
+    for name in ('vocabulary', 'frequency', 'filter'):
+        for pin in (expected.get(name, {}).get('sha256'), model.get(name+'_sha256')):
+            if pin and pin != files.get(name, {}).get('sha256'):
+                return False
+    return True
+
+
+def installed_classes(resource):
+    from .sequence_prediction import read
+    pin = resource['files']['classes']
+    context = current()
+    classes = (context.read_manifest(pin['path'], pin['sha256'], read) if context
+               else read(pin['path'], pin['sha256']))
+    if not isinstance(classes, list) or not classes or any(not isinstance(v, str) or not v.strip() for v in classes):
+        raise ValueError('Supply a nonempty classifier vocabulary.')
+    # Official EpiAgent demos fit LabelEncoder. Other models own their exact order.
+    classes = ordered(classes)
+    return sorted(classes) if resource.get('official_classifier') else classes
 
 
 def ordered(*declarations):
@@ -90,6 +178,7 @@ def prediction_encoder(publication, pins, *, pt=False):
         model = manifest['training']
         path, sha = trained['model_path'], trained['model_sha256']
         pins[parent] = pin
+    model = dict(model, architecture=model_settings(model['architecture'], args, 'epiagent') or {})
     if sha != info['checkpoint_sha256']:
         raise ValueError('Changed prediction encoder')
     checked_file(path,sha)

@@ -1,7 +1,7 @@
 """Pinned native EpiZooSeq objects and a portable checkpoint bundle."""
 from dataclasses import asdict
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, is_zipfile
 import json
 
 from agent.tools._file_identity import pins
@@ -24,8 +24,12 @@ def config_identity(directory):
             for pin in pins(directory / name for name in CONFIG_FILES)}
 
 
-def bundle_metadata(path):
+def bundle_metadata(path, *, optional=False, config=None):
+    if optional and not is_zipfile(path):
+        return None
     with ZipFile(path) as bundle:
+        if optional and 'model.json' not in bundle.NameToInfo:
+            return None
         members = {'model.json', 'checkpoint.pth', 'group-embeddings.npy',
                    *('SEAM_config/' + name for name in CONFIG_FILES)}
         if set(bundle.namelist()) != members or len(bundle.infolist()) != len(members):
@@ -39,7 +43,33 @@ def bundle_metadata(path):
             or not metadata['measurement'] or type(metadata['max_tokens']) is not int
             or metadata['max_tokens'] < 2):
         raise ValueError('Invalid ordered groups or measurement in the EpiZooSeq model bundle')
+    if config:
+        for key, value in metadata['architecture'].items():
+            if config['architecture'].get(key, value) != value:
+                raise ValueError('Supplied architecture differs from the selected EpiZooSeq bundle.')
+        for key in ('groups', 'measurement', 'cell_context_species', 'max_tokens'):
+            if key in config and config[key] != metadata[key]:
+                raise ValueError('Supplied model settings differ from the selected EpiZooSeq bundle.')
     return metadata
+
+
+def _assign(model, state):
+    # The pinned native SEAM builds a CPU ALiBi tensor and non-persistent buffers.
+    # Keep constructor initialization (including RNG for a fresh prediction head).
+    dtype = next(model.parameters()).dtype
+    model.load_state_dict(state, assign=True)
+    return model.to(dtype=dtype)
+
+
+def load_seam(checkpoint, config=None):
+    from epizoo.models.seam import SEAM, SEAMConfig
+    from .weights import native_config, state_dict
+
+    state = state_dict(checkpoint)
+    options = dict(config or {}, cfg_path=str(config_directory()))
+    options.setdefault('emb_dim', state['proj.weight'].shape[0])
+    model = SEAM(native_config(SEAMConfig, options))
+    return _assign(model, state)
 
 
 def build_model(embeddings, architecture, *, checkpoint=None, seam=None):
@@ -54,6 +84,8 @@ def build_model(embeddings, architecture, *, checkpoint=None, seam=None):
         raise ValueError('Cell-group embeddings must be a finite, nonempty two-dimensional matrix')
     state = state_dict(checkpoint or seam)
     options = {k:architecture[k] for k in ('seq_emb_dim','hidden_dim','dropout','trust_remote_code') if k in architecture}
+    if seam is not None and 'proj.weight' in state:
+        options.setdefault('seq_emb_dim', state['proj.weight'].shape[0])
     if checkpoint is not None and 'head.0.weight' in state:
         width, inputs = state['head.0.weight'].shape
         options.setdefault('hidden_dim',width)
@@ -61,11 +93,11 @@ def build_model(embeddings, architecture, *, checkpoint=None, seam=None):
     cfg = EpiZooSeqConfig(cfg_path=str(config_directory()), **options)
     model = EpiZooSeq(embeddings, cfg)
     receiver = model if checkpoint is not None else model.seam
-    receiver.load_state_dict(state)
+    _assign(receiver, state)
     return model
 
 
-def load_bundle(path, directory, metadata):
+def load_bundle(path, metadata):
     import hashlib
     import numpy as np
 

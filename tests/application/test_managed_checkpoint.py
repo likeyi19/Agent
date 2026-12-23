@@ -74,13 +74,16 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
     data = ad.AnnData(sparse.eye(10, format='csr', dtype='f4'))
     data.var_names = [f'chr1:{i}-{i+1}' for i in range(10)]
     trace = []
-    from epiagent import tokenization, dataset
-    from functools import partial
-    monkeypatch.setattr(tokenization,'tokenization',partial(tokenization.tokenization,num_cCREs=10))
-    monkeypatch.setattr(dataset,'CellDatasetForUFE',partial(dataset.CellDatasetForUFE,num_cCRE=10))
     monkeypatch.setattr(representation, 'library', lambda:catalog)
     monkeypatch.setattr(representation, 'call', lambda operation,payload,local:local())
-    monkeypatch.setattr(epiagent,'load_model',lambda *a,**kw:TinyBackbone(trace))
+    loads = []
+    def load_model(source, *args, **kwargs):
+        model = TinyBackbone(trace)
+        loads.append(isinstance(source, dict))
+        if loads[-1]:
+            model.load_state_dict(source, assign=True)
+        return model
+    monkeypatch.setattr(epiagent,'load_model',load_model)
     from torch.optim.optimizer import register_optimizer_step_post_hook
     hook = register_optimizer_step_post_hook(
         lambda opt,*_:trace.append(tuple(g['lr'] for g in opt.param_groups)))
@@ -111,6 +114,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
                 continuous=trace.copy()
                 trace.clear()
         assert trace==continuous[:6]
+        paths['checkpoint'].unlink()
         interrupt=False
         app=restart()
         def saved(sid):
@@ -194,6 +198,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
         record=saved('session')[0][1]
+        assert loads == [False, False, True, True, True]
         assert record['warm_start'] and record['parent']['checkpoint']==pointer['checkpoint']
         assert record['step']==record['counters']['optimizer_updates']==2
         print('Warm start from step 3, 2 new updates.')

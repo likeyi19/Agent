@@ -143,7 +143,7 @@ def _rdi_batch_encoder(batches):
 
 def generate_adata_for_RDI(adata, 
                             cell_embedding_key="cell_embeddings_zero_shot",
-                            batch_label="dataset", ot_max_iterations=2_000_000, *, _observe=None):
+                            batch_label="dataset", ot_max_iterations=2_000_000, *, _observe=None, _batch_index=None):
     """
     Generates a new AnnData object tailored for the task of reference data integration (RDI). This function processes
     the input adata by performing Optimal Transport (OT) matching between cells from different batches and then constructs 
@@ -217,7 +217,8 @@ def generate_adata_for_RDI(adata,
     # Get unique batches from the batch_label column
     unique_batches = batches.unique()
     # Preserve native OT traversal and tie direction while recording model batch IDs.
-    batch_ids = _rdi_batch_encoder(batches).transform(unique_batches)
+    batch_ids = (_rdi_batch_encoder(batches).transform(unique_batches) if _batch_index is None
+                 else [_batch_index[value] for value in unique_batches])
 
     # Split the data into separate batches
     batch_adata_list = [adata[adata.obs[batch_label] == batch].copy() for batch in unique_batches]

@@ -86,14 +86,14 @@ class TrainingInputs:
         self._record(stage, sha, origin, False)
 
     def prepare(self, data, frequency, options, bindings, model_class, build_model, **configuration):
-        from .epiagent_osp import ARCHITECTURE, _signals
+        from .epiagent_osp import _signals
         source = self.provenance
         device = options['device']
         encoding = dict(device=device, batch_size=options['batch_size'],
                         max_length=options['max_length'], is_random=True)
         identity = dict(source={k: v for k, v in source.items() if k not in ('ot_max_iterations','training_start','checkpoint_parent')},
                         native_sources=_native_sources('preprocessing', 'tokenization', 'model', 'dataset', 'inference'),
-                        architecture=ARCHITECTURE, model_class=model_class,
+                        architecture=options.get('backbone_config'), model_class=model_class,
                         configuration=configuration, encoding=encoding, representation='unconditioned CLS',
                         cells=_ordered(data.obs_names), features=_ordered(data.var_names),
                         shape=list(data.shape), resources={k: v['sha256'] for k, v in bindings.items()},
@@ -123,12 +123,17 @@ class TrainingInputs:
             source.update(saved['signals'])
         else:
             tfidf, sentences = _signals(data, frequency, options, source, bindings)
-        # Always initialize from the selected backbone, including fresh task-specific layers.
-        model = build_model(tfidf)
+        # A verified representation already accounts for initialization and
+        # stochastic draws. A continuation can restore the training model directly.
+        state = options.get('_checkpoint')
+        restoring = bool(previous and state and state.parent)
+        model = build_model(tfidf, state.parameters() if restoring else None)
+        if encoding['max_length'] > model.config.max_position_embeddings:
+            raise ValueError('Sequence length exceeds the model rank capacity.')
         # Even ordered DataLoader iteration consumes a CPU base seed. Restore only
         # that boundary and only from the exact same post-initialization state.
         initial = hashlib.sha256(torch.get_rng_state().numpy()).hexdigest()
-        if previous and initial == saved['rng_before']:
+        if previous and (restoring or initial == saved['rng_before']):
             zero = np.load(folder/'cls.npy', allow_pickle=False)
             unchanged(before)
             model.eval()
@@ -136,7 +141,7 @@ class TrainingInputs:
             self._record('preparation', sha, saved['execution_identity'], True)
         else:
             zero = epiagent.embed(model, sentences, **encoding)
-            if zero.shape != (len(sentences), ARCHITECTURE['embedding_dim']) or (
+            if zero.shape != (len(sentences), model.config.hidden_size) or (
                     not np.isfinite(zero).all() or (~np.any(zero != 0, axis=1)).any()):
                 raise ValueError('Cosine OT requires finite nonzero zero-shot embeddings')
             folder = self.root/'preparation'

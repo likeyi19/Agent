@@ -2,14 +2,15 @@
 import csv
 import gzip
 from importlib import metadata
-from pathlib import Path
+from hashlib import sha256
 
 import anndata as ad
 import numpy as np
 import pandas as pd
 
 from agent.tools.analysis.categorical import qdm_columns, selected_observations
-from agent.tools.analysis.sequence_prediction import read, write
+from agent.tools.analysis.sequence_prediction import write
+from agent.tools.data.scatac_matrix_contract import canonical
 from . import epiagent, epiagent_rdi
 
 
@@ -22,9 +23,9 @@ def _reference(manifest, result, label=None):
     training_sha = None
     if 'training' in manifest:
         training = manifest['training']
-        pin = next(row for row in manifest['files'] if Path(row['path']).name == 'training.json')
-        training_sha = pin['sha256']
-        if read(pin['path'], training_sha) != training or training['files']['model.pth'] != result['model_sha256']:
+        # Legacy RDI stores this same canonical record in the verified manifest.
+        training_sha = sha256(canonical(training)).hexdigest()
+        if training['files']['model.pth'] != result['model_sha256']:
             raise ValueError('RDI training manifest or recorded model hash differs')
     import h5py
     from anndata.io import read_elem

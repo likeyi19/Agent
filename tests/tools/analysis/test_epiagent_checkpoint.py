@@ -384,7 +384,7 @@ def test_preparation_distinguishes_parents_and_rechecks_digest(tmp_path,monkeypa
     resolved=prepare_parent(TRAIN,dict(args,resume_checkpoint=right),context)
     assert resolved['steps']==8 and resolved['seed']==1
     for change in [dict(steps=8,extra_steps=2),dict(steps=7),dict(warm_start=True,extra_steps=5),
-                   dict(checkpoint_step=2),dict(checkpoint_selection='latest')]:
+                   dict(checkpoint_step=2),dict(checkpoint_selection='latest',resume_checkpoint=None)]:
         with pytest.raises(ScientificDiagnostic):
             prepare_parent(TRAIN,dict(args,resume_checkpoint=right)|change,context)
     with pytest.raises(ScientificInputRequired) as warm:
@@ -521,7 +521,7 @@ def test_warm_start_ordered_labels_and_decoder(tmp_path, monkeypatch):
         rep.training_contract(tool, current, [], parent, 'new')
         def restore(axes, name):
             model = Network(4, 2)
-            ck.attach(model, dict(_checkpoint=dict(attempt=attempt(tmp_path/(tool+name)),
+            ck.attach(model, dict(_checkpoint=ck.TrainingState(attempt=attempt(tmp_path/(tool+name)),
                 contract='new', parent=parent, source_sha256='new', warm_start=True)), axes=axes)
             model._agent_resume.begin(loader, 2, 1, dict(model=model), {})
         restore(expected, 'ok')

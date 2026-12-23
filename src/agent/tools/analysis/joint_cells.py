@@ -65,7 +65,7 @@ def check_member_axis(members, role, names):
         raise ValueError('Joint membership differs from the ordered ' + role + ' vocabulary.')
 
 
-def apply_model(tool, root, record, pins, opts, sources, digests):
+def apply_model(tool, root, record, pins, opts, sources, digests, *, embedding_source=None, original=None, count_slot='X'):
     from epizoo.data.processing import compute_document_frequency
     from .peak_h5ad import scientific_properties
     training = tool == POSTTRAIN
@@ -74,7 +74,7 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
     if training and not opts.get('partner_input_path'):
         raise ValueError('Provide anchor and partner populations for joint post-training.')
     primary = str(opts['input_path'])
-    primary_sha = file_pins([primary])[0]['sha256']
+    primary_sha = (embedding_source or file_pins([primary])[0])['sha256']
     primary_scope = dataset_scope(primary, primary_sha)
     choices = compatible_roles(record, 'anchor' if training else opts.get('dataset_role'), primary_scope, opts)
     if len(choices) != 1:
@@ -87,6 +87,17 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
     paths = [str(p) for group in populations.values() for p,_ in group]
     if len(paths) != len(set(paths)):
         raise ValueError('A dataset was selected more than once.')
+    required = {'model.pth', 'config.json', 'joint-members.tsv.gz'}
+    if training:
+        required.update(VOCABULARY_FILES, OFFICIAL_FILES)
+    elif role == 'anchor' and 'anchor-input.bed' in pins:
+        required.update(OFFICIAL_FILES)
+    else:
+        required.add('anchor.bed' if role == 'anchor' else 'vocabulary.bed')
+    if not opts.get('recompute_df'):
+        required.update(name+'-df.npy' for name in populations)
+    digests.update((f['path'], f['sha256']) for name, f in pins.items() if name in required)
+    sources.update(digests)
     sources.update(paths)
     before = snapshots(sources)
     from .model_inputs import compressed_table
@@ -111,13 +122,14 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
             scope = primary_scope if path == primary else dataset_scope(path, checksum)
             if path != primary:
                 compatible_roles(record, role, scope)
-            observed = scientific_properties(path, ('measurement.X',)).get('measurement.X')
+            observed = measurement if original is not None else scientific_properties(path, ('measurement.X',)).get('measurement.X')
             if observed == 'unspecified_retained_measurement':
                 observed = None
             declaration = measurement if path == primary else observed or measurement
             digests[path] = checksum
             data, route, origin, origin_sha = measured_input(path,checksum,pins[vocab],context=current(),
-                assembly=species['assembly'],reference_assembly=species['assembly'],declared_measurement=declaration)
+                assembly=species['assembly'],reference_assembly=species['assembly'],declared_measurement=declaration,
+                original=original, count_slot=count_slot)
             if opts.get('weights_path') and not matrices:
                 names = data.var_names if retained is None else data.var_names[retained]
                 check_member_axis(members, role, names)
@@ -179,6 +191,6 @@ def apply_model(tool, root, record, pins, opts, sources, digests):
             cells_without_informative_tokens=int((sizes==0).sum()))
         if inherited:
             provenance['df_sha256'] = pins[df_name]['sha256']
-        ad.AnnData(obs=metadata[0], obsm={'X_epizoo':values},
-            uns={'representation':{k:v for k,v in provenance.items() if k!='datasets'}}).write_h5ad(root/'embedding.h5ad')
-    return model, len(sentences), provenance, before
+        embedded = ad.AnnData(obs=metadata[0], obsm={'X_epizoo':values},
+            uns={'representation':{k:v for k,v in provenance.items() if k!='datasets'}})
+    return model if training else embedded, len(sentences), provenance, before

@@ -81,7 +81,7 @@ def test_epiagent_managed_ufe_and_di_sample_tokens(
     native = getattr(dataset, name)
     def construct(data, sentences, *, is_random=False, **kwargs):
         assert is_random is True
-        return native(data, sentences, num_cCRE=40, is_random=is_random, **kwargs)
+        return native(data, sentences, is_random=is_random, **kwargs)
     monkeypatch.setattr(dataset, name, construct)
     def capture(model, loader, **kwargs):
         assert kwargs.get('scheduler') == expected_scheduler

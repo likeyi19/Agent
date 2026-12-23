@@ -94,7 +94,7 @@ def test_observed_osp_sampling_uses_prediction_seed(tmp_path, monkeypatch):
     monkeypatch.setattr(rep.OWNERS[rep.OSP_PREDICT].publication, 'selected',
                         lambda *_: (parent, dict(analysis_path=path, analysis_sha256='prediction')))
     monkeypatch.setattr(rep.OWNERS[rep.OSP_TRAIN].publication, 'selected',
-                        lambda *_: ({'training':{'architecture':epiagent_osp.ARCHITECTURE}}, dict(model_path=str(checkpoint), model_sha256=pin)))
+                        lambda *_: ({'training':{'architecture':{}}}, dict(model_path=str(checkpoint), model_sha256=pin)))
     monkeypatch.setattr(epiagent_osp, 'load_model', lambda *a, **kw: None)
     monkeypatch.setattr(inference, 'infer_cell_embeddings', lambda m, d, loader: next(iter(loader)).numpy())
     pred = ad.AnnData(uns=dict(osp_prediction=dict(trained_manifest_sha256='parent', checkpoint_sha256=pin,

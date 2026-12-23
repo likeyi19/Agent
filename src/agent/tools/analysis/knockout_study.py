@@ -346,6 +346,11 @@ def _build_reference(population, weights, options, root, infer, baseline, prior)
     return output, metrics
 
 
+def _same_encoder(left, right):
+    return (left.get('encoder') is not None and left['encoder'] == right.get('encoder')
+            and left['checkpoint_sha256'] == right['checkpoint_sha256'])
+
+
 def _simulate(data, weights, options, root, infer, study, provenance, gene_rows, baseline, original):
     import anndata as ad
     import numpy as np
@@ -354,17 +359,15 @@ def _simulate(data, weights, options, root, infer, study, provenance, gene_rows,
 
     counts = data.X
     study_root = Path(study['arguments']['output_dir']) if study else None
-    if original is None and study and options['query_kind'] == 'real':
+    if (original is None and study and options['query_kind'] == 'real'
+            and _same_encoder(study['provenance'], provenance)
+            and study['provenance']['vocabulary_sha256'] == provenance['vocabulary_sha256']):
         source = ad.read_h5ad(study_root / 'population.h5ad', backed='r')
         try:
             indices = source.obs_names.get_indexer(data.obs_names)
             if (
                 (indices >= 0).all()
                 and 'effective_sentence_sha256' in source.obsm
-                and all(
-                    study['provenance'][field] == provenance[field]
-                    for field in ('checkpoint_sha256', 'vocabulary_sha256')
-                )
                 and np.array_equal(
                     source.obsm['effective_sentence_sha256'][indices], _sentence_digests(baseline)
                 )
@@ -422,20 +425,14 @@ def _analyze_shift(query, labels, weights, options, root, infer, publications, r
 
     study = publications['reference']
     previous = publications['knockout']['provenance']
-    compatible = all(
-        previous[key] == study['provenance'][key]
-        for key in (
-            'frequency_sha256',
-            'checkpoint_sha256',
-            'vocabulary_sha256',
-            'max_length',
-        )
-    )
+    reference = study['provenance']
+    if previous['vocabulary_sha256'] != reference['vocabulary_sha256']:
+        raise ValueError('A compatible comparison requires a shared canonical cCRE vocabulary')
+    compatible = (_same_encoder(previous, reference) and previous['frequency_sha256'] == reference['frequency_sha256']
+                  and previous['max_length'] == reference['max_length'])
     if not compatible:
-        if previous['vocabulary_sha256'] != study['provenance']['vocabulary_sha256']:
-            raise ValueError('A compatible comparison requires a shared canonical cCRE vocabulary')
         pop = ad.read_h5ad(roots['knockout'] / 'population.h5ad')
-        replay = dict(publications['knockout']['provenance']['scenarios'], max_length=options['max_length'])
+        replay = dict(previous['scenarios'], max_length=options['max_length'])
         # Only the ordered scenario list pins original RNG consumption; manifest dictionaries are sorted.
         groups = {label['scenario']: label['targets'] for label in labels if label['random_repeat'] == 0}
         query, coverage, cells, summaries = ko.simulate(
@@ -449,10 +446,8 @@ def _analyze_shift(query, labels, weights, options, root, infer, publications, r
             source_knockout=options['knockout_sha256'],
             reference=options['reference_sha256'],
             seed=replay['seed'],
-            **{
-                k: study['provenance'][k]
-                for k in ('frequency_sha256', 'checkpoint_sha256', 'max_length', 'vocabulary_sha256')
-            },
+            encoder=reference.get('encoder'),
+            **{k: reference[k] for k in ('frequency_sha256', 'checkpoint_sha256', 'max_length', 'vocabulary_sha256')},
         )
         query.uns['comparison_context_json'] = json.dumps(comparison)
         query.write_h5ad(root / 'comparison.h5ad')
@@ -659,8 +654,8 @@ def _previous_embeddings(population, baseline, bindings, manifest, provenance, o
 
     old = manifest['provenance']
     # The saved source and preparation establish which measured rows the old native tokenizer saw.
-    settings = ('checkpoint_sha256', 'source_sha256', 'measured_source_sha256', 'preparation')
-    if any(old.get(key) != provenance[key] for key in settings):
+    settings = ('source_sha256', 'measured_source_sha256', 'preparation')
+    if not _same_encoder(old, provenance) or any(old.get(key) != provenance[key] for key in settings):
         return None
     resource_pins = {pin['sha256'] for pin in manifest['sources']}
     if any(bindings[k]['sha256'] not in resource_pins for k in ('frequency', 'vocabulary')):

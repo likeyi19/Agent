@@ -17,11 +17,11 @@ from torch.utils.data import DataLoader
 
 from agent.tools.analysis.cell_representation import selected_genes
 from agent.tools.analysis.perturbation_panel import context_labels, experimental_metadata, identities, supervision, vocabulary
-from agent.tools.analysis.sequence_prediction import write
+from agent.tools.analysis.model_inputs import pt_decoder_mode, write_training
 from agent.tools.training_progress import observe_trainer, phase, observe_batch_writes
 from . import epiagent
 from .cell_prediction import imputation_features
-from .epiagent_osp import ARCHITECTURE, _signals
+from .epiagent_osp import _signals
 
 
 def observed_graph(observed, resources, vocab):
@@ -45,7 +45,7 @@ def observed_graph(observed, resources, vocab):
 def load_model(checkpoint, graph, width, device, *, from_backbone, config=None):
     from epiagent.model import EpiAgent_PT
     state = state_dict(checkpoint)
-    options = human_config(state, ARCHITECTURE if config is None else config)
+    options = human_config(state, config)
     if from_backbone:
         options['pos_weight_for_CCA'] = torch.tensor(1.)
     else:
@@ -57,9 +57,9 @@ def load_model(checkpoint, graph, width, device, *, from_backbone, config=None):
         model = EpiAgent_PT(**options, gene_count=len(graph['genes']), decoder_features=width,
                             edge_index=edges, edge_weight=weights)
     if from_backbone:
-        if 'criterion_SR.pos_weight' not in state:
-            raise ValueError('PT training requires an original pretrained EpiAgent model')
-        del state['criterion_SR.pos_weight']
+        if 'perturbation_embedding.weight' in state:
+            raise ValueError('Select a backbone without an existing perturbation panel.')
+        state.pop('criterion_SR.pos_weight', None)
         for layer in ('signal_decoder','perturbation_embedding','sim_layers','layer_norm_for_GCN'):
             module = getattr(model, layer).to_empty(device='cpu')
             if isinstance(module, torch.nn.ModuleList):
@@ -69,7 +69,7 @@ def load_model(checkpoint, graph, width, device, *, from_backbone, config=None):
                 module.reset_parameters()
             state.update({layer+'.'+key: value for key,value in module.state_dict().items()})
         state.update(edge_index=edges, edge_weight=weights)
-        state['criterion_CCA.pos_weight'] = torch.tensor(1.)
+        state['criterion_CCA.pos_weight'] = options['pos_weight_for_CCA']
     elif (edges is not state['edge_index'] and not torch.equal(state['edge_index'], edges)
           or weights is not state['edge_weight'] and not torch.equal(state['edge_weight'], weights)):
         raise ValueError('Checkpoint topology differs from the accepted panel graph')
@@ -106,6 +106,11 @@ def _axes(graph, axis):
     return graph['genes'], sha256(np.asarray(axis, dtype='<i8').tobytes()).hexdigest()
 
 
+def _canonical_axis(tfidf, axis):
+    # Valid decoder indices are unique and in bounds. A permutation still needs its order.
+    return len(axis) == tfidf.n_vars and pd.Index(axis).is_monotonic_increasing
+
+
 def saved_axes(root, training, files):
     """Inspect only the pinned decoder table, from the same bytes used for verification."""
     path = root / 'decoder.tsv.gz'
@@ -117,6 +122,41 @@ def saved_axes(root, training, files):
     return _axes(training['graph'], axis.canonical_index)
 
 
+def decoder_axis(tfidf, checkpoint, options, saved):
+    names = saved.get('decoder_ccres')
+    canonical = None
+    if options.get('decoder_path') or not options.get('weights_path'):
+        path = options.get('decoder_path') or checkpoint.parent/'decoder.tsv.gz'
+        from agent.tools.analysis.model_inputs import compressed_table
+        table = compressed_table(path, sep='\t', dtype={'ccre':str})
+        if names and not np.array_equal(table.ccre, names):
+            raise ValueError('Supplied decoder differs from the recorded cCRE order.')
+        names, canonical = table.ccre, table.get('canonical_index')
+    full = pt_decoder_mode(options, saved) == 'all'
+    requested = options.get('features')
+    if requested:
+        axis = imputation_features(tfidf, 'explicit', None, requested)
+        if names is not None and not np.array_equal(names, tfidf.var_names[axis]):
+            raise ValueError('Requested decoder order differs from the starting PT model.')
+    elif names is not None:
+        names = pd.Index(names)
+        if not names.is_unique:
+            raise ValueError('Select distinct cCRE identities')
+        axis = tfidf.var_names.get_indexer(names)
+    elif full:
+        axis = np.arange(len(tfidf.var_names))
+    else:
+        raise ValueError('Supply the ordered decoder features.')
+    if full and len(axis) != len(tfidf.var_names):
+        raise ValueError('The declared full decoder must include every cCRE.')
+    if ((axis < 0).any() or len(axis) != saved.get('decoder_features', len(axis))
+            or canonical is not None and not np.array_equal(axis, canonical)):
+        raise ValueError('Frozen decoder feature identities differ from preprocessing')
+    if saved.get('decoder_axis_sha256') and _axes(saved['graph'], axis)[1] != saved['decoder_axis_sha256']:
+        raise ValueError('Frozen decoder feature order differs from the model.')
+    return axis
+
+
 def train(data, checkpoint, frequency, root, options, provenance, bindings, resources, *, prior=None, sources=()):
     from .epiagent_stages import TrainingInputs
     from epiagent.dataset import TrainCellDatasetForPT, collate_fn_for_PT_train
@@ -126,6 +166,14 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     names, graph, supervised, eligible = training_population(data, options, resources)
     counts = data.obs[column].value_counts().reindex(list(names), fill_value=0).to_dict()
     held_out = sorted(set(graph['genes']) - set(supervised))
+    initial = options.get('initial_model', {})
+    panel = initial.get('graph')
+    if panel:
+        if panel['genes'] != graph['genes'] or 'hgnc' in panel and panel['hgnc'] != graph.get('hgnc'):
+            raise ValueError('Starting PT perturbation identities differ from the measured panel.')
+        if (set(initial.get('supervised', supervised)) != set(supervised)
+                or set(initial.get('held_out', held_out)) != set(held_out)):
+            raise ValueError('Starting PT supervision or held-out identities differ.')
     context = options['context_column']
     reference_metadata = experimental_metadata(data.obs, context)
     observed_modalities = reference_metadata.get('perturbation_type', [])
@@ -135,12 +183,16 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
 
     axis = None
 
-    def build(tfidf):
+    def build(tfidf, restored):
         nonlocal axis
-        axis = imputation_features(tfidf, options['feature_mode'], options['top_n'], options['features'])
+        if panel:
+            axis = decoder_axis(tfidf, checkpoint, options, initial)
+        else:
+            axis = imputation_features(tfidf, options['feature_mode'], options['top_n'], options['features'])
         pd.DataFrame(dict(canonical_index=axis, ccre=tfidf.var_names[axis])).to_csv(
             root/'decoder.tsv.gz', sep='\t', index=False)
-        return load_model(checkpoint, graph, len(axis), device, from_backbone=True)
+        return load_model(restored or checkpoint, graph, len(axis), device,
+                          from_backbone=not (panel or restored), config=options.get('backbone_config'))
 
     model, tfidf, sentences, zero = stages.prepare(data, frequency, options, bindings, 'EpiAgent_PT',
         build, graph=graph)
@@ -188,8 +240,10 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     from .training_checkpoint import attach
     if options.get('save_steps') is not None:
         native_options['save_steps'] = options['save_steps']
+    verified = panel and initial.get('decoder_axis_sha256')
+    axes = (graph['genes'], verified) if verified else _axes(graph, axis)
     attach(model, options, graph=graph, supervised=supervised, pairs=examples,
-           axes=_axes(graph, axis))
+           axes=axes)
     fine_tune_epiagent_for_UFE(model, loader, device=device, save_dir=str(root), **native_options)
     phase('saving_checkpoint')
     if not hasattr(model, '_agent_resume'):
@@ -201,7 +255,11 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     modality = options['modality']
     if modality is None and len(observed_modalities) == 1:
         modality = observed_modalities[0]
-    record = dict(provenance, task='train_pt_model', model_class='EpiAgent_PT', architecture=ARCHITECTURE,
+    mode = options['feature_mode']
+    if panel:
+        # The selected decoder fixes the order, regardless of fresh-training defaults.
+        mode = 'all' if _canonical_axis(tfidf, axis) else 'explicit'
+    record = dict(provenance, task='train_pt_model', model_class='EpiAgent_PT', architecture=epiagent.architecture(model),
         graph=graph, supervised=supervised, held_out=held_out, supervised_neighbors=support,
         observed_labels=names, observed_label_counts=counts, reference_metadata=reference_metadata,
         analysis_scope='grouped' if context else 'pooled', condition_column=column,
@@ -210,13 +268,13 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
         declared_modality=options['modality'], observed_modalities=observed_modalities,
         training_cells=data.n_obs, training_rows=len(examples), conditioned_rows=len(saved),
         matching=stages.identity,
-        resources={k:{'sha256':v['sha256']} for k,v in bindings.items()}, feature_mode=options['feature_mode'],
-        decoder_features=len(axis), initialization='torch.nn.Linear.reset_parameters',
+        resources=bindings, feature_mode=mode,
+        decoder_features=len(axis), decoder_axis_sha256=axes[1], initialization='restored' if panel or provenance.get('checkpoint_parent') else 'torch.nn.Linear.reset_parameters',
         training_config=dict(native_options, **model._agent_training_config),
         objective='unit-weight CCA + continuous TF-IDF MSE', requested_iterations=options['steps'],
         versions={pkg:metadata.version(pkg) for pkg in ['torch','torch-geometric','epiagent','POT','anndata']},
         **model.training_observations)
-    write(root/'training.json', record)
+    write_training(root, record)
     return record
 
 
@@ -277,11 +335,15 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     vocab = vocabulary(hgnc_path)
     resolved, _ = identities(original, vocab)
     graph = saved['graph']
-    if 'hgnc' not in graph:
-        graph['hgnc'], _ = identities(graph['genes'], vocab)
-    if len(set(graph['hgnc'].values())) != len(graph['genes']):
+    panel, _ = identities(graph['genes'], vocab)
+    if panel != graph.get('hgnc', panel) or len(set(panel.values())) != len(graph['genes']):
         raise ValueError('The gene panel contains ambiguous perturbation identities')
-    nodes = {graph['hgnc'][gene]: gene for gene in graph['genes']}
+    if 'supervised' in saved and 'held_out' in saved:
+        supervised, held = set(saved['supervised']), set(saved['held_out'])
+        if supervised & held or supervised | held != set(graph['genes']):
+            raise ValueError('PT supervision and held-out genes must partition the model panel.')
+    graph = dict(graph, hgnc=panel)
+    nodes = {identity:gene for gene,identity in panel.items()}
     target_ids = list(dict.fromkeys(resolved.values()))
     if not set(target_ids).issubset(nodes):
         raise ValueError('Select target genes from the accepted model panel')
@@ -300,18 +362,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
     from .response_summary import verify_scale
     comparable = verify_scale(data, provenance, saved, bindings)
-    if options.get('decoder_path') or not options.get('weights_path'):
-        path = options.get('decoder_path') or checkpoint.parent/'decoder.tsv.gz'
-        from agent.tools.analysis.model_inputs import compressed_table
-        frozen = compressed_table(path,sep='\t')
-        if saved.get('decoder_ccres') and not np.array_equal(frozen.ccre, saved['decoder_ccres']):
-            raise ValueError('Supplied decoder differs from the recorded cCRE order.')
-    else:
-        frozen = pd.DataFrame({'ccre':tfidf.var_names if saved.get('feature_mode')=='all' else saved['decoder_ccres']})
-    axis = tfidf.var_names.get_indexer(frozen.ccre)
-    if ((axis < 0).any() or not frozen.ccre.is_unique or len(axis) != saved.get('decoder_features',len(axis))
-            or 'canonical_index' in frozen and not np.array_equal(axis, frozen.canonical_index)):
-        raise ValueError('Frozen decoder feature identities differ from Query preprocessing')
+    axis = decoder_axis(tfidf, checkpoint, options, saved)
     device = options['device']
     model = load_model(checkpoint, graph, len(axis), device, from_backbone=False, config=saved.get('architecture')).eval()
     common = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
@@ -367,9 +418,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             start = stop
         phase('prediction_summary')
         measured = tfidf.X if comparable else None
-        if comparable and (len(axis) != tfidf.n_vars or not np.array_equal(axis, np.arange(tfidf.n_vars))):
+        if comparable and not _canonical_axis(tfidf, axis):
             measured = measured[:, axis]
-        summarize_query(totals, measured, frozen.ccre, requested, graph, codes, groups, context, root)
+        summarize_query(totals, measured, output.var_names, requested, graph, codes, groups, context, root)
         query_contexts = sorted(set(map(str, groups))) if context else []
         known_contexts = set(saved.get('training_contexts', [])) if context and context == saved.get('context_column') else set()
         provenance.update(condition_column=condition or saved.get('condition_column'),

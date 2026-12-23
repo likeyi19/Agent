@@ -60,10 +60,10 @@ def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch, finish)
         summary = json.loads((stage / 'objects' / 'training_summary.json').read_text())
         assert summary['completion_reason'] == 'user_requested'
         assert summary['requested_iterations'] == 4 and summary['executed_iterations'] == 1
-    from agent.tools.models.epizoo import load_trained_model
+    from agent.tools.models.epizoo import load_model
     from epizoo.train.finetune import LoRAConfig
-    restored_model = load_trained_model(stage/'objects'/saved_model['file'], saved_model['config'],
-                                        LoRAConfig(**lora), 'cpu', cancer=True)
+    restored_model = load_model(stage/'objects'/saved_model['file'], config=saved_model['config'],
+                                lora=LoRAConfig(**lora), architecture='EpiZooCancer')
     restored_model._agent_cancer_label_mapping = saved_model['cancer_label_mapping']
     assert not torch.equal(restored_model.cancer_emb.weight, model.cancer_emb.weight)
     assert restored_model.seq_emb.weight.requires_grad

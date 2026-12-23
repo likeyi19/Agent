@@ -80,10 +80,59 @@ def _pseudobulk(matrix, observation_indices, group_labels, groups):
     return sums, totals.tolist()
 
 
-def _extract_embeddings(args, source, scratch):
+def _cell_species(*claims):
+    from agent.tools.data.scatac_reference import species_match
+
+    known = [value for value in claims if value is not None]
+    if any(not species_match(known[0], value) for value in known[1:]):
+        raise ValueError('Conflicting species declarations for the EpiZoo cells')
+    return known[0] if known else None
+
+
+def _cell_embeddings(args, target, counts, slot):
     from . import cell_representation as rep, sequence_prediction as shared
 
-    options = {name: args[name] for name in ('species', 'assembly') if name in args}
+    if args.get('embedding_path'):
+        import anndata as ad
+        import h5py
+        from anndata.io import read_elem
+        from .peak_h5ad import dataset_species
+
+        embedding = pin(args, 'embedding')
+        with h5py.File(embedding['path'], 'r') as vectors:
+            if 'obsm/X_epizoo' not in vectors:
+                raise ValueError('Use ordered EpiZoo cell representations in obsm.X_epizoo')
+            embedded = ad.AnnData(obs=read_elem(vectors['obs']),
+                                  obsm={'X_epizoo': read_elem(vectors['obsm/X_epizoo'])})
+            context = {}
+            species = _cell_species(dataset_species(vectors, 'uns/representation/species'), dataset_species(vectors))
+            if species is not None:
+                context['species'] = species
+            for key in ('method', 'assembly', 'source_sha256', 'measured_source_sha256',
+                        'checkpoint_sha256', 'model_resource', 'preparation', 'input_measurement'):
+                name = 'uns/representation/' + key
+                if name in vectors:
+                    context[key] = read_elem(vectors[name])
+                elif key == 'assembly' and 'uns/assembly' in vectors:
+                    context[key] = read_elem(vectors['uns/assembly'])
+            embedded.uns['representation'] = context
+        return embedded, [embedding]
+
+    if counts is not None:
+        source = target
+        options = dict(species=args.get('species'), assembly=args.get('assembly'),
+                       matrix_semantics=counts.uns['matrix_semantics'])
+    else:
+        if not args.get('input_path'):
+            raise ValueError('Select an EpiZoo embedding result or a scATAC H5AD for extraction')
+        source = pin(args, 'input')
+        slot = 'X'
+        options = dict(species=args.get('species'), assembly=args.get('representation_assembly'))
+        if not options['assembly']:
+            from .joint_cells import dataset_scope
+            scope = dataset_scope(source['path'], source['sha256'])
+            options['assembly'] = scope.get('assembly')
+            options['species'] = _cell_species(options['species'], scope.get('species'))
     options['device'] = args.get('representation_device', 'cuda').lower()
     options.update({k: args['representation_' + k] for k in
                     ('trained_model_path', 'trained_model_sha256', 'model_resource_id',
@@ -94,38 +143,9 @@ def _extract_embeddings(args, source, scratch):
         if len(entries) != 1:
             raise ValueError('Select the applicable installed EpiZoo representation resource')
         options['model_resource_id'], = entries
-    measured = source['path']
-    if not args.get('accessibility_path'):
-        import h5py
-
-        from .peak_h5ad import matrix_measurement
-
-        slot = args.get('count_slot', 'X').removeprefix('layers.')
-        with h5py.File(measured, 'r') as handle:
-            recorded = matrix_measurement(handle, 'X' if slot == 'X' else 'layers.' + slot)
-        naming = args.get('matrix_semantics', recorded)
-        if any(value is not None and value not in RAW_PEAK_MEASUREMENTS for value in (recorded, naming)):
-            raise ValueError('The selected matrix declares a measurement other than raw peak counts')
-        if naming is not None:
-            options['matrix_semantics'] = naming if naming in rep.MEASUREMENTS else 'peak_counts'
-        if slot != 'X' or (recorded and recorded != options.get('matrix_semantics')):
-            import anndata as ad
-
-            from anndata.io import read_elem
-            with h5py.File(measured, 'r') as handle:
-                counts = read_elem(handle['X'] if slot == 'X' else handle['layers'][slot])
-                obs, var = read_elem(handle['obs']), read_elem(handle['var'])
-            metadata = {'assembly': args['assembly']}
-            if 'matrix_semantics' in options:
-                metadata['matrix_semantics'] = options['matrix_semantics']
-            adapted = ad.AnnData(counts, obs=obs, var=var, uns=metadata)
-            measured = str(scratch / 'representation-counts.h5ad')
-            adapted.write_h5ad(measured)
-    result = rep.execute(rep.EMBED, dict(options, input_path=measured, method='epizoo',
-                         output_dir=str(scratch / 'representation'), seed=args.get('seed', 0)))
-    manifest, _ = rep.OWNERS[rep.EMBED].publication.load(result['manifest_path'], result['manifest_sha256'])
-    evidence = manifest.get('provenance', manifest.get('result', {}))
-    return result['analysis_path'], dict(evidence, sequence_parent_source_sha256=source['sha256'])
+    return rep._execute(rep.EMBED, dict(options, input_path=source['path'], method='epizoo',
+                        output_dir=None, seed=args.get('seed', 0)), None,
+                        embedding_source=source, original=counts, count_slot=slot)
 
 
 def _normalize_peaks(targets, var, groups, work):
@@ -168,41 +188,19 @@ def training_data(args, scratch, previous=None):
     from scipy import sparse
     from epizoo.inference.embeddings import compute_cell_type_embeddings
 
-    sources = []
-    embedding_context = {}
+    from .peak_h5ad import dataset_species, matrix_measurement
+
     group_path = args.get('accessibility_path')
-    source = pin(args, 'input') if args.get('input_path') else None
     slot = args.get('count_slot', 'X').removeprefix('layers.')
     if '/' in slot:
         raise ValueError('Select an exact layer name')
-    if source:
-        sources.append(source)
-    if previous is None:
-        embedding = pin(args, 'embedding') if args.get('embedding_path') else None
-        if embedding:
-            sources.append(embedding)
-            embedding_path = embedding['path']
-        elif source:
-            embedding_path, embedding_context = _extract_embeddings(args, source, scratch)
-        else:
-            raise ValueError('Select an EpiZoo embedding result or a scATAC H5AD for extraction')
-        with h5py.File(embedding_path, 'r') as handle:
-            if 'obsm/X_epizoo' not in handle:
-                raise ValueError('Use ordered EpiZoo cell representations in obsm.X_epizoo')
-            embedded = ad.AnnData(obs=read_elem(handle['obs']), obsm={'X_epizoo': read_elem(handle['obsm/X_epizoo'])})
-            representation = read_elem(handle['uns/representation']) if 'uns/representation' in handle else {}
-        if representation:
-            embedding_context = {**embedding_context, **representation}
-        if not embedded.obs_names.is_unique:
-            raise ValueError('Use ordered EpiZoo cell representations in obsm.X_epizoo with unique cell identities')
-    else:
-        embedded = None
-
-    if not group_path and not source:
+    if not group_path and not args.get('input_path'):
         raise ValueError('Select ordinary scATAC peak counts or a prepared group-level accessibility matrix')
-    target_pin = pin(args, 'accessibility') if group_path else source
-    if group_path:
-        sources.append(target_pin)
+    target_pin = pin(args, 'accessibility' if group_path else 'input')
+    sources = [target_pin]
+    embedding_context = {}
+    counts = None
+    share_counts = not group_path and previous is None and not args.get('embedding_path')
     with h5py.File(target_pin['path'], 'r') as handle:
         obs, var = read_elem(handle['obs']), read_elem(handle['var'])
         item = handle.get('X') if slot == 'X' else handle['layers'][slot]
@@ -211,8 +209,8 @@ def training_data(args, scratch, previous=None):
         matrix = sparse_dataset(item) if isinstance(item, h5py.Group) else item
         if matrix.shape != (len(obs), len(var)):
             raise ValueError('Accessibility matrix dimensions differ from the ordered cell and feature axes')
-        uns = {key: read_elem(handle['uns'][key]) for key in ('matrix_semantics', 'layer_semantics', 'assembly')
-               if 'uns/' + key in handle}
+        declares = matrix_measurement(handle, 'X' if slot == 'X' else 'layers.' + slot)
+        assembly = read_elem(handle['uns/assembly']) if 'uns/assembly' in handle else None
         if not obs.index.is_unique or not var.index.is_unique:
             raise ValueError('Accessibility sources require unique observation and feature identities')
         field = args.get('group_key')
@@ -226,44 +224,43 @@ def training_data(args, scratch, previous=None):
                 raise ValueError('A fixed model group is absent from the prepared accessibility matrix')
             ordered = np.array([positions[group] for group in group_axis])
             indices = np.argsort(ordered)
-            block = matrix[ordered[indices]][np.argsort(indices)]
+            block = matrix[ordered[indices]]
+            if not np.array_equal(indices, np.arange(len(indices))):
+                block = block[np.argsort(indices)]
             targets = block.toarray() if sparse.issparse(block) else np.asarray(block)
-            recorded = uns.get('matrix_semantics')
-            measurement = args.get('measurement') or args.get('matrix_semantics') or recorded
-            if recorded and measurement != recorded:
+            measurement = args.get('measurement') or args.get('matrix_semantics') or declares
+            if declares and measurement != declares:
                 raise ValueError('Declared prepared accessibility differs from the recorded measurement')
             if previous and not measurement:
                 measurement = previous['measurement']
             if not measurement:
                 raise ValueError('Declare the actual prepared accessibility measurement')
             cell_ids, totals = None, None
-            embedding_labels = labels(embedded.obs, field) if embedded is not None else None
-            embedding_indices = np.flatnonzero(np.isin(embedding_labels, group_axis)) if embedded is not None else None
         else:
             if field is None:
                 raise ValueError('Select the grouping observation field for the scATAC matrix')
-            declares = (uns.get('matrix_semantics') if slot == 'X'
-                        else uns.get('layer_semantics', {}).get(slot))
-            naming = args.get('matrix_semantics', declares)
+            naming = args.get('matrix_semantics') or declares
             if ((declares and declares not in RAW_PEAK_MEASUREMENTS)
                     or (naming and naming not in RAW_PEAK_MEASUREMENTS)):
                 raise ValueError('The selected matrix declares a measurement other than raw peak counts')
+            if declares and naming != declares:
+                if naming in ('counts', 'raw_counts'):
+                    naming = declares
+                elif declares not in ('counts', 'raw_counts'):
+                    raise ValueError('Declared count measurement differs from the recorded measurement')
             target_labels = labels(obs, field)
             group_axis = previous['groups'] if previous else groups_from(target_labels, args.get('groups'))
             indices = np.flatnonzero(np.isin(target_labels, group_axis))
-            if embedded is not None:
-                if source['sha256'] not in (embedding_context.get('source_sha256'),
-                                            embedding_context.get('measured_source_sha256'),
-                                            embedding_context.get('sequence_parent_source_sha256')):
-                    raise ValueError('Peak-count CPM requires EpiZoo embeddings bound to the exact counted cells source')
-                embedding_indices = embedded.obs_names.get_indexer(obs.index[indices])
-                if (embedding_indices < 0).any():
-                    raise ValueError('Selected measured cells are missing from the EpiZoo representation')
-                if field in embedded.obs and not np.array_equal(
-                        labels(embedded.obs, field)[embedding_indices], target_labels[indices]):
-                    raise ValueError('EpiZoo and count sources disagree on labels for the same selected cells')
-                embedding_labels = np.full(embedded.n_obs, '', dtype=object)
-                embedding_labels[embedding_indices] = target_labels[indices]
+            if share_counts:
+                # Native tokenization needs the sparse counts. Share them with CPM.
+                if isinstance(item, h5py.Group):
+                    matrix = read_elem(item)
+                else:
+                    rows = max(1, 4_000_000 // max(1, len(var)))
+                    matrix = sparse.vstack([sparse.csr_matrix(item[i:i + rows])
+                                            for i in range(0, len(obs), rows)], format='csr')
+                semantics = 'peak_counts' if naming in (None, 'counts', 'raw_counts') else naming
+                counts = ad.AnnData(matrix, obs=obs, var=var, uns={'matrix_semantics': semantics})
             targets, totals = _pseudobulk(matrix, indices, target_labels, group_axis)
             cell_ids = dict(zip(obs.index[indices].tolist(), target_labels[indices].tolist()))
             measurement = 'pseudobulk_peak_count_cpm'
@@ -278,21 +275,55 @@ def training_data(args, scratch, previous=None):
             raise ValueError('Continued training requires the same accessibility measurement as the model')
         if not np.isfinite(targets).all() or (targets < 0).any():
             raise ValueError('Native EpiZooSeq training requires finite nonnegative accessibility values')
-        group_embeddings = None
-        if embedded is not None:
-            group_embeddings = compute_cell_type_embeddings(
-                embedded.obsm['X_epizoo'][embedding_indices], embedding_labels[embedding_indices],
-                label_order=group_axis, return_numpy=True)
+        group_embeddings = embedding_cells = None
+        if previous is None:
+            embedded, inputs = _cell_embeddings(args, target_pin, counts, slot)
+            sources.extend(row for row in inputs if row['path'] != target_pin['path'])
+            embedding_context = embedded.uns.get('representation', {})
+            if not embedded.obs_names.is_unique or '' in embedded.obs_names:
+                raise ValueError('EpiZoo representations require unique, nonempty cell identities')
+            if embedding_context.get('method', 'epizoo') != 'epizoo':
+                raise ValueError('Incompatible EpiZoo representation method')
+            species = _cell_species(embedding_context.get('species'), args.get('species'),
+                                    None if group_path else dataset_species(handle))
+            if species is not None:
+                embedding_context['species'] = species
+            if group_path:
+                values = labels(embedded.obs, field)
+                selected = np.flatnonzero(np.isin(values, group_axis))
+                assignments = values[selected]
+                embedding_cells = dict(zip(embedded.obs_names[selected].tolist(), assignments.tolist()))
+            else:
+                expected = assembly or args.get('assembly')
+                if expected and embedding_context.get('assembly', expected) != expected:
+                    raise ValueError('EpiZoo and count sources disagree on assembly')
+                # A shared barcode alone cannot link two populations. Require a
+                # recorded source or matching group annotations for every selected cell.
+                linked = target_pin['sha256'] in (embedding_context.get('source_sha256'),
+                                                 embedding_context.get('measured_source_sha256'))
+                selected = embedded.obs_names.get_indexer(obs.index[indices])
+                if (selected < 0).any():
+                    raise ValueError('Selected measured cells are missing from the EpiZoo representation')
+                assignments = target_labels[indices]
+                if field in embedded.obs:
+                    if not np.array_equal(labels(embedded.obs, field)[selected], assignments):
+                        raise ValueError('EpiZoo and count sources disagree on labels for the same selected cells')
+                elif not linked:
+                    raise ValueError('Supply corresponding group annotations or embeddings linked to the measured cells')
+                embedding_cells = cell_ids
+            vectors = embedded.obsm['X_epizoo']
+            if len(selected) != len(vectors) or not np.array_equal(selected, np.arange(len(selected))):
+                vectors = vectors[selected]
+            group_embeddings = compute_cell_type_embeddings(vectors, assignments, label_order=group_axis, return_numpy=True)
         evidence = dict(group_field=field, accessibility_group_field=args.get('accessibility_group_key'),
                         groups=group_axis, cell_membership=cell_ids,
-                        embedding_cell_membership=None if embedded is None else
-                        dict(zip(embedded.obs_names[embedding_indices].tolist(), embedding_labels[embedding_indices].tolist())),
+                        embedding_cell_membership=embedding_cells,
                         denominator=None if totals is None else {
                             'definition': 'sum of raw counts across all measured peak features before any region split',
                             'n_features': matrix.shape[1], 'group_totals': dict(zip(group_axis, totals)),
                             'source_measurement': naming},
                         count_slot=slot, embedding_context=embedding_context,
-                        source_assembly=uns.get('assembly'))
+                        source_assembly=assembly)
     return var, targets.T, group_axis, group_embeddings, measurement, evidence, sources
 
 

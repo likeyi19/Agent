@@ -14,7 +14,7 @@ from agent.schemas.verification_authority import digest
 from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
-from . import cancer_context as cancer, categorical, cell_representation as representation, species_model
+from . import cancer_context as cancer, categorical, cell_representation as representation, model_inputs, species_model
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
 
@@ -111,7 +111,7 @@ def _resource(args, catalog, key, entries, message):
         raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=options,
                                       messages=(message,)), bindings=args)
     identity = _select(args, key, offers, message, default_single=True)
-    if key == 'model_resource_id' and args.get('weights_path'):
+    if key == 'model_resource_id' and (args.get('weights_path') or args.get('trained_model_path')):
         return offers[identity]['resource']
     return catalog.check(offers[identity])
 
@@ -120,16 +120,16 @@ def _model_record(path, sha, *, verify=False):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
 
     owner = species_model.parent_operation(path, sha) or representation.OWNERS[representation.TRAIN]
-    value, _ = owner.load(path, sha)
+    value, _ = owner.publication.selected(path, sha) if verify else owner.load(path, sha)
     record = value['training']
     if (record.get('method') != 'epizoo' or record.get('vocabulary_kind') == 'joint'
             or owner.TOOL not in (representation.TRAIN, species_model.POSTTRAIN)
             or owner.TOOL == species_model.POSTTRAIN and record.get('model_state') != 'posttrained'):
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
             'Select a trained EpiZoo, EpiZooCancer or post-trained single-species EpiZooX model with one genomic decoder axis.')
-    if verify:
-        owner.publication.verify_publication(path, expected_sha256=sha)
-    return record, owner.TOOL == species_model.POSTTRAIN, value['files']
+    adapted = owner.TOOL == species_model.POSTTRAIN
+    required = {'model.pth', 'vocabulary.bed', 'df.npy'} if adapted else {'model.pth'}
+    return record, adapted, [row for row in value['files'] if Path(row['path']).name in required]
 
 
 def _variants(args):
@@ -237,14 +237,17 @@ def _model_options(args, catalog, entries, training, adapted):
                    and entry['resource']['method'] == 'epizoo'
                    and 'classes' not in entry['resource']['files']
                    and args.get('species') in (None, entry['resource']['species'])
-                   and _matches_assembly(args.get('assembly'), entry['resource']['assembly'], entries)]
+                   and _matches_assembly(args.get('assembly'), entry['resource']['assembly'], entries)
+                   and (not training or model_inputs.matching_preprocessing_files(training, entry['resource']['files']))]
         if training and not args.get('weights_path'):
-            if args.get('model_resource_id') not in (None, training['model_resource']):
-                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                                           'The selected trained model binds its preprocessing resource.')
-            args['model_resource_id'] = training['model_resource']
-            if cancer.is_cancer(training):
-                choices = [entry for entry in choices if cancer.official_resource(entry['resource'])]
+            inherited = training['model_resource']
+            if not model_inputs.pinned_preprocessing(training):
+                if args.get('model_resource_id') not in (None, inherited):
+                    raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                                               'The selected trained model binds its preprocessing resource.')
+                args['model_resource_id'] = inherited
+            elif not args.get('model_resource_id') and any(e['id'] == inherited for e in choices):
+                args['model_resource_id'] = inherited
         if args.get('model_resource_id') is None and len(choices) > 1:
             labels = tuple(dict.fromkeys(entry['resource']['species'] for entry in choices))
             if len(labels) > 1:
@@ -442,7 +445,6 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
     from epizoo.data.variants import prepare_variants
     from epizoo.inference.mutations import score_mutations_loa
     from epizoo.inference.utils import get_device
-    from epizoo.models.seam import SEAM, SEAMConfig
     from agent.tools.data.model_ccre_matrix import _vocabulary, measured_input
     from agent.tools.models import epizoo, epizoo_sequence, epizoox
 
@@ -487,12 +489,13 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
         collate = inference_collate_fn_x
         decoder_size = model.signal_decoder.out_features
     else:
-        if training:
-            model = epizoo.load_trained_model(Path(saved['model.pth']['path']), training['architecture'],
-                                             training.get('lora'), device, cancer=cancer.is_cancer(training), sha256=saved['model.pth']['sha256'])
-        else:
-            model = epizoo.load_model(bindings['checkpoint']['path'], device=device,
-                                      verified_sha256=bindings['checkpoint']['sha256'])
+        weights = saved['model.pth'] if training else bindings['checkpoint']
+        model = epizoo.load_model(weights['path'], device=device, verified_sha256=weights['sha256'],
+            architecture='EpiZooCancer' if cancer.is_cancer(training) else None,
+            num_cancer_types=len(training['cancer_label_mapping']) if cancer.is_cancer(training) else None,
+            config=(training or resource).get('architecture'), lora=(training or resource).get('lora'),
+            dtype=None if training else torch.float32)
+        epizoo.check_vocabulary(model, species)
         sentences, _ = epizoo.prepare_sentences(data, species_cfg, retained)
         dataset, collate = epizoo.inference_dataset([sentences[i] for i in indices], species_cfg,
                                                     options['cell_max_length'],
@@ -502,9 +505,7 @@ def _score(args, options, records, pins, genome, seam, resource, training, adapt
         raise ValueError('The bound cCRE axis differs from the actual signal decoder.')
     loader = torch.utils.data.DataLoader(dataset, batch_size=options['batch_size'], shuffle=False, collate_fn=collate)
     config = epizoo_sequence.config_directory()
-    seam_model = SEAM(SEAMConfig(cfg_path=str(config)))
-    from agent.tools.models.weights import state_dict
-    seam_model.load_state_dict(state_dict(seam['checkpoint']['path']))
+    seam_model = epizoo_sequence.load_seam(seam['checkpoint']['path'])
     scores = score_mutations_loa(model, seam_model, loader, matches, str(config), device=device,
         **{key: options[key] for key in ('max_length', 'window_size', 'top_k', 'eps', 'use_amp', 'return_predictions')},
         show_progress=False, populations=populations, return_encoding=True)
@@ -627,7 +628,7 @@ def _execute(args, identity):
     entries = catalog.entries()
     training = representation._external(representation.EMBED,options)
     adapted = species_model.is_species_model(options,training)
-    saved = species_model.model_files(options)
+    saved = species_model.model_files(options, training)
     model_files = saved.values()
     saved_path = options['trained_model_path']
     if saved_path:

@@ -223,8 +223,6 @@ def figure_roles(manifest):
         sequence_optimization.KIND: ('design.png','sequence_optimization_trajectory'),
         sequence_generation.KIND: ('composition.png','sequence_generation_composition'),
         epizoo.TRAIN_KIND: ('training.png', 'epizoo_sequence_training'),
-        epizoo.PREDICT_KIND: ('accessibility.png', 'epizoo_sequence_accessibility'),
-        epizoo.TRACK_KIND: ('accessibility.png', 'epizoo_genomic_accessibility_track'),
         epizoo.EVAL_KIND: ('evaluation.png', 'epizoo_sequence_evaluation'),
     }.get(manifest['kind'])
     return [figure] if figure else [(name, manifest['kind']) for name in

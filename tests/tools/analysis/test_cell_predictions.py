@@ -83,7 +83,9 @@ def test_reconstruction_progress_counts_written_batches(tmp_path, monkeypatch, m
             events.append((done, observation['total']))
     monkeypatch.setattr(progress, '_write', save)
     with progress.scope(progress.identity('run', 'impute', 1, tmp_path)):
-        cell_prediction.reconstruct(path, source, None, source, [[], [], []],
+        from types import SimpleNamespace
+        model = SimpleNamespace(signal_decoder=SimpleNamespace(out_features=2), vocab_size=6)
+        cell_prediction.reconstruct(path, source, model, source, [[], [], []],
             dict(method=method, batch_size=2, species='human', max_length=8, device='cpu'),
             mode='all', top_n=2, features=None, embeddings=False)
     assert events == [(0, 3), (2, 3), (3, 3)]
@@ -254,3 +256,38 @@ def test_same_species_resource_belongs_to_selected_model(consumer, monkeypatch):
         assert owner.prepare_operation(cross, context, tool=consumer)['model_resource_id'] == 'mouse'
         with pytest.raises(ScientificDiagnostic, match='specified model resource'):
             owner.prepare_operation(dict(cross, model_resource_id='other'), context, tool=consumer)
+
+
+@pytest.mark.parametrize('mode,features', [('explicit', ['x']), ('all', None)])
+def test_reduced_decoder_needs_ordered_features(tmp_path, monkeypatch, mode, features):
+    import torch
+    from epiagent.model import EpiAgent
+    from agent.tools.models import cell_prediction, scientific_figures, epiagent
+
+    monkeypatch.setattr(scientific_figures, 'imputation', lambda *args: None)
+    source = data([[1, 0, 2]], ['a'], ['x', 'y', 'z'])
+    cfg = dict(vocab_size=7, embedding_dim=16, num_layers=1, max_rank_embeddings=8,
+               num_attention_heads=2, use_flash_attn=False, decoder_features=2)
+    model = EpiAgent(**cfg)
+    with torch.no_grad():
+        model.signal_decoder.weight.zero_()
+        model.signal_decoder.bias.copy_(torch.tensor([30., 10.]))
+    torch.save(model.state_dict(), tmp_path/'weights')
+    cfg.pop('decoder_features')
+    model = epiagent.load_model(tmp_path/'weights', 'cpu', config=cfg, continuous=True, from_backbone=True)
+    if mode == 'all':
+        assert epiagent.embed(model, [[4,6]], device='cpu', batch_size=1, max_length=8).shape == (1, 16)
+    path = tmp_path/'result.h5ad'
+    def reconstruct(**kwargs):
+        cell_prediction.reconstruct(path, source, model, source, [[4,6]],
+            dict(method='epiagent', batch_size=1, species='human', max_length=8, device='cpu'),
+            mode=mode, top_n=1, features=features, embeddings=False, **kwargs)
+    with pytest.raises(ValueError, match='decoder'):
+        reconstruct()
+    with pytest.raises(ValueError, match='decoder'):
+        reconstruct(decoder_ccres=['x', 'x'])
+    assert not path.exists()
+    reconstruct(decoder_ccres=['z', 'x'])
+    output = ad.read_h5ad(path)
+    assert list(output.var_names) == (features or ['z', 'x'])
+    np.testing.assert_array_equal(output.X, [[10.]] if features else [[30.,10.]])

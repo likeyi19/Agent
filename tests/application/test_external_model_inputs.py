@@ -10,34 +10,66 @@ from agent.tools.analysis import cell_representation as rep
 from test_preparation_owner_contracts import Model, setup, confirm_settings
 
 
+@pytest.fixture
+def preprocessing(monkeypatch):
+    entries = [dict(id='prep',kind='representation_model',resource=dict(method='epiagent',species='human',assembly='hg38',files={}))]
+    monkeypatch.setattr(rep,'library',lambda:SimpleNamespace(entries=lambda:entries,check=lambda e:e['resource']))
+
+
 class ReferenceInference(Model):
+    target = rep.RDI_INFER
+    ports = ('dataset','weights','model_config')
+    output = 'analysis_path'
+
     def complete(self, *, prompt, response_schema):
         request = json.loads(prompt)
         if 'turn_schema_version' in request:
-            roles = [dict(tool=rep.RDI_INFER,port=port,source=f'source.{i}')
-                     for i, port in enumerate(('dataset','weights','model_config'))]
-            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target=rep.RDI_INFER,
+            roles = [dict(tool=self.target,port=port,source=f'source.{i}')
+                     for i, port in enumerate(self.ports)]
+            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target=self.target,
                                    roles=roles)))
         if 'semantic_prompt_version' in request:
             roles = request['research_context']['task']['input_roles']
             sources = [dict(target=r['port'],source=dict(kind='input',input=r['input'])) for r in roles]
             return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
-                dict(step_id='infer',tool=rep.RDI_INFER,sources=sources,control_dependencies=[])])))
+                dict(step_id='infer',tool=self.target,sources=sources,control_dependencies=[])])))
         if 'output_selection_schema_version' in request:
-            return json.dumps(dict(outputs=[dict(name='reference',step_id='infer',output_key='analysis_path')]))
+            return json.dumps(dict(outputs=[dict(name='reference',step_id='infer',output_key=self.output)]))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 
+def test_uploaded_weights_reach_one_editable_training_review(tmp_path, preprocessing):
+    model = ReferenceInference()
+    model.target, model.ports, model.output = rep.TRAIN, ('dataset','weights'), 'model_path'
+    app, executor = setup(tmp_path, model)
+    data = ad.AnnData(np.eye(2), uns=dict(species='human',assembly='hg38',matrix_semantics='peak_counts'))
+    data.write_h5ad(tmp_path/'cells.h5ad')
+    (tmp_path/'weights.pth').write_bytes(b'opened only by the execution worker')
+    sources = [app.resources.register(f'item{i}',tmp_path/name,input_type='attachment' if i else 'h5ad',
+               label=name,session_id='session',attribution='fixture')
+               for i,name in enumerate(('cells.h5ad','weights.pth'))]
+    group = app.resources.compose_group([s.resource_id for s in sources], attachment_candidates=True)
+    turn = app.submit_turn('session','train','Continue training my EpiAgent weights.', expected_generation=0,
+        registered_input=group, parameter_overrides=[dict(tool=rep.TRAIN,argument=k,value=v)
+        for k,v in dict(method='epiagent',steps=3,device='cpu').items()])
+    assert turn.status == 'clarification' and not executor.plans, turn.to_dict()
+    assert sources[1].source_sha256[:12] in turn.response.text, turn.to_dict()
+    result = confirm_settings(app, turn, {'steps':5,'batch_size':1})
+    assert executor.plans, result.to_dict()
+    step, = executor.plans[0].steps
+    assert step.arguments['steps'] == 5 and step.arguments['batch_size'] == 1
+    assert step.arguments['weights_sha256'] == sources[1].source_sha256
+    assert not step.arguments.get('resume_checkpoint')
+
+
 @pytest.mark.parametrize('mapping',[True,False])
-def test_model_and_sidecar_follow_the_same_attachment_roles(tmp_path,monkeypatch,mapping):
+def test_model_and_sidecar_follow_the_same_attachment_roles(tmp_path,preprocessing,mapping):
     app,executor = setup(tmp_path,ReferenceInference())
     data = ad.AnnData(np.eye(2,dtype='float32'),uns=dict(species='human',assembly='hg38',matrix_semantics='native_tfidf'))
     data.obs['study'] = ['one','two']
     data.write_h5ad(tmp_path/'cells.h5ad')
     (tmp_path/'config.json').write_text(json.dumps(dict(batches=['two','one'] if mapping else [],batch_label='study')))
     (tmp_path/'checkpoint.pth').write_bytes(b'weights are read by the executor only')
-    entries = [dict(id='prep',kind='representation_model',resource=dict(method='epiagent',species='human',assembly='hg38'))]
-    monkeypatch.setattr(rep,'library',lambda: SimpleNamespace(entries=lambda:entries))
     sources = [app.resources.register(f'item{i}',tmp_path/name,input_type='attachment' if i else 'h5ad',
                label=name,session_id='session',attribution='fixture')
                for i,name in enumerate(('cells.h5ad','checkpoint.pth','config.json'))]
@@ -110,10 +142,8 @@ class CombinedReference(ReferenceInference):
 
 
 @pytest.mark.parametrize('external,grouping',[(True,None),(True,'study'),(True,'configured'),(False,'batch.files'),(False,'dataset')])
-def test_multiple_reference_files(tmp_path,monkeypatch,external,grouping):
+def test_multiple_reference_files(tmp_path,preprocessing,external,grouping):
     app, executor = setup(tmp_path,CombinedReference(external))
-    entries = [dict(id='prep',kind='representation_model',resource=dict(method='epiagent',species='human',assembly='hg38'))]
-    monkeypatch.setattr(rep,'library',lambda:SimpleNamespace(entries=lambda:entries,check=lambda e:e['resource']))
     paths = []
     for i in (0,1):
         data = ad.AnnData(np.eye(2,dtype='float32')*.2,uns=dict(species='human',assembly='hg38'))
@@ -165,3 +195,37 @@ def test_multiple_reference_files(tmp_path,monkeypatch,external,grouping):
         assert step.arguments['matrix_semantics']=='native_tfidf'
     if external:
         assert steps[-1].arguments['weights_path'] == str(paths[-2])
+
+
+def test_sequence_training_review(tmp_path, monkeypatch):
+    from agent.tools.analysis import epizoo_sequence as seq, sequence_reference
+    model = ReferenceInference()
+    model.target, model.ports, model.output = seq.TRAIN, ('dataset','weights','group_embeddings'), 'model_path'
+    app, executor = setup(tmp_path, model)
+    genome = dict(kind='genome', id='mouse-genome', resource=dict(
+        assembly='mm10', species=dict(taxonomy_id=10090, scientific_name='Mus musculus')))
+    monkeypatch.setattr(sequence_reference,'qualified_genome_entries',lambda:[genome])
+    data = ad.AnnData(np.eye(2), uns=dict(assembly='mm10',species='mouse',matrix_semantics='peak_counts'))
+    data.obs['cell_type'] = ['B','T']
+    data.var['split'] = 'train'
+    data.var['special'] = [True,False]
+    data.write_h5ad(tmp_path/'cells.h5ad')
+    (tmp_path/'model.pth').write_bytes(b'withheld')
+    np.save(tmp_path/'groups.npy',np.eye(2))
+    sources = [app.resources.register(f'item{i}',tmp_path/name,input_type='attachment' if i else 'h5ad',
+               label=name,session_id='session',attribution='fixture')
+               for i,name in enumerate(('cells.h5ad','model.pth','groups.npy'))]
+    group = app.resources.compose_group([s.resource_id for s in sources], attachment_candidates=True)
+    options = dict(group_key='cell_type',model_labels='B,T',model_measurement='CPM',device='cpu',
+                   specialization_key='special',specialization_epochs=2)
+    turn = app.submit_turn('session','train','Fine-tune my EpiZooSeq model.', expected_generation=0,
+        registered_input=group,parameter_overrides=[dict(tool=seq.TRAIN,argument=k,value=v) for k,v in options.items()])
+    assert turn.status == 'clarification' and not executor.plans, turn.to_dict()
+    defaults = {c['argument']:c['previous_value'] for c in turn.clarification_choices if c.get('training_review')}
+    assert defaults.items() >= dict(epochs=20,warmup_epochs=0,lr_head=1e-4,lr_backbone=1e-5,
+                                     batch_size=4,specialization_epochs=2).items(), turn.to_dict()
+    edits = dict(epochs=3, batch_size=1, lr_head=.001, specialization_epochs=1)
+    result = confirm_settings(app,turn,edits)
+    assert executor.plans, result.to_dict()
+    step, = executor.plans[0].steps
+    assert step.arguments.items() >= edits.items()

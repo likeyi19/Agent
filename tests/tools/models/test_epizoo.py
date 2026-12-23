@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import inspect
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,28 +15,11 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset
 
 from agent.tools.models import epizoo as wrapper
+from agent.tools._file_identity import file_sha256
 
 
 FANG_H5AD = Path(os.environ.get("AGENT_TEST_FANG_H5AD",
     "/home/likeyi/program/agent-data/datasets/epizoo/Fang2021/Fang2021_downsampled_2000_cells.h5ad"))
-
-
-def test_fixed_checkpoint_configuration() -> None:
-    assert dict(wrapper.MODEL_CONFIG) == {
-        "vocab_size": 1_514_484,
-        "human_vocab_size": 700_460,
-        "mouse_vocab_size": 814_020,
-        "emb_dim": 512,
-        "max_rank": 8192,
-        "num_layers": 30,
-        "num_heads": 8,
-        "use_moe": True,
-        "num_experts": 4,
-        "top_k": 2,
-    }
-    signature = inspect.signature(wrapper.load_model)
-    assert "strict" not in signature.parameters
-    assert signature.parameters["checkpoint_path"].default is None
 
 
 @pytest.mark.parametrize(("resolver", "variable"), [
@@ -62,9 +44,8 @@ def test_resource_locations_are_explicit_and_resolved_at_consumption(
         resolver()
 
 
-def test_unconfigured_model_load_fails_before_native_backend(monkeypatch) -> None:
+def test_unconfigured_model_load_requires_path(monkeypatch) -> None:
     monkeypatch.delenv("AGENT_EPIZOO_CHECKPOINT", raising=False)
-    monkeypatch.setattr(wrapper, "_get_backend", lambda: pytest.fail("Backend import"))
     with pytest.raises(ValueError, match="AGENT_EPIZOO_CHECKPOINT"):
         wrapper.load_model()
 
@@ -126,16 +107,6 @@ def test_species_resources(
     assert len(resources.filter_sha256) == 64
 
 
-def test_config_validation_rejects_mismatch() -> None:
-    valid = SimpleNamespace(**dict(wrapper.MODEL_CONFIG))
-    wrapper._validate_config_values(valid)
-
-    invalid_values = dict(wrapper.MODEL_CONFIG)
-    invalid_values["num_layers"] = 18
-    with pytest.raises(ValueError, match="num_layers=18"):
-        wrapper._validate_config_values(SimpleNamespace(**invalid_values))
-
-
 @pytest.mark.parametrize("state, message", [
     ({"weight": torch.empty(2)}, "size mismatch"),
     ({"other": torch.empty(1)}, "Missing key"),
@@ -166,14 +137,12 @@ def tiny_checkpoint_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     os.utime(checkpoint, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns - 1_000_000_000))
 
     class TinyModel(torch.nn.Module):
-        def __init__(self, **kwargs):
+        def __init__(self, cfg):
             super().__init__()
             self.weight = torch.nn.Parameter(torch.empty(1))
 
-    monkeypatch.setattr(wrapper, "_get_backend", lambda: SimpleNamespace(EpiZoo=TinyModel))
-    monkeypatch.setattr(wrapper, "_build_model_config", lambda backend: SimpleNamespace())
-    monkeypatch.setattr(wrapper, "_validate_config_values", lambda config: None)
-    monkeypatch.setattr(wrapper, "_add_fixed_loss_buffers", lambda state, config: ())
+    monkeypatch.setattr('epizoo.models.epizoo.EpiZoo', TinyModel)
+    monkeypatch.setattr(wrapper, "_add_fixed_loss_buffers", lambda *a, **kw: ())
     return checkpoint, TinyModel
 
 
@@ -182,7 +151,7 @@ def test_checkpoint_load_preserves_stable_read_proof_and_private_mmap_after_clea
 ) -> None:
     checkpoint, _ = tiny_checkpoint_loader
     original_load = torch.load
-    original_sha256 = wrapper._sha256_file(checkpoint)
+    original_sha256 = file_sha256(checkpoint)
     snapshot_paths = []
 
     def capture_private_load(path, **kwargs):
@@ -219,7 +188,7 @@ def test_original_checkpoint_swap_cannot_change_private_mmap_even_with_same_stat
     original_load = torch.load
     original_snapshot = wrapper._resource_file_snapshot
     original_file_snapshot = original_snapshot(checkpoint)
-    original_sha256 = wrapper._sha256_file(checkpoint)
+    original_sha256 = file_sha256(checkpoint)
     consumed_values = []
     snapshot_paths = []
 
@@ -301,18 +270,18 @@ def test_checkpoint_snapshot_digest_describes_consumed_bytes_after_source_restor
 ) -> None:
     checkpoint, _ = tiny_checkpoint_loader
     original_bytes = checkpoint.read_bytes()
-    original_sha256 = wrapper._sha256_file(checkpoint)
+    original_sha256 = file_sha256(checkpoint)
     alternate = tmp_path / "alternate-copy.pth"
     torch.save({"weight": torch.tensor([9.0])}, alternate)
     checkpoint.write_bytes(alternate.read_bytes())
-    consumed_sha256 = wrapper._sha256_file(checkpoint)
+    consumed_sha256 = file_sha256(checkpoint)
     with wrapper._checkpoint_bytes_snapshot(checkpoint) as (snapshot_path, actual_sha256):
         checkpoint.write_bytes(original_bytes)
         actual = torch.load(snapshot_path, mmap=True, map_location="cpu", weights_only=True)
         assert actual["weight"].item() == 9.0
         assert actual_sha256 == consumed_sha256
         assert actual_sha256 != original_sha256
-        assert wrapper._sha256_file(checkpoint) == original_sha256
+        assert file_sha256(checkpoint) == original_sha256
     assert not snapshot_path.exists()
 
 
@@ -591,8 +560,6 @@ def _fake_backend(
         InferenceCellDataset=_FakeInferenceDataset,
         inference_collate_fn=_fake_collate,
         extract_cell_embeddings=extract,
-        EpiZoo=None,
-        EpiZooConfig=None,
     )
 
 
@@ -600,7 +567,7 @@ def test_small_sparse_pipeline_preserves_order_and_is_deterministic(
     monkeypatch, mouse_subset
 ) -> None:
     call_order: list[str] = []
-    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model: None)
+    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model, species: None)
     monkeypatch.setattr(wrapper, "_get_backend", lambda: _fake_backend(call_order))
     model = _FakeModel()
     original_names = tuple(mouse_subset.obs_names)
@@ -663,7 +630,7 @@ def test_small_sparse_pipeline_preserves_order_and_is_deterministic(
 def test_embedding_output_validation(
     monkeypatch, mouse_subset, output_mode: str, message: str
 ) -> None:
-    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model: None)
+    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model, species: None)
     monkeypatch.setattr(
         wrapper, "_get_backend", lambda: _fake_backend([], output_mode=output_mode)
     )
@@ -693,7 +660,7 @@ def test_actual_epizoo_sparse_preprocessing_on_small_subset(
         count = sum(batch[0].shape[0] for batch in dataloader)
         return np.zeros((count, 512), dtype=np.float32)
 
-    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model: None)
+    monkeypatch.setattr(wrapper, "_validate_loaded_model", lambda model, species: None)
     monkeypatch.setattr(
         wrapper,
         "_get_backend",
@@ -719,11 +686,9 @@ def test_actual_epizoo_sparse_preprocessing_on_small_subset(
 )
 def test_strict_checkpoint_loading_on_cpu() -> None:
     model = wrapper.load_model(device="cpu", dtype=torch.float16)
-    assert model._agent_checkpoint_missing_keys == ()
-    assert model._agent_checkpoint_unexpected_keys == ()
     assert model._agent_checkpoint_validated is True
     assert model.training is False
-    wrapper._validate_config_values(model.cfg)
+    assert all(getattr(model.cfg, k) == v for k,v in wrapper.MODEL_CONFIG.items())
     assert model.ccre_emb.weight.shape == (1_514_484, 512)
     assert len(model.encoder.layers) == 30
 

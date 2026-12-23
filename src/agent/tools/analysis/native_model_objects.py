@@ -20,80 +20,59 @@ def training_dataset_dimensions():
 def build_model(package, checkpoint, *, config=None, lora=None, device='cpu',
                 architecture=None, classes=None, from_backbone=True, cancer_labels=None, verified_sha256=None):
     from agent.tools.models import epiagent, epizoo
-    from agent.tools.models.epizoo_sequence import config_directory
     from agent.tools.models.weights import state_dict
 
-    def load_weights(factory, *args, **options):
-        with torch.device('meta'):
-            model = factory(*args, **options)
-        model.load_state_dict(state_dict(checkpoint), assign=True)
-        return model.to(device)
-
-    if package == 'epizoo' and not from_backbone and (
-            architecture in ('EpiZooCancer', 'EpiZooDI') or architecture is None):
-        model = epizoo.load_trained_model(checkpoint, config, lora, device,
-            continuous=architecture == 'EpiZooDI', cancer=architecture == 'EpiZooCancer', sha256=verified_sha256)
-        if lora is not None:
-            model._agent_native_lora = model._agent_lora
-        if architecture == 'EpiZooCancer' and cancer_labels is not None:
-            from epizoo.data.datasets import encode_cancer_labels
-            _, mapping = encode_cancer_labels(cancer_labels, {label:i for i,label in enumerate(cancer_labels)})
-            if len(mapping) != model.cfg.num_cancer_types:
-                raise ValueError('Cancer label order must cover the checkpoint embedding rows')
-            model._agent_cancer_label_mapping = mapping
-        return model
-    if package == 'epizoo' and architecture == 'EpiZooX':
-        from agent.tools.models.epizoox import reload
-        return reload(checkpoint, config).to(device)
-    if package == 'epizoo' and architecture == 'EpiZooCancer':
-        from epizoo.data.datasets import encode_cancer_labels
-        _, mapping = encode_cancer_labels(cancer_labels)
-        model = epizoo.initialize_cancer_model(checkpoint, len(mapping), device, verified_sha256=verified_sha256).to(device)
-        model._agent_cancer_label_mapping = mapping
-        return model
-    if package=='epizoo' and architecture=='SEAM':
-        from epizoo.models.seam import SEAM, SEAMConfig
-        model = SEAM(SEAMConfig(str(config_directory())))
-        model.load_state_dict(state_dict(checkpoint))
-        return model.to(device)
-    if architecture == 'EpiAgent_OSP':
-        if package != 'epiagent':
-            raise ValueError('EpiAgent_OSP requires a human EpiAgent checkpoint')
-        from agent.tools.models.epiagent_osp import load_model
-        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
-    if architecture == 'EpiAgent_BC' and package == 'epiagent':
-        from agent.tools.models.epiagent_rdi import load_model
-        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
-    if architecture == 'classifier' and package == 'epiagent' and not from_backbone:
-        from epiagent.model import classifier
-        return load_weights(classifier, **config)
-    if architecture in ('EpiAgent_supervised','EpiZooAnno'):
+    if architecture in ('EpiAgent_supervised', 'EpiZooAnno'):
         if not classes or len(set(classes)) != len(classes) or not all(isinstance(v,str) and v for v in classes):
             raise ValueError('Select the exact ordered classifier vocabulary')
         if (architecture == 'EpiAgent_supervised') != (package == 'epiagent'):
             raise ValueError('Classifier model family differs')
-        if package == 'epiagent':
-            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=from_backbone, config=config)
-        elif from_backbone:
-            model = epizoo.supervised_from_backbone(epizoo.load_model(checkpoint, verified_sha256=verified_sha256), len(classes)).to(device)
-        else:
-            model = epizoo.load_classifier(checkpoint, config, classes, device)
+    if package == 'epizoo':
+        if architecture == 'EpiZooX':
+            from agent.tools.models.epizoox import reload
+            return reload(checkpoint, config).to(device)
+        if architecture == 'SEAM':
+            from agent.tools.models.epizoo_sequence import load_seam
+            return load_seam(checkpoint, config).to(device)
+        mapping = None
+        if architecture == 'EpiZooCancer' and (from_backbone or cancer_labels is not None):
+            from epizoo.data.datasets import encode_cancer_labels
+            order = None if from_backbone else {label:i for i,label in enumerate(cancer_labels)}
+            _, mapping = encode_cancer_labels(cancer_labels, order)
+        model = epizoo.load_model(checkpoint, device=device, verified_sha256=verified_sha256,
+            architecture=architecture, config=config, lora=lora, from_backbone=from_backbone,
+            num_classes=len(classes) if classes else None, num_cancer_types=len(mapping) if mapping else None,
+            dtype=torch.float32 if from_backbone else None)
+        if mapping is not None:
+            model._agent_cancer_label_mapping = mapping
+        if architecture == 'EpiZooAnno':
+            model._agent_classes = list(classes)
+        return model
+    if package != 'epiagent':
+        raise ValueError('Unsupported native model family')
+    if lora:
+        raise ValueError('EpiAgent has no LoRA constructor')
+    if architecture == 'EpiAgent_OSP':
+        from agent.tools.models.epiagent_osp import load_model
+        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
+    if architecture == 'EpiAgent_BC':
+        from agent.tools.models.epiagent_rdi import load_model
+        return load_model(checkpoint, config or {}, device, from_backbone=from_backbone)
+    if architecture == 'classifier' and not from_backbone:
+        from epiagent.model import classifier
+        state = state_dict(checkpoint)
+        with torch.device('meta'):
+            model = classifier(**config)
+        model.load_state_dict(state, assign=True)
+        return model.to(device)
+    if architecture == 'EpiAgent_supervised':
+        model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=from_backbone, config=config)
         model._agent_classes = list(classes)
         return model
-    if architecture == 'EpiAgent_MSE' and package == 'epiagent':
-        model = epiagent.load_model(checkpoint, device, continuous=not from_backbone, config=config)
-        if from_backbone:
-            model.criterion_SR = torch.nn.MSELoss()
-        return model
-    if architecture == 'EpiZooDI' and package == 'epizoo':
-        return epizoo.imputation_from_backbone(epizoo.load_model(checkpoint, verified_sha256=verified_sha256)).to(device)
-    if architecture is not None:
+    if architecture not in (None, 'EpiAgent', 'EpiAgent_MSE'):
         raise ValueError('Unsupported native model architecture')
-    if package == 'epiagent':
-        if lora:
-            raise ValueError('EpiAgent has no LoRA constructor')
-        return epiagent.load_model(checkpoint, device, config=config)
-    return epizoo.load_model(checkpoint, device=device, verified_sha256=verified_sha256)
+    return epiagent.load_model(checkpoint, device, config=config, continuous=architecture == 'EpiAgent_MSE',
+                               from_backbone=from_backbone)
 
 
 SIGNAL_DATASETS = {'CellDatasetForUFE', 'CellDatasetForDI', 'CellDatasetDI', 'CellDatasetForOSP', 'CellDatasetForRDI'}
@@ -185,7 +164,6 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
         if path.is_absolute() or '..' in path.parts:
             raise ValueError('Trainer output paths must be relative to this invocation')
     cfg.output_dir = str(work / cfg.output_dir)
-    adapter = LoRAConfig(**lora)
     if cancer:
         check_cancer_loader(model, loader)
     if posttraining:
@@ -201,12 +179,10 @@ def build_trainer(model, loader, config, lora, work, optimizer_options=None, ann
             trainer.optimizer_updates += 1
         trainer.optimizer.register_step_post_hook(observe)
     else:
+        adapter = LoRAConfig(**(lora or getattr(model, '_agent_native_lora', {})))
         trainer = native_trainer(model,loader,cfg,adapter)
     for group in trainer.optimizer.param_groups:
         group.update(optimizer_options or {})
-    if not annotation and not posttraining:
-        saved_adapter = getattr(model, '_agent_native_lora', None) if cancer and not lora else None
-        trainer.model._agent_native_lora = saved_adapter or asdict(adapter)
     return trainer
 
 
@@ -236,11 +212,19 @@ def descriptor(model, destination):
     architecture = type(model).__name__ if isinstance(model,(EpiAgent_supervised,EpiZooAnno,EpiZooDI,EpiZooX,SEAM,EpiZooCancer)) else None
     if isinstance(model,EpiAgent) and isinstance(model.criterion_SR,torch.nn.MSELoss):
         architecture = 'EpiAgent_MSE'
-    config = asdict(model.cfg) if joint else {}
+    if joint:
+        config = asdict(model.cfg)
+        config.update(getattr(model, '_agent_vocab_sizes', ()))
+        config.pop('cfg_path', None)
+    elif isinstance(model, (EpiAgent, EpiAgent_supervised)):
+        from agent.tools.models.epiagent import architecture as human_architecture
+        config = human_architecture(model)
+        if type(model) is EpiAgent:
+            config['decoder_features'] = model.signal_decoder.out_features
     if isinstance(model, EpiAgent_OSP):
-        architecture, config = 'EpiAgent_OSP', getattr(model, '_agent_osp_config', {})
+        architecture = 'EpiAgent_OSP'
     if isinstance(model, EpiAgent_BC):
-        architecture, config = 'EpiAgent_BC', getattr(model, '_agent_rdi_config', {})
+        architecture = 'EpiAgent_BC'
     if isinstance(model, classifier):
         architecture, config = 'classifier', dict(embedding_dim=model.fc1.in_features,num_classes=model.fc3.out_features)
     result = dict(type=type(model).__module__+'.'+type(model).__name__,encoding='model_state',

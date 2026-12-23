@@ -526,17 +526,16 @@ def construct(binding, work):
                 cancer=binding.get('cancer',False), val_loader=construct(binding['val_loader'],work) if binding.get('val_loader') else None)
     path = Path(binding['path'])
     if adapter == 'state_dict':
-        import torch
-        return torch.load(path,map_location='cpu',weights_only=True,mmap=True)
+        _repository_imports()
+        from agent.tools.models.weights import state_dict
+        return state_dict(path)
     if adapter == 'model':
         if binding.get('architecture') == 'EpiZooSeq':
             _repository_imports()
             from agent.tools.models import epizoo_sequence
 
             if binding['source'] == 'bundle':
-                from tempfile import TemporaryDirectory
-                with TemporaryDirectory(dir=work) as scratch:
-                    model = epizoo_sequence.load_bundle(path, Path(scratch), epizoo_sequence.bundle_metadata(path))
+                model = epizoo_sequence.load_bundle(path, epizoo_sequence.bundle_metadata(path))
             else:
                 embeddings = binding['group_embeddings']
                 if isinstance(embeddings, dict):
@@ -684,8 +683,27 @@ def invoke(request):
         from agent.tools import training_progress
         with training_progress.scope(attempt):
             training_progress.phase('loading_model')
+    state = None
+    if 'checkpoint_parent' in request:
+        from agent.tools.models.training_checkpoint import TrainingState
+        parent = request['checkpoint_parent']
+        if not parent:
+            parameters.pop('warm_start', None)
+        state = TrainingState(attempt, name, parent, warm_start=parameters.get('warm_start',False),
+                              extra_steps=parameters.get('extra_steps'), split=False)
+        if parent:
+            request['inputs'].update(parent['models'])
+        state.models = {key:{k:v for k,v in binding.items() if k not in ('path','resource_id','filename')}
+                        for key,binding in request['inputs'].items() if key in ('model','classifier_model')}
     inputs = {}
     for key, binding in request['inputs'].items():
+        if state and state.parent and key in ('model', 'classifier_model'):
+            auxiliary = key == 'classifier_model'
+            inputs[key] = model_objects().build_model(package, state.parameters('classifier' if auxiliary else 'model'),
+                device=binding.get('device','cpu'), architecture='classifier' if auxiliary else binding.get('architecture'),
+                config=binding.get('config') if auxiliary else {**(binding.get('config') or {}), **state.record.get('encoder', {})},
+                classes=binding.get('classes'), from_backbone=False)
+            continue
         if binding['adapter'] == 'configuration':
             cls = configuration_type(function, key)
             options = binding['config']
@@ -713,13 +731,10 @@ def invoke(request):
         with training_progress.scope(attempt):
             owner = inputs['self'] if package == 'epizoo' else inputs['model']
             measurements = training_progress.observe_trainer(owner, record=parameters.get('is_logging', True))
-            if 'checkpoint_parent' in request:
-                from agent.tools.models.training_checkpoint import TrainingState
-                parent = request['checkpoint_parent']
+            if state:
                 if parent and 'inputs' in parent:
                     check_training_labels(parent['inputs'], request['inputs'], inputs)
-                inputs['model']._agent_resume = TrainingState(attempt, name, parent,
-                    warm_start=parameters.get('warm_start',False), extra_steps=parameters.get('extra_steps'), split=False)
+                inputs['model']._agent_resume = state
     if package == 'epizoo' and name.startswith('inference.') and {'model', 'dataloader'} <= inputs.keys():
         model_objects().check_cancer_loader(inputs['model'], inputs['dataloader'])
     if name.startswith('pl.') and package in ('scanpy', 'episcanpy'):
@@ -750,8 +765,6 @@ def invoke(request):
     errors = {}
 
     returned = preserve(result, output, 'return', figures, errors)
-    if returned.get('architecture') in ('EpiAgent_OSP', 'EpiAgent_BC') and inspect.isclass(function):
-        returned['config'] = {k:v for k,v in supplied.items() if not k.startswith('pos_weight')}
     if trainer is not None and result is getattr(trainer, 'model', None) and hasattr(trainer, 'optimizer_updates'):
         from agent.tools.training_progress import trainer_observations
         returned['training_observations'] = trainer_observations(trainer)

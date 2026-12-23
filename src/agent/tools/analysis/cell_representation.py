@@ -41,8 +41,16 @@ OT_TOOLS = (OSP_TRAIN, PT_TRAIN, RDI, RDI_TRAIN, ko.REFERENCE, ko.EVALUATE)
 OSP_MEASUREMENT = 'osp_predicted_tfidf'
 DEFAULT_OT_ITERATIONS = 2_000_000
 HUMAN_ONLY = (*ko.TOOLS, PT_TRAIN, PT_PREDICT, RDI, RDI_TRAIN, RDI_INFER, QDM, OSP_TRAIN, OSP_PREDICT)
-TRAINERS = {PT_TRAIN, TRAIN, CLASSIFIER, DI, RDI, RDI_TRAIN, OSP_TRAIN}
-MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), TRAIN: TRAIN, PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, RDI_INFER: RDI_TRAIN, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
+DIRECT_TRAINERS = {TRAIN, CLASSIFIER, DI}
+CHECKPOINT_CONTROLS = {'steps', 'extra_steps', 'resume_checkpoint', 'warm_start', 'checkpoint_step', 'checkpoint_selection'}
+TRAINERS = DIRECT_TRAINERS | {PT_TRAIN, RDI, RDI_TRAIN, OSP_TRAIN}
+# Inputs consumed only by model initialization, except when the initial model
+# also supplies the representations used for matching.
+MODEL_ARGUMENTS = {'weights_path', 'weights_sha256', 'model_config_path', 'model_config_sha256',
+                   'model_labels', 'num_attention_heads', 'use_flash_attn', 'from_backbone',
+                   'trained_model_path', 'trained_model_sha256', 'auxiliary_path', 'auxiliary_sha256',
+                   'decoder_path', 'decoder_sha256'}
+MODEL_SOURCE = {**dict.fromkeys(ko.TOOLS, TRAIN), **{t:t for t in TRAINERS}, PT_PREDICT: PT_TRAIN, OSP_PREDICT: OSP_TRAIN, QDM: RDI, RDI_INFER: RDI_TRAIN, EMBED: TRAIN, PREDICT: CLASSIFIER, IMPUTE: DI}
 KINDS = {RDI_TRAIN:'epiagent_rdi_model', RDI_INFER:'epiagent_reference_embeddings', PROJECT:'response_umap', **cross.KINDS, **species_models.KINDS,ko.REFERENCE:'epiagent_state_reference', ko.SIMULATE:'epiagent_ccre_knockout',
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
@@ -82,7 +90,7 @@ def representation_resources(catalog, method, species, assembly, *, classifier=F
             and (not assembly or e['resource']['assembly'] == assembly)}
 
 
-def dataset_coordinates(arguments, context):
+def dataset_coordinates(arguments, context, *, assembly_key='assembly'):
     from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
     source = arguments.get('input_path')
     if source is None:
@@ -90,10 +98,10 @@ def dataset_coordinates(arguments, context):
     values = context.coordinate_context(source, report_conflicts=True)
     arguments = dict(arguments)
     answered = context.admitted.get('coordinate_answers', ())
-    for key in ('species', 'assembly'):
-        observed, declared = values.get(key), arguments.get(key)
-        equal = species_match if key == 'species' else lambda left, right: left == right
-        if key not in answered and (key in values['conflicts'] or (
+    for field, key in (('species', 'species'), ('assembly', assembly_key)):
+        observed, declared = values.get(field), arguments.get(key)
+        equal = species_match if field == 'species' else lambda left, right: left == right
+        if key not in answered and (field in values['conflicts'] or (
                 observed is not None and declared is not None and not equal(observed, declared))):
             raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar',
                 applicability={'coordinate_conflict': True}), bindings=arguments)
@@ -104,33 +112,54 @@ def dataset_coordinates(arguments, context):
     return arguments
 
 
-def _external(tool, args):
+def _external(tool, args, *, inspect_weights=False):
     config = model_inputs.configuration(args)
     if config is None:
         return None
-    kind = str(config.get('model_class','')).split('.')[-1].lower()
+    kind = str(config.get('model_class','')).lower()
     for family in ('epiagent', 'epizoo'):
-        if kind.startswith(family):
-            config.setdefault('method', family)
+        if kind.startswith(family) or config.get('package') == family:
+            if config.setdefault('method', family) != family:
+                raise ValueError('Conflicting model family declarations.')
+    def existing_head(prefix):
+        # Only ambiguous weights need inspection before confirmation.
+        if kind or not inspect_weights:
+            return False
+        from agent.tools.models.weights import has_parameters
+        probe = dict(path=str(args['weights_path']), prefix=prefix)
+        return call('has_parameters', probe, lambda: has_parameters(**probe))
+
     labels = args.get('model_labels')
-    if tool == PREDICT:
+    if tool == PREDICT or tool == CLASSIFIER and not args.get('from_backbone') and (
+            labels or config.get('classes') or config.get('labels') or args.get('from_backbone') is False
+            or kind in ('epiagent_supervised','epizooanno') or existing_head('classifier.')):
         config['classes'] = model_inputs.ordered(labels, config.get('classes'), config.get('labels'))
         if not config['classes']:
             model_inputs.need(args, 'model_labels', 'Enter class labels in classifier order, separated by commas.')
-    elif tool == RDI_INFER:
+    elif tool == RDI_INFER or tool in (RDI,RDI_TRAIN) and (
+            labels or config.get('batch_mapping') or config.get('batches') or kind == 'epiagent_bc'
+            or existing_head('batch_embedding.')):
         mapping = config.get('batch_mapping')
         if isinstance(mapping, list):
+            if len({v['value'] for v in mapping}) != len(mapping):
+                raise ValueError('Duplicate batch labels in the model mapping.')
             mapping = {v['value']:v['index'] for v in mapping}
         config['batches'] = model_inputs.ordered(labels, mapping, config.get('batches'))
         if not config['batches']:
             model_inputs.need(args, 'model_labels', 'Enter batch values in embedding index order, separated by commas.')
-    elif tool == EMBED and (kind == 'epizoocancer' or cancer.is_cancer(config)
-                            or 'cancer_label_mapping' in config or labels or args.get('cancer_column') or args.get('cancer_label')):
+    elif tool in (EMBED, TRAIN) and (
+            labels or 'cancer_label_mapping' in config or kind == 'epizoocancer' or cancer.is_cancer(config)
+            or tool == EMBED and (args.get('cancer_column') or args.get('cancer_label'))
+            or tool == TRAIN and (cancer.is_cancer(args) or args.get('cancer_column')) and existing_head('cancer_emb.')):
         values = model_inputs.ordered(labels, config.get('cancer_label_mapping'))
         if not values:
             model_inputs.need(args, 'model_labels', 'Enter cancer labels in embedding index order, separated by commas.')
-        config.update(model_type=cancer.MODEL_TYPE, method='epizoo', cancer_label_mapping={v:i for i,v in enumerate(values)})
-    elif tool == PT_PREDICT:
+        if config.setdefault('method', 'epizoo') != 'epizoo':
+            raise ValueError('Cancer labels require EpiZooCancer weights.')
+        config.update(model_type=cancer.MODEL_TYPE, cancer_label_mapping={v:i for i,v in enumerate(values)})
+    elif tool == PT_PREDICT or tool == PT_TRAIN and (
+            labels or config.get('graph') or config.get('genes') or kind == 'epiagent_pt'
+            or existing_head('perturbation_embedding.')):
         graph = config['graph'] = dict(config.get('graph', {}))
         genes = model_inputs.ordered(labels, graph.get('genes'), config.get('genes'))
         if not genes:
@@ -139,20 +168,34 @@ def _external(tool, args):
     return config
 
 
+def model_sources(tool):
+    if tool in (RDI, RDI_TRAIN):
+        return (RDI, RDI_TRAIN, TRAIN)
+    if tool in TRAINERS:
+        return (tool, TRAIN) if tool != TRAIN else (TRAIN,)
+    if tool == EMBED:
+        return (TRAIN, DI)
+    if tool == RDI_INFER:
+        return (RDI_TRAIN, RDI)
+    return (RDI, RDI_INFER) if tool == QDM else (MODEL_SOURCE[tool],)
+
+
 def _model_owner(tool, path, pin):
-    if tool == QDM:
+    choices = model_sources(tool)
+    if len(choices) > 1:
         from .sequence_prediction import read
         context = current()
         manifest = context.read_manifest(path,pin,read) if context else read(path,pin)
-        if manifest['contract'] == OWNERS[RDI_INFER].CONTRACT:
-            return OWNERS[RDI_INFER]
-    return OWNERS[MODEL_SOURCE[tool]]
+        for name in choices:
+            if manifest['contract'] == OWNERS[name].CONTRACT:
+                return OWNERS[name]
+        raise ValueError('Selected model belongs to a different task.')
+    return OWNERS[choices[0]]
 
 
 def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
-    if tool in TRAINERS and any(arguments.get(key) is not None for key in
-            ('checkpoint_selection', 'checkpoint_step', 'resume_checkpoint', 'extra_steps', 'warm_start')):
+    if tool in TRAINERS and any(arguments.get(key) is not None for key in CHECKPOINT_CONTROLS - {'steps'}):
         from agent.tools.models.training_checkpoint import prepare_parent
         arguments = prepare_parent(tool, arguments, context)
     if not arguments.get('weights_path') and any(arguments.get(k) for k in (
@@ -160,7 +203,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         from agent.orchestration.scientific_inputs import parameter_requirements
         raise ScientificInputRequired(*parameter_requirements(context.tool,('weights_path',)),bindings=arguments)
     if tool in species_models.MODELS or tool == EMBED and arguments.get('method') in (None,'epizoo') and arguments.get('trained_model_path'):
-        prepared = species_models.prepare(tool, arguments, context)
+        prepared = species_models.prepare(tool, arguments, context, model_inputs.configuration(arguments))
         if prepared is not None:
             return prepared
     arguments = dict(arguments)
@@ -175,11 +218,13 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 for key in ('batch_label','matrix_semantics'):
                     if key in downstream:
                         arguments.setdefault(key, downstream[key])
-    external = _external(tool, arguments)
+    inspect_weights = tool in TRAINERS and not (context and context.admitted.get('training_reviewed'))
+    external = _external(tool, arguments, inspect_weights=inspect_weights)
     if tool == EMBED and species_models.is_species_model(arguments,external):
         return species_models.prepare(tool,arguments,context,external)
     if external is not None:
-        if tool == PT_PREDICT and not arguments.get('decoder_path') and not external.get('decoder_ccres') and external.get('feature_mode') != 'all':
+        if ((tool == PT_PREDICT or tool == PT_TRAIN and external.get('graph'))
+                and not model_inputs.pt_decoder_mode(arguments, external)):
             from agent.orchestration.scientific_inputs import parameter_requirements
             raise ScientificInputRequired(*parameter_requirements(context.tool, ('decoder_path',)), bindings=arguments)
         if tool == PT_PREDICT:
@@ -196,11 +241,13 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     saved = arguments.get('trained_model_path')
     from agent.schemas import PriorOutputRef, StepOutputRef
     selected_training = external
-    publication = pin = None
+    publication = producer = None
     if saved is not None and tool in MODEL_SOURCE:
         if isinstance(saved, StepOutputRef):
             producer = context.selected.get(saved.step_id)
-            if producer is not None and producer[0] == MODEL_SOURCE[tool]:
+            if producer:
+                if producer[0] not in model_sources(tool):
+                    raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training task is incompatible.')
                 selected_training = producer[1]
         else:
             pin = arguments.get('trained_model_sha256')
@@ -215,6 +262,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                             f"k must be an integer between 1 and {publication['result']['n_cells']}, inclusive.")
                 selected_training = publication.get('reference',publication.get('training'))
+    if tool in (TRAIN, DI) and not cancer.is_cancer(selected_training) and selected_training and (adapter := selected_training.get('lora')):
+        arguments.setdefault('strategy', '/'.join('LoRA' if adapter.get('use_'+group) else 'FFT'
+                                                   for group in ('embedding','transformer','decoder')))
     if selected_training and selected_training.get('method'):
         selected_method = selected_training['method']
         if arguments.setdefault('method', selected_method) != selected_method:
@@ -234,12 +284,10 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     'EpiZooCancer uses the official human hg38 EpiZoo vocabulary.')
         arguments['method'] = 'epizoo'
         if tool == TRAIN:
-            if arguments.get('strategy') is not None or saved and not cancer_parent:
+            arguments['model_type'] = cancer.MODEL_TYPE
+            if arguments.get('strategy') is not None:
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                    'EpiZooCancer training uses native full SR + CCA training from official EpiZoo or an accepted EpiZooCancer model.')
-    elif tool == TRAIN and saved:
-        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-            'Continued foundation-model training requires an accepted EpiZooCancer checkpoint.')
+                    'EpiZooCancer uses native SR + CCA training.')
     if tool == PREDICT and 'rare_threshold' in arguments:
         try:
             _validate_rare_threshold(arguments['rare_threshold'])
@@ -313,18 +361,19 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             if arguments.get('input_path'):
                 return _prepare_measurement(arguments,context,result)
             return result
-    library_classifier = tool == PREDICT and not saved and not external
     explicit = arguments.get('model_resource_id')
+    library_classifier = tool == PREDICT and not saved and not external
     tissue = arguments.get('tissue_scope')
-    if library_classifier and method == 'epizoo' and not explicit:
-        raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a trained EpiZoo classifier or train one on labeled reference cells.')
-    if library_classifier and not tissue and not explicit:
-        raise ScientificInputRequired(ScientificInputRequirement('tissue_scope','tissue_scope','scalar',
-            choices=('brain','other'), messages=('Select the human tissue scope for the official classifier.',)))
     applicable = representation_resources(catalog, method, species, arguments.get('assembly'),
                                           classifier=library_classifier, tissue=tissue)
-    if cancer_model and not external:
-        applicable = {key: entry for key, entry in applicable.items() if cancer.official_resource(entry['resource'])}
+    if tool in (CLASSIFIER, PREDICT) and not library_classifier and (explicit or selected_training):
+        applicable.update(representation_resources(catalog, method, species, arguments.get('assembly'), classifier=True))
+    if library_classifier and not tissue and not explicit and applicable and all(
+            e['resource'].get('official_classifier') for e in applicable.values()):
+        scopes = tuple(dict.fromkeys(e['resource']['tissue_scope'] for e in applicable.values()))
+        if len(scopes) > 1:
+            raise ScientificInputRequired(ScientificInputRequirement('tissue_scope','tissue_scope','scalar',
+                choices=scopes, messages=('Select the human tissue scope for the official classifier.',)))
     ids = tuple(applicable)
     chosen = explicit or getattr(context, 'answers', {}).get('model_resource_id', {}).get(
         'parameter_change', {}).get('model_resource_id')
@@ -333,41 +382,28 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                         if entry['resource'].get('official_classifier') == chosen)
         if matches:
             ids, chosen = matches, matches[0] if len(matches) == 1 else None
-    training = external or {}
+    training = selected_training if publication or external else {}
     model_owns_resource = False
-    inherited = None
-    producer = None
-    if isinstance(saved, StepOutputRef):
-        producer = context.selected.get(saved.step_id)
-        if producer and (producer[0] != MODEL_SOURCE.get(tool) and not (tool == QDM and producer[0] == RDI_INFER) or
-                tool != EMBED and producer[1].get('species') is not None
-                and not species_match(producer[1]['species'], species)):
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected training task or species is incompatible.')
-        if producer and species_match(producer[1].get('species'), species):
-            model_owns_resource = True
-            inherited = producer[1].get('model_resource_id')
-    if isinstance(saved, (str, Path)) and isinstance(pin, str):
-        training = selected_training
-        same_species = species_match(training['species'], species)
-        if tool != EMBED and not same_species:
+    if producer or publication:
+        previous_species = selected_training.get('species')
+        model_owns_resource = species_match(previous_species, species)
+        if tool != EMBED and previous_species is not None and not model_owns_resource:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected checkpoint species differs.')
-        if same_species:
-            model_owns_resource = True
-            inherited = training['model_resource']
-        elif tool == EMBED:
-            # A training record only pins the source species vocabulary. The other
-            # species must share its original joint token space.
-            ids = tuple(key for key in ids if applicable[key]['resource']['files']['checkpoint']['sha256']
-                        == training['resources']['checkpoint']['sha256'])
-    if model_owns_resource:
-        requested = researcher_resource(arguments, 'model_resource_id', context)
-        if inherited and requested is not None and requested != inherited:
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model and resource differ.')
-        chosen = inherited or requested
-    if selected_training and selected_training.get('resources') and tool != EMBED:
-        expected = selected_training['resources']
-        ids = tuple(key for key in ids if all(name not in expected or row['sha256'] == expected[name]['sha256']
-                    for name,row in applicable[key]['resource']['files'].items() if name in ('frequency','vocabulary','filter')))
+        if model_owns_resource:
+            inherited = selected_training.get('model_resource_id' if producer else 'model_resource')
+            requested = researcher_resource(arguments, 'model_resource_id', context)
+            # Use the pinned vocabulary and normalization when the original
+            # registration has moved. A requested zero-shot model also needs its weights.
+            portable = publication and not arguments.get('zero_shot') and model_inputs.pinned_preprocessing(selected_training)
+            if portable and inherited not in ids:
+                inherited = None
+                model_owns_resource = False
+            if not portable and tool not in TRAINERS and inherited and requested is not None and requested != inherited:
+                raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model and resource differ.')
+            chosen = requested or inherited
+    if publication or external:
+        ids = tuple(key for key in ids if model_inputs.compatible_preprocessing(
+            selected_training, applicable[key]['resource'], joint=tool == EMBED))
     if not ids and tool in (TRAIN, EMBED) and not saved and not external and not cancer_model:
         alternative = 'epizoo' if method == 'epiagent' else 'epiagent'
         if representation_resources(catalog, alternative, species, arguments.get('assembly')):
@@ -411,10 +447,11 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         result['model_resource_id'] = chosen
         result['species'] = applicable[chosen]['resource']['species']
     if tool in (OSP_TRAIN, PT_TRAIN) and 'max_length' in arguments:
-        from agent.tools.models.epiagent_osp import ARCHITECTURE
-        capacity = ARCHITECTURE['max_rank_embeddings']
-        if not 2 <= arguments['max_length'] <= capacity:
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', f'EpiAgent sequence length must be 2–{capacity}, including CLS and SEP.')
+        config = (selected_training or applicable[chosen]['resource']).get('architecture') or {}
+        capacity = config.get('max_rank_embeddings', config.get('max_position_embeddings'))
+        if arguments['max_length'] < 2 or capacity is not None and arguments['max_length'] > capacity:
+            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
+                'EpiAgent sequence length must include CLS and SEP and fit the selected model rank capacity.')
     if tool in (PT_TRAIN, PT_PREDICT):
         _prepare_pt_panel(tool, result, training, context, catalog)
     if tool == OSP_TRAIN and arguments.get('matching_mode', 'cell_type') == 'cell_type' and not arguments.get('cell_type_column'):
@@ -568,6 +605,8 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
     field = 'training_genes' if tool == PT_TRAIN else 'target_genes'
     if tool == PT_TRAIN:
+        if training.get('supervised') and not any(arguments.get(k) for k in (field, *PT_DECLARATIONS)):
+            arguments[field] = training['supervised']
         column, control = arguments.get('condition_column'), arguments.get('control_label')
         from agent.application.source_observations import observation_source, observation_frame
         source = arguments.get('input_path')
@@ -595,6 +634,8 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
                 # Exact legacy continuations signed the native default (None).
                 if arguments.get(field) is None and not (all_genes and arguments.get('resume_checkpoint')):
                     arguments[field] = supervised
+                if training.get('supervised') and set(training['supervised']) != set(supervised):
+                    raise ValueError('Supervision differs from the selected PT panel.')
                 if exclusions := getattr(context, 'admitted', {}).get('pt_exclusions'):
                     requested = perturbation_panel.supervision(set(hgnc), vocab, held_out=exclusions)
                     if supervised != requested:
@@ -889,7 +930,9 @@ def _owner(tool):
         if tool in species_models.MODELS:
             required = set(files)
             if tool == species_models.POSTTRAIN:
-                required.difference_update({'training_history.tsv', 'training_summary.json'} - set(value['output_files']))
+                # A portable joint vocabulary can predate or omit the original liftOver report.
+                optional = {'training_history.tsv', 'training_summary.json', 'mapping.tsv', 'mapping-overlap.json'}
+                required.difference_update(optional - set(value['output_files']))
             if value['training'].get('vocabulary_kind') == 'joint':
                 required.discard('df.npy')
                 if not value['training']['anchor'].get('official_branch'):
@@ -899,7 +942,7 @@ def _owner(tool):
                                         'anchor-df.npy','partner-df.npy'})
             if 'mapping_overlap' not in value['training'] or tool != species_models.INITIALIZE:
                 required.discard('mapping-overlap.json')
-            if value['training']['strategy'] == 'de_novo':
+            if value['training'].get('strategy') == 'de_novo':
                 required.difference_update({'mapping.tsv', 'mapping.png'})
             return required
         if tool in ko.TOOLS:
@@ -997,7 +1040,8 @@ def execute(tool, values, execution_identity=None, *, prior=None, checkpoint_par
     if prior is None and tool in (OSP_TRAIN, PT_TRAIN):
         from agent.orchestration.prior_outputs import prior_stages
         prior = list(prior_stages(tool))
-    if tool in TRAINERS and (args.get('checkpoint_selection') or args.get('checkpoint_step')) and not args.get('resume_checkpoint'):
+    if tool in TRAINERS and not args.get('resume_checkpoint') and (
+            args.get('checkpoint_step') or args.get('checkpoint_selection') in ('latest','choose')):
         raise ValueError('Select an exact checkpoint through preparation before execution.')
     if tool in TRAINERS and checkpoint_parent is None:
         from agent.tools.models.training_checkpoint import parent
@@ -1009,7 +1053,9 @@ def execute(tool, values, execution_identity=None, *, prior=None, checkpoint_par
 
 def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, assembly=None, input_path=None,
         vocabulary_path=None, reference_species=None, genome_resource_id=None, seam_resource_id=None,
-        model_resource_id=None, chain_resource_id=None, batch_size=128, device='cuda', seed=0):
+        model_resource_id=None, chain_resource_id=None, batch_size=128, device='cuda', seed=0,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        num_attention_heads=None, use_flash_attn=None):
     return execute(species_models.INITIALIZE, locals())
 
 
@@ -1026,15 +1072,28 @@ def transfer_cross_species_cell_labels(anchor_path, partner_path, output_dir, *,
 def initialize_epizoo_joint_model(output_dir, *, species=None, assembly=None, input_path=None,
         vocabulary_path=None, reference_species=None, trained_model_path=None, trained_model_sha256=None,
         genome_resource_id=None, seam_resource_id=None, model_resource_id=None, chain_resource_id=None,
-        batch_size=128, device='cuda', seed=0):
+        batch_size=128, device='cuda', seed=0,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        num_attention_heads=None, use_flash_attn=None):
     return execute(species_models.JOINT, locals())
 
 
-def posttrain_epizoo_model(input_path, output_dir, trained_model_path, trained_model_sha256, *,
+def posttrain_epizoo_model(input_path, output_dir, trained_model_path=None, trained_model_sha256=None, *,
         method='epizoo', species=None, assembly=None, steps=1000, warmup_steps=None, learning_rate=5e-5,
         cca_alpha=1, max_length=8192, batch_size=1, seed=0, device='cuda', recompute_df=False,
         additional_input_path=None, matrix_semantics=None, additional_matrix_semantics=None,
-        partner_input_path=None, partner_matrix_semantics=None):
+        partner_input_path=None, partner_matrix_semantics=None, partner_species=None, partner_assembly=None,
+        num_attention_heads=None, use_flash_attn=None,
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, df_corpus_cells=None,
+        model_vocabulary_path=None, model_vocabulary_sha256=None,
+        model_mapping_path=None, model_mapping_sha256=None,
+        document_frequency_path=None, document_frequency_sha256=None,
+        joint_members_path=None, joint_members_sha256=None,
+        anchor_vocabulary_path=None, anchor_vocabulary_sha256=None,
+        anchor_input_path=None, anchor_input_sha256=None,
+        anchor_filter_path=None, anchor_filter_sha256=None,
+        anchor_frequency_path=None, anchor_frequency_sha256=None,
+        partner_frequency_path=None, partner_frequency_sha256=None):
     return execute(species_models.POSTTRAIN, locals())
 
 
@@ -1051,7 +1110,8 @@ def extract_cell_embeddings(input_path, output_dir, method=None, species=None, a
         anchor_input_path=None, anchor_input_sha256=None,
         anchor_filter_path=None, anchor_filter_sha256=None,
         anchor_frequency_path=None, anchor_frequency_sha256=None,
-        partner_frequency_path=None, partner_frequency_sha256=None):
+        partner_frequency_path=None, partner_frequency_sha256=None,
+        num_attention_heads=None, use_flash_attn=None, moe_top_k=None):
     return execute(EMBED, locals())
 
 
@@ -1064,11 +1124,14 @@ def embedding_batch_size(method, batch_size):
 def fine_tune_foundation_model(input_path, output_dir, method=None, species=None, assembly=None, steps=None, *,
                                strategy=None, model_resource_id=None, matrix_semantics=None, batch_size=None,
                                max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
-                               log_steps=None, model_type=None, trained_model_path=None, trained_model_sha256=None,
+                               log_steps=None, model_type=None,
                                cancer_column=None, cancer_labels=None, cca_alpha=None, use_amp=None,
                                weight_decay=None, epoch_decay=None, scheduler=None,
         save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        model_labels=None):
     return execute(TRAIN, locals())
 
 
@@ -1078,7 +1141,10 @@ def train_cell_type_classifier(input_path, output_dir, method, species, assembly
                                model_resource_id=None, matrix_semantics=None, batch_size=2, max_length=8192,
                                device='cuda', seed=0, learning_rate=None, warmup_steps=None, log_steps=None,
         save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        model_labels=None, from_backbone=None):
     return execute(CLASSIFIER, locals())
 
 
@@ -1086,7 +1152,8 @@ def predict_cell_types(input_path, output_dir, method, species, assembly, *, tra
                        trained_model_sha256=None, model_resource_id=None, matrix_semantics=None,
                        tissue_scope=None, filter_rare=None, rare_threshold=0.005, embeddings=False,
                        batch_size=4, max_length=8192, device='cuda', seed=0,
-        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None):
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None,
+        num_attention_heads=None, use_flash_attn=None, moe_top_k=None):
     return execute(PREDICT, locals())
 
 
@@ -1095,7 +1162,9 @@ def train_imputation_model(input_path, output_dir, method, species, assembly, st
                            max_length=8192, device='cuda', seed=0, learning_rate=None, warmup_steps=None,
                            log_steps=None, scheduler=None,
         save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None):
     return execute(DI, locals())
 
 
@@ -1107,7 +1176,10 @@ def integrate_reference_data(input_path, output_dir, method, species, assembly, 
                              log_steps=1000, save_steps=50000,
                              ot_max_iterations=DEFAULT_OT_ITERATIONS,
         resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        model_labels=None, auxiliary_path=None, auxiliary_sha256=None):
     return execute(RDI, locals())
 
 
@@ -1119,7 +1191,10 @@ def train_rdi_model(input_path, output_dir, method, species, assembly, *, steps=
                              log_steps=1000, save_steps=50000,
                              ot_max_iterations=DEFAULT_OT_ITERATIONS,
         resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        model_labels=None, auxiliary_path=None, auxiliary_sha256=None):
     return execute(RDI_TRAIN, locals())
 
 
@@ -1127,7 +1202,8 @@ def infer_reference_embeddings(input_path, output_dir, method, species, assembly
         trained_model_sha256=None, batch_label=None, label_column=None, model_resource_id=None,
         matrix_semantics=None, batch_size=None, max_length=None, device=None, seed=None, is_random=None,
         zero_shot=False,
-        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None):
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None,
+        num_attention_heads=None, use_flash_attn=None):
     return execute(RDI_INFER, locals())
 
 
@@ -1144,7 +1220,10 @@ def train_osp_model(input_path, output_dir, method, species, assembly, steps, co
                     device='cuda', seed=0, learning_rate=4e-5, warmup_steps=30000, log_steps=500,
                     ot_max_iterations=DEFAULT_OT_ITERATIONS,
         save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        auxiliary_path=None, auxiliary_sha256=None):
     return execute(OSP_TRAIN, locals())
 
 
@@ -1153,7 +1232,8 @@ def predict_osp_response(input_path, output_dir, method, species, assembly, trai
                          query_population=None, query_resting_label=None, query_stimulated_label=None,
                          model_resource_id=None, matrix_semantics=None, batch_size=None, max_length=None,
                          seed=None, device=None,
-        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None):
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        num_attention_heads=None, use_flash_attn=None):
     return execute(OSP_PREDICT, locals())
 
 
@@ -1165,7 +1245,10 @@ def train_pt_model(input_path, output_dir, method, species, assembly, steps, con
                    learning_rate=5e-5, warmup_steps=10000, log_steps=500, scheduler=None,
                    ot_max_iterations=DEFAULT_OT_ITERATIONS,
         save_steps=None, resume_checkpoint=None, warm_start=False, extra_steps=None,
-        checkpoint_selection=None, checkpoint_step=None):
+        checkpoint_selection=None, checkpoint_step=None,
+        trained_model_path=None, trained_model_sha256=None, weights_path=None, weights_sha256=None,
+        model_config_path=None, model_config_sha256=None, num_attention_heads=None, use_flash_attn=None,
+        model_labels=None, decoder_path=None, decoder_sha256=None):
     return execute(PT_TRAIN, locals())
 
 
@@ -1188,7 +1271,8 @@ def predict_pt_response(input_path, output_dir, method, species, assembly, train
                         condition_column=None, control_label=None, context_column=None, model_resource_id=None,
                         matrix_semantics=None, batch_size=None, max_length=None, device=None, seed=None,
         weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None, model_labels=None,
-        decoder_path=None, decoder_sha256=None):
+        decoder_path=None, decoder_sha256=None, features=None, feature_mode=None,
+        num_attention_heads=None, use_flash_attn=None):
     return execute(PT_PREDICT, locals())
 
 
@@ -1197,7 +1281,8 @@ def impute_accessibility(input_path, output_dir, method, species, assembly, trai
                          feature_mode='top', top_n=50000, features=None, embeddings=False,
                          batch_size=4, max_length=8192, device='cuda', seed=0,
                          feature_axis_path=None, feature_axis_sha256=None,
-        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None):
+        weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+        num_attention_heads=None, use_flash_attn=None, moe_top_k=None):
     return execute(IMPUTE, locals())
 
 
@@ -1245,7 +1330,7 @@ def automatic_warmup(tool, arguments):
     if arguments.get('warmup_steps') is None:
         if tool == species_models.POSTTRAIN:
             return dict(divisor=WARMUP_DIVISOR)
-        if tool == TRAIN and (arguments.get('model_type') == cancer.MODEL_TYPE or arguments.get('trained_model_path')):
+        if tool == TRAIN and arguments.get('model_type') == cancer.MODEL_TYPE:
             return dict(divisor=WARMUP_DIVISOR, limit=CANCER_WARMUP_LIMIT)
 
 
@@ -1278,12 +1363,15 @@ def _epiagent_defaults(tool):
 
 def training_review(tool, arguments):
     """Editable loop settings, resolved as in execution without binding omitted options."""
+    from . import epizoo_sequence
     name = tool.name
+    if name == epizoo_sequence.TRAIN:
+        return epizoo_sequence.training_review(arguments)
     posttrain = name == species_models.POSTTRAIN
     if name not in TRAINERS and not posttrain:
         return {}
     args = dict(arguments)
-    cancer_model = name == TRAIN and (args.get('model_type') == cancer.MODEL_TYPE or args.get('trained_model_path'))
+    cancer_model = name == TRAIN and args.get('model_type') == cancer.MODEL_TYPE
     if name == TRAIN:
         _foundation_defaults(args, cancer_model)
     signature = inspect.signature(globals()[name]).parameters
@@ -1341,9 +1429,12 @@ def effective_options(tool, args):
 
 def _training_settings(tool, options):
     """Compare effective scientific options, including defaults delegated to the trainer."""
-    controls = {'output_dir', 'device', 'steps', 'save_steps', 'log_steps', 'resume_checkpoint',
-                'extra_steps', 'warm_start', 'checkpoint_selection', 'checkpoint_step'}
-    values = _serialize({k:v for k,v in options.items() if k not in controls})
+    controls = CHECKPOINT_CONTROLS | {'output_dir', 'device', 'save_steps', 'log_steps'}
+    values = _serialize({k:v for k,v in options.items() if k not in controls
+                         and (k not in MODEL_ARGUMENTS or tool not in DIRECT_TRAINERS and v is not None)})
+    if tool == TRAIN:
+        # These fields were part of the original EpiAgent signature.
+        values.update(trained_model_path=None, trained_model_sha256=None)
     if tool in (TRAIN, CLASSIFIER, DI, PT_TRAIN):
         defaults = _epiagent_defaults(tool)
         for key in ('learning_rate', 'warmup_steps', 'scheduler'):
@@ -1411,7 +1502,8 @@ def _checkpoint_inputs(tool, parent, settings, source_pins, input_sha, warm):
     parent.update(axes=digest(axes), axis=axis)
 
 
-def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=None):
+def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=None,
+             embedding_source=None, original=None, count_slot='X'):
     from . import ccre_evolution
     if tool == PROJECT:
         from .response_projection import execute as project
@@ -1424,13 +1516,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     if tool in cross.KINDS:
         return cross.execute(tool, args, execution_identity)
     external = _external(tool,args) if tool == EMBED else None
-    if tool == EMBED and species_models.is_species_model(args,external):
-        return species_models.execute(tool,args,execution_identity,external)
-    if tool in species_models.MODELS or tool == EMBED and args.get('method') in (None,'epizoo') and species_models.parent_operation(
-            args.get('trained_model_path'), args.get('trained_model_sha256')):
+    if tool in species_models.MODELS:
+        return species_models.execute(tool, args, execution_identity, model_inputs.configuration(args))
+    if tool == EMBED and (species_models.is_species_model(args, external) or
+            args.get('method') in (None, 'epizoo') and species_models.parent_operation(
+                args.get('trained_model_path'), args.get('trained_model_sha256'))):
         if args.get('model_dtype') is not None:
             raise ValueError('Explicit model precision applies to official EpiZoo embedding extraction')
-        return species_models.execute(tool, args, execution_identity)
+        return species_models.execute(tool, args, execution_identity, external,
+                                      embedding_source=embedding_source, original=original, count_slot=count_slot)
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT):
         # Set before the isolated worker first creates a CUDA BLAS handle.
         import os
@@ -1457,10 +1551,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     cancer_model = options.get('model_type') == cancer.MODEL_TYPE
     if method != 'epiagent' and options.get('scheduler') is not None:
         raise ValueError('Scheduler selection applies to EpiAgent training.')
-    root = Path(args['output_dir'])
-    root.mkdir(parents=True, exist_ok=True)
-    if any(root.iterdir()):
-        raise ValueError('Model execution requires an empty result directory')
+    if embedding_source is None:
+        root = Path(args['output_dir'])
+        root.mkdir(parents=True, exist_ok=True)
+        if any(root.iterdir()):
+            raise ValueError('Model execution requires an empty result directory')
     sources = {str(args['input_path'])} if args.get('input_path') else set()
     if tool in ko.TOOLS:
         publications = ko.parents(tool,options,OWNERS)
@@ -1491,13 +1586,13 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     resource_id = options.get('model_resource_id')
     if tool != EMBED:
         external = _external(tool, options)
-    attached = model_inputs.attachments(options, 'decoder')
-    sources.update(attached)
+    direct = checkpoint_parent and tool in DIRECT_TRAINERS
+    if direct and (external or options.get('trained_model_path')):
+        raise ValueError('Select one starting model or a saved training checkpoint.')
+    # Separate initialization files from the data and preprocessing that define the stream.
+    initial = model_inputs.attachments(options, 'decoder', 'auxiliary')
     saved = external
-    if external:
-        cancer_model = cancer.is_cancer(saved)
-        if saved.get('method',method) != method:
-            raise ValueError('The selected method and model configuration differ.')
+    checkpoint = options.get('weights_path')
     if options.get('trained_model_path') or options.get('trained_model_sha256'):
         if not all(options.get(k) for k in ('trained_model_path', 'trained_model_sha256')):
             raise ValueError('Select the trained model publication and its exact checksum')
@@ -1507,36 +1602,39 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         saved = manifest.get('reference',manifest.get('training'))
         if tool == QDM and 'reference' in manifest:
             result.update(model_path=saved['model_path'], model_sha256=saved['checkpoint_sha256'])
-            attached[result['model_path']] = result['model_sha256']
-            sources.update(attached)
-        cancer_model = cancer.is_cancer(saved)
-        if tool == TRAIN and not cancer_model:
-            raise ValueError('Continued training requires an accepted EpiZooCancer checkpoint.')
-        if cancer_model:
+            initial[result['model_path']] = result['model_sha256']
+        if cancer_model or cancer.is_cancer(saved):
             method = method or saved['method']
             species = species or saved['species']
             options['assembly'] = options['assembly'] or saved['assembly']
         same_species = species_match(saved['species'], species)
-        if saved['method'] != method or tool != EMBED and not same_species:
-            raise ValueError('Selected model method differs from the trained checkpoint')
+        if tool != EMBED and not same_species:
+            raise ValueError('Selected checkpoint species differs.')
         required = {result['model_path']}
         if tool == QDM:
             required.add(result['analysis_path'])
             if 'reference' in manifest:
                 required.remove(result['model_path'])
-            else:
-                required.add(str(path.parent/'training.json'))
-        if tool == PT_PREDICT:
+        if tool in (OSP_TRAIN,RDI,RDI_TRAIN) and any(row['path'] == str(path.parent/'classifier.pth') for row in manifest['files']):
+            options['auxiliary_path'] = str(path.parent/'classifier.pth')
+            required.add(options['auxiliary_path'])
+        if tool == PT_PREDICT or tool == PT_TRAIN and saved.get('graph'):
             required.add(str(path.parent/'decoder.tsv.gz'))
         model_files = [row for row in manifest['files'] if row['path'] in required]
         if len(model_files) != len(required):
             raise ValueError('Missing required trained model member')
-        sources.update({str(path), *required})
+        checkpoint = result['model_path']
+        initial[str(path)] = options['trained_model_sha256']
+        initial.update((row['path'], row['sha256']) for row in model_files)
         if same_species:
             if resource_id is None:
                 resource_id = saved['model_resource']
-            if resource_id != saved['model_resource']:
+            if not training and resource_id != saved['model_resource'] and (
+                    options.get('zero_shot') or not model_inputs.pinned_preprocessing(saved)):
                 raise ValueError('Selected preprocessing resource differs from the trained model')
+    if saved and saved.get('method', method) != method:
+        raise ValueError('The selected method and model configuration differ.')
+    cancer_model = cancer_model or cancer.is_cancer(saved)
     if cancer_model:
         method, species = method or 'epizoo', species or 'human'
         options['assembly'] = options['assembly'] or 'hg38'
@@ -1562,28 +1660,36 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         raise ValueError('Prepared model resource does not match the selected method and species')
     options['species'] = species = resource['species']
     library_classifier = tool == PREDICT and saved is None
-    official = bool(resource.get('official_classifier'))
-    if ('classes' in resource['files']) != library_classifier:
+    official = library_classifier and bool(resource.get('official_classifier'))
+    if tool != CLASSIFIER and not (tool == PREDICT and saved) and ('classes' in resource['files']) != library_classifier:
         raise ValueError('Selected resource has an incompatible scientific task')
-    if official and options['tissue_scope'] and options['tissue_scope'] != resource['tissue_scope']:
+    if official and options.get('tissue_scope') and options['tissue_scope'] != resource['tissue_scope']:
         raise ValueError('Selected classifier tissue scope differs')
     bindings = resource['files']
-    if saved and not external and not same_species and saved['resources']['checkpoint']['sha256'] != bindings['checkpoint']['sha256']:
-        raise ValueError('Target preprocessing must share the joint token space')
-    if cancer_model and not external and not cancer.official_resource(resource):
-        raise ValueError('EpiZooCancer requires the official human EpiZoo resources.')
-    checkpoint = Path(options['weights_path'] if external else result['model_path'] if saved else bindings['checkpoint']['path'])
+    if saved and not model_inputs.compatible_preprocessing(saved, resource, joint=tool == EMBED):
+        raise ValueError('Query requires compatible model axes and preprocessing resources.')
+    if not saved and tool in (QDM, RDI_INFER, IMPUTE, OSP_PREDICT, PT_PREDICT):
+        raise ValueError('Select a trained model.')
     frequency = Path(bindings['frequency']['path'])
     vocabulary = bindings['vocabulary']
-    resources = [row for row in entry['files'] if not saved or row['path'] != bindings['checkpoint']['path']]
-    sources.update(row['path'] for row in resources)
+    resources = {k:v for k,v in bindings.items() if k not in ('checkpoint', 'classes')}
+    installed = {}
+    if not saved and not direct:
+        installed['checkpoint'] = bindings['checkpoint']
+        checkpoint = installed['checkpoint']['path']
+        if 'classes' in bindings and not options.get('from_backbone'):
+            installed['classes'] = bindings['classes']
+        initial.update((v['path'], v['sha256']) for v in installed.values())
+    checkpoint = Path(checkpoint) if checkpoint else None
+    sources.update(initial)
+    sources.update(row['path'] for row in resources.values())
     if tool == PT_TRAIN:
         pt_annotations = perturbation_panel.training_resources(catalog)
         pt_resources = {key: ref['path'] for key, ref in pt_annotations.items()}
         sources.update(pt_resources.values())
     elif tool == PT_PREDICT:
         ref = perturbation_panel.hgnc_resource(catalog, expected=saved.get('annotation_resources',{}).get('hgnc'))
-        resources.append(ref)
+        resources['hgnc'] = ref
         sources.add(ref['path'])
     baseline_publication = None
     if tool in (ko.SIMULATE,ko.REFERENCE) and options.get('baseline_embedding_path'):
@@ -1601,11 +1707,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         annotations=annotation_files(catalog)
         sources.update(r['path'] for r in annotations)
     before = snapshots(sources)
+    if embedding_source is not None:
+        sources.remove(embedding_source['path'])
     source_pins = file_pins(sources)
+    if embedding_source is not None:
+        source_pins.append(embedding_source)
     pins = {row['path']:row['sha256'] for row in source_pins}
     if tool == PT_TRAIN and any(pins[r['path']] != r['sha256'] for r in pt_annotations.values()):
         raise ValueError('The managed perturbation annotations changed during preparation')
-    if any(pins[r['path']] != r['sha256'] for r in resources):
+    if any(pins[r['path']] != r['sha256'] for r in resources.values()):
         raise ValueError('Pretrained model or preprocessing resources changed during preparation')
     if feature_axis is not None:
         if pins[str(feature_axis)] != feature_axis_sha:
@@ -1626,20 +1736,12 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             if (pins[str(options[role+'_path'])]!=options[role+'_sha256']
                     or any(pins[r['path']]!=r['sha256'] for r in parent['files'])):
                 raise ValueError('Selected study publication changed during preparation')
-    if any(pins[path] != expected for path,expected in attached.items()):
+    if any(pins[path] != expected for path,expected in initial.items()):
         raise ValueError('Selected model file changed.')
-    if not external and (saved or tool in (QDM, RDI_INFER, IMPUTE, OSP_PREDICT, PT_PREDICT)):
-        if saved is None or (pins[str(path)] != options['trained_model_sha256']
-                or any(pins[row['path']] != row['sha256'] for row in model_files)):
-            raise ValueError('Selected model publication or member differs from the accepted training output')
+    classes = model_inputs.installed_classes(resource) if 'classes' in installed else (saved or {}).get('classes')
     input_sha = pins.get(args.get('input_path'))
     if tool in HUMAN_ONLY and (method, species, options['assembly']) != ('epiagent', 'human', 'hg38'):
         raise ValueError('This operation requires human hg38 EpiAgent')
-    if saved and (tool != EMBED or species_match(saved.get('species', species),species)):
-        identities = saved.get('resources', {})
-        if any(identities.get(name,{}).get('sha256',saved.get(name+'_sha256',row['sha256'])) != row['sha256']
-               for name,row in bindings.items() if name in ('vocabulary','frequency','filter')):
-            raise ValueError('Query requires the exact training preprocessing resources')
 
     def include_source(name, expected):
         if name not in pins:
@@ -1652,9 +1754,10 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             raise ValueError('Selected scientific source changed')
 
     # Only products that augment the original H5AD need its layers and representations.
-    original = ad.read_h5ad(args['input_path']) if tool in (PREDICT, RDI, RDI_INFER, QDM) else None
+    if tool in (PREDICT, RDI, RDI_INFER, QDM):
+        original = ad.read_h5ad(args['input_path'])
     measured_source = matching_path = None
-    if tool == RDI_INFER and not external:
+    if tool == RDI_INFER and not external and trained.tool == RDI_TRAIN:
         from agent.tools.models.epiagent_rdi import matching_source
         measured_source = matching_source(original, input_sha, options, manifest, current())
     if measured_source:
@@ -1672,7 +1775,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     else:
         data, route, measured_source, measured_sha = measured_input(args['input_path'], input_sha, vocabulary,
             assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
-            declared_measurement=options.get('matrix_semantics'), original=original)
+            declared_measurement=options.get('matrix_semantics'), original=original, count_slot=count_slot)
 
     if measured_source is not None:
         include_source(measured_source, measured_sha)
@@ -1705,7 +1808,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     common = {key: options[key] for key in ('device', 'batch_size', 'max_length')}
     provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
-                      checkpoint_sha256=pins[str(checkpoint)], seed=seed, **common)
+                      checkpoint_sha256=pins.get(str(checkpoint)), seed=seed, **common)
     if external:
         provenance['model_source'] = 'external'
         if options.get('model_config_sha256'):
@@ -1719,10 +1822,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         provenance['input_measurement'] = measurement
     cancer_ids = None
     if cancer_model:
-        if saved and not external:
-            provenance['parent_model_sha256'] = options['trained_model_sha256']
         if training:
-            data, cancer_ids, context = cancer.training_cells(data, options, saved)
+            data, cancer_ids, context = cancer.training_cells(data, options, saved if cancer.is_cancer(saved) else None)
         else:
             cancer_ids, context = cancer.inference_cells(data.obs, options, saved)
         provenance.update(context, model_type=cancer.MODEL_TYPE)
@@ -1730,38 +1831,68 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         raise ValueError('Cancer-context embeddings require a trained EpiZooCancer model.')
     from agent.tools.models import cell_prediction as prediction
     classifier = tool in (CLASSIFIER, PREDICT)
-    continuous = tool in (DI, IMPUTE)
+    continuous = tool in (DI, IMPUTE) or tool == EMBED and (
+        (saved or {}).get('task') == DI or (saved or {}).get('model_class') in ('EpiAgent_MSE', 'EpiZooDI'))
+    n_cells = data.n_obs if data is not None else 0
+    config = (saved or resource).get('architecture')
+    if (training or cancer_model) and options.get('trained_model_sha256'):
+        provenance['parent_model_sha256'] = options['trained_model_sha256']
+    if training and method == 'epiagent':
+        from agent.tools.training_progress import current as attempt
+        from agent.tools.models.training_checkpoint import public_pointer, TrainingState
+        run = attempt()
+        if not run and checkpoint_parent:
+            raise ValueError('Checkpoint restore requires a managed training attempt')
+        if run:
+            state = TrainingState(run, None, checkpoint_parent, source_sha256=input_sha,
+                                  warm_start=options['warm_start'], extra_steps=options['extra_steps'])
+            contract_pins = source_pins
+            if direct and 'encoder' not in state.record:
+                # Earlier receipts also signed the installed checkpoint descriptor.
+                contract_pins = sorted([*source_pins, bindings['checkpoint']], key=lambda row:row['path'])
+            elif tool in DIRECT_TRAINERS and initial:
+                contract_pins = [row for row in source_pins if row['path'] not in initial]
+            state.contract = training_contract(tool, options, contract_pins, checkpoint_parent, input_sha)
+            options['_checkpoint'] = state
+            provenance['checkpoint_parent'] = public_pointer(checkpoint_parent)
+            if checkpoint_parent:
+                provenance['training_start'] = 'warm_start' if options['warm_start'] else 'resume'
+            if direct:
+                record = state.record
+                config = record.get('encoder', config)
+                classes = record.get('classes')
+                provenance['checkpoint_sha256'] = record['files']['model' if record['split'] else 'state']
+                checkpoint = state.parameters()
+    elif training and (options.get('save_steps') or checkpoint_parent):
+        raise ValueError('Complete training state applies to EpiAgent')
+    config = model_inputs.model_settings(config, options, method)
+    if tool in (RDI_INFER, PT_PREDICT, OSP_PREDICT):
+        saved = dict(saved, architecture=config or {})
+    if training:
+        provenance.setdefault('training_start', 'weights' if saved else 'pretrained')
+        # The original EpiZoo checkpoint identifies the shared human/mouse token space.
+        if method == 'epizoo' and saved and (origin := saved.get('resources', {}).get('checkpoint')):
+            resources['checkpoint'] = origin
+        training_resources = {k:{field:v[field] for field in ('sha256', 'size_bytes') if field in v}
+                              for k,v in (resources | installed).items()}
     if tool == CLASSIFIER:
         labels = prediction.reference_labels(data, options['table_label_column'] if options['label_table_path'] else options['label_column'],
             options['label_table_path'], options['cell_id_column'])
-        classes, encoded = prediction.encode_labels(labels)
-    elif tool == PREDICT:
-        if saved:
-            classes = saved['classes']
-        else:
-            import json
-            classes = json.loads(Path(bindings['classes']['path']).read_text())
-            encoded_classes, _ = prediction.encode_labels(classes)
-            if len(encoded_classes) != len(classes):
-                raise ValueError('Classifier vocabulary contains duplicate labels')
-            if official:
-                classes = encoded_classes
-    n_cells = data.n_obs if data is not None else 0
-    if training and method == 'epiagent':
-        from agent.tools.training_progress import current as attempt
-        from agent.tools.models.training_checkpoint import public_pointer
-        if not attempt() and checkpoint_parent:
-            raise ValueError('Checkpoint restore requires a managed training attempt')
-        if attempt():
-            contract = training_contract(tool, options, source_pins, checkpoint_parent, input_sha)
-            options['_checkpoint'] = dict(attempt=attempt(), contract=contract, parent=checkpoint_parent, source_sha256=input_sha,
-                                          warm_start=options['warm_start'], extra_steps=options['extra_steps'])
-            provenance['checkpoint_parent'] = public_pointer(checkpoint_parent)
-            provenance['training_start'] = ('pretrained' if checkpoint_parent is None else
-                'warm_start' if options['warm_start'] else 'resume')
-    elif training and (options.get('save_steps') or checkpoint_parent):
-        raise ValueError('Complete training state applies to EpiAgent')
+        if options['from_backbone']:
+            if direct:
+                raise ValueError('A new head requires a weights source instead of a training-state restore.')
+            classes = None
+            if config:
+                config.pop('num_classes', None)
+        transfer = False if classes or direct else options['from_backbone']
+        classes, encoded = prediction.encode_labels(labels, classes)
     if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('loading_model')
+    if method == 'epiagent' and (tool == EMBED or tool in ko.TOOLS):
+        provenance['encoder'] = epiagent.encoder_settings(config)
+    if tool in (RDI, RDI_TRAIN, RDI_INFER, OSP_TRAIN, PT_TRAIN):
+        options['backbone_config'] = resource.get('architecture') if tool == RDI_INFER else config
+        if training:
+            options['initial_model'] = saved or {}
     if tool in ko.TOOLS:
         provenance['setting_sources'] = {
             k: ('execution_argument' if args.get(k) is not None else
@@ -1772,7 +1903,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             'max_length','device','batch_size','tfidf_mode')}
         if external:
             provenance['study_model'].update({k:options[k] for k in ('weights_path','weights_sha256','model_config_path','model_config_sha256')})
-            options['architecture'] = saved['architecture']
+        options['architecture'] = config
         provenance['study_model']['model_resource_id'] = resource_id
         provenance['vocabulary_sha256'] = vocabulary['sha256']
         if tool==ko.REFERENCE and options.get('state_b_input_path'):
@@ -1796,21 +1927,21 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     elif tool in (OSP_TRAIN, OSP_PREDICT):
         from agent.tools.models import epiagent_osp
         if tool == OSP_TRAIN:
-            record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, bindings, prior=prior, sources=before)
+            record = epiagent_osp.train(data, checkpoint, frequency, root, options, provenance, training_resources, prior=prior, sources=before)
         else:
             n_cells = epiagent_osp.predict(data, checkpoint, frequency, root, options, provenance, bindings, saved)
     elif tool in (PT_TRAIN, PT_PREDICT):
         from agent.tools.models import epiagent_pt
         if tool == PT_TRAIN:
             provenance['annotation_resources'] = {role:pins[path] for role,path in pt_resources.items()}
-            record = epiagent_pt.train(data, checkpoint, frequency, root, options, provenance, bindings, pt_resources, prior=prior, sources=before)
+            record = epiagent_pt.train(data, checkpoint, frequency, root, options, provenance, training_resources, pt_resources, prior=prior, sources=before)
             n_cells = record['training_cells']
         else:
             provenance['hgnc_sha256'] = ref['sha256']
             n_cells = epiagent_pt.predict(data, checkpoint, frequency, root, options, provenance, bindings, saved, ref['path'])
     elif tool in (RDI,RDI_TRAIN):
         from agent.tools.models.epiagent_rdi import integrate
-        record = integrate(data, checkpoint, frequency, root, options, provenance, bindings, train_only=tool==RDI_TRAIN, original=original)
+        record = integrate(data, checkpoint, frequency, root, options, provenance, training_resources, train_only=tool==RDI_TRAIN, original=original)
     elif tool == RDI_INFER:
         from agent.tools.models.epiagent_rdi import reference_embeddings
         reference = reference_embeddings(data, original, checkpoint, frequency, root, options, provenance,
@@ -1820,33 +1951,30 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         map_query(data, original, frequency, root, options, provenance, manifest, result)
     elif method == 'epiagent':
         if classifier:
-            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training, config=saved and saved.get("architecture"))
+            model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training and transfer, config=config)
         else:
-            model = epiagent.load_model(checkpoint, device, continuous=tool == IMPUTE, config=saved and saved.get("architecture"))
+            model = epiagent.load_model(checkpoint, device, continuous=continuous, from_backbone=training and not direct, config=config)
+        if tool in (TRAIN, DI) and hasattr(model, 'signal_decoder'):
+            decoder = (saved or {}).get('decoder_ccres', (config or {}).get('decoder_ccres'))
+            if model.signal_decoder.out_features != data.n_vars or decoder is not None and not np.array_equal(decoder, data.var_names):
+                raise ValueError('Native training requires the decoder in the full input cCRE order.')
         if tool == EMBED:
             phase('preparing_data')
         prepared, sentences = epiagent.prepare(data, frequency, continuous=continuous)
         if tool not in (TRAIN, DI, IMPUTE):
             del prepared
-    elif classifier and not training:
-        model = epizoo.load_classifier(checkpoint, (saved or resource)['architecture'], classes, device)
-    elif saved:
-        model = epizoo.load_trained_model(checkpoint, saved['architecture'], saved.get('lora'),
-            device, continuous=continuous, cancer=cancer_model, sha256=pins[str(checkpoint)],
-            dtype=getattr(torch, precision) if precision else None)
-        if cancer_model and model.cfg.num_cancer_types != len(saved['cancer_label_mapping']):
-            raise ValueError('Cancer labels differ from the embedding axis.')
-    elif cancer_model:
-        model = epizoo.initialize_cancer_model(checkpoint, len(provenance['cancer_label_mapping']), device,
-                                               verified_sha256=pins[str(checkpoint)])
     else:
-        model = epizoo.load_model(checkpoint, device='cpu' if training else device,
-                                  dtype=getattr(torch, precision) if precision else torch.float32,
-                                  verified_sha256=pins[str(checkpoint)])
-        if classifier:
-            model = epizoo.supervised_from_backbone(model, len(classes))
-        elif continuous:
-            model = epizoo.imputation_from_backbone(model)
+        architecture = ('EpiZooAnno' if classifier else 'EpiZooDI' if continuous else
+                        'EpiZooCancer' if cancer_model else None)
+        dtype = None if saved or library_classifier else torch.float32
+        model = epizoo.load_model(checkpoint, device=device,
+            architecture=architecture, config=config, lora=(saved or resource).get('lora'),
+            from_backbone=training and (transfer if classifier else not cancer.is_cancer(saved)), num_classes=len(classes) if classifier else None,
+            num_cancer_types=len(provenance['cancer_label_mapping']) if cancer_model else None,
+            verified_sha256=pins[str(checkpoint)],
+            dtype=getattr(torch, precision) if precision else dtype)
+        if tool != EMBED:
+            epizoo.check_vocabulary(model, species)
     if precision:
         provenance['model_dtype'] = precision
     if method == 'epizoo' and (classifier or tool == IMPUTE):
@@ -1860,11 +1988,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         if options['steps'] <= 0:
             raise ValueError('Positive training budget required')
         kwargs = {k: options[k] for k in ('learning_rate', 'warmup_steps', 'log_steps', 'save_steps') if options[k] is not None}
-        record = dict(provenance,
-                      parameters={k:v for k,v in options.items() if k not in (
-                          '_checkpoint','input_path','output_dir','validation_path','label_table_path')},
-                      resources={k:{'sha256':v['sha256'], 'size_bytes':v['size_bytes']} for k,v in bindings.items()})
-        record['task'] = tool
+        model_class = type(model).__name__
+        if method == 'epiagent' and continuous:
+            model_class = 'EpiAgent_MSE'
+        record = dict(provenance, task=tool, model_class=model_class, resources=training_resources,
+                      parameters={k:v for k,v in options.items() if not k.startswith('_') and not k.endswith(('_path','_dir'))})
         if classifier:
             if options.get('label_table_path'):
                 record['label_table_sha256'] = pins[options['label_table_path']]
@@ -1884,7 +2012,9 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                     raise ValueError('Validation data contains labels outside the training vocabulary')
                 validation = (val_sentences, [label_index[v] for v in val_labels])
                 record.update(validation_source_sha256=pins[val_path], validation_preparation=val_route)
-            record.update(classes=classes, architecture=model.config.to_dict() if method=='epiagent' else asdict(model.cfg))
+            architecture = model.config.to_dict() if method == 'epiagent' else asdict(model.cfg)
+            architecture.update(getattr(model, '_agent_vocab_sizes', ()))
+            record.update(classes=classes, architecture=architecture)
             trained_model = prediction.train_classifier(method, model, sentences, encoded, root,
                 steps=options['steps'], validation=validation, **common, **kwargs)
             record['training_config'] = trained_model._agent_training_config
@@ -1898,6 +2028,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             record['training_config'] = dict(trained_model._agent_training_config, alpha_for_CCA=1)
         else:
             lora = training_strategy(options['strategy'] or (FULL_STRATEGY if continuous or cancer_model else None))
+            restored = getattr(model, '_agent_native_lora', {})
+            if restored:
+                from epizoo.train.finetune import LoRAConfig
+                overrides = {k:v for k,v in vars(lora).items() if k.startswith('use_')} if options['strategy'] else {}
+                lora = LoRAConfig(**(restored | overrides))
             record.update(architecture=asdict(model.cfg), lora=asdict(lora))
             if 'learning_rate' in kwargs:
                 kwargs['lr'] = kwargs.pop('learning_rate')
@@ -1907,18 +2042,17 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                                              lora=lora, continuous=continuous, cancer_type_ids=cancer_ids,
                                              **common, **kwargs)
             record['training_config'] = trained_model._agent_training_config
-            if cancer_model:
-                if not trained_model.training_observations['optimizer_updates']:
-                    raise ValueError('EpiZooCancer training completed without a successful optimizer update.')
+        if getattr(model, '_agent_native_lora', None):
+            record['lora'] = model._agent_native_lora
         if continuous:
             record.update(reconstruction_loss='MSELoss', reconstruction_target='observed_native_tfidf', cca_alpha=1)
         record.update(requested_iterations=options['steps'], **trained_model.training_observations)
-        write(root / 'training.json', record)
+        model_inputs.write_training(root, record)
     elif tool == PREDICT:
         use_filter = official if options['filter_rare'] is None else options['filter_rare']
         if use_filter and not official:
             raise ValueError('Rare-class filtering requires an official classifier')
-        provenance['classifier'] = resource.get('official_classifier') or ('trained' if saved and not external else 'external_classifier')
+        provenance['classifier'] = resource.get('official_classifier') if official else ('trained' if saved and not external else 'external_classifier')
         classified = prediction.annotation_result(original, model, sentences, classes, provenance,
             embeddings=options['embeddings'], rare_threshold=options['rare_threshold'] if use_filter else None
         )
@@ -1934,6 +2068,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         prediction.reconstruct(root/DATA_FILES[tool], data, model, prepared, sentences, provenance,
             mode=options['feature_mode'], top_n=options['top_n'],
             features=selected_features if feature_axis is not None else options['features'],
+            decoder_ccres=saved.get('decoder_ccres', (config or {}).get('decoder_ccres')),
             embeddings=options['embeddings'])
     elif tool == EMBED:
         if method == 'epiagent':
@@ -1951,8 +2086,11 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             h5ad_provenance.pop('cancer_label_counts')
             h5ad_provenance['cancer_labels_by_embedding_index'] = sorted(mapping, key=mapping.get)
             h5ad_provenance['cancer_type_ids'] = np.asarray(cancer_ids)
-        ad.AnnData(obs=data.obs.copy(), obsm={'X_'+method:values},
-                   uns={'representation':h5ad_provenance}).write_h5ad(root/'embedding.h5ad')
+        embedded = ad.AnnData(obs=data.obs, obsm={'X_'+method:values}, uns={'representation':h5ad_provenance})
+        if embedding_source is not None:
+            unchanged(before)
+            return embedded, source_pins
+        embedded.write_h5ad(root/'embedding.h5ad')
     result = dict(status='success', method=method, species=species, n_cells=n_cells,
                   runtime_seconds=time.monotonic()-start)
     if training:

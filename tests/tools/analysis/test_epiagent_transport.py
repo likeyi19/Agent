@@ -89,13 +89,8 @@ def test_direct_pot_and_distinct_objectives(monkeypatch):
 
 @pytest.mark.parametrize('task', ['osp','pt'])
 def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
-    from functools import partial
-    from epiagent import dataset
-    monkeypatch.setattr(dataset, "CellDatasetForOSP", partial(dataset.CellDatasetForOSP, num_cCRE=17))
     config = dict(vocab_size=21, num_layers=1, embedding_dim=16, num_attention_heads=2,
                   max_rank_embeddings=12, use_flash_attn=False)
-    for module in (osp,pt):
-        monkeypatch.setattr(module, 'ARCHITECTURE', config)
     graph = dict(genes=['S'],edge_index=[[0],[0]],edge_weight=[1.])
     monkeypatch.setattr(pt, 'vocabulary', lambda path: None)
     monkeypatch.setattr(pt, 'observed_graph', lambda *a: ({'S':'S'},graph))
@@ -142,7 +137,7 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
         root = tmp_path/name
         root.mkdir()
         trace = []
-        opts = dict(condition_column='condition', control_label='R', resting_label='R', stimulated_label='S',
+        opts = dict(backbone_config=config, condition_column='condition', control_label='R', resting_label='R', stimulated_label='S',
                     cell_type_column='kind', matching_mode='cell_type', context_column='kind', training_genes=None, modality=None,
                     feature_mode='all', top_n=17, features=None, device='cpu', steps=steps, learning_rate=1e-5,
                     warmup_steps=2, log_steps=1, max_length=10, batch_size=4, ot_max_iterations=budget, seed=42)
@@ -193,6 +188,27 @@ def test_two_independent_stages_and_fresh_model(task, monkeypatch, tmp_path):
     bindings['frequency']['sha256']='new'
     assert not execute('changed_frequency')['preparation']['reused']
     assert execute('success', steps=1)['matching']['reused'] and not calls
+    initial = json.loads((tmp_path/'success'/'training.json').read_text())
+    checkpoint = tmp_path/'success'/'model.pth'
+    trained = torch.load(checkpoint, weights_only=True)
+
+    def restored(model, *args, **kwargs):
+        torch.testing.assert_close(model.state_dict(), trained)
+        if task == 'osp':
+            torch.testing.assert_close(args[0].state_dict(), torch.load(tmp_path/'success'/'classifier.pth', weights_only=True))
+        raise TrainingStop
+
+    monkeypatch.setattr(train,trainer_name,restored)
+    execute('restart', source='new', initial_model=initial, auxiliary_path=tmp_path/'success'/'classifier.pth')
+    assert calls[0] == 'embed'
+    if task == 'osp':
+        head = torch.load(tmp_path/'success'/'classifier.pth', weights_only=True)
+        checkpoint = tmp_path/'combined.pt'
+        torch.save(dict(parts=dict(model=trained, classifier=head)), checkpoint)
+        execute('combined', source='new', initial_model=initial)
+    else:
+        with pytest.raises(ValueError, match='supervision'):
+            execute('leak', initial_model=dict(initial, supervised=[], held_out=['S']))
 
 
 def test_session_scope_is_required_for_stage_resolution():

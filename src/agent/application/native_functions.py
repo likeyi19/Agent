@@ -143,39 +143,75 @@ def bind(app, session_id, payload):
                         cancer=function == 'train.EpiZooCancerTrainer.train',
                         val_loader=model_object(validation) if validation else None, optimizer_options=options, model=model_object(entry['model']), loader=model_object(entry['loader']),
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
+        from agent.tools.analysis.model_inputs import installed_classes, model_metadata, ordered
         if adapter == 'weights':
-            if entry.get('architecture') == 'EpiZooSeq' and package == 'epizoo':
-                return dict(adapter='model', package=package, architecture='EpiZooSeq', source='checkpoint',
-                            **upload(entry['resource_id']), device=entry.get('device', 'cpu'),
-                            group_embeddings=group_embeddings(entry), config=entry.get('config', {}))
-            if set(entry) - {'adapter','resource_id','device','architecture','config','classes','cancer_labels','lora'}:
+            source = upload(entry['resource_id'])
+            metadata = model_metadata(entry.get('config', {}), source['sha256'])
+            config = metadata['architecture']
+            transfer = entry.get('from_backbone', False)
+            if type(transfer) is not bool:
+                raise ValueError('Choose whether to initialize from a backbone.')
+            declared = metadata.get('model_class')
+            architecture = entry.get('architecture') or declared
+            if metadata.get('package', package) != package:
+                raise ValueError('Selected checkpoint belongs to a different model family')
+            if not transfer and declared and architecture != declared:
+                raise ValueError('Requested architecture differs from the exported model.')
+            if architecture == 'EpiZooSeq' and package == 'epizoo':
+                if not transfer and entry.get('group_embeddings') is None:
+                    from agent.tools.models.epizoo_sequence import bundle_metadata
+                    if bundle_metadata(source['path'], optional=True, config=metadata):
+                        return dict(adapter='model', package=package, architecture=architecture,
+                                    source='bundle', **source, device=entry.get('device', 'cpu'))
+                return dict(adapter='model', package=package, architecture='EpiZooSeq',
+                            source='seam' if transfer else 'checkpoint',
+                            **source, device=entry.get('device', 'cpu'),
+                            group_embeddings=group_embeddings(entry), config=config)
+            if set(entry) - {'adapter','resource_id','device','architecture','config','classes','cancer_labels','lora','from_backbone'}:
                 raise ValueError('Unexpected checkpoint constructor field')
-            return dict(entry, **upload(entry['resource_id']), package=package, adapter='model', from_backbone=False)
+            model = dict(entry, **source, package=package, adapter='model', architecture=architecture,
+                         config=config, from_backbone=transfer)
+            if not transfer:
+                if architecture in ('EpiAgent_supervised', 'EpiZooAnno'):
+                    model['classes'] = ordered(entry.get('classes'), metadata.get('classes'), metadata.get('labels'))
+                if architecture == 'EpiZooCancer':
+                    model['cancer_labels'] = ordered(entry.get('cancer_labels'), metadata.get('cancer_label_mapping')) or None
+            if metadata.get('lora') and model.setdefault('lora', metadata['lora']) != metadata['lora']:
+                raise ValueError('LoRA settings conflict with the supplied model configuration.')
+            return model
         if adapter == 'model':
             if set(entry) - {'adapter','model_resource_id','device','architecture','classes','batch_num','group_embeddings','config','cancer_labels'}:
                 raise ValueError('Select an installed model resource')
+            # Bind the immutable descriptor. The native worker pins the selected bytes
+            # before constructing the object. Only class labels are consumed here.
             record = app.resources.library.get(entry['model_resource_id'])
             if package == 'epizoo' and (record['kind'] == 'sequence_predictor'
                     and record['resource']['family'] == 'EpiZooSeq' or
                     record['kind'] == 'seam' and entry.get('architecture') == 'EpiZooSeq'):
                 bundle = record['kind'] == 'sequence_predictor'
-                resource = app.resources.library.check(record)
+                resource = record['resource']
                 pin = resource['bundle' if bundle else 'checkpoint']
                 return dict(adapter=adapter, package=package, architecture='EpiZooSeq', source='bundle' if bundle else 'seam',
                             path=pin['path'], sha256=pin['sha256'], device=entry.get('device', 'cpu'),
                             group_embeddings=None if bundle else group_embeddings(entry), config=entry.get('config', {}))
-            if set(entry) & {'group_embeddings','config'}:
-                raise ValueError('Fixed group embeddings and sequence configuration apply to EpiZooSeq only')
+            if 'group_embeddings' in entry:
+                raise ValueError('Fixed group embeddings apply to EpiZooSeq only')
             if package == 'epizoo' and record['kind'] == 'seam':
-                resource = app.resources.library.check(record)
+                resource = record['resource']
                 checkpoint = resource['checkpoint']
                 return dict(adapter=adapter,package=package,architecture='SEAM',path=checkpoint['path'],
-                            sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
+                            sha256=checkpoint['sha256'], config=entry.get('config'), device=entry.get('device','cpu'))
             if record['kind'] != 'representation_model' or record['resource']['method'] != package:
                 raise ValueError('Selected checkpoint belongs to a different model family')
-            resource = app.resources.library.check(record)
+            resource = record['resource']
             checkpoint = resource['files']['checkpoint']
             config = {k:entry[k] for k in ('architecture','classes') if k in entry}
+            settings = dict(resource.get('architecture') or {})
+            for key, value in entry.get('config', {}).items():
+                if settings.setdefault(key, value) != value:
+                    raise ValueError('Model settings conflict with the installed configuration.')
+            if resource.get('lora'):
+                config['lora'] = resource['lora']
             if config.get('architecture') == 'EpiZooCancer':
                 config['cancer_labels'] = entry['cancer_labels']
             elif 'cancer_labels' in entry:
@@ -183,16 +219,16 @@ def bind(app, session_id, payload):
             if 'batch_num' in entry:
                 if config.get('architecture') != 'EpiAgent_BC':
                     raise ValueError('Select an EpiAgent_BC batch count')
-                config['config'] = dict(batch_num=entry['batch_num'])
+                if settings.setdefault('batch_num', entry['batch_num']) != entry['batch_num']:
+                    raise ValueError('Conflicting batch counts.')
+            if settings:
+                config['config'] = settings
             if 'classes' in resource['files']:
-                # Official demos fit sklearn LabelEncoder on the JSON strings.
-                classes = json.loads(Path(resource['files']['classes']['path']).read_text())
-                if resource.get('official_classifier'):
-                    classes = sorted(set(classes))
+                classes = installed_classes(resource)
                 arch = 'EpiAgent_supervised' if package == 'epiagent' else 'EpiZooAnno'
                 if config.get('architecture',arch) != arch or config.get('classes', classes) != classes:
-                    raise ValueError('Official classifier architecture and vocabulary must match the resource')
-                config = dict(architecture=arch, classes=classes, from_backbone=False, config=resource.get('architecture'))
+                    raise ValueError('Classifier architecture and vocabulary must match the resource')
+                config.update(architecture=arch, classes=classes, from_backbone=False)
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) != {'adapter','resource_id','options'}:
             raise ValueError('Select a tokenized H5AD and native dataset options')
@@ -240,7 +276,7 @@ def bind(app, session_id, payload):
             record = app.resources.library.get(entry['model_resource_id'])
             if record['kind'] != 'representation_model' or record['resource']['method'] != package:
                 raise ValueError('Select an EpiZoo representation checkpoint.')
-            checkpoint = app.resources.library.check(record)['files']['checkpoint']
+            checkpoint = record['resource']['files']['checkpoint']
             bound[key] = dict(adapter='state_dict', path=checkpoint['path'], sha256=checkpoint['sha256'])
         elif adapter in ('seam_config', 'configuration'):
             if specs[key].get('input_kind') != adapter:

@@ -190,6 +190,7 @@ def test_direct_coordinate_text_and_structured_custom_choices():
 def test_prior_global_embeddings_require_identical_ranked_sequences(tmp_path):
     import anndata as ad
     from agent.tools.analysis.knockout_study import _previous_embeddings
+    from agent.tools.models.epiagent import encoder_settings
 
     weights = np.array([1.0, 1.0, 1.0])
     freq = tmp_path / 'frequency.npy'
@@ -219,12 +220,14 @@ def test_prior_global_embeddings_require_identical_ranked_sequences(tmp_path):
         ),
         'identical',
     )
-    provenance['max_length'] = 8
+    provenance.update(max_length=8, encoder=encoder_settings(dict(num_attention_heads=2)))
     manifest = dict(provenance=provenance.copy(), sources=list(bindings.values()))
     rows = ko.sentences(source.X, weights, 8)
     assert np.array_equal(_previous_embeddings(source, rows, bindings, manifest, provenance, options), values)
     relocated = dict(manifest, sources=[dict(pin, path='/old/location') for pin in bindings.values()])
-    other_runtime = dict(provenance, device='cpu', batch_size=2, model_resource='new-id', max_length=10)
+    other_runtime = dict(provenance, device='cpu', batch_size=2, model_resource='new-id', max_length=10,
+                         model_config_sha256='same-settings-different-metadata',
+                         encoder=encoder_settings(dict(num_attention_heads=2, use_flash_attn=True, note='copy')))
     assert np.array_equal(
         _previous_embeddings(source, rows, bindings, relocated, other_runtime, options), values
     )
@@ -234,6 +237,8 @@ def test_prior_global_embeddings_require_identical_ranked_sequences(tmp_path):
         )
         is None
     )
+    changed = dict(provenance, encoder=encoder_settings(dict(num_attention_heads=4)))
+    assert _previous_embeddings(source, rows, bindings, manifest, changed, options) is None
     for role in ('frequency', 'vocabulary'):
         changed = dict(bindings, **{role: dict(bindings[role], sha256='different')})
         assert _previous_embeddings(source, rows, changed, manifest, provenance, options) is None
@@ -272,7 +277,8 @@ def test_direct_coordinates_are_checked_before_execution(tmp_path, monkeypatch):
     assert 'chr1:10-21' in str(correction.value)
 
 
-def test_sorted_manifest_replay_preserves_scenario_controls_and_complete_scoring_evidence(tmp_path):
+@pytest.mark.parametrize('changed', ['frequency', 'encoder'])
+def test_sorted_manifest_replay_preserves_scenario_controls_and_complete_scoring_evidence(tmp_path, changed):
     import anndata as ad
     from agent.tools.analysis import knockout_study as study
     from agent.tools.analysis.sequence_prediction import write
@@ -299,7 +305,11 @@ def test_sorted_manifest_replay_preserves_scenario_controls_and_complete_scoring
     saved.write_h5ad(kr / 'knockout.h5ad')
     pop.write_h5ad(kr / 'population.h5ad')
     old = dict(vocabulary_sha256='axis', frequency_sha256='old', checkpoint_sha256='m', max_length=3)
+    old['encoder'] = dict(num_attention_heads=2)
     new = dict(old, frequency_sha256='new', max_length=4)
+    if changed == 'encoder':
+        old['max_length'] = 4
+        new = dict(old, encoder=dict(num_attention_heads=4))
     write(kr / 'manifest.json', dict(provenance=dict(old, scenarios=settings)))
     parent = json.loads((kr / 'manifest.json').read_text())
     assert list(parent['provenance']['scenarios']['combinations']) == ['alpha', 'zeta']
@@ -352,7 +362,8 @@ def test_sorted_manifest_replay_preserves_scenario_controls_and_complete_scoring
             'two' if n == 2 else 'five' for n in after
         ]
     assert metrics['knockout_evidence']['context']['seed'] == 17
-    assert metrics['knockout_evidence']['context']['frequency_sha256'] == 'new'
+    for key in ('frequency_sha256', 'encoder'):
+        assert metrics['knockout_evidence']['context'][key] == new[key]
 
 
 @pytest.mark.parametrize('comparable', [True, False])
@@ -422,7 +433,7 @@ def test_reference_reuse_matches_ordered_effective_tokens_and_checkpoint(tmp_pat
     observed.write_h5ad(tmp_path / 'population.h5ad')
     query = observed[[1, 0]].copy()
     prov = dict(
-        checkpoint_sha256='M',
+        checkpoint_sha256='M', encoder=dict(num_attention_heads=2),
         vocabulary_sha256='V',
         frequency_origin={},
         source_sha256='different-path-and-bytes',
@@ -459,6 +470,8 @@ def test_reference_reuse_matches_ordered_effective_tokens_and_checkpoint(tmp_pat
     np.testing.assert_array_equal(value.obsm['X_original'], observed.obsm['X_original'][::-1])
     assert not run(rows, 'M')[1]['baseline_reused']
     assert not run(rows[::-1], 'other')[1]['baseline_reused']
+    prov['encoder'] = dict(num_attention_heads=4)
+    assert not run(rows[::-1], 'M')[1]['baseline_reused']
 
 
 def test_scientific_panels_plot_saved_values_and_reference_coordinates(tmp_path, monkeypatch):

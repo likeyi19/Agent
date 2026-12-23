@@ -361,7 +361,7 @@ def execute(values, execution_identity=None):
         return epizoo_sequence.execute(epizoo_sequence.PREDICT_KIND, args, execution_identity)
     if any(args.get(name) is not None for name in (
             'sequence_model_path', 'sequence_model_resource', 'region', 'groups', 'window_size', 'step_size',
-            'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius')):
+            'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius', 'plot')):
         raise ValueError('The supplied sequence-model settings require EpiZooSeq')
     resource,entry = (external_sequence(args,preparation_model('DHS64','sequence_predictor'))
                       if args.get('weights_path') else resolve_model())
@@ -458,7 +458,13 @@ def publication_type(kind):
 
 
 def sequence_figure_names(kind, result):
-    from . import sequence_attribution, regulatory_motifs
+    from . import epizoo_sequence, sequence_attribution, regulatory_motifs
+    if kind in (epizoo_sequence.PREDICT_KIND, epizoo_sequence.TRACK_KIND):
+        # Earlier predictions always included the accessibility view.
+        count = result.get('n_figures', 1)
+        if type(count) is not int or count not in (0, 1):
+            raise AuthorityError('Invalid EpiZooSeq figure inventory')
+        return ('accessibility.png',) if count else ()
     if kind not in (sequence_attribution.KIND, regulatory_motifs.KIND):
         return ()
     count = result['n_figures']
@@ -490,7 +496,10 @@ def load(path, sha=None):
         raise AuthorityError('Unknown sequence publication')
     if value['profile'] != definition['profile'] or Path(path) != Path(value['arguments']['output_dir']) / 'manifest.json':
         raise AuthorityError('Sequence publication identity differs')
-    expected = set(definition['names'] + sequence_figure_names(value['kind'], value['result']))
+    figures = sequence_figure_names(value['kind'], value['result'])
+    if value['arguments'].get('plot') and not figures:
+        raise AuthorityError('Missing requested sequence prediction figure')
+    expected = set(definition['names'] + figures)
     if 'training_summary' not in value['provenance']:
         # Previously accepted training runs carry just the native epoch log.
         expected.difference_update(('training_history.tsv', 'training_summary.json'))
@@ -561,7 +570,7 @@ def predict_regulatory_sequences(output_dir, sequence_path=None, sequence_sha256
                                   condition=None, head=None, assembly=None, sequence_index=None, method=None,
                                   sequence_model_path=None, sequence_model_sha256=None, sequence_model_resource=None,
                                   species=None, region=None, window_size=None, step_size=None, groups=None, genome_resource=None,
-                                  max_tokens=None, batch_size=None, device=None, use_amp=None, coverage_radius=None, weights_path=None, weights_sha256=None,
+                                  max_tokens=None, batch_size=None, device=None, use_amp=None, coverage_radius=None, plot=None, weights_path=None, weights_sha256=None,
         group_embeddings_path=None, group_embeddings_sha256=None, model_config_path=None,
         model_config_sha256=None, model_labels=None, model_measurement=None):
     return execute({k: v for k, v in locals().items() if v is not None})

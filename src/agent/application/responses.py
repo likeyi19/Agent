@@ -144,9 +144,17 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
             from .preparation_state import grouped_requirements
             if group := grouped_requirements(interaction):
                 from agent.locales import message
-                review = any(r.get('applicability', {}).get('training_review') for r in group)
-                prompt = 'preparation.trainingReview' if review else 'preparation.groupPrompt'
-                return replace(outcome, text=message(locale, prompt), language=locale)
+                starts = {r['step_id']: r['applicability']['training_start'] for r in group
+                          if r.get('applicability', {}).get('training_start')}
+                lines = []
+                for start in starts.values():
+                    model = ' · '.join(filter(None, (start['model'], start.get('identity'))))
+                    if start['resume']:
+                        lines.append(message(locale, 'preparation.trainingResume', model=model, step=start['step']))
+                    else:
+                        lines.append(message(locale, 'preparation.trainingNew', model=model))
+                lines.append(message(locale, 'preparation.trainingReview' if starts else 'preparation.groupPrompt'))
+                return replace(outcome, text='\n'.join(lines), language=locale)
             question = replace(outcome, text=question_text(current, locale), language=locale,
                                clarification=replace(outcome.clarification, choices=(current['argument'],)))
             applicability = current.get('applicability', {})

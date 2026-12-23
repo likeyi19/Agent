@@ -11,8 +11,12 @@ retain their DNase heads and evaluation measurements.
 
 Attach a peak-count H5AD and select its biological grouping field and groups.
 Agent extracts EpiZoo cell embeddings with the applicable official model or a
-selected accepted representation model. It can also reuse accepted EpiZoo
-embeddings from the same measured cells. The mean uses the native
+selected accepted representation model. Training alone uses these vectors
+in memory. Request a separate embedding step to retain the H5AD for reuse.
+An uploaded or selected H5AD can supply `obsm['X_epizoo']`. For measured
+cells, use unique cell IDs and matching group annotations. A recorded link
+to the exact count source can supply the correspondence when annotations
+are absent. The mean uses the native
 `compute_cell_type_embeddings` with an explicit group order.
 
 For ordinary peak counts, Agent sums raw counts over selected cells and divides
@@ -45,7 +49,10 @@ The downloadable model bundle contains the native state dictionary, fixed
 ordered group embeddings, architecture, pinned tokenizer files and the model's
 measurement. The training result records the original source, groups and
 memberships, peak identities, losses and completed optimizer steps. Select an
-accepted trained model to predict or continue training. Operators can package
+accepted trained model or upload the bundle to predict or continue training.
+Both reuse the stored group axis and vectors. Separate native weights need
+the corresponding fixed embedding matrix, ordered groups and measurement.
+Operators can package
 compatible external checkpoint and embedding files using
 `agent.tools.models.epizoo_sequence.write_bundle` and register the bundle
 through `ScientificResourceLibrary.install_epizoo_sequence_model`.
@@ -58,6 +65,8 @@ and choose the compatible installed reference. The queried DNA may come from a
 different species than the fixed cell context. The prediction metadata records
 both. Choose all groups or an exact ordered subset. The native default is 512
 **tokens**. Results include each sequence's original and used token counts.
+Set `plot=True` to include the accessibility heatmap or genomic track plot.
+The default delivers the numerical prediction without rendering a figure.
 
 For a continuous genomic track, supply a zero-based half-open
 `chrom:start-end` interval and the assembly. Agent binds its indexed genome

@@ -34,9 +34,22 @@ and supply JSON options. The native constructor supplies defaults. Leave an
 optional parameter unchecked to omit it.
 
 Choose an installed model or select **Model · .pth + JSON** and upload weights.
-Supply the matching architecture, configuration and any required class order or
-adapter settings. For a DataLoader, select a tokenized H5AD and supply the
-dataset class, observation columns, batch size and dataset options. The
+Uploaded weights restore the named architecture by default. Put native settings
+or the exported model descriptor in `config`. An exported descriptor supplies
+the architecture, so you can omit it from the outer options. When supplying
+native settings, include values that tensor shapes cannot identify, such as a
+nondefault attention head count or LoRA scale.
+For a supported transfer, name the destination and set `from_backbone` to
+`true` in the model options. For example, to initialize an annotation head on
+an EpiZoo backbone with two attention heads, use
+
+```json
+{"architecture":"EpiZooAnno","from_backbone":true,"classes":["B","A"],"config":{"num_heads":2}}
+```
+
+For an existing classifier, preserve its exact class order. For a DataLoader,
+select a tokenized H5AD and supply the dataset class, observation columns,
+batch size and dataset options. The
 constructor pairs the dataset with its native collator. In a trainer, choose
 the model source and training inputs separately. Use the JSON fields for
 model, loader and training options. Annotation training also offers a

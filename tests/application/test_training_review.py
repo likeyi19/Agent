@@ -110,6 +110,9 @@ def test_effective_model_settings():
     def review(name, method='epiagent', **values):
         return owner.training_review(registry.get(name), dict(method=method, **values))
 
+    from agent.tools.analysis import epizoo_sequence
+    seq = review(epizoo_sequence.TRAIN, device='cpu', training_options={'epochs':5, 'lr_head':.002})
+    assert seq['warmup_epochs'] == 1 and seq['epochs'] == 5 and seq['lr_head'] == .002
     assert not review(owner.EMBED)
     assert review(owner.CLASSIFIER)['steps'] is None
     assert review(owner.CLASSIFIER)['learning_rate'] == signature(train.fine_tune_epiagent_for_SCA).parameters['learning_rate'].default
@@ -460,6 +463,6 @@ def test_training_labels_in_all_catalogs():
     for locale in catalog_names():
         for argument, key in [('batch_size', 'batchSize'), ('learning_rate', 'learningRate'),
                               ('warmup_steps', 'warmupSteps'), ('log_steps', 'logInterval'),
-                              ('save_steps', 'checkpointInterval')]:
+                              ('save_steps', 'checkpointInterval'), ('epochs', 'epochs'), ('lr_head', 'headRate')]:
             requirement = dict(argument=argument, applicability=dict(training_review=True))
             assert operand_label(requirement, locale) == message(locale, 'preparation.' + key) != argument

@@ -84,11 +84,10 @@ def _pair_offers(records, groups):
 
 
 def prepare_operation(arguments, context):
-    from agent.schemas import StepOutputRef
-
     track = arguments.get('track_manifest_path')
     labels = []
     paired = arguments.get('pair_mode') == 'independent'
+    arguments, external = model_owner.prepare_model(arguments, context)
     if track is not None:
         observed = context.existing(track)
         if observed is not None:
@@ -101,7 +100,7 @@ def prepare_operation(arguments, context):
         elif not arguments.get('track_windows'):
             raise ScientificInputRequired(*parameter_requirements(context.tool, ('track_windows',)), bindings=arguments)
     else:
-        arguments = model_owner.prepare_prediction(arguments, context)
+        arguments = model_owner.prepare_dna(arguments, context)
         if arguments.get('region') or arguments.get('sequence'):
             labels = [dict(value='sequence-1', label=arguments.get('region') or 'inline sequence')]
         else:
@@ -117,34 +116,15 @@ def prepare_operation(arguments, context):
 
     source = arguments.get('sequence_model_path')
     selected = arguments.get('sequence_model_resource')
-    if source is None and selected is None and not arguments.get('weights_path'):
-        # Track DNA is already materialized, so model selection needs no DNA
-        # preparation on this branch.
-        from agent.tools._native_process import NativeExecutionError
-        try:
-            labels = tuple(entry['label'] for entry in sequence.library().entries()
-                           if entry['kind'] == 'sequence_predictor' and entry['resource']['family'] == 'EpiZooSeq')
-        except NativeExecutionError:
-            labels = ()
-        if labels:
-            requirement, = parameter_requirements(context.tool, ('sequence_model_resource',))
-            raise ScientificInputRequired(replace(requirement, choices=labels), bindings=arguments)
-        return context.accepted_input('sequence_model', arguments)
     if arguments.get('groups') is not None or arguments.get('pairs') is not None or arguments.get('pair_choices'):
         return arguments
-    if arguments.get('weights_path'):
-        groups = model_owner.external_metadata(arguments,context)['groups']
+    if external:
+        groups = external['groups']
     elif selected:
-        entries = [entry for entry in sequence.library().entries()
-                   if entry['kind'] == 'sequence_predictor' and entry['resource']['family'] == 'EpiZooSeq'
-                   and selected in (entry['id'], entry['label'])]
-        if len(entries) != 1:
-            raise ValueError('Select an exact installed EpiZooSeq model.')
-        groups = model_bundle.bundle_metadata(entries[0]['resource']['bundle']['path'])['groups']
+        entry = model_owner.predictor_entry(sequence.library(), selected)
+        groups = model_bundle.bundle_metadata(entry['resource']['bundle']['path'])['groups']
     elif (observed := context.existing(source)) is not None:
         groups = sequence.load(observed.path, observed.sha256)[0]['result']['groups']
-    elif isinstance(source, StepOutputRef):
-        groups = ()
     else:
         groups = ()
     if paired and labels and groups:
@@ -480,7 +460,7 @@ def _attribution(args, stage):
     from epizoo.inference.seq import run_seq_attribution
     from transformers import AutoTokenizer
 
-    bundle, sources, metadata, model = model_owner.inference_model(args, stage)
+    bundle, sources, metadata, model = model_owner.inference_model(args)
     rows, dna_sources, reference = records(args)
     resolved = combinations(args, rows, metadata['groups'])
     by_id = {row['sequence_id']: row for row in rows}

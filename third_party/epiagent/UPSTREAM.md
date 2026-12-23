@@ -10,7 +10,8 @@ the training device. The RDI trainer records model and classifier AMP outcomes s
 Dataset module documents native sampling defaults and preserves the RDI caller's
 signal matrix. The RDI matching utility uses the supplied batch column, keeps
 original cell IDs and records both cells in each simulated row. Pair indices use the same
-LabelEncoder mapping as the model while matching retains native batch traversal.
+mapping as the model (the supplied batch index or a newly fitted LabelEncoder)
+while matching retains native batch traversal.
 The original MIT license, README and build/package metadata are retained.
 
 In `setup.py`, `faiss-cpu` supplies the existing

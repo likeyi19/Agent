@@ -110,6 +110,8 @@ class TrainingHistory:
 
 def publish(root, observations):
     """Use the same table for plotting and for the downloadable summary."""
+    if observations.get('optimizer_updates') == 0:
+        raise ValueError('Training completed without a successful optimizer update.')
     import pandas as pd
     from .training_progress import current
 

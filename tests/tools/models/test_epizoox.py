@@ -39,13 +39,12 @@ def test_missing_chain_keeps_mapped_strategy_until_researcher_switches(monkeypat
     from types import SimpleNamespace
     from agent.orchestration.scientific_inputs import ScientificInputRequired
     from agent.tools.analysis import species_model
-    from agent.tools.models.epizoox import OFFICIAL_CHECKPOINT
 
     species = dict(scientific_name='Danio rerio', taxonomy_id=7955)
     genome = dict(id='genome', kind='genome', resource=dict(species=species, assembly='danRer11',
         genome={'fai': {'sha256': 'a' * 64}}))
     ref = dict(id='epizoo', kind='representation_model', resource=dict(species='human', assembly='hg38',
-        method='epizoo', files={'checkpoint': {'sha256': OFFICIAL_CHECKPOINT}}))
+        method='epizoo', files={'checkpoint': {'sha256': 'b'*64}}))
     entries = [ref, dict(kind='seam', id='seam')]
     monkeypatch.setattr(species_model, 'library', lambda: SimpleNamespace(entries=lambda: entries))
     context = SimpleNamespace(answers={})

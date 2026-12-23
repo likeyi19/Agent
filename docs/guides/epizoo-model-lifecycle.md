@@ -1,5 +1,21 @@
 # EpiZoo model lifecycle
 
+## Reuse a model independently
+
+Select a saved model or attach its weights. The exported `training.json`
+can supply the architecture, scientific identities and preprocessing hashes.
+Keep it with the weights when sharing a model. Files can be renamed.
+When using weights alone, supply any settings that differ from native
+defaults and cannot be inferred from tensors, such as `num_attention_heads`,
+`moe_top_k` and `use_flash_attn` for cell inference. Supply class or cancer
+labels in the exact model order when applicable.
+
+For EpiZooX, include the ordered vocabulary and the document frequencies
+and corpus size to reproduce training-time ranking. Joint models also need
+the shared membership table and the input axis for the selected species.
+An official anchor uses its original input BED and retained-feature filter.
+Initialized mapped models require the target mapping for mapped-only inference.
+
 ## Human EpiZooCancer
 
 Select `fine_tune_foundation_model` with `model_type=epizoo_cancer` and a

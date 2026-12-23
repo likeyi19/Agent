@@ -71,6 +71,9 @@ def dispatch(operation, args):
     if operation == 'epizoo_sequence':
         from agent.tools.analysis.epizoo_sequence import execute
         return execute(**args)
+    if operation == 'has_parameters':
+        from agent.tools.models.weights import has_parameters
+        return has_parameters(**args)
     if operation == 'cell_representation':
         from agent.tools.analysis.cell_representation import execute
         return execute(**args)

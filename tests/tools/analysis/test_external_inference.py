@@ -18,6 +18,16 @@ def attached(path, role='weights'):
     return {role+'_path':str(path),role+'_sha256':file_sha256(path)}
 
 
+def prepare_registered(tool, arguments, **admitted):
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.scientific_inputs import OperationPreparationContext
+
+    registry = build_default_tool_registry()
+    owner = registry.get(tool)
+    context = OperationPreparationContext(owner, 'step', registry, {}, admitted, {}, [], None, None, {})
+    return owner.preparation_owner(arguments, context)
+
+
 def test_attached_rdi_native_inference_and_query(tmp_path, monkeypatch):
     from epiagent.model import EpiAgent_BC
     from epiagent.dataset import TestCellDatasetForRDI, collate_fn_for_RDI_test
@@ -129,12 +139,11 @@ def test_native_zoo_round_trip(tmp_path,family):
     path = tmp_path/'model.pt'
     torch.save(dict(state_dict=source.state_dict()),path)
     options = dict(use_flash_attn=False)
-    if family == 'annotation':
-        restored = epizoo.load_classifier(path,options,['T','B'],'cpu')
-    elif family == 'x':
+    if family == 'x':
         restored = epizoox.reload(path,options)
     else:
-        restored = epizoo.load_trained_model(path,options,None,'cpu',continuous=family=='di',cancer=family=='cancer')
+        restored = epizoo.load_model(path, config=options, num_classes=2,
+            architecture=None if family=='base' else type(source).__name__)
     assert source.cfg == restored.cfg
     torch.testing.assert_close(source.state_dict(),restored.state_dict())
 
@@ -202,7 +211,8 @@ def test_pt_native_graph_from_weights(tmp_path):
     torch.testing.assert_close(model.state_dict(),restored.state_dict())
 
 
-def test_osp_without_training_history(tmp_path,monkeypatch):
+@pytest.mark.parametrize('sidecar', [True, False])
+def test_osp_without_training_history(tmp_path,monkeypatch,sidecar):
     from epiagent.model import EpiAgent_OSP
     data, args = controlled_reference(tmp_path,monkeypatch,True)
     for key in ('batch_label','steps','warmup_steps','log_steps'):
@@ -211,10 +221,13 @@ def test_osp_without_training_history(tmp_path,monkeypatch):
                          num_attention_heads=2,use_flash_attn=False)
     path = tmp_path/'weights.pth'
     torch.save(model.state_dict(),path)
-    config = tmp_path/'config.json'
-    config.write_text(json.dumps(dict(num_attention_heads=2,use_flash_attn=False)))
+    settings = dict(num_attention_heads=2, use_flash_attn=False)
+    if sidecar:
+        config = tmp_path/'config.json'
+        config.write_text(json.dumps(settings))
+        settings = attached(config, 'model_config')
     result = rep._execute(rep.OSP_PREDICT,dict(args,query_population='resting_only',batch_size=2,max_length=12,
-                          **attached(path),**attached(config,'model_config')),None)
+                          **attached(path),**settings),None)
     manifest = json.loads(Path(result['manifest_path']).read_text())
     assert manifest['provenance']['baseline_unavailable']=='missing_external_tfidf_frequency'
     assert manifest['provenance']['reference_type_relationship']['status']=='unavailable'
@@ -241,9 +254,12 @@ def test_sequence_bundle_and_raw_weights_share_model_inputs(tmp_path, monkeypatc
     monkeypatch.setattr(seq.native,'build_model',receive)
     raw = dict(**attached(weights),**attached(matrix,'group_embeddings'),model_labels=groups,model_measurement='counts')
     for args in (raw,attached(archive)):
-        _, sources, metadata, value = seq.inference_model(args,tmp_path)
+        _, sources, metadata, value = seq.inference_model(args)
         assert metadata['groups'] == groups and metadata['measurement'] == 'counts'
         assert value.item() == 1 and len(sources) == (2 if args is raw else 1)
+    sources = dict(**attached(weights), **attached(matrix, 'group_embeddings'), groups=groups, measurement='counts')
+    path, _, metadata = seq.model_source(sources, training=True)
+    assert seq.restore_model(sources, path, metadata).item() == 1
     assert not (tmp_path/'reload.pth').exists()
 
 
@@ -307,7 +323,7 @@ def test_identity_uses_existing_pin_without_opening_checkpoint(tmp_path):
 
 
 @pytest.mark.parametrize('state',['initialized','posttrained'])
-def test_uploaded_species_model_preserves_token_selection(tmp_path,state):
+def test_uploaded_species_model_preserves_token_selection(tmp_path, state, monkeypatch):
     from epizoo.models.epizoo_x import EpiZooX,EpiZooXConfig
     from agent.tools.analysis import species_model
     from agent.orchestration import build_default_tool_registry
@@ -317,12 +333,19 @@ def test_uploaded_species_model_preserves_token_selection(tmp_path,state):
     model = EpiZooX(EpiZooXConfig(**cfg))
     weights, config, bed, mapping = [tmp_path/name for name in ('weights','config','regions','map')]
     torch.save(model.state_dict(), weights)
-    config.write_text(json.dumps(dict(architecture=cfg,method='epizoo',species='zebrafish',assembly='danRer11',
+    initial = file_sha256(weights)
+    identity = dict(taxonomy_id=7955, scientific_name='Danio rerio')
+    config.write_text(json.dumps(dict(architecture=cfg,method='epizoo',species='Danio rerio',assembly='danRer11',
+                                      identity=identity, genome_resource='original-lab',
+                                      model_sha256=initial, weights_sha256=initial, checkpoint=dict(sha256=initial),
+                                      files={'model.pth': initial}, notes='private parent notes',
                                       strategy='mapped',mapped_features=1,model_state=state)))
     bed.write_text('chr1\t0\t1\nchr1\t1\t2\nchr1\t2\t3\n')
     mapping.write_text('target_index\ttarget_region\treference_index\treference_region\n1\tchr1:1-2\t0\tchr1:2-3\n')
     data = ad.AnnData(csr_matrix([[1,1,0],[0,0,1]],dtype='float32'))
     data.var_names = ['chr1:0-1','chr1:1-2','chr1:2-3']
+    data.obs['group'] = ['B','A']
+    data.uns.update(species='Danio rerio', assembly='danRer11')
     data.write_h5ad(tmp_path/'input.h5ad')
     args = dict(input_path=str(tmp_path/'input.h5ad'),output_dir=str(tmp_path/'out'),device='cpu',
                 max_length=12,batch_size=2,matrix_semantics='peak_counts',**attached(weights),
@@ -346,6 +369,49 @@ def test_uploaded_species_model_preserves_token_selection(tmp_path,state):
         np.testing.assert_array_equal(output.obs.epizoo_mapped_accessible_features,sizes)
     else:
         assert metadata['token_selection']=='full_vocabulary'
+        result = rep._execute(species_model.POSTTRAIN, dict(args, output_dir=str(tmp_path/'trained'),
+                                                           steps=2, warmup_steps=1), None)
+        trained = json.loads(Path(result['manifest_path']).read_text())['training']
+        assert trained['optimizer_updates'] == 2 and trained['model_state'] == 'posttrained'
+        root = tmp_path/'trained'
+        assert (root/'vocabulary.bed').read_bytes() == bed.read_bytes()
+        assert str(tmp_path) not in (root/'training.json').read_text()
+        assert trained['checkpoint_sha256'] == initial != trained['files']['model.pth']
+        from agent.tools.analysis.epizoo_sequence_inputs import training_data
+        _, _, groups, private, *_ = training_data(dict(input_path=args['input_path'], group_key='group',
+            species='Danio rerio', assembly='danRer11', representation_device='cpu', representation_max_length=12,
+            representation_trained_model_path=result['manifest_path'],
+            representation_trained_model_sha256=result['manifest_sha256']), tmp_path)
+        assert groups == ['B','A']
+        # Detach the portable members from both the parent and the training workspace.
+        uploaded = dict(args)
+        for role, name in [('weights','model.pth'), ('model_config','training.json'),
+                           ('document_frequency','df.npy'), ('model_vocabulary','vocabulary.bed')]:
+            uploaded.update(attached((root/name).rename(tmp_path/('export-'+role)), role))
+        weights.unlink()
+        config.unlink()
+        root.rename(tmp_path/'detached')
+        monkeypatch.setattr(species_model, 'library', lambda: pytest.fail('historical genome lookup'))
+        assert trained['identity'] == identity
+        data.uns['species'] = 'zebrafish'
+        data.write_h5ad(uploaded['input_path'])
+        prepared = prepare_registered(rep.EMBED, uploaded)
+        assert prepared['species'] == 'Danio rerio'
+        restored = rep._execute(rep.EMBED, dict(prepared, output_dir=str(tmp_path/'restored')), None)
+        assert 'notes' not in trained
+        np.testing.assert_array_equal(private, ad.read_h5ad(restored['analysis_path']).obsm['X_epizoo'])
+        next_root = tmp_path/'next'
+        child = rep._execute(species_model.POSTTRAIN, dict(uploaded, output_dir=str(next_root),
+                                                          steps=2, warmup_steps=1), None)
+        child_config = rep.model_inputs.configuration(dict(**attached(next_root/'model.pth'),
+            **attached(next_root/'training.json', 'model_config')))
+        assert child_config['checkpoint_sha256'] == trained['files']['model.pth']
+        assert child_config['files']['model.pth'] == child['model_sha256'] != child_config['checkpoint_sha256']
+        assert child_config['files']['df.npy'] == trained['files']['df.npy']
+        bed.write_text('chr1\t1\t2\nchr1\t0\t1\nchr1\t2\t3\n')
+        uploaded.update(attached(bed, 'model_vocabulary'))
+        with pytest.raises(ValueError, match='axes differ'):
+            rep._execute(rep.EMBED, dict(uploaded, output_dir=str(tmp_path/'wrong')), None)
 
 
 def test_selected_rdi_preparation_avoids_count_reconstruction(tmp_path, monkeypatch):
@@ -385,3 +451,117 @@ def test_rdi_saved_fragment_preparation_requires_current_ancestry(monkeypatch):
     assert epiagent_rdi.matching_source(data, 'same', options, manifest, object()) is None
     lineage['parent', 'fragment'] = [0]
     assert epiagent_rdi.matching_source(data, 'same', options, manifest, object()) == 'parent'
+
+
+@pytest.fixture
+def zoo_backbone(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from agent.application.shared_resources import ScientificResourceLibrary
+    import pandas as pd
+    from scipy.sparse import csr_matrix
+    from epizoo.models.epizoo import EpiZoo, EpiZooConfig
+    from agent.tools._file_identity import file_closure
+
+    branch = replace(epizoo.HUMAN_CONFIG, raw_dimension=5, retained_ccres=4)
+    monkeypatch.setitem(epizoo._SPECIES_BY_NAME, 'human', branch)
+    cfg = dict(num_heads=2, top_k=1, use_flash_attn=False)
+    original = EpiZoo(EpiZooConfig(**cfg, num_layers=1, vocab_size=12, human_vocab_size=4,
+                                  mouse_vocab_size=4, emb_dim=16, max_rank=12))
+    path = tmp_path/'checkpoint'
+    torch.save(original.state_dict(), path)
+    data = ad.AnnData(csr_matrix([[1.,0,2,0,0],[0,1.,0,0,3]],dtype='f4'))
+    data.obs['label'] = ['B', 'A']
+    data.var_names = [f'chr1:{i}-{i+1}' for i in range(5)]
+    data.write_h5ad(tmp_path/'cells.h5ad')
+    (tmp_path/'vocabulary').write_text(''.join(f'chr1\t{i}\t{i+1}\n' for i in range(5)))
+    np.save(tmp_path/'frequency.npy', np.ones(5))
+    idx = [0,1,2,4]
+    pd.DataFrame(dict(idx=idx, cCRE=data.var_names[idx])).to_csv(tmp_path/'filter.csv')
+    files = file_closure(tmp_path/name for name in ('vocabulary','frequency.npy','filter.csv','checkpoint'))
+    bindings = {Path(row['path']).stem:row for row in files}
+    resource = dict(method='epizoo', species='human', assembly='hg38', files=bindings, architecture=cfg)
+    catalog = ScientificResourceLibrary(tmp_path/'library')
+    entry = catalog.install('representation_model', resource, label='Backbone', version='1',
+                            provenance='Synthetic', usage='Test')
+    monkeypatch.setattr(rep, 'library', lambda: catalog)
+    monkeypatch.setattr(epizoo, '_checkpoint_bytes_snapshot', lambda *_: pytest.fail('duplicate snapshot'))
+    args = dict(input_path=str(tmp_path/'cells.h5ad'), method='epizoo', species='human', assembly='hg38',
+                matrix_semantics='peak_counts', model_resource_id=entry['id'], device='cpu', max_length=10)
+    return args, original, path, cfg, bindings
+
+
+def test_zoo_selected_and_attached_weights_use_same_native_model(tmp_path, zoo_backbone):
+    args, original, path, cfg, bindings = zoo_backbone
+    def embed(folder, **kwargs):
+        result = rep._execute(rep.EMBED, dict(args, output_dir=str(tmp_path/folder), **kwargs), None)
+        return ad.read_h5ad(result['analysis_path']).obsm['X_epizoo']
+    installed = embed('installed')
+    weights = tmp_path/'uploaded'
+    torch.save(dict(state_dict=original.state_dict()), weights)
+    config = tmp_path/'configuration'
+    config.write_text(json.dumps(dict(architecture=cfg, resources=bindings)))
+    path.unlink()  # Only the selected weights and preprocessing resources are needed.
+    uploaded = embed('attached', **attached(weights), **attached(config, 'model_config'))
+    np.testing.assert_array_equal(installed, uploaded)
+    config.write_text(json.dumps(dict(architecture=cfg, filter_sha256='a'*64)))
+    with pytest.raises(ValueError, match='preprocessing resources'):
+        embed('wrong', **attached(weights), **attached(config, 'model_config'))
+
+
+@pytest.mark.parametrize('tool,architecture', [(rep.CLASSIFIER, 'EpiZooAnno'), (rep.DI, 'EpiZooDI')])
+def test_zoo_transfer_agrees_across_modes(tmp_path, monkeypatch, zoo_backbone, tool, architecture):
+    from agent.tools.analysis.native_model_objects import build_model
+    from agent.tools.models import cell_prediction
+
+    args, _, path, cfg, bindings = zoo_backbone
+    torch.manual_seed(7)
+    native = build_model('epizoo', path, architecture=architecture, config=cfg,
+                         classes=['A','B'] if tool == rep.CLASSIFIER else None,
+                         verified_sha256=bindings['checkpoint']['sha256'])
+
+    class ReachedTrainer(Exception):
+        pass
+
+    def inspect_model(model, *args, **kwargs):
+        assert type(model) is type(native)
+        assert model.cfg == native.cfg
+        torch.testing.assert_close(model.state_dict(), native.state_dict(), rtol=0, atol=0)
+        assert [p.requires_grad for p in model.parameters()] == [p.requires_grad for p in native.parameters()]
+        raise ReachedTrainer
+
+    if tool == rep.CLASSIFIER:
+        args['label_column'] = 'label'
+        monkeypatch.setattr(cell_prediction, 'train_classifier', lambda method, *a, **kw: inspect_model(*a, **kw))
+    else:
+        monkeypatch.setattr(epizoo, 'fine_tune', inspect_model)
+    with pytest.raises(ReachedTrainer):
+        rep._execute(tool, dict(args, seed=7, steps=1, output_dir=str(tmp_path/'transfer')), None)
+
+
+def test_installed_annotation_uses_native_defaults_and_declared_order(tmp_path, monkeypatch, zoo_backbone):
+    from epizoo.models.epizoo_anno import EpiZooAnno, EpiZooAnnoConfig
+    from agent.tools.models import cell_prediction
+
+    args, _, _, _, bindings = zoo_backbone
+    original = EpiZooAnno(EpiZooAnnoConfig(vocab_size=12, num_layers=1, emb_dim=16, max_rank=12, num_classes=2))
+    torch.save(original.state_dict(), tmp_path/'classifier')
+    (tmp_path/'classes').write_text('["B","A"]')
+    files = dict(bindings)
+    for key, name in [('checkpoint', 'classifier'), ('classes', 'classes')]:
+        files[key] = dict(path=str(tmp_path/name), sha256=file_sha256(tmp_path/name))
+    resource = dict(method='epizoo', species='human', assembly='hg38', task='cell_type_classification', files=files)
+    entry = rep.library().install('representation_model', resource, label='Classifier', version='1',
+                                  provenance='Synthetic', usage='Test')
+
+    class ReachedPrediction(Exception):
+        pass
+
+    def inspect_model(data, model, sentences, classes, *args, **kwargs):
+        assert classes == ['B', 'A']
+        assert model.cfg == original.cfg
+        torch.testing.assert_close(model.state_dict(), original.state_dict(), rtol=0, atol=0)
+        raise ReachedPrediction
+
+    monkeypatch.setattr(cell_prediction, 'annotation_result', inspect_model)
+    with pytest.raises(ReachedPrediction):
+        rep._execute(rep.PREDICT, dict(args, model_resource_id=entry['id'], output_dir=str(tmp_path/'predict')), None)

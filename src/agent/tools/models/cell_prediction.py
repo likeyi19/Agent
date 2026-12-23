@@ -10,10 +10,15 @@ from sklearn.preprocessing import LabelEncoder
 from torch.utils.data import DataLoader
 
 
-def encode_labels(values):
+def encode_labels(values, classes=None):
     values = list(values)
     if not values or any(not isinstance(v, str) or not v.strip() for v in values):
         raise ValueError('Cell type labels must be nonempty strings for every selected cell')
+    if classes:
+        index = {label:i for i,label in enumerate(classes)}
+        if set(values) - index.keys():
+            raise ValueError('Training labels differ from the selected classifier vocabulary.')
+        return classes, [index[v] for v in values]
     encoder = LabelEncoder().fit(values)
     return encoder.classes_.tolist(), encoder.transform(values).tolist()
 
@@ -155,12 +160,24 @@ def imputation_features(data, mode, top_n, features):
     return np.argsort(-sums, kind='stable')[:top_n]
 
 
-def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n, features, embeddings):
+def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n, features, embeddings,
+                decoder_ccres=None):
     from epiagent.inference import infer_reconstructed_signals
     from epizoo.inference.signals import predict_signals
     from agent.tools.training_progress import observe_batch_writes, phase
-    indices = imputation_features(data, mode, top_n, features)
     method, batch_size = provenance['method'], provenance['batch_size']
+    axis = None
+    if method == 'epiagent':
+        width = model.signal_decoder.out_features
+        if decoder_ccres is not None:
+            decoder = pd.Index(decoder_ccres)
+            axis = data.var_names.get_indexer(decoder)
+            if len(axis) != width or (axis < 0).any() or not decoder.is_unique:
+                raise ValueError('Ordered decoder cCREs must match the decoder width and prepared vocabulary.')
+        elif width != data.n_vars or width != model.vocab_size - 4:
+            raise ValueError('Supply ordered decoder_ccres for a noncanonical EpiAgent decoder.')
+    columns = imputation_features(data if axis is None else data[:, axis], mode, top_n, features)
+    indices = columns if axis is None else axis[columns]
     output = ad.AnnData(obs=source.obs.copy(), var=data.var.iloc[indices].copy(),
         uns=dict(matrix_semantics='imputed_tfidf', imputation=dict(provenance,
             feature_mode=mode, effective_features=len(indices))))
@@ -174,7 +191,7 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                                       provenance['max_length'], batch_size)
             if method == 'epiagent':
                 batch = infer_reconstructed_signals(model, provenance['device'], loader,
-                    need_cell_embeddings=embeddings, predicted_cCRE_indices=None if mode == 'all' else indices)
+                    need_cell_embeddings=embeddings, predicted_cCRE_indices=None if mode == 'all' else columns)
                 signals = batch['predicted_signals']
             else:
                 batch = predict_signals(model, loader, device=provenance['device'], apply_sigmoid=False,
@@ -182,6 +199,8 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                 signals = batch['predicted_signals']
                 if mode != 'all':
                     signals = signals[:, indices]
+            if signals.shape[1:] != (len(indices),):
+                raise ValueError('Native decoder output differs from the selected feature axis.')
             arrays = {'X': signals}
             if embeddings:
                 arrays['obsm/X_'+method] = batch['cell_embeddings']

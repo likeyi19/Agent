@@ -154,8 +154,8 @@
       "git_blob": "3c4bad7d15ed5305b10c53ab3f08363365f2322c",
       "source_mtime_ns": 1787647040521675485,
       "source_ctime_ns": 1787647040521675485,
-      "vendored_sha256": "d1d5b548c9623dba97f06d766df794a00a111defe36e227161a6f484dd8db279",
-      "vendored_bytes": 28790,
+      "vendored_sha256": "b16ccdfdaf0a2de05434b9da00d3d90751df77798f8a25b7f2edb431a58b3d22",
+      "vendored_bytes": 28907,
       "byte_exact": false,
       "amendment": "RDI uses the selected batch column and validates cosine and GMM inputs. It preserves original IDs, target and matched source lineage on private training rows. Pair indices follow the model batch encoder while native matching order is preserved. QDM validates FAISS inputs and supports mapping only and optional ordered neighbor evidence. OSP uses type-stratified or explicit global cosine EMD, records exact source and target cell lineage, and evaluates held-out means, directions and distributions. Stratification retains extra stimulated populations and requires targets for resting types only. PT uses measured Scanpy Wilcoxon adjusted p-values for Pearson feature selection and log fold changes for directional evaluation. Explicit signed DA scores remain supported. PT and OSP share exact uniform cosine EMD. PT constructs weighted incoming neighbors from GO term-set Jaccard similarity. Expose the exact POT iteration limit, solver observations and reconstruction of OSP rows from verified pairs."
     }

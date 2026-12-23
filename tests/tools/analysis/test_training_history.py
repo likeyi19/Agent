@@ -124,7 +124,7 @@ def test_sequence_epoch_means_and_specialization(tmp_path, monkeypatch, finish):
         var = pd.DataFrame(dict(special=[True, True, False]), index=['a', 'b', 'c'])
         genome = dict(assembly='test', species='test', genome=dict(fasta=dict(sha256='fixture')))
         monkeypatch.setattr(sequence, 'selected_model', lambda *a, **kw: ('source', []))
-        monkeypatch.setattr(sequence.native, 'bundle_metadata', lambda _: dict(max_tokens=8, cell_context_species='test'))
+        monkeypatch.setattr(sequence.native, 'bundle_metadata', lambda _: dict(max_tokens=8, cell_context_species='test', tokenizer={}))
         monkeypatch.setattr(sequence.native, 'load_bundle', lambda *a: model)
         monkeypatch.setattr(sequence.native, 'loader', lambda seqs, **kw: [batch] * len(seqs))
         monkeypatch.setattr(sequence.native, 'save_bundle', lambda *a: {})

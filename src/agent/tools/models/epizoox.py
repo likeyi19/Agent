@@ -9,11 +9,9 @@ import torch
 from torch.utils.data import DataLoader
 
 from agent.tools.training_progress import observe_inference, observe_trainer, phase, trainer_observations
-from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, _unwrap_state_dict
+from .epizoo import MODEL_CONFIG, _add_fixed_loss_buffers, check_token_space
+from .weights import decoder_sizes, state_dict, zoo_config, native_config
 from .scientific_figures import panels, save
-
-OFFICIAL_CHECKPOINT = '6b2d13fdbd54a9b0d56efa5afa81bc4832b813f4eac8662e4d93cc08c9d9b39a'
-
 
 def target_vocabulary(destination, *, bed=None, matrix=None, assembly=None):
     from epizoo.data.ccre import parse_region
@@ -46,10 +44,9 @@ def target_vocabulary(destination, *, bed=None, matrix=None, assembly=None):
 def sequence_embeddings(names, genome, seam_checkpoint, config, device, batch_size):
     from epizoo.data.ccre import extract_dna_sequences, parse_region
     from epizoo.data.datasets import SEAMDataset, collate_fn_seam
-    from epizoo.models.seam import SEAM, SEAMConfig
+    from .epizoo_sequence import load_seam
     from epizoo.inference.embeddings import extract_seq_embeddings
-    seam = SEAM(SEAMConfig(str(config)))
-    seam.load_state_dict(torch.load(seam_checkpoint, map_location='cpu', mmap=True, weights_only=True))
+    seam = load_seam(seam_checkpoint)
     values = np.empty((len(names), seam.cfg.emb_dim), dtype=np.float32)
     # Bound the text/tokenizer working set while retaining the complete model vocabulary.
     chunk = max(1024, batch_size)
@@ -159,34 +156,37 @@ def joint_mapping_figure(root, anchor_total, overlap, shared, anchor_name, partn
     save(fig, root, 'mapping.png')
 
 
-def initialize(checkpoint, sequences, strategy, mapping, reference_species):
-    from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
+def transfer_source(checkpoint, branch):
+    source = state_dict(checkpoint)
+    if branch:
+        check_token_space(branch, decoder_sizes(source), source['ccre_emb.weight'].shape[0])
+    return source
+
+
+def initialize(checkpoint, sequences, strategy, mapping, reference_species, architecture=None):
     from epizoo.models.transfer import transfer_epizoox_state_dict, transfer_epizoox_state_dict_with_map
-    source = torch.load(checkpoint, map_location='cpu', mmap=True, weights_only=True)
-    source = _unwrap_state_dict(source)
-    config = EpiZooXConfig(vocab_size=len(sequences)+4,
-                            **{k:v for k,v in MODEL_CONFIG.items() if k in EpiZooXConfig.__dataclass_fields__ and k != 'vocab_size'})
+    source = transfer_source(checkpoint, reference_species if strategy == 'mapped' else None)
     if strategy == 'mapped':
         state = transfer_epizoox_state_dict_with_map(source, sequences, mapping, source_species=reference_species)
     elif strategy == 'de_novo' and mapping is None:
         state = transfer_epizoox_state_dict(source, sequences)
     else:
         raise ValueError('Select mapped or de novo transfer.')
-    _add_fixed_loss_buffers(state, config)
+    return _restore(state, dict(architecture or {}, vocab_size=len(sequences)+4)).float()
+
+
+def _restore(state, config):
+    from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
+    cfg = native_config(EpiZooXConfig, zoo_config(state, config))
+    _add_fixed_loss_buffers(state, cfg)
     with torch.device('meta'):
-        model = EpiZooX(config)
-    model.load_state_dict(state, assign=True, strict=True)
-    return model.float()
+        model = EpiZooX(cfg)
+    model.load_state_dict(state, assign=True)
+    return model
 
 
 def reload(checkpoint, config):
-    from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
-    from .weights import state_dict, zoo_config, native_config
-    state = state_dict(checkpoint)
-    with torch.device('meta'):
-        model = EpiZooX(native_config(EpiZooXConfig,zoo_config(state, config)))
-    model.load_state_dict(state, assign=True)
-    return model
+    return _restore(state_dict(checkpoint), config)
 
 
 def sentences(data, df=None, corpus_cells=None, *, retained_indices=None):
@@ -246,13 +246,12 @@ def train(model, ranked, root, options, *, joint=None):
     observe_trainer(trainer, root)
     trainer.train()
     phase('saving_checkpoint')
-    return dict(native_config=asdict(config), requested_iterations=steps, **trainer_observations(trainer),
+    return dict(native_config=dict(asdict(config), output_dir='.'), requested_iterations=steps, **trainer_observations(trainer),
                 batch_size=options['batch_size'], max_length=options['max_length'], cca_alpha=options['cca_alpha'])
 
 
 def initialize_joint(root, anchor_regions, partner_regions, mapping, checkpoint, sequences, branch, architecture):
     from epizoo.data.ccre import build_joint_ccre_maps, get_joint_ccre_count
-    from epizoo.models.epizoo_x import EpiZooX, EpiZooXConfig
     from epizoo.models.transfer import transfer_epizoox_joint_state_dict
     anchors, partners = build_joint_ccre_maps(len(anchor_regions), len(partner_regions), mapping)
     count = get_joint_ccre_count(anchors, partners)
@@ -264,15 +263,6 @@ def initialize_joint(root, anchor_regions, partner_regions, mapping, checkpoint,
     table = pd.concat(members, ignore_index=True).sort_values('joint_token', kind='stable')
     table['category'] = np.where(table.joint_token.isin(shared), 'shared', table.role + '_specific')
     table.to_csv(root/'joint-members.tsv.gz', sep='\t', index=False)
-    source = torch.load(checkpoint, mmap=True, weights_only=True, map_location='cpu')
-    if branch:
-        source = _unwrap_state_dict(source)
-    config = {k:v for k,v in architecture.items() if k in EpiZooXConfig.__dataclass_fields__}
-    config['vocab_size'] = count + 4
-    cfg = EpiZooXConfig(**config)
+    source = transfer_source(checkpoint, branch)
     state = transfer_epizoox_joint_state_dict(source, sequences, anchors, partners, source_species=branch)
-    _add_fixed_loss_buffers(state, cfg)
-    with torch.device('meta'):
-        model = EpiZooX(cfg)
-    model.load_state_dict(state, strict=True, assign=True)
-    return model.float()
+    return _restore(state, dict(architecture or {}, vocab_size=count+4)).float()

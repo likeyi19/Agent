@@ -95,7 +95,8 @@ def parent(tool, values, function=None, inputs=None):
         raise ValueError('Use a boolean warm start and a positive extra iteration count')
     selector = values.get('resume_checkpoint')
     if selector is None:
-        if values.get('warm_start') or values.get('extra_steps') is not None:
+        if values.get('extra_steps') is not None or (values.get('warm_start') and not (
+                values.get('weights_path') or values.get('trained_model_path') or function and inputs.get('model'))):
             raise ValueError('Select a parent checkpoint')
         return None
     from agent.orchestration.prior_outputs import training_attempts
@@ -103,13 +104,21 @@ def parent(tool, values, function=None, inputs=None):
         for pointer, record in available([attempt], selector):
             if function:
                 from agent.tools.analysis.native_callable import same_training_inputs
-                same = same_training_inputs(previous['inputs'], inputs)
-                if not same and values.get('warm_start'):
-                    pointer['inputs'] = previous['inputs']
-                elif not same:
-                    if selector == 'latest':
+                # The selected Session checkpoint supplies its own constructor and
+                # auxiliary model, even when the original upload is no longer present.
+                models = record.get('models') or {k:v for k,v in previous['inputs'].items()
+                                                  if k in ('model','classifier_model')}
+                prior = {**previous['inputs'], **models}
+                if inputs.get('model', {}).get('classes', models['model'].get('classes')) != models['model'].get('classes'):
+                    raise ValueError('Checkpoint ordered classifier labels differ')
+                if not same_training_inputs(prior, {**models, **inputs}):
+                    if values.get('warm_start'):
+                        pointer['inputs'] = prior
+                    elif selector == 'latest':
                         break
-                    raise ValueError('Checkpoint native inputs or batch stream changed')
+                    else:
+                        raise ValueError('Checkpoint native inputs or batch stream changed')
+                pointer['models'] = models
             elif 'continuation' not in record:
                 # Earlier receipts combined science and runtime in an indivisible
                 # signature. Carry only the RunStore evidence needed by the worker.
@@ -164,12 +173,36 @@ def _restore_rng(loader, saved):
 class TrainingState:
     def __init__(self, attempt, contract, parent=None, *, warm_start=False, extra_steps=None, split=True, source_sha256=None, axes=None):
         self.axes = axes
+        self.supervision = None
         self.source_sha256 = source_sha256
         self.attempt, self.contract, self.parent = attempt, contract, parent
         self.warm_start, self.extra, self.split = warm_start, extra_steps, split
         self.folder = directory(attempt)
         self.step = 0
         self.saved = None
+        self.restored = set()
+        self.data = None
+        if parent:
+            folder = directory(parent['attempt'])
+            self.record = _read(folder / f"{parent['step']:012}-{parent['checkpoint']}.json", parent['attempt'])
+
+    def load(self, key):
+        import torch
+        path = member_path(self.parent['attempt'], self.record, key)
+        if file_sha256(_safe(path)) != self.record['files'][key]:
+            raise ValueError('Checkpoint integrity failure')
+        return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
+
+    def parameters(self, key='model'):
+        """Assign model tensors before the native optimizer takes ownership."""
+        if self.record['split']:
+            weights = self.load(key)
+        else:
+            if self.data is None:
+                self.data = self.load('state')
+            weights = self.data['parts'].pop(key)
+        self.restored.add(key)
+        return weights
 
     def begin(self, loader, steps, cadence, parts, settings):
         import torch
@@ -197,15 +230,15 @@ class TrainingState:
         if not self.parent:
             return {}
         pointer = self.parent
-        folder = directory(pointer['attempt'])
-        path = folder / f"{pointer['step']:012}-{pointer['checkpoint']}.json"
-        record = _read(path, pointer['attempt'])
+        record = self.record
         if self.warm_start:
             expected = record.get('axes') or pointer.get('axes')
             if expected is not None and expected != self.axes:
                 if 'axis' in pointer:
                     raise ValueError(f"Checkpoint ordered {pointer['axis']} differ")
                 raise ValueError('Checkpoint output labels or feature order changed')
+            if record.get('supervision') != self.supervision and 'supervision' in record:
+                raise ValueError('Checkpoint PT graph or supervision differs')
             if self.extra is not None:
                 raise ValueError('Warm starts use a new total horizon')
         else:
@@ -222,21 +255,17 @@ class TrainingState:
                     or self.extra is not None and steps != record['step'] + self.extra):
                 raise ValueError('Keep the original schedule and specify total steps equal to completed plus extra steps')
 
-        def load(key):
-            path = member_path(pointer['attempt'], record, key)
-            if file_sha256(_safe(path)) != record['files'][key]:
-                raise ValueError('Checkpoint integrity failure')
-            return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
-        data = None if self.warm_start and record['split'] else load('state')
-        for key, part in parts.items():
-            if self.warm_start and key not in ('model', 'classifier'):
-                continue
-            if record['split'] and key in ('model', 'classifier'):
-                part.load_state_dict(load(key))
-            else:
-                part.load_state_dict(data['parts'][key])
+        for key in ('model', 'classifier'):
+            if key in parts and key not in self.restored:
+                parts[key].load_state_dict(self.parameters(key))
+        data, self.data = self.data, None
         if self.warm_start:
             return {}
+        if data is None:
+            data = self.load('state')
+        for key, part in parts.items():
+            if key not in self.restored:
+                part.load_state_dict(data['parts'][key])
         history = getattr(parts['model'], '_history_observer', None)
         if history is not None:
             history.restore(pointer['attempt'], data.get('history'))
@@ -274,6 +303,14 @@ class TrainingState:
             step=step, horizon=self.steps, epoch=epoch, position=offset+1, split=split,
             continuation=self.continuation, axes=self.axes, provenance=self.provenance, files={},
             counters={k:v for k,v in counters.items() if k not in ('losses', 'window')})
+        config = getattr(self.parts['model'], 'config', None)
+        record['encoder'] = {k:getattr(config, k) for k in ('num_attention_heads','use_flash_attn') if hasattr(config,k)}
+        if hasattr(self, 'models'):
+            record['models'] = self.models
+        if self.supervision:
+            record['supervision'] = self.supervision
+        if hasattr(self, 'classes'):
+            record['classes'] = self.classes
         if completion:
             record['completion_reason'] = completion['completion_reason']
         data = dict(counters=counters, parts={}, rng=_random_state(self.loader), epoch_rng=self.epoch_rng,
@@ -307,12 +344,16 @@ class TrainingState:
 
 
 def attach(model, options, *, axes=None, **dependencies):
-    settings = options.get('_checkpoint')
-    if settings:
+    state = options.get('_checkpoint')
+    if state:
         # Strict loading checks dimensions but cannot detect reordered classes or genes.
-        axes = digest(axes) if axes is not None else None
-        model._agent_resume = TrainingState(contract=digest([settings['contract'], axes, dependencies]), axes=axes,
-            **{k:v for k,v in settings.items() if k != 'contract'})
+        state.axes = digest(axes) if axes is not None else None
+        if 'supervised' in dependencies:
+            state.supervision = digest([dependencies['graph'], dependencies['supervised']])
+        if isinstance(axes, list) and not dependencies:
+            state.classes = axes
+        state.contract = digest([state.contract, state.axes, dependencies])
+        model._agent_resume = state
 
 
 def session_checkpoints(app, session_id, selector='latest'):
@@ -372,7 +413,7 @@ def prepare_parent(tool, arguments, context):
         args.pop('resume_checkpoint')
     if requested is not None and (type(requested) is not int or requested < 1):
         invalid('Select a positive saved iteration.')
-    if mode == 'latest' and requested is not None:
+    if mode == 'latest' and requested is not None and not selector:
         invalid('Choose either the latest save or a specific saved iteration.')
     if mode == 'warm_start':
         if args.get('warm_start') is False:
@@ -383,17 +424,21 @@ def prepare_parent(tool, arguments, context):
         return args
     if warm and args.get('extra_steps') is not None:
         invalid('A weights-only restart needs a new total target.')
+    from agent.tools.analysis.cell_representation import (
+        PT_TRAIN, DIRECT_TRAINERS, MODEL_ARGUMENTS, CHECKPOINT_CONTROLS, training_review)
+    if args.get('weights_path') or args.get('trained_model_path'):
+        if warm and not selector and not requested and mode in (None, 'warm_start'):
+            return args
+        if tool in DIRECT_TRAINERS or not selector:
+            invalid('Select either starting weights or a saved training checkpoint for continuation.')
     source = context.existing(args.get('input_path'))
     if source is None:
         invalid('Select the original training input to choose a checkpoint.')
     if selector and not re.fullmatch('[a-f0-9]{64}', selector):
         invalid('Select a saved checkpoint in this session.')
-    from agent.tools.analysis.cell_representation import PT_TRAIN
     inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
-    fixed = set(inherit) - {'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step',
-                            'checkpoint_selection','log_steps','save_steps','device'}
-    if warm:
-        fixed.intersection_update({'training_genes'})
+    inherit = set(inherit) - MODEL_ARGUMENTS - CHECKPOINT_CONTROLS
+    fixed = inherit & {'training_genes'} if warm else inherit - {'log_steps', 'save_steps', 'device'}
     candidates = {}
     for attempt, previous, _ in training_attempts(tool, with_arguments=True):
         if (previous.get('method') != 'epiagent' or (not warm and str(source.path) != previous.get('input_path'))
@@ -436,16 +481,24 @@ def prepare_parent(tool, arguments, context):
                 latest=mode == 'latest', observed_selection=True)), bindings=args)
 
     record, previous = candidates[selector]
-    for key, value in previous.items():
-        if key in inherit and key not in {
-                'steps','extra_steps','resume_checkpoint','warm_start','checkpoint_step','checkpoint_selection'}:
-            args.setdefault(key, value)
+    if tool not in DIRECT_TRAINERS:
+        # Recover the initial model only for intrinsic matching. These source
+        # bindings stay with the new attempt for any subsequent continuation.
+        for key in MODEL_ARGUMENTS & (previous.keys() | args.keys()):
+            if args.setdefault(key, previous.get(key)) != previous.get(key):
+                invalid('Matching requires the original model and its ordered axes.')
+    if warm:
+        # Start a fresh loop, retaining the selected runtime and scientific context.
+        inherit -= training_review(context.tool, dict(previous, warm_start=True)).keys() - {'device'}
+    for key in inherit & previous.keys():
+        args.setdefault(key, previous[key])
     if tool == PT_TRAIN and previous.get('training_genes') is None:
         if args.get('training_genes') is not None:
             invalid('This checkpoint used implicit all-gene supervision. Omit the positive list to continue it.')
         args.pop('training_genes', None)
         args['supervision'] = 'all'
     completed, horizon = record['step'], record['horizon']
+    args['checkpoint_step'] = completed
     if not warm:
         extra = args.get('extra_steps')
         if extra is not None:

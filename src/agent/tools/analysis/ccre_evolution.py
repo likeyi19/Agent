@@ -179,14 +179,18 @@ def posttrained(path, sha):
     return value
 
 
+def _species_axes(model):
+    return {role: {k: model[role][k] for k in ('identity', 'species', 'assembly', 'n_features')
+                   if k in model[role]} for role in ROLES}
+
+
 def model_lineage(value, path, sha):
     train = value['training']
     files = {Path(row['path']).name: row for row in value['files']}
     return dict(model_manifest_path=str(path), model_manifest_sha256=sha,
         checkpoint_sha256=files['model.pth']['sha256'], joint_members_sha256=files['joint-members.tsv.gz']['sha256'],
         anchor_vocabulary_sha256=files['anchor.bed']['sha256'], partner_vocabulary_sha256=files['vocabulary.bed']['sha256'],
-        mapping_sha256=files['mapping.tsv']['sha256'], species={role: {
-            key: train[role][key] for key in ('identity', 'species', 'assembly', 'n_features')} for role in ROLES},
+        mapping_sha256=files.get('mapping.tsv', {}).get('sha256'), species=_species_axes(train),
         architecture=train['architecture'], token_offset=train['token_offset'], n_tokens=train['n_features'])
 
 
@@ -237,10 +241,12 @@ def extract(lineage, pins, root):
     import numpy as np
     import pandas as pd
 
-    from agent.tools.models.weights import state_dict, zoo_config, native_config
-    state = state_dict(pins['model.pth']['path'])
-    weight = state['ccre_emb.weight']
-    cfg = native_config(EpiZooXConfig,zoo_config(state,lineage['architecture']))
+    from agent.tools.models.weights import state_dict
+    weight = state_dict(pins['model.pth']['path'])['ccre_emb.weight']
+    config = lineage['architecture']
+    cfg = EpiZooXConfig(vocab_size=config.get('vocab_size', weight.shape[0]),
+                        emb_dim=config.get('emb_dim', weight.shape[1]),
+                        ccre_offset=config.get('ccre_offset', EpiZooXConfig.ccre_offset))
     offset, count = cfg.ccre_offset, cfg.signal_vocab_size
     if (offset, count) != (lineage.setdefault('token_offset',offset), lineage.setdefault('n_tokens',count)):
         raise ValueError('Model configuration and joint vocabulary disagree.')
@@ -421,13 +427,12 @@ def execute(tool, args, identity):
     if external:
         from . import species_model, model_inputs
         config = model_inputs.configuration(opts)
-        pins = species_model.model_files(opts)
+        pins = species_model.model_files(opts, config)
         path, sha = opts['model_config_path'], opts['model_config_sha256']
         lineage = dict(model_config_sha256=sha, checkpoint_sha256=opts['weights_sha256'],
             joint_members_sha256=opts['joint_members_sha256'],anchor_vocabulary_sha256=opts['anchor_vocabulary_sha256'],
             partner_vocabulary_sha256=opts['model_vocabulary_sha256'],architecture=config['architecture'],
-            species={role:{k:config[role][k] for k in ('identity','species','assembly','n_features')
-                           if k in config[role]} for role in ROLES})
+            species=_species_axes(config))
         opts.clear()
     else:
         path, sha = _source_manifest(opts, tool)
@@ -451,7 +456,7 @@ def execute(tool, args, identity):
             raise ValueError('Proposal evidence differs from the selected accepted grouping.')
     if not external:
         pins = _pins(value, {
-            EXTRACT: ('model.pth', 'joint-members.tsv.gz', 'anchor.bed', 'vocabulary.bed', 'mapping.tsv'),
+            EXTRACT: ('model.pth', 'joint-members.tsv.gz', 'anchor.bed', 'vocabulary.bed'),
             LANDSCAPE: ('ccre-embeddings.h5ad', 'joint-members.tsv.gz'),
             MACRO: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES)),
             MERGE: ('ccre-landscape.h5ad', *(role + '-cluster-members.tsv.gz' for role in ROLES),

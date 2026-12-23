@@ -198,7 +198,7 @@ def execute(tool, args, identity):
     groups, model_ids, lineage, colors = {}, set(), {}, []
     for role,path,manifest_path in zip(('anchor','partner'),sources,manifests, strict=True):
         publication = rep.OWNERS[rep.EMBED].publication
-        manifest, pin = publication.load(manifest_path)
+        manifest, pin = publication.load(manifest_path, identities[str(manifest_path)])
         result = publication.result(manifest,manifest_path,pin)
         if (result['analysis_path'] != str(path) or result['analysis_sha256'] != identities[str(path)]):
             raise ValueError('Select the exact published joint embedding.')

@@ -429,8 +429,6 @@ class ScientificResourceLibrary:
                 roles = {'frequency', 'vocabulary', 'checkpoint'}
                 if resource.get('task') == 'cell_type_classification':
                     roles.add('classes')
-                    if method == 'epizoo' and not isinstance(resource.get('architecture'),dict):
-                        _fail('A trained EpiZoo classifier requires its actual EpiZooAnnoConfig.')
                 if 'official_classifier' in resource:
                     expected = EPIAGENT_CLASSIFIER_SCOPES
                     if (method != 'epiagent' or resource.get('official_classifier') not in expected

@@ -16,14 +16,6 @@ def is_cancer(training):
     return bool(training and training.get('model_type') == MODEL_TYPE)
 
 
-def official_resource(resource):
-    from agent.tools.models.epizoox import OFFICIAL_CHECKPOINT
-
-    return (resource['method'] == 'epizoo' and resource['species'] == 'human'
-            and resource['assembly'] == 'hg38' and 'classes' not in resource['files']
-            and resource['files']['checkpoint']['sha256'] == OFFICIAL_CHECKPOINT)
-
-
 def _exact_values(values):
     observed = values.dropna().unique()
     if len(set(map(str, observed))) != len(observed):
@@ -60,7 +52,7 @@ def prepare_training(args, context, parent):
     if not source:
         return
     column = args.get('cancer_column')
-    if column is None and parent and categorical.has_field(source.path, parent['cancer_column']):
+    if column is None and parent and parent.get('cancer_column') and categorical.has_field(source.path, parent['cancer_column']):
         column = parent['cancer_column']
     if column is None:
         _ask(args, 'cancer_column', source.fields('obs')[:64], 'Select the observation field with measured cancer-type labels.')
@@ -82,7 +74,7 @@ def prepare_training(args, context, parent):
 def training_cells(data, args, parent):
     from epizoo.data.datasets import encode_cancer_labels
 
-    column = args.get('cancer_column') or (parent and parent['cancer_column'])
+    column = args.get('cancer_column') or (parent and parent.get('cancer_column'))
     if column not in data.obs:
         raise ValueError('Select an observed cancer-type field for training.')
     values = _exact_values(data.obs[column])

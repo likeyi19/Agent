@@ -32,15 +32,14 @@ def test_sparse_examples_select_both_targets_from_matched_cell():
     assert len(ds) == 3 and ds.target_signals.shape == (2, 2)
 
 
-def test_additive_condition_and_exact_restoration(monkeypatch, tmp_path):
+def test_additive_condition_and_exact_restoration(tmp_path):
     arch = dict(vocab_size=16, num_layers=1, embedding_dim=16, num_attention_heads=2,
                 max_rank_embeddings=12, use_flash_attn=False)
-    monkeypatch.setattr(epiagent_pt, 'ARCHITECTURE', arch)
     graph = dict(genes=['A','B'], edge_index=[[0,1],[0,1]], edge_weight=[1.,1.])
     base = EpiAgent(**arch).eval()
     path = tmp_path/'base.pth'
     torch.save(base.state_dict(), path)
-    model = epiagent_pt.load_model(path, graph, 3, 'cpu', from_backbone=True).eval()
+    model = epiagent_pt.load_model(path, graph, 3, 'cpu', from_backbone=True, config=arch).eval()
     ids = torch.tensor([[1,4,2],[1,7,2]])
     assert torch.equal(base(ids)['transformer_outputs'], model(ids)['transformer_outputs'])
     captures = []
@@ -53,11 +52,11 @@ def test_additive_condition_and_exact_restoration(monkeypatch, tmp_path):
     assert outputs['predicted_signals'].shape == (2,3)
     path = tmp_path/'pt.pth'
     torch.save(model.state_dict(), path)
-    restored = epiagent_pt.load_model(path, graph, 3, 'cpu', from_backbone=False).eval()
+    restored = epiagent_pt.load_model(path, graph, 3, 'cpu', from_backbone=False, config=arch).eval()
     torch.testing.assert_close(restored(ids, perturbation_ids=torch.tensor([-1,1]), return_SD_output=True)['predicted_signals'],
                                outputs['predicted_signals'], atol=0, rtol=0)
     with pytest.raises(ValueError, match='topology'):
-        epiagent_pt.load_model(path, dict(graph, edge_weight=[1.,.5]), 3, 'cpu', from_backbone=False)
+        epiagent_pt.load_model(path, dict(graph, edge_weight=[1.,.5]), 3, 'cpu', from_backbone=False, config=arch)
 
 
 def test_exact_gene_lists_from_conversation_and_forms():

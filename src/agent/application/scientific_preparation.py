@@ -519,6 +519,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         if analysis.disposition is not AnalysisDisposition.INVALID:
             from .native_raw_handoff import coordinates
             history = records.active_answers(state.interactions, record)
+            reviewed = {(a['step_id'], a['argument']) for a, req in history
+                        if req.get('applicability', {}).get('training_review')}
             scoped_resources = answers_by_step
             source_scopes = {op.step_id: set(records.operation_sources(op.step_id, analysis.operations,
                              app.registry, lineage=True)) for op in analysis.operations}
@@ -709,6 +711,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                     'The source or field of a selected category changed.')
                     scoped['scientific_context'] = view
                     scoped['operation_answers'] = scoped_resources
+                    scoped['training_reviewed'] = any(step_id == step for step, _ in reviewed)
                     if tool.preparation_owner is not None:
                         from agent.orchestration.scientific_inputs import OperationPreparationContext
                         owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
@@ -754,8 +757,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 req = ScientificRequirement(analysis.candidate_id, step_id, op.tool_name, None, port, arg, 'resource')
                 requirements.append(dict(req.to_dict(), offers=offers))
         from .dialogue_execution import _parameter_input
-        reviewed = {(a['step_id'], a['argument']) for a, req in history
-                    if req.get('applicability', {}).get('training_review')}
         for index, requested in enumerate(admitted.get('requested_parameters', ())):
             row = dict(tool=admitted['tool'], argument=requested) if isinstance(requested, str) else requested
             optional = app.registry.get(row['tool']).optional_arguments.get(row['argument'])
@@ -793,13 +794,15 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         owner_steps = {r['step_id'] for r in owner_requirements}
         # Review the selected trainer once its method and checkpoint are resolved.
         # Fold requested and compiler-required scalars into the same editable group.
-        from agent.tools.analysis.cell_representation import TRAINERS, species_models, training_review, automatic_warmup
+        from agent.tools.analysis import epizoo_sequence
+        from agent.tools.analysis.cell_representation import training_review, automatic_warmup
         for op in analysis.operations:
-            if op.tool_name not in TRAINERS and op.tool_name != species_models.POSTTRAIN:
+            settings = training_review(app.registry.get(op.tool_name), op.arguments)
+            if not settings:
                 continue
             prerequisites = [(op.step_id, r['argument']) for r in (*owner_requirements, *requirements)
                              if r['step_id'] == op.step_id and r['argument'] in
-                             ('method', 'species', 'assembly', 'resume_checkpoint', 'condition_column',
+                             ('method', 'species', 'assembly', 'resume_checkpoint', 'model_labels', 'condition_column',
                               'control_label', 'resting_label', 'stimulated_label', 'training_genes')]
             if prerequisites:
                 for req in requirements:
@@ -807,7 +810,15 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             and (op.step_id, req['argument']) not in prerequisites):
                         req['waiting_on'] = prerequisites
                 continue
-            settings = training_review(app.registry.get(op.tool_name), op.arguments)
+            args = op.arguments
+            source = (args.get('resume_checkpoint') or args.get('weights_sha256') or args.get('trained_model_sha256')
+                      or args.get('sequence_model_sha256') or args.get('seam_weights_sha256'))
+            resource = args.get('model_resource_id') or args.get('sequence_model_resource') or args.get('seam_resource')
+            name = 'EpiZooSeq' if op.tool_name == epizoo_sequence.TRAIN else op.tool_name
+            start = dict(model=args.get('model_type') or args.get('method') or name,
+                         identity=source[:12] if isinstance(source,str) else '' if source else resource,
+                         resume=bool(args.get('resume_checkpoint') and not args.get('warm_start')),
+                         step=args.get('checkpoint_step',0))
             for key, value in settings.items():
                 if (op.step_id, key) in reviewed:
                     continue
@@ -817,7 +828,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 if existing is None:
                     existing = dict(req, applicability={})
                     owner_requirements.append(existing)
-                existing['applicability'].update(training_review=True, previous_value=value)
+                existing['applicability'].update(training_review=True, previous_value=value, training_start=start)
                 if key == 'warmup_steps' and (rule := automatic_warmup(op.tool_name, op.arguments)):
                     existing['applicability']['automatic_warmup'] = rule
         requirements = [r for r in requirements if not (r['kind'] == 'application' and r['step_id'] in owner_steps)]

@@ -171,6 +171,13 @@ _MEASUREMENT_LABELS = {
     'native_tfidf': 'preparation.nativeTfidf',
 }
 _TRAINING_LABELS = {
+    'epochs': 'preparation.epochs',
+    'warmup_epochs': 'preparation.warmupEpochs',
+    'lr_head_warmup': 'preparation.headWarmupRate',
+    'lr_head': 'preparation.headRate',
+    'lr_backbone': 'preparation.backboneRate',
+    'specialization_epochs': 'preparation.specializationEpochs',
+    'shuffle': 'preparation.shuffle',
     'batch_size': 'preparation.batchSize',
     'learning_rate': 'preparation.learningRate',
     'warmup_steps': 'preparation.warmupSteps',

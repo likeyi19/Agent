@@ -670,7 +670,7 @@ class MatrixDownloadPreparer:
         checkpoint = (native is not None and model_role == 'model.pth') or (sequence and model_role == 'model.zip')
         if artifact.contract == native_callable.CONTRACT:
             preview = artifact.manifest['result']['preview']
-            checkpoint = any(item.get('encoding') == 'model_state' and item.get('file') == model_role
+            checkpoint = any(item.get('encoding') in ('model_state', 'epizoo_seq_model') and item.get('file') == model_role
                              for item in (preview['return_value'], *preview['modified_inputs'].values()))
         limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
         if size > limit:

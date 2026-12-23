@@ -276,7 +276,8 @@ def _execute(values, execution_identity, checkpoint_parent=None):
     sources = {}
     reader_sources = {}
     inspected = set()
-    bindings = list(args['inputs'].values())
+    bindings = [v for k,v in args['inputs'].items()
+                if not checkpoint_parent or k not in ('model','classifier_model')]
     for binding in bindings:
         if binding['adapter'] in ('trainer', 'sequence_trainer'):
             bindings.extend([binding['model'],binding['loader']])

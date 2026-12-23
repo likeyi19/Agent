@@ -177,7 +177,7 @@ def test_rdi_frequency_usage_tracks_actual_preprocessing(tmp_path, monkeypatch, 
     monkeypatch.setattr(epiagent_rdi, 'load_model', stop_before_model)
     options = dict(batch_label='study', label_column=None, max_length=12, device='cpu', input_path=path)
     with pytest.raises(Prepared):
-        epiagent_rdi.integrate(data, None, frequency, tmp_path, options, provenance, {}, original=data)
+        epiagent_rdi.integrate(data, {}, frequency, tmp_path, options, provenance, {}, original=data)
     expected = 'precomputed_input_frequency_unverified' if precomputed else 'applied_managed_frequency'
     assert provenance['tfidf_frequency_usage'] == expected
 
@@ -212,7 +212,7 @@ def controlled_reference(tmp_path, monkeypatch, annotated):
     source = tmp_path/'source.h5ad'
     data.write_h5ad(source)
     (tmp_path/'vocabulary').write_text(''.join(f'chr1\t{i}\t{i+1}\n' for i in range(7)))
-    (tmp_path/'checkpoint').write_bytes(b'controlled encoder')
+    torch.save({}, tmp_path/'checkpoint')
     np.save(tmp_path/'frequency.npy', np.ones(7))
     files = file_closure([tmp_path/name for name in ('vocabulary', 'checkpoint', 'frequency.npy')])
     bindings = {Path(row['path']).stem: row for row in files}
@@ -221,10 +221,11 @@ def controlled_reference(tmp_path, monkeypatch, annotated):
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(get=lambda _: entry, entries=lambda: [entry]))
     def load_encoder(checkpoint, config, device, *, from_backbone):
         model = Encoder()
-        model._agent_rdi_config = config
+        model._agent_rdi_config = dict(config, max_rank_embeddings=8192)
         model.batch_embedding = SimpleNamespace(num_embeddings=config['batch_num'])
         if not from_backbone:
-            model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
+            from agent.tools.models.weights import state_dict
+            model.load_state_dict(state_dict(checkpoint))
         return model
 
     monkeypatch.setattr(epiagent_rdi, 'load_model', load_encoder)
